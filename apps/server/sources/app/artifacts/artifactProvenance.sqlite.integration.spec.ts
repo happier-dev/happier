@@ -5,6 +5,9 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, sealSessionDataKeyBundleV0,
     sealEncryptedDataKeyEnvelopeV1, sealPublicShareDataKeyV1, openSessionDataKeyBundleV0, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
@@ -14,7 +17,7 @@ import { migrateArtifactAccountEncryptionInTx, matchArtifactAccountEncryptionMig
 import { readArtifactAccountEncryptionMigrationInventoryInTx } from './artifactAccountEncryptionMigrationInventory';
 import { storePlainArtifactDbBytes } from './artifactStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createDeferred } from '@/testkit/createDeferred';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -48,6 +51,12 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
     }
     const sealLegacyArtifactKey = (dataKey: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(
         sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: tweetnacl.randomBytes })));
+
+    const selfTagged = (envelope: string) => {
+        const bytes = privacyKit.decodeBase64(envelope);
+        bytes[0] = ENCRYPTED_DATA_KEY_SELF_TAG;
+        return privacyKit.encodeBase64(bytes);
+    };
 
     it('reads additive persisted provenance through inventory and conversion without accepting it as new content', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -187,6 +196,62 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         });
         await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } }, data: { provenance: privacyKit.decodeBase64(item.provenance) } });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, toMode: 'e2ee', directive }))).toEqual({ status: 'mismatch' });
+    });
+
+    // The exact create a released 0.2 App sends for an encrypted Account that has not enrolled.
+    it('creates an Artifact from a 0.2 App with a legacy key envelope on an unenrolled E2EE Account', async () => {
+        vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const contentKey = tweetnacl.randomBytes(32);
+        const encode = async (value: unknown) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, contentKey)));
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': owner.id }, payload: {
+                id: crypto.randomUUID(), header: await encode({ title: 'Legacy' }), body: await encode({ body: 'Legacy' }),
+                dataEncryptionKey: sealLegacyArtifactKey(contentKey, owner.contentPublicKey!),
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+        });
+    });
+
+    it('keeps a 0.2 Artifact readable after its Account enrolls and rotates, and then refuses the 0.2 key format', async () => {
+        vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => {});
+        const contentKey = tweetnacl.randomBytes(32);
+        const encode = async (value: unknown) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, contentKey)));
+        const id = crypto.randomUUID();
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const create = async (accountId: string, artifactId: string, key: Record<string, string>) => await app.inject({
+                method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': accountId }, payload: {
+                    id: artifactId, header: await encode({ title: 'Legacy' }), body: await encode({ body: 'Legacy' }), ...key,
+                } });
+            const readKey = async (accountId: string, content: tweetnacl.BoxKeyPair) => {
+                const read = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: { 'x-test-user-id': accountId } });
+                expect(read.statusCode, read.body).toBe(200);
+                return openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(read.json().dataEncryptionKey),
+                    recipientSecretKeyOrSeed: content.secretKey });
+            };
+            let content!: tweetnacl.BoxKeyPair;
+            const { accountId, retiredContent } = await createRotatedE2eeAccount({
+                beforeEnrollment: async (ownerId, retainedContent) => {
+                    content = retainedContent;
+                    const legacyKey = sealLegacyArtifactKey(contentKey, content.publicKey);
+                    // Only the exact 0.2 format: no newer key format, and no claim about a current recipient.
+                    for (const key of [{ dataEncryptionKey: selfTagged(legacyKey) },
+                        { dataEncryptionKey: legacyKey, expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(content.publicKey) }]) {
+                        expect((await create(ownerId, crypto.randomUUID(), key)).statusCode).toBe(400);
+                    }
+                    const created = await create(ownerId, id, { dataEncryptionKey: legacyKey });
+                    expect(created.statusCode, created.body).toBe(200);
+                },
+                beforeRotation: async ownerId => {
+                    const refused = await create(ownerId, crypto.randomUUID(), { dataEncryptionKey: sealLegacyArtifactKey(contentKey, content.publicKey) });
+                    expect(refused.statusCode, refused.body).toBe(400);
+                    expect(await readKey(ownerId, content)).toEqual(contentKey);
+                },
+            });
+            expect(await readKey(accountId, retiredContent)).toEqual(contentKey);
+            const refused = await create(accountId, crypto.randomUUID(), { dataEncryptionKey: sealLegacyArtifactKey(contentKey, content.publicKey) });
+            expect(refused.statusCode, refused.body).toBe(400);
+        });
     });
 
     it('initializes a legacy E2EE private key once under the existing body CAS', async () => {

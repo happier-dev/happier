@@ -35,14 +35,16 @@ import { acquireAccountChangePublicationLocksInTx, afterAccountChangePublication
 import { readArtifactKindsV1 } from '@happier-dev/protocol/changes';
 import {
     deriveAccountEncryptionCurrentnessFromRow,
+    projectResourceBirthRecipientState,
+    readAccountResourceRecipientAdmissionsInTx,
     readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import type { AccountEncryptionMigrateArtifactsDirective, AccountReleasedContentConversionRequestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { resolveResourceBirthEnvelopeV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
@@ -328,6 +330,19 @@ async function admitArtifactOwnerRecipientInTx(tx: Tx, input: Readonly<{
     }
     const current = (await readCurrentAccountResourceRecipientsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId);
     return current?.recipient.bindingFingerprint === input.expectedOwnerContentPublicKeyFingerprint;
+}
+
+/** The create a released 0.2 client sends, under the same birth-key rule as a new Session: only until the Account enrolls. */
+async function admitPredecessorArtifactKeyInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    expectedOwnerContentPublicKeyFingerprint?: string;
+    dataEncryptionKey: Uint8Array;
+}>): Promise<boolean> {
+    if (input.expectedOwnerContentPublicKeyFingerprint
+        || readEncryptedDataKeyEnvelopeV1Tag(input.dataEncryptionKey) !== ENCRYPTED_DATA_KEY_LEGACY_TAG) return false;
+    const owner = (await readAccountResourceRecipientAdmissionsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId);
+    return resolveResourceBirthEnvelopeV1({ mode: 'e2ee', accountRecipient: projectResourceBirthRecipientState(owner),
+        custody: 'local-root' }).kind === 'legacy';
 }
 
 function privateDirectiveBytes(value: string | null | undefined): Uint8Array<ArrayBuffer> | null {
@@ -1237,7 +1252,10 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     }
     const accountRecipientAdmitted = requiresRecipient
         && await admitArtifactOwnerRecipientInTx(tx, { ...params, ownerAccountId: params.actorUserId });
-    if (requiresRecipient && !accountRecipientAdmitted) return { ok: false, error: 'invalid-params' };
+    if (requiresRecipient && !accountRecipientAdmitted
+        && !await admitPredecessorArtifactKeyInTx(tx, { ...params, ownerAccountId: params.actorUserId })) {
+        return { ok: false, error: 'invalid-params' };
+    }
 
     if (
         !artifactStoredContentMatchesAccountMode({

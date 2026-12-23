@@ -203,6 +203,16 @@ stored envelope through `PATCH /v2/sessions/:sessionId/data-key/envelopes`, with
 field refuses that request and the write stops before anything is sent; the Session stays readable.
 Older clients never send the field. No stored format changes.
 
+## New Artifacts from 0.2 clients (unreleased 0.3)
+
+Artifacts follow the same rule as Sessions. Until an encrypted Account enrolls for
+its current recipient key, Home accepts a new Artifact in the exact 0.2 form: the
+predecessor key envelope and no recipient fingerprint. This covers prompts, Skills
+and approval requests. Once the Account enrolls or replaces its recovery key, that
+form is refused with `400` and nothing is written. Artifacts saved before stay
+readable, because the Account keeps its earlier content key. Updating the client
+restores new Artifacts. No stored format changes.
+
 ## Portable Workflow Action inputs (unreleased 0.3)
 
 Workflow copies and Store publishing remove fixed Action bindings to local
