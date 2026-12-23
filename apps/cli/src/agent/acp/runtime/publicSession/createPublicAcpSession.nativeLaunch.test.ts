@@ -16,6 +16,8 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { DEVIN_ACP_RUNTIME_DECLARATION } from '../../../../../../../packages/plugins/devin/src/agent/acp/runtimeDeclaration';
+import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
 const runAsBoundary = vi.hoisted(() => ({ script: '' }));
@@ -307,9 +309,15 @@ it('opens a remote ACP transport without preparing a local native launch', async
 it.each([
   { shape: 'streaming', total: 60, intervalMs: 30 },
   { shape: 'finished', total: 20, intervalMs: 15 },
-] as const)('publishes the held Agent output an adopting runner receives after a runner loss, once each ($shape)', async ({ shape, total, intervalMs }) => {
+  { shape: 'quota refusal', total: 20, intervalMs: 15 },
+] as const)('settles the held Agent output an adopting runner receives after a runner loss, once each ($shape)', async ({ shape, total, intervalMs }) => {
   await withTempDir('happier-acp-adopt-replay-', async dir => {
     const chunkLog = join(dir, 'chunks.log');
+    const terminalReply = shape === 'quota refusal' ? {
+      error: { code: -32011, message: 'Quota exhausted.', data: { 'cognition.ai/errorKind': 'resource_exhausted' } },
+    } : { result: { stopReason: 'end_turn' } };
+    const options = shape === 'quota refusal' ? normalizePluginDeclarativeAcpRuntime(DEVIN_ACP_RUNTIME_DECLARATION)
+      : { transport: { kind: 'stdio' as const, executable: { kind: 'systemTool' as const, id: 'fixture' } } };
     // A create-only ACP Agent: one prompt streams `total` chunks, logging each as it is written.
     const script = writeAcpTestAgentScript({ dir, fileName: 'agent.mjs', source: `
       import { appendFileSync } from 'node:fs';
@@ -327,7 +335,7 @@ it.each([
             send({ method: 'session/update', params: { sessionId: 'held-session',
               update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'c' + n + '|' } } } });
             appendFileSync(${JSON.stringify(chunkLog)}, n + '\\n');
-            if (n === ${total}) { clearInterval(timer); send({ id: r.id, result: { stopReason: 'end_turn' } }); }
+            if (n === ${total}) { clearInterval(timer); send({ id: r.id, ...${JSON.stringify(terminalReply)} }); }
           }, ${intervalMs});
         } else send({ id: r.id, result: {} });
       }
@@ -343,7 +351,7 @@ it.each([
       const events: AgentSessionRuntimeEvent[] = [];
       const runtime = await runAddedHostedSession({ environment, workingDirectory: dir, end() {} }, async () => {
         readHostedSessionScope()!.sessionId = 'session';
-        return await createPublicAcpSession(request, { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } } }, {
+        return await createPublicAcpSession(request, options, {
           pluginId: 'fixture', agentId: 'fixture', signal, isCurrent: () => true, exec,
           nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec, undefined, undefined, undefined, 'primary'),
           resolveHostLaunch: () => ({ command: process.execPath, args: [script], env: {}, unsetEnv: [], timeouts: {}, release() {} }),
@@ -371,7 +379,7 @@ it.each([
       await handOverSessionHolderClients();
       const producedAtLoss = readProduced();
       // The Agent keeps answering while no runner is attached.
-      await waitForCondition(() => readProduced() >= (shape === 'finished' ? total : producedAtLoss + 8),
+      await waitForCondition(() => readProduced() >= (shape === 'streaming' ? producedAtLoss + 8 : total),
         { timeoutMs: 10_000, intervalMs: 10, label: 'held output' });
       if (shape === 'streaming') expect(readProduced()).toBeLessThan(total);
 
@@ -379,8 +387,14 @@ it.each([
       const second = await openRunner({ ...process.env, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId: 'turn-1' }) },
         { kind: 'resume', sessionId: 'session', providerSessionId: 'held-session', cwd: dir });
       try {
-        await waitForCondition(() => second.events.some(event => event.kind === 'turn-complete'), { timeoutMs: 15_000, intervalMs: 10,
-          label: 'adopted turn complete', debug: () => JSON.stringify({ kinds: second.events.map(event => event.kind), produced: readProduced() }) });
+        const readTerminal = () => second.events.find(event => event.kind === 'turn-complete' || event.kind === 'turn-failed');
+        await waitForCondition(() => !!readTerminal(), { timeoutMs: 15_000, intervalMs: 10,
+          label: 'adopted turn outcome', debug: () => JSON.stringify({ kinds: second.events.map(event => event.kind), produced: readProduced() }) });
+        if (shape === 'quota refusal') {
+          expect(readTerminal()).toMatchObject({ kind: 'turn-failed', diagnostic: { code: 'provider_usage_limit',
+            details: { usageLimit: { quotaScope: 'unknown', connectedService: { serviceId: 'happier.agent.devin/devin-account' } } },
+          } });
+        } else expect(readTerminal()).toMatchObject({ kind: 'turn-complete' });
         // Runner 1 publishes what it received before the hand-over (acknowledged, so never replayed).
         const all = [...chunksOf(first.events), ...chunksOf(second.events)];
         // Every chunk the Agent produced is published exactly once across the two runners.

@@ -13641,6 +13641,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a host-declarative ACP Agent can add the optional
+`requestErrorUsageLimit` manifest rule. It passes exact vendor request failures
+to the existing quota diagnostic. Strict development runtimes need matching
+manifest and host source for Agents that declare the rule. Manifests without
+the field, ACP wire messages, stored diagnostics and released 0.2 contracts keep
+their existing shapes.
+
 In unreleased 0.3, the mounted Plugin UI Host API generation 1.10 adds
 `suggestExpressions`. The App resolves shortcodes with the grammar and
 installed-pack inventory of the mount's Home and Account. Studio uses the

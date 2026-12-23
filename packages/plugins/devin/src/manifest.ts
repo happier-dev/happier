@@ -3,7 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { DEVIN_DEFAULT_API_SERVER } from './connectedAccounts/nativeCredentials.js';
 import { devinNativeConnectedAccountRuntime } from './connectedAccounts/nativeRuntime.js';
 import { DEVIN_PERSONAL_ACCESS_TOKEN_KEY, DEVIN_PERSONAL_ACCESS_TOKEN_MODE } from './connectedAccounts/runtime.js';
-import { DEVIN_CONNECTED_ACCOUNT_LAUNCH, DEVIN_NATIVE_PURPOSE } from './agent/connectedAccount.js';
+import { DEVIN_CONNECTED_ACCOUNT_LAUNCH, DEVIN_NATIVE_ACCOUNT, DEVIN_NATIVE_PURPOSE } from './agent/connectedAccount.js';
 import { devinAccountAuthentication } from './connectedAccounts/account.js';
 import { devinCloudAccountAuthentication, devinCloudAccountRuntime } from './connectedAccounts/cloudAccount.js';
 import { createDevinCloudRuntime } from './agent/cloud/runtime.js';
@@ -85,7 +85,7 @@ export const DEVIN_PLUGIN = definePlugin({
       runtime: devinCloudAccountRuntime,
       accountRuntime: devinCloudAccountAuthentication,
     },
-    'devin-account': {
+    [DEVIN_NATIVE_ACCOUNT]: {
       declaration: {
         title: 'Devin',
         capabilities: ['usage'],
@@ -189,7 +189,7 @@ export const DEVIN_PLUGIN = definePlugin({
         },
         sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
-        connectedAccounts: [{ purpose: DEVIN_NATIVE_PURPOSE, service: 'devin-account',
+        connectedAccounts: [{ purpose: DEVIN_NATIVE_PURPOSE, service: DEVIN_NATIVE_ACCOUNT,
           materializationKinds: ['files'], credentialKinds: ['oauth', 'token'], required: false }, {
           purpose: DEVIN_REST_PURPOSE, service: DEVIN_CLOUD_ACCOUNT, sessionSource: 'cloud',
           materializationKinds: ['httpHeaders'], credentialKinds: ['token'], required: false,

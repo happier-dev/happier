@@ -1,6 +1,7 @@
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { DEVIN_NATIVE_FILE } from '../connectedAccounts/nativeCredentials.js';
 
+export const DEVIN_NATIVE_ACCOUNT = 'devin-account';
 export const DEVIN_NATIVE_PURPOSE = 'devin-native';
 export function devinNativeHome(platform: string) {
   return {

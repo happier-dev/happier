@@ -2268,6 +2268,13 @@ advertises Stop only for an acknowledged capability and routes the existing
 Session Action to the exact running child. The vendor acknowledgement means
 the request was accepted. The child's own completion update settles the row.
 
+A declarative ACP runtime can use `requestErrorUsageLimit` for a native quota
+refusal. It names the JSON-RPC code, exact error-data field and value, and the
+connected model service. An optional error-data field supplies the retry delay
+in seconds. The host uses its existing terminal evidence projector and quota
+diagnostic for both Sessions and Runs. The selected account's fresh quota
+reading decides whether an unspecified limit scope allows pool recovery.
+
 The existing `AgentAcpToolNameResolver` also accepts a `{ toolName, input }`
 projection when a native wrapper needs both fields decoded. The same plugin
 codec supplies updates and permissions, including the awaitable runtime bridge;

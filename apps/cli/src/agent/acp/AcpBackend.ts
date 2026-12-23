@@ -1,6 +1,5 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
-import { projectAcpPromptFailureCause } from './connection/projectAcpPromptFailureCause';
 /**
  * AcpBackend - Agent Client Protocol backend using official SDK
  *
@@ -2878,7 +2877,8 @@ export class AcpBackend implements CatalogAcpBackend {
    */
   private resumeHeldPrompt(): boolean {
     const held = this.sessionHolderAdoption?.heldRequests().find(request => request.method === 'session/prompt');
-    if (!held) return false;
+    const peer = this.connection?.peer;
+    if (!held || !peer) return false;
     const turnGeneration = this.turnGeneration + 1;
     this.turnGeneration = turnGeneration;
     this.closedTurnGeneration = null;
@@ -2895,8 +2895,7 @@ export class AcpBackend implements CatalogAcpBackend {
       if ('error' in answer) {
         const error = asRecord(answer.error);
         const requestError = new RequestError(Number(error?.code ?? -32603), String(error?.message ?? 'ACP prompt failed'), error?.data);
-        const failureCause = projectAcpPromptFailureCause(requestError);
-        this.failPendingResponseWait(failureCause ? Object.assign(requestError, { failureCause }) : requestError);
+        this.failPendingResponseWait(peer.normalizeRequestError(requestError, true));
         return;
       }
       await this.handlePromptResponseForTurn(answer.result, turnGeneration);

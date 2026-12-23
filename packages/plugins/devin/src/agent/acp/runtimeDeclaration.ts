@@ -1,5 +1,8 @@
 import type { PluginHostOwnedAgentDeclaration } from '@happier-dev/plugin-sdk/agents';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 
+import { DEVIN_CLOUD_PLUGIN } from '../cloud/selection.js';
+import { DEVIN_NATIVE_ACCOUNT } from '../connectedAccount.js';
 import { DEVIN_ACP_COMMAND } from './preflight.js';
 
 type DevinHostOwnedAcpRuntime = Extract<
@@ -32,6 +35,14 @@ export const DEVIN_ACP_RUNTIME_DECLARATION = {
   },
   definition: {
     modelConfigOptionId: 'model',
+    // The local ACP failure in Devin 3000.18.2 names the quota through this error kind.
+    requestErrorUsageLimit: {
+      code: -32011,
+      dataKey: 'cognition.ai/errorKind',
+      dataValue: 'resource_exhausted',
+      retryAfterSecondsKey: 'cognition.ai/retryAfterSeconds',
+      connectedServiceId: buildQualifiedPluginContributionKey({ pluginId: DEVIN_CLOUD_PLUGIN, localId: DEVIN_NATIVE_ACCOUNT }),
+    },
     // Devin 3000.16.16 advertises this child-control extension in ACP initialize.
     nativeChildActivity: {
       clientCapability: 'cognition.ai/subagentSupport',

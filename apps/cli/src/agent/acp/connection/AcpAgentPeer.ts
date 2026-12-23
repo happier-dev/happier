@@ -84,105 +84,110 @@ export class AcpAgentPeer {
         const refusal = projectRefusal(error);
         if (refusal) throw refusal;
       }
-      const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
-      const data = (error as Error & { data?: unknown }).data;
-      const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
-        ? data as Record<string, unknown>
-        : null;
-      const authenticationSetupFailure = this.isAuthenticationSetupFailure?.({
-        code: 'code' in error ? error.code : undefined,
-        data,
-      }) === true;
-      // The Agent reads its own vendor facts from `data` here, before the payload is reduced below;
-      // only the projected, validated diagnostic survives.
-      let projectedDiagnostic = null;
-      if (this.projectTerminalEvidence) {
-        const rawCode = 'code' in error ? error.code : undefined;
-        const jsonData = AgentRuntimeJsonValueV1Schema.safeParse(data);
-        projectedDiagnostic = this.projectTerminalEvidence({
-          kind: 'request_error',
-          code: typeof rawCode === 'number' || typeof rawCode === 'string' ? rawCode : null,
-          message: error.message,
-          data: jsonData.success ? jsonData.data : null,
-        });
-      }
-      // Keep diagnostic identity alongside prose, without retaining arbitrary
-      // provider payloads (request bodies, headers or credential material).
-      const rawDetails = [
-        typeof dataRecord?.details === 'string' ? dataRecord.details.trim() : '',
-        ...(['service', 'errorName'] as const).flatMap((key) => {
-          const value = dataRecord?.[key];
-          return typeof value === 'string' && value.trim() ? [`${key}=${value.trim()}`] : [];
-        }),
-      ].filter(Boolean).join('; ');
-      const sanitizedDetails = rawDetails
-        ? trimBugReportTextToMaxBytes(
-          redactBugReportSensitiveText(rawDetails),
-          ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
-        ).trim()
-        : '';
-
-      const limitCategory = classifyProviderLimitEvidence([error, dataRecord]).category;
-      const sanitizedData = {
-        ...(sanitizedDetails ? { details: sanitizedDetails } : {}),
-        ...(limitCategory === 'usage_limit' || limitCategory === 'rate_limit' ? {
-          limitCategory,
-          ...parseProviderResetAt({ body: dataRecord, headers: dataRecord?.headers, nowMs: Date.now() }),
-        } : {}),
-      };
-      let safeError = error as Error & { data?: unknown };
-      if (dataRecord) {
-        // Retain normalized limit facts, never arbitrary provider payload fields.
-        try {
-          safeError.data = sanitizedData;
-        } catch {
-          safeError = cloneErrorWithSanitizedData(error, sanitizedData);
-        }
-      }
-      const messageWithDetails = sanitizedDetails && !error.message.includes(sanitizedDetails)
-        ? `${error.message}: ${sanitizedDetails}`
-        : error.message;
-      safeError.message = trimBugReportTextToMaxBytes(
-        redactBugReportSensitiveText(messageWithDetails),
-        ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
-      ).trim() || 'ACP request failed';
-      if (typeof safeError.stack === 'string') {
-        safeError.stack = trimBugReportTextToMaxBytes(
-          redactBugReportSensitiveText(safeError.stack),
-          ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
-        );
-      }
-      if (projectedDiagnostic) {
-        if (!Object.isExtensible(safeError)
-          || Object.getOwnPropertyDescriptor(safeError, 'diagnostic')?.configurable === false) {
-          safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
-        }
-        // The canonical public diagnostic owner adopts a supplied, validated diagnostic as-is.
-        Object.defineProperty(safeError, 'diagnostic', {
-          configurable: true,
-          enumerable: true,
-          writable: true,
-          value: projectedDiagnostic,
-        });
-      }
-      if (failureCause && !projectedDiagnostic) {
-        Object.defineProperty(safeError, 'failureCause', { configurable: true, value: failureCause });
-      }
-      if (authenticationSetupFailure) {
-        if (!Object.isExtensible(safeError)
-          || Object.getOwnPropertyDescriptor(safeError, 'authenticationSetupFailure')?.configurable === false) {
-          safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
-        }
-        Object.defineProperty(safeError, 'authenticationSetupFailure', {
-          configurable: true,
-          value: true,
-        });
-      }
-      // This peer cannot reconnect. Retrying on its closed transport only delays
-      // the existing startup failure; provider refusals on a live peer may retry.
-      if (this.connectionSignal.aborted) Object.assign(safeError, { retryable: false });
-      throw safeError;
+      throw this.normalizeRequestError(error, prompt);
     }
+  }
+
+  /** Normalize provider failures from both a live RPC and an adopted request. */
+  normalizeRequestError(error: Error, prompt: boolean): Error {
+    const failureCause = prompt && error instanceof RequestError ? projectAcpPromptFailureCause(error) : undefined;
+    const data = (error as Error & { data?: unknown }).data;
+    const dataRecord = data && typeof data === 'object' && !Array.isArray(data)
+      ? data as Record<string, unknown>
+      : null;
+    const authenticationSetupFailure = this.isAuthenticationSetupFailure?.({
+      code: 'code' in error ? error.code : undefined,
+      data,
+    }) === true;
+    // The Agent reads its own vendor facts from `data` here, before the payload is reduced below;
+    // only the projected, validated diagnostic survives.
+    let projectedDiagnostic = null;
+    if (this.projectTerminalEvidence) {
+      const rawCode = 'code' in error ? error.code : undefined;
+      const jsonData = AgentRuntimeJsonValueV1Schema.safeParse(data);
+      projectedDiagnostic = this.projectTerminalEvidence({
+        kind: 'request_error',
+        code: typeof rawCode === 'number' || typeof rawCode === 'string' ? rawCode : null,
+        message: error.message,
+        data: jsonData.success ? jsonData.data : null,
+      });
+    }
+    // Keep diagnostic identity alongside prose, without retaining arbitrary
+    // provider payloads (request bodies, headers or credential material).
+    const rawDetails = [
+      typeof dataRecord?.details === 'string' ? dataRecord.details.trim() : '',
+      ...(['service', 'errorName'] as const).flatMap((key) => {
+        const value = dataRecord?.[key];
+        return typeof value === 'string' && value.trim() ? [`${key}=${value.trim()}`] : [];
+      }),
+    ].filter(Boolean).join('; ');
+    const sanitizedDetails = rawDetails
+      ? trimBugReportTextToMaxBytes(
+        redactBugReportSensitiveText(rawDetails),
+        ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
+      ).trim()
+      : '';
+
+    const limitCategory = classifyProviderLimitEvidence([error, dataRecord]).category;
+    const sanitizedData = {
+      ...(sanitizedDetails ? { details: sanitizedDetails } : {}),
+      ...(limitCategory === 'usage_limit' || limitCategory === 'rate_limit' ? {
+        limitCategory,
+        ...parseProviderResetAt({ body: dataRecord, headers: dataRecord?.headers, nowMs: Date.now() }),
+      } : {}),
+    };
+    let safeError = error as Error & { data?: unknown };
+    if (dataRecord) {
+      // Retain normalized limit facts, never arbitrary provider payload fields.
+      try {
+        safeError.data = sanitizedData;
+      } catch {
+        safeError = cloneErrorWithSanitizedData(error, sanitizedData);
+      }
+    }
+    const messageWithDetails = sanitizedDetails && !error.message.includes(sanitizedDetails)
+      ? `${error.message}: ${sanitizedDetails}`
+      : error.message;
+    safeError.message = trimBugReportTextToMaxBytes(
+      redactBugReportSensitiveText(messageWithDetails),
+      ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
+    ).trim() || 'ACP request failed';
+    if (typeof safeError.stack === 'string') {
+      safeError.stack = trimBugReportTextToMaxBytes(
+        redactBugReportSensitiveText(safeError.stack),
+        ACP_ERROR_DIAGNOSTIC_MAX_BYTES,
+      );
+    }
+    if (projectedDiagnostic) {
+      if (!Object.isExtensible(safeError)
+        || Object.getOwnPropertyDescriptor(safeError, 'diagnostic')?.configurable === false) {
+        safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
+      }
+      // The canonical public diagnostic owner adopts a supplied, validated diagnostic as-is.
+      Object.defineProperty(safeError, 'diagnostic', {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: projectedDiagnostic,
+      });
+    }
+    if (failureCause && !projectedDiagnostic) {
+      Object.defineProperty(safeError, 'failureCause', { configurable: true, value: failureCause });
+    }
+    if (authenticationSetupFailure) {
+      if (!Object.isExtensible(safeError)
+        || Object.getOwnPropertyDescriptor(safeError, 'authenticationSetupFailure')?.configurable === false) {
+        safeError = cloneErrorWithSanitizedData(safeError, sanitizedData);
+      }
+      Object.defineProperty(safeError, 'authenticationSetupFailure', {
+        configurable: true,
+        value: true,
+      });
+    }
+    // This peer cannot reconnect. Retrying on its closed transport only delays
+    // the existing startup failure; provider refusals on a live peer may retry.
+    if (this.connectionSignal.aborted) Object.assign(safeError, { retryable: false });
+    return safeError;
   }
 
   initialize(params: InitializeRequest): Promise<InitializeResponse> {

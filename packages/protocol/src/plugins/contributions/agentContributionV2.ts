@@ -43,6 +43,7 @@ import {
   PluginLocalizedStringV2Schema,
 } from './publicTypes.js';
 import { ConnectedAccountPurposeDeclarationsV1Schema, ConnectedAccountPurposeIdSchema } from '../../connect/connectedAccountPurposes.js';
+import { ConnectedAccountServiceKeySchema } from '../../connect/connectedServiceBindings.js';
 import {
   AgentSessionStartupInstructionsIdV1Schema,
   AgentSessionStartupInstructionsTextV1Schema,
@@ -233,6 +234,13 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
   })),
   modelConfigOptionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   nativeChildActivity: z.optional(PluginAgentAcpChildActivityV2Schema),
+  requestErrorUsageLimit: z.optional(z.strictObject({
+    code: z.number().check(z.int()),
+    dataKey: z.string().check(z.trim(), z.minLength(1)),
+    dataValue: z.string().check(z.minLength(1)),
+    retryAfterSecondsKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    connectedServiceId: ConnectedAccountServiceKeySchema,
+  })),
   stderrRules: z.optional(PluginAgentAcpStderrRulesV2Schema),
   mcp: z.optional(PluginAgentAcpMcpInputPolicyV2Schema),
   skills: z.optional(z.strictObject({ sessionDelivery: PluginAgentAcpSkillsSessionDeliveryV2Schema })),
@@ -245,6 +253,7 @@ export const PluginAgentAcpDefinitionV2Schema = lazyZodSchema(() => z.strictObje
     value.auth !== undefined
     || value.modelConfigOptionId !== undefined
     || value.nativeChildActivity !== undefined
+    || value.requestErrorUsageLimit !== undefined
     || value.stderrRules !== undefined
     || value.mcp !== undefined
     || value.skills !== undefined
