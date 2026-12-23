@@ -238,7 +238,7 @@ export function WorkflowBindingRow(props: Readonly<{
         value = unsetEditor;
     } else if (binding === undefined) {
         const settable = props.editable && props.onSet !== undefined;
-        if (settable) rowAction = { testID: `${props.testID}-set`, accessibilityLabel: `${t('workflows.page.blocks.set')} ${props.label}`, onPress: () => {
+        if (settable) rowAction = { testID: `${props.testID}-set`, accessibilityLabel: `${t('workflows.page.blocks.set')}: ${props.label}`, onPress: () => {
             focusValueOnOpen.current = true;
             props.onSet!();
         } };
@@ -254,7 +254,7 @@ export function WorkflowBindingRow(props: Readonly<{
         value = props.renderEditor();
     } else {
         if (props.editable && props.onEdit !== undefined) {
-            rowAction = { testID: `${props.testID}-edit`, accessibilityLabel: `${t('common.edit')} ${props.label}`, onPress: props.onEdit };
+            rowAction = { testID: `${props.testID}-edit`, accessibilityLabel: `${t('common.edit')}: ${props.label}`, onPress: props.onEdit };
         }
         const structuredSummary = props.structured === true && binding.kind === 'text' ? readWorkflowStructuredTextSummary(binding) : null;
         value = (

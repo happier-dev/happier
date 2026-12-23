@@ -6525,6 +6525,18 @@ export const ru: TranslationStructure = {
       }) => `Diff по умолчанию для ${backendTitle}: ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "Режим по умолчанию при просмотре файлов с включёнными и ожидающими дельтами.",
+      changeSetTitle: 'Модель набора изменений',
+      partialSelectionTitle: 'Частичный выбор',
+      git: {
+        description: 'Бэкенд для локальных репозиториев Git.',
+        changeSetSubtitle: 'Использует индекс Git (включённые и ожидающие изменения), когда включён staging Git.',
+        partialSelectionSubtitle: 'Включать и исключать отдельные файлы и строки можно только в режиме staging Git.',
+      },
+      sapling: {
+        description: 'Бэкенд для локального контроля версий Sapling.',
+        changeSetSubtitle: 'Коммиты охватывают ожидающие изменения рабочей копии, как принято в Sapling.',
+        partialSelectionSubtitle: 'В Sapling нельзя включать или исключать отдельные строки и файлы.',
+      },
     },
     diffMode: {
       pending: "Ожидающие",

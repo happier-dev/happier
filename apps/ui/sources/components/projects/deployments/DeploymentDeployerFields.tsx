@@ -221,7 +221,7 @@ function ChosenPeople(
                 testID={`${prefix}.${principal.kind}.${principalLeafId(principal)}.remove`}
                 iconName="x"
                 variant="plain"
-                accessibilityLabel={`${t('projects.deployments.editors.chosenRemove')} ${displayName}`}
+                accessibilityLabel={`${t('projects.deployments.editors.chosenRemove')}: ${displayName}`}
                 onPress={() => props.onRemove(principal)}
               />
             ) : undefined}

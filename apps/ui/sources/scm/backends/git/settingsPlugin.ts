@@ -3,18 +3,18 @@ import type { ScmBackendSettingsPlugin } from '@/scm/settings/scmBackendSettings
 export const gitScmBackendSettingsPlugin: ScmBackendSettingsPlugin = {
     backendId: 'git',
     title: 'Git',
-    description: 'Git supports index-based include/exclude and partial line selection when Git staging mode is enabled.',
+    descriptionKey: 'settingsSourceControl.backends.git.description',
     infoItems: [
         {
             id: 'commitModel',
-            title: 'Change-set model',
-            subtitle: 'Uses the Git index (included vs pending) when Git staging is enabled.',
+            titleKey: 'settingsSourceControl.backends.changeSetTitle',
+            subtitleKey: 'settingsSourceControl.backends.git.changeSetSubtitle',
             iconName: 'stack-simple',
         },
         {
             id: 'partialSelection',
-            title: 'Partial selection',
-            subtitle: 'File and line-level include/exclude are available only in Git staging mode.',
+            titleKey: 'settingsSourceControl.backends.partialSelectionTitle',
+            subtitleKey: 'settingsSourceControl.backends.git.partialSelectionSubtitle',
             iconName: 'scissors',
         },
     ],

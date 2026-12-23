@@ -429,7 +429,7 @@
   "plugins.triage.surface.filters.state.absent": "Nicht mehr in der Quelle vorhanden",
   "plugins.triage.surface.filters.state.unresolved": "Konnte nicht gelesen werden",
   "plugins.triage.surface.filters.attention": "Aufmerksamkeit",
-  "plugins.triage.surface.filters.attention.required": "Du wirst benötigt",
+  "plugins.triage.surface.filters.attention.required": "Braucht dich",
   "plugins.triage.surface.filters.attention.suggested": "Du wirst möglicherweise benötigt",
   "plugins.triage.surface.filters.attention.none": "Nichts für dich",
   "plugins.triage.surface.filters.label": "Label",

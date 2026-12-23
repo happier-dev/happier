@@ -3,18 +3,18 @@ import type { ScmBackendSettingsPlugin } from '@/scm/settings/scmBackendSettings
 export const saplingScmBackendSettingsPlugin: ScmBackendSettingsPlugin = {
     backendId: 'sapling',
     title: 'Sapling',
-    description: 'Sapling uses native working-copy semantics. Include/exclude controls are not exposed in the UI.',
+    descriptionKey: 'settingsSourceControl.backends.sapling.description',
     infoItems: [
         {
             id: 'commitModel',
-            title: 'Change-set model',
-            subtitle: 'Commits operate on pending working-copy changes using Sapling-native semantics.',
+            titleKey: 'settingsSourceControl.backends.changeSetTitle',
+            subtitleKey: 'settingsSourceControl.backends.sapling.changeSetSubtitle',
             iconName: 'git-branch',
         },
         {
             id: 'partialSelection',
-            title: 'Partial selection',
-            subtitle: 'Line/file include-exclude controls are hidden for Sapling backends.',
+            titleKey: 'settingsSourceControl.backends.partialSelectionTitle',
+            subtitleKey: 'settingsSourceControl.backends.sapling.partialSelectionSubtitle',
             iconName: 'eye-slash',
         },
     ],

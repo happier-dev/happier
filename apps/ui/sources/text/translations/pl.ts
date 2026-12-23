@@ -6646,6 +6646,18 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       }) => `Domyślny diff dla ${backendTitle}: ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "Domyślny tryb podczas przeglądania plików z delta included i pending.",
+      changeSetTitle: 'Model zestawu zmian',
+      partialSelectionTitle: 'Wybór częściowy',
+      git: {
+        description: 'Backend dla lokalnych repozytoriów Git.',
+        changeSetSubtitle: 'Używa indeksu Git (dołączone lub oczekujące), gdy staging Git jest włączony.',
+        partialSelectionSubtitle: 'Dołączanie i wykluczanie plików oraz wierszy jest dostępne tylko w trybie stagingu Git.',
+      },
+      sapling: {
+        description: 'Backend lokalnej kontroli wersji Sapling.',
+        changeSetSubtitle: 'Commity obejmują oczekujące zmiany w kopii roboczej, zgodnie z działaniem Sapling.',
+        partialSelectionSubtitle: 'W Sapling nie można dołączać ani wykluczać pojedynczych wierszy i plików.',
+      },
     },
     diffMode: {
       pending: "Oczekujące",

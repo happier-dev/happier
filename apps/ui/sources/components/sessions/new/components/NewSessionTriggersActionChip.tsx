@@ -191,7 +191,7 @@ function NewSessionTriggerList(props: InitialTriggersProps & Readonly<{
                         title={formatTriggerSummary(row.definition)} subtitle={t('workflows.triggers.composerSentence.listNewSession')}
                         showChevron={false}
                         rightElement={replaceScheduled ? <IconButton testID={`new-session-automation-row:${row.clientId}-remove`}
-                            iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')} ${formatTriggerSummary(row.definition)}`}
+                            iconName="x" variant="plain" accessibilityLabel={`${t('common.remove')}: ${formatTriggerSummary(row.definition)}`}
                             onPress={() => replaceScheduled(props.scheduled.filter((candidate) => candidate.clientId !== row.clientId))} /> : undefined} />)}
                 </ItemGroup> : null}
                 {props.initialTriggers.length > 0 ? <ItemGroup surface="none" title={t('workflows.triggers.card.sessionScope.session.title')}>

@@ -6997,6 +6997,18 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       }) => `Diff predefinito di ${backendTitle}: ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "Modalità predefinita quando si visualizzano file con delta inclusi e in sospeso.",
+      changeSetTitle: 'Modello dell’insieme di modifiche',
+      partialSelectionTitle: 'Selezione parziale',
+      git: {
+        description: 'Backend per repository Git locali.',
+        changeSetSubtitle: 'Usa l’indice Git (inclusi o in sospeso) quando lo staging Git è attivo.',
+        partialSelectionSubtitle: 'L’inclusione o l’esclusione per file e per riga è disponibile solo in modalità staging Git.',
+      },
+      sapling: {
+        description: 'Backend per il controllo di versione locale con Sapling.',
+        changeSetSubtitle: 'I commit riguardano le modifiche in sospeso della copia di lavoro, secondo il funzionamento nativo di Sapling.',
+        partialSelectionSubtitle: 'Con Sapling i controlli per includere o escludere righe e file non sono disponibili.',
+      },
     },
     diffMode: {
       pending: "In attesa",

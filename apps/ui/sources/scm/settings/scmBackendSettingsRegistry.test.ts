@@ -13,6 +13,27 @@ describe('scmBackendSettingsRegistry', () => {
         expect(registry.getPlugin('unknown')).toBeNull();
     });
 
+    it('describes a built-in backend in translated App words, not the English of the installed manifest', () => {
+        const registryWithManifest = createScmBackendSettingsRegistry({
+            ...createScmContributionCatalog(null),
+            backends: [{
+                id: 'happier.scm.backend.git/git',
+                localId: 'git',
+                pluginId: 'happier.scm.backend.git',
+                title: 'Git',
+                description: 'Manifest English.',
+                kind: 'git',
+                capabilities: [],
+            }],
+        });
+        const git = registryWithManifest.listPlugins()[0];
+
+        expect(git.infoItems).toHaveLength(2);
+        expect(git.description).toBeUndefined();
+        expect(git.descriptionKey).toBe('settingsSourceControl.backends.git.description');
+        expect(git.infoItems[1].titleKey).toBe('settingsSourceControl.backends.partialSelectionTitle');
+    });
+
     it('does not grant first-party Git settings policy to an external same-local-id backend', () => {
         const projection = {
             v: 2,

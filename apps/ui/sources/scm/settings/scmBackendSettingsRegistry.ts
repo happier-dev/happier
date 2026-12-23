@@ -34,7 +34,7 @@ export function createScmBackendSettingsRegistry(catalog: ScmContributionCatalog
         const builtIn = builtInPluginMap.get(backend.id)
             ?? (backend.pluginId === null ? builtInPluginMap.get(backend.localId) : undefined);
         return builtIn
-            ? { ...builtIn, backendId: backend.id, title: backend.title, description: backend.description || builtIn.description }
+            ? { ...builtIn, backendId: backend.id, title: backend.title }
             : {
                 backendId: backend.id,
                 title: backend.title,

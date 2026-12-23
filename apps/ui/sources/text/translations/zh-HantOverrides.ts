@@ -5812,6 +5812,18 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             defaultDiffItemTitle: ({ backendTitle, diffModeTitle }: { backendTitle: string; diffModeTitle: string }) =>
                 `${backendTitle} 預設 diff：${diffModeTitle}`,
             defaultDiffItemSubtitle: '查看已包含與待處理增量時的預設模式。',
+            changeSetTitle: '變更集模型',
+            partialSelectionTitle: '部分選取',
+            git: {
+                description: '本機 Git 儲存庫後端。',
+                changeSetSubtitle: '啟用 Git 暫存時，使用 Git 索引（已包含與待處理）。',
+                partialSelectionSubtitle: '僅在 Git 暫存模式下，才能依檔案或依行包含/排除。',
+            },
+            sapling: {
+                description: 'Sapling 本機原始碼管理後端。',
+                changeSetSubtitle: '提交會依 Sapling 的原生方式處理工作副本中的待處理變更。',
+                partialSelectionSubtitle: '使用 Sapling 時，不提供依行或依檔案包含/排除的控制項。',
+            },
         },
         diffMode: {
             pending: '待處理',

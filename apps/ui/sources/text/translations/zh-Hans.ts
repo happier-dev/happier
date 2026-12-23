@@ -6537,6 +6537,18 @@ export const zhHans: TranslationStructure = {
         diffModeTitle: string;
       }) => `${backendTitle} 默认 diff：${diffModeTitle}`,
       defaultDiffItemSubtitle: "查看包含与待处理增量时的默认模式。",
+      changeSetTitle: '变更集模型',
+      partialSelectionTitle: '部分选择',
+      git: {
+        description: '本地 Git 仓库后端。',
+        changeSetSubtitle: '启用 Git 暂存时，使用 Git 索引（已包含与待处理）。',
+        partialSelectionSubtitle: '仅在 Git 暂存模式下，才能按文件或按行包含/排除。',
+      },
+      sapling: {
+        description: 'Sapling 本地源代码管理后端。',
+        changeSetSubtitle: '提交按 Sapling 的原生方式处理工作副本中的待处理更改。',
+        partialSelectionSubtitle: '使用 Sapling 时，不提供按行或按文件包含/排除的控件。',
+      },
     },
     diffMode: {
       pending: "待处理",

@@ -154,8 +154,8 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             rightElement={stepper ? <HappierFieldStepper
                 testID={fieldTestID} colors={resolveFieldBoxColors(theme, error ? 'invalid' : 'idle')}
                 focusColor={theme.colors.border.focus}
-                decreaseLabel={`${t('common.decrease')} ${title ?? ''}`}
-                increaseLabel={`${t('common.increase')} ${title ?? ''}`}
+                decreaseLabel={`${t('common.decrease')}: ${title ?? ''}`}
+                increaseLabel={`${t('common.increase')}: ${title ?? ''}`}
                 compact={compact} disabled={itemProps.disabled} canDecrement={field.canDecrement} canIncrement={field.canIncrement}
                 onStep={field.stepBy} renderSymbol={(symbol) => <Text style={{ color: theme.colors.text.primary }}>{symbol}</Text>}
             >{compactValue ?? input}</HappierFieldStepper> : input}

@@ -6799,6 +6799,18 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       }) => `Diff predeterminado de ${backendTitle}: ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "Modo predeterminado al ver archivos con cambios incluidos y pendientes.",
+      changeSetTitle: 'Modelo de conjunto de cambios',
+      partialSelectionTitle: 'Selección parcial',
+      git: {
+        description: 'Backend para repositorios Git locales.',
+        changeSetSubtitle: 'Usa el índice de Git (incluidos o pendientes) cuando el staging de Git está activado.',
+        partialSelectionSubtitle: 'Incluir o excluir por archivo y por línea solo está disponible en el modo staging de Git.',
+      },
+      sapling: {
+        description: 'Backend de control de versiones local con Sapling.',
+        changeSetSubtitle: 'Los commits abarcan los cambios pendientes de la copia de trabajo, según el funcionamiento propio de Sapling.',
+        partialSelectionSubtitle: 'Con Sapling no se ofrecen controles para incluir o excluir líneas o archivos.',
+      },
     },
     diffMode: {
       pending: "Pendiente",

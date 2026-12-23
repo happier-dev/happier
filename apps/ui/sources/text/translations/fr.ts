@@ -6621,7 +6621,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     backends: {
       backendGroupTitle: ({ backendTitle }: { backendTitle: string }) =>
-        `Backend : ${backendTitle} backend`,
+        `Backend : ${backendTitle}`,
       defaultDiffItemTitle: ({
         backendTitle,
         diffModeTitle,
@@ -6631,6 +6631,18 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       }) => `Diff par défaut de ${backendTitle} diff par défaut : ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "Mode par défaut à l’affichage des fichiers ayant des deltas inclus et en attente.",
+      changeSetTitle: 'Modèle d’ensemble de modifications',
+      partialSelectionTitle: 'Sélection partielle',
+      git: {
+        description: 'Backend pour les dépôts Git locaux.',
+        changeSetSubtitle: 'Utilise l’index Git (inclus ou en attente) lorsque le staging Git est activé.',
+        partialSelectionSubtitle: 'L’inclusion ou l’exclusion par fichier et par ligne n’est disponible qu’en mode staging Git.',
+      },
+      sapling: {
+        description: 'Backend de gestion de versions locale avec Sapling.',
+        changeSetSubtitle: 'Les commits portent sur les modifications en attente de la copie de travail, selon le fonctionnement natif de Sapling.',
+        partialSelectionSubtitle: 'Avec Sapling, l’inclusion ou l’exclusion par ligne et par fichier n’est pas proposée.',
+      },
     },
     diffMode: {
       pending: "En attente",

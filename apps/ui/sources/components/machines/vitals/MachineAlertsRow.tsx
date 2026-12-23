@@ -52,7 +52,7 @@ export const MachineAlertsRow = React.memo(function MachineAlertsRow(
           testID="machine-vitals-alerts-edit"
           destination
           title={t('common.edit')}
-          accessibilityLabel={`${t('common.edit')} ${t('machineVitals.alerts.title')}`}
+          accessibilityLabel={`${t('common.edit')}: ${t('machineVitals.alerts.title')}`}
           onPress={() =>
             router.push(
               machinePageHref({
@@ -92,7 +92,7 @@ function MachineVitalsAttentionActions(props: Readonly<{
       {enableGuard ? <View style={styles.guardAction}>
         <Text variant="body" style={{ color: theme.colors.text.secondary }}>{guardLabel}</Text>
         <SectionActionButton testID={`machine-vitals-step-${enableGuard}`} title={t('common.enable')}
-          accessibilityLabel={`${t('common.enable')} ${guardLabel}`}
+          accessibilityLabel={`${t('common.enable')}: ${guardLabel}`}
           onPress={() => guard.save('memory', { memoryGuard: { enabled: true } })} />
       </View> : null}
       {guard.failed.has('memory') ? <Text style={{ color: theme.colors.text.secondary }}>

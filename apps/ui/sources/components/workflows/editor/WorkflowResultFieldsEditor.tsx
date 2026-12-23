@@ -224,7 +224,7 @@ function ChoiceValues(
             testID={`${props.testID}-${choice}-remove`}
             iconName="x"
             variant="plain"
-            accessibilityLabel={`${t('workflows.editor.remove')} ${choice}`}
+            accessibilityLabel={`${t('workflows.editor.remove')}: ${choice}`}
             onPress={() =>
               props.onChange(
                 props.choices.filter((candidate) => candidate !== choice),

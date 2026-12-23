@@ -135,7 +135,7 @@ export function ChartTooltip(props: ChartTooltipProps): React.ReactElement {
             openedByFocusRef.current = false;
             setOpen(current => keepOpen ? true : !current);
         } },
-        ...(open ? [{ key: 'dismiss', title: `${t('common.close')} ${title}`, invoke: () => setOpen(false) }] : []),
+        ...(open ? [{ key: 'dismiss', title: `${t('common.close')}: ${title}`, invoke: () => setOpen(false) }] : []),
     ], { unbound: 'local' });
 
     React.useEffect(() => {

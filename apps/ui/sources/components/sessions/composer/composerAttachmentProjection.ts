@@ -164,7 +164,7 @@ export function projectComposerAttachmentRowItems(input: Readonly<{
             ...(onRemove === undefined ? {} : { onRemove }),
             testID: `composer-attachment:${attachment.instanceId}`,
             accessibilityLabel: typedLabel,
-            removeAccessibilityLabel: `${t('common.remove')} ${typedLabel}`,
+            removeAccessibilityLabel: `${t('common.remove')}: ${typedLabel}`,
         });
         const icon = projectPluginAttachmentIcon(attachment.presentation.icon);
         return projected.kind === 'badge'

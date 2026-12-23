@@ -7127,6 +7127,18 @@ localTailscale: {
       }) => `${backendTitle} の既定 diff: ${diffModeTitle}`,
       defaultDiffItemSubtitle:
         "含まれる差分と保留中の差分を表示するときの既定モードです。",
+      changeSetTitle: '変更セットの方式',
+      partialSelectionTitle: '部分選択',
+      git: {
+        description: 'ローカル Git リポジトリのバックエンドです。',
+        changeSetSubtitle: 'Git のステージングが有効なときは、Git インデックス（含める／保留中）を使います。',
+        partialSelectionSubtitle: 'ファイル単位・行単位で含める／除外する操作は、Git ステージングモードでのみ使えます。',
+      },
+      sapling: {
+        description: 'Sapling によるローカルのソース管理バックエンドです。',
+        changeSetSubtitle: 'コミットは、Sapling 本来の動作に従って作業コピーの保留中の変更を対象にします。',
+        partialSelectionSubtitle: 'Sapling では、行やファイルを個別に含める／除外する操作は表示されません。',
+      },
     },
     diffMode: {
       pending: "保留中",

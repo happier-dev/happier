@@ -253,7 +253,7 @@ function useProjectsTreeItems(props: ProjectsTreeProps, onRevealIndex?: (index: 
                             <ToolbarButton
                                 testID={`${testID}-show-${item.item.key}`}
                                 label={t('projects.identity.show')}
-                                accessibilityLabel={`${t('projects.identity.show')} ${item.item.title}`}
+                                accessibilityLabel={`${t('projects.identity.show')}: ${item.item.title}`}
                                 onPress={() => hidden?.onShow(item.item.key)}
                             />
                         )}

@@ -139,7 +139,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       public: 'Öffentlich',
       none: 'Nichts außer deinem Namen und Handle.',
       plaintext: 'Veröffentlichte Zahlen liegen für diesen Dienst lesbar vor, auch wenn dein Konto Ende-zu-Ende-verschlüsselt ist.',
-      picture: 'Dein Bild wird so hochgeladen, wie es hier aussieht, und jeder kann es sehen. Stell sicher, dass du es teilen darfst und dass es nichts Privates zeigt.',
+      picture: 'Dein Bild wird so hochgeladen, wie es hier aussieht, und jeder kann es sehen. Stelle sicher, dass du es teilen darfst und dass es nichts Privates zeigt.',
       daily: 'Solange eines deiner Geräte Happier ausführt, aktualisiert sich deine Seite täglich aus denselben Elementen.',
       noindex: 'Suchmaschinen listen sie nicht; Leute erreichen sie über ihren Link.',
       confirmPublish: 'Veröffentlichen',
@@ -261,7 +261,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       creditOnPage: ({ credit }: { credit: string }) =>
         `Bildnachweis auf deiner Seite: ${credit}.`,
       devicePictureDisclosure:
-        'Dieses Bild ist nur auf diesem Gerät. Beim Anwenden wird eine Kopie auf deine öffentliche Seite hochgeladen; stell sicher, dass du es teilen darfst und dass es nichts Privates zeigt.',
+        'Dieses Bild ist nur auf diesem Gerät. Beim Anwenden wird eine Kopie auf deine öffentliche Seite hochgeladen; stelle sicher, dass du es teilen darfst und dass es nichts Privates zeigt.',
       missingTitle: ({ name }: { name: string }) =>
         `“${name}” ist nicht auf diesem Gerät`,
       missingBody:

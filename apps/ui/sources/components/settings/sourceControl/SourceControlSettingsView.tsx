@@ -744,7 +744,7 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                     <ItemGroup
                         key={plugin.backendId}
                         title={t('settingsSourceControl.backends.backendGroupTitle', { backendTitle: plugin.title })}
-                        description={plugin.description}
+                        description={plugin.descriptionKey ? t(plugin.descriptionKey) : plugin.description}
                     >
                         {diffModeOptions.length > 0 ? (
                             <BackendDefaultDiffAnchor anchored={anchorsDefaultDiff}>
@@ -776,8 +776,8 @@ export const SourceControlSettingsView = React.memo(function SourceControlSettin
                         {plugin.infoItems.map((item) => (
                             <Item
                                 key={item.id}
-                                title={item.title}
-                                subtitle={item.subtitle}
+                                title={t(item.titleKey)}
+                                subtitle={t(item.subtitleKey)}
                                 showChevron={false}
                             />
                         ))}

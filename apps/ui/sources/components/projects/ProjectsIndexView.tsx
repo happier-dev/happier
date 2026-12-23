@@ -83,7 +83,7 @@ const ProjectsNoneOpenBody = React.memo(function ProjectsNoneOpenBody({ model }:
                 action={(
                     <>
                     {firstSaved ? <RoundButton testID="projects-none-open:open-source" size="normal"
-                        title={`${t('common.open')} ${firstSaved.title}`}
+                        title={`${t('common.open')}: ${firstSaved.title}`}
                         action={async () => { model.saved?.onOpen(firstSaved.key); }} /> : null}
                     {!firstSaved ? <ProjectsAddMenu
                         testID="projects-none-open:add"

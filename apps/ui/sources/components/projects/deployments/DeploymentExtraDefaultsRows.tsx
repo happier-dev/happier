@@ -211,7 +211,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
         title={channel.channelId} disabled={props.disabled || selectingAlert}
         onPress={() => selectAlert(index)} rightElementOutsidePressable
         rightElement={<IconButton testID={`deployment-defaults.alertChannels.remove.${index}`}
-          iconName="trash" accessibilityLabel={`${t('common.remove')} ${channel.channelId}`}
+          iconName="trash" accessibilityLabel={`${t('common.remove')}: ${channel.channelId}`}
           variant="plain" disabled={props.disabled || selectingAlert}
           onPress={() => change('alertChannels', preferences.alertChannels?.filter((_, position) => position !== index))} />} />)}
       {preferences.alertChannels?.length ? <Item testID="deployment-defaults.alertChannels.add"

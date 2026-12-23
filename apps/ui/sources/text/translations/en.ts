@@ -6469,6 +6469,18 @@ const enSettingsSourceControl = {
     }) => `${backendTitle} default diff: ${diffModeTitle}`,
     defaultDiffItemSubtitle:
       'Default mode when viewing files with included and pending deltas.',
+    changeSetTitle: 'Change-set model',
+    partialSelectionTitle: 'Partial selection',
+    git: {
+      description: 'Local Git repository backend.',
+      changeSetSubtitle: 'Uses the Git index (included vs pending) when Git staging is enabled.',
+      partialSelectionSubtitle: 'File and line-level include/exclude are available only in Git staging mode.',
+    },
+    sapling: {
+      description: 'Sapling local source control backend.',
+      changeSetSubtitle: 'Commits operate on pending working-copy changes using Sapling-native semantics.',
+      partialSelectionSubtitle: 'Line/file include-exclude controls are hidden for Sapling backends.',
+    },
   },
   diffMode: {
     pending: 'Pending',

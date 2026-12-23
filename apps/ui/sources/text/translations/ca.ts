@@ -6439,6 +6439,18 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             defaultDiffItemTitle: ({ backendTitle, diffModeTitle }: { backendTitle: string; diffModeTitle: string }) =>
                 `Diff per defecte de ${backendTitle}: ${diffModeTitle}`,
             defaultDiffItemSubtitle: 'Mode per defecte en veure fitxers amb deltes incloses i pendents.',
+            changeSetTitle: 'Model del conjunt de canvis',
+            partialSelectionTitle: 'Selecció parcial',
+            git: {
+                description: 'Backend per a repositoris Git locals.',
+                changeSetSubtitle: 'Utilitza l’índex de Git (inclosos o pendents) quan el staging de Git està activat.',
+                partialSelectionSubtitle: 'Incloure o excloure per fitxer i per línia només està disponible en el mode staging de Git.',
+            },
+            sapling: {
+                description: 'Backend de control de versions local amb Sapling.',
+                changeSetSubtitle: 'Els commits abasten els canvis pendents de la còpia de treball, segons el funcionament propi de Sapling.',
+                partialSelectionSubtitle: 'Amb Sapling no hi ha controls per incloure o excloure línies o fitxers.',
+            },
         },
         diffMode: {
             pending: 'Pendent',
