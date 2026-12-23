@@ -140,14 +140,10 @@ function readArtifactResponse(value: unknown): Artifact {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
-    const projection = artifactAuthorityProjectionSchema.safeParse({
-        ownerAccountId: Reflect.get(value, 'ownerAccountId'),
-        owner: Reflect.get(value, 'owner'),
-        access: Reflect.get(value, 'access'),
-        canManageGrants: Reflect.get(value, 'canManageGrants'),
-        canDelete: Reflect.get(value, 'canDelete'),
-        encryptionMode: Reflect.get(value, 'encryptionMode'),
-    });
+    // Copy only what the Home sent. A fact it leaves out must stay absent, or the Review content tag can't be computed.
+    const projection = artifactAuthorityProjectionSchema.safeParse(Object.fromEntries(
+        Object.keys(artifactAuthorityProjectionSchema.shape).filter(key => Object.hasOwn(value, key))
+            .map(key => [key, Reflect.get(value, key)])));
     if (!projection.success || !hasOneArtifactOwner(projection.data)) {
         throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
     }
@@ -157,8 +153,8 @@ function readArtifactResponse(value: unknown): Artifact {
     return { ...value as Artifact, ...projection.data,
         ...(Object.hasOwn(value, 'storedSizeBytes') ? { storedSizeBytes: ArtifactStoredSizeBytesV1Schema.parse(Reflect.get(value, 'storedSizeBytes')) } : {}),
         ...(Object.hasOwn(value, 'hasBinaryBody') ? { hasBinaryBody: ArtifactBinaryBodyPresenceV1Schema.parse(Reflect.get(value, 'hasBinaryBody')) } : {}),
-        ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')),
-        sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')),
+        ...(Object.hasOwn(value, 'ownerDisplayName') ? { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')) } : {}),
+        ...(Object.hasOwn(value, 'sharedWithTeamScope') ? { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')) } : {}),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
 }
 

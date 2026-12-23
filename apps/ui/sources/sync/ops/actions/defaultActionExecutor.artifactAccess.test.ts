@@ -243,6 +243,8 @@ async function fixture(mode: 'plain' | 'e2ee', document?: Readonly<{ header: Rec
         throw new Error(`Unexpected sharing HTTP request: ${target.pathname}`);
     });
     const account = await captureLazyActionAccountContext(home.id);
+    // The App names this Home by its identity, and shows results only for the Account in view.
+    getStorage().setState({ settingsScope: { serverId: account.serverId, accountId: 'owner' } });
     const header = document?.header ?? { title: 'Shared note' };
     const body = document?.body ?? 'note';
     // Seed the HTTP store with canonical bytes; creation compatibility is tested
@@ -608,6 +610,7 @@ describe('UI Artifact sharing Action front door', () => {
                 requests.push(target.pathname);
                 if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
                 if (target.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (target.pathname === '/v1/artifacts/authored') return Response.json(row('authored',
                     buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition)));
                 if (target.pathname === '/v1/artifacts/authored/access/grants') return Response.json({
@@ -809,7 +812,10 @@ describe('UI Artifact sharing Action front door', () => {
     it('refuses preparing an encrypted key after the census caller envelope changed', async () => {
         const f = await fixture('e2ee');
         try {
-            f.setCensusCallerEnvelope(encodeBase64(new Uint8Array(105).fill(1)));
+            // A well-formed copy of another key.
+            f.setCensusCallerEnvelope(encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact',
+                dataKey: new Uint8Array(32).fill(21), recipientPublicKey: x25519.getPublicKey(new Uint8Array(32).fill(23)),
+                randomBytes: length => new Uint8Array(length).fill(25) })));
             await expect(f.executor.execute('artifact.access.grants.set', {
                 artifactId: 'document', principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view',
             }, f.context)).resolves.toMatchObject({ ok: false, error: 'artifact_data_key_changed' });
