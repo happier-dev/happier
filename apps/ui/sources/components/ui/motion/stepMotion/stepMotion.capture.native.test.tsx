@@ -10,6 +10,7 @@ import { StepRowBackButton } from '@/components/onboarding/unauthShell/stepBack'
 
 import { readNativeStepAnchor } from './capturePressedElement.native';
 import { StepFreezeImage } from './StepFreezeImage.native';
+import { StepMotionLayer } from './StepMotionLayer';
 import { runStepMove, StepMotionStage, useStepMotionStage } from './StepMotionStage';
 import type { StepMotionLayerHandle } from './stepMotionTypes';
 
@@ -148,5 +149,46 @@ it.each([false, true])('selects the native presentation in layout order (capture
         expect(makeImage).toHaveBeenCalledOnce();
     } finally {
         standardCleanup();
+    }
+});
+
+it('paints a returning step through the one opacity its view already holds', async () => {
+    const handles: StepMotionLayerHandle[] = [];
+    function LayerProbe() {
+        const stage = useStepMotionStage();
+        // Runs before the enclosing layer's own layout effect attaches it.
+        React.useLayoutEffect(() => {
+            if (!stage) return;
+            const attach = stage.attach.bind(stage);
+            const spy = vi.spyOn(stage, 'attach').mockImplementation(handle => { handles.push(handle); return attach(handle); });
+            return () => spy.mockRestore();
+        }, [stage]);
+        return null;
+    }
+    const timing = vi.spyOn(Animated, 'timing');
+    try {
+        const screen = await renderScreen(<StepMotionStage>
+            <StepMotionLayer layerKey="workflow" stepKey="welcome" testID="step"><LayerProbe /></StepMotionLayer>
+        </StepMotionStage>);
+        const opacity = () => {
+            const style: unknown = screen.findHostByTestId('step')?.props.style;
+            return [style].flat(3).findLast((entry): entry is { opacity: unknown } => !!entry && typeof entry === 'object' && 'opacity' in entry)?.opacity;
+        };
+        const standing = opacity();
+        const [layer] = handles;
+        if (!layer) throw new Error('The step must attach to its stage');
+        timing.mockClear();
+        let stop: () => void = () => {};
+        await act(async () => { stop = layer.paintOpacity([0, 0.25, 1], 400, 0); });
+        // A native view keeps the last frame of a value that is taken off it, so the move may not swap it.
+        expect(opacity()).toBe(standing);
+        const [value, config] = timing.mock.calls[0] ?? [];
+        expect(value).toBe(standing);
+        expect([0, 0.5, 1].map(at => config?.easing?.(at))).toEqual([0, 0.25, 1]);
+        await act(async () => { stop(); });
+        expect(opacity()).toBe(standing);
+    } finally {
+        standardCleanup();
+        timing.mockRestore();
     }
 });

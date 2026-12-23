@@ -72,7 +72,6 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
     const focals = props.shareFocalWithParent && parentFocals ? parentFocals : ownFocals;
     const parentEntranceBody = React.useContext(StepEntranceBodyContext);
     const [fadeOpacity] = React.useState(() => new Animated.Value(1));
-    const [surfaceOpacity, setSurfaceOpacity] = React.useState<Animated.Value | Animated.AnimatedInterpolation<number>>(fadeOpacity);
     const entrance = React.useMemo(() => {
         const clock = new Animated.Value(1);
         const interpolate = (outputRange: number[]) => clock.interpolate({ inputRange: stepEntranceFrames.map(frame => frame.progress), outputRange });
@@ -123,17 +122,19 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
                 const animation = web.animate(values.map(opacity => ({ opacity })), { duration: durationMs, delay: delayMs, fill: 'both' });
                 return () => animation.cancel();
             }
-            const progress = new Animated.Value(0);
-            setSurfaceOpacity(progress.interpolate({
-                inputRange: values.map((_, index) => index / (values.length - 1)),
-                outputRange: [...values],
-            }));
-            const animation = Animated.timing(progress, { toValue: 1, duration: durationMs, delay: delayMs, easing: Easing.linear, useNativeDriver: true });
+            const [first = 1] = values;
+            if (first === 1) return () => {};
+            // The view keeps this one value through the move: a value swapped out while the native driver still runs
+            // leaves the step at the opacity it last drew.
+            fadeOpacity.setValue(first);
+            const animation = Animated.timing(fadeOpacity, {
+                toValue: 1, duration: durationMs, delay: delayMs, useNativeDriver: true,
+                easing: progress => (values[Math.round(progress * (values.length - 1))]! - first) / (1 - first),
+            });
             animation.start();
             return () => {
                 animation.stop();
-                progress.setValue(1);
-                setSurfaceOpacity(fadeOpacity);
+                fadeOpacity.setValue(1);
             };
         },
         fadeIn(onSettled, rise, duration = motionTokens.stepMotion.noticeCrossFadeMs) {
@@ -173,7 +174,7 @@ export function StepMotionLayer(props: StepMotionLayerProps) {
     const onEntranceLayout = React.useCallback(() => {
         stage?.laidOut?.(layer);
     }, [layer, stage]);
-    const surfaceStyle = React.useMemo(() => [props.style, { opacity: surfaceOpacity }], [props.style, surfaceOpacity]);
+    const surfaceStyle = React.useMemo(() => [props.style, { opacity: fadeOpacity }], [props.style, fadeOpacity]);
     const nativeEntranceStyle = React.useMemo(
         () => ({ flexGrow: 1, opacity: entrance.opacity, transform: [{ translateY: entrance.translateY }] }),
         [entrance.opacity, entrance.translateY],
