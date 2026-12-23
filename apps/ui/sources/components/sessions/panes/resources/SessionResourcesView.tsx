@@ -406,9 +406,10 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                               <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
                                 disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
                                 onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
-                              <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
-                                disabled={!actionsLive || !sessionOwner?.rootRef} testID="session-resources-kill-tree"
-                                onPress={() => { if (sessionOwner) controller.killTree(sessionOwner); }} />
+                              {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. */}
+                              {sessionOwner?.rootRef ? <RoundButton size="small" display="destructive" title={t('machineProcesses.menu.killTree')}
+                                disabled={!actionsLive} testID="session-resources-kill-tree"
+                                onPress={() => controller.killTree(sessionOwner)} /> : null}
                             </View>
                             <TextLinkButton label={t('session.rightPanel.resources.openInProcesses')} tone="strong"
                               onPress={openInProcesses} testID="session-resources-open-processes" />
