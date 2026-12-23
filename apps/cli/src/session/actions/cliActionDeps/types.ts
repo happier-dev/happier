@@ -324,6 +324,7 @@ export type CliActionDepsParams = Readonly<{
     host?: unknown;
     machineId?: unknown;
     workDepth?: unknown;
+    projectKey?: unknown;
   }> | null;
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;

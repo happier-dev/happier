@@ -506,7 +506,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
 /** The same proof-scoped exact Machine read attests archive origin before any
  * local reuse or finite dial. It never opens a socket or grants filesystem work. */
 export async function verifyDeploymentArchiveOriginForHost(input: Readonly<{
-  credentials: StoredCredentials; machineId: string; serverUrl?: string; signal?: AbortSignal;
+  credentials: StoredCredentials; method: string; machineId: string; serverUrl?: string; signal?: AbortSignal;
   expectedInstallationId?: string;
   externalAction: MachineRpcExternalAction & Readonly<{ deploymentArchive: DeploymentArchiveContinuation }>;
 }>) {

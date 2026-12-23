@@ -4,6 +4,7 @@ import { mintFiniteAccountClientTransferHandshake } from '@happier-dev/sync-clie
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { FilesystemTransferActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -98,6 +99,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
           if (deployment) {
             await assertCurrent();
             const target = await verifyDeploymentArchiveOriginForHost({ credentials: input.credentials,
+              method: RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD,
               machineId: request.targetMachineId, serverUrl: input.serverApiUrl, signal,
               externalAction: { context: deployment.context, effectActionId: 'daemon.filesystem.download',
                 installationId: deployment.installationId, privateKey: deployment.privateKey,

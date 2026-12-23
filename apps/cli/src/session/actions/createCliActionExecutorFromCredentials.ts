@@ -27,7 +27,7 @@ import { requesterDeploymentHomeStop, resolveRequesterDeploymentPlacement, type 
 import { isManagedWorkspaceRefV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readApiTokenDeploymentController } from '@/deployments/readApiTokenDeploymentController';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReceiptObservationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReceiptObservationActionIdV1, isDeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepositoryInputV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { resolveCurrentAccountAdministrationMachine, resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCurrentAccountMachineTarget';
@@ -72,7 +72,7 @@ import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/spe
 import type { ActionId, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { bindCallerInput } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import {
@@ -197,7 +197,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { getServerProfile } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
@@ -1168,7 +1168,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             // The requester owns this Account approval, including when its
             // original invocation ran on a shared Machine. Reuse signed Action
             // admission; the unsigned public decision RPC remains custodian-only.
-            const invocation = readExternalActionRequesterInvocation(context);
+            const invocation = context ? readExternalActionRequesterInvocation(context) : undefined;
             if (!invocation) return actionFailure('admission_unavailable');
             return await dispatchOriginalAccountAction({ actionId: 'approval.request.decide',
               input: { artifactId, decision, serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
@@ -1549,7 +1549,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 async readTemplateController() {
                   const loaded = await deploymentAction!('deployments.environments.get', { serverId: authored.data.serverId,
                     environmentId: authored.data.preview!.templateEnvironmentId }, context);
-                  if ('errorCode' in loaded) return loaded;
+                  if (isActionExecuteFailure(loaded)) return loaded;
                   const result = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
                   return result.ok ? { ok: true, machineId: result.environment.controllerMachineId } : actionFailure(result.error);
                 },
@@ -1585,7 +1585,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 dispatchReceipt: async () => actionFailure('deployment_executor_unavailable'),
               });
               const loaded = await deploymentAction!('deployments.environments.get', request, context);
-              return 'errorCode' in loaded ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+              return isActionExecuteFailure(loaded) ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
             }, async ({ workspace }) => {
               const resolved = await resolveAccountWorkspaceMachine({ ...repositoryWorkspaceParams, workspace });
               return resolved.ok ? resolved : actionFailure(resolved.code);
@@ -1611,7 +1611,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         && !isPluginActionExecutionDispatchId(actionId)
         && resolveActionExecutionPlacementForInput(await loadActionSpec(ActionIdSchema.parse(actionId)), input, context.actionCaller, context.surface) === 'machine';
     const prepareOriginalCliActionInvocationCore = async (actionId: string, input: unknown,
-      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
+      context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false): Promise<Readonly<{
+        context: ActionExecutorContext;
+        invocation?: ReturnType<typeof createOneShotPatInvocation> | null;
+        preparedSessionInput?: unknown;
+      }>> => {
       if (params.machineId && await isPluginMachineChildAdmittedAtHome(actionId, input, context)) {
         return prepareHomeAdmittedPluginChild(actionId, input, context, credentials,
           context.externalActionTarget ?? { kind: 'machine' as const, machineId: params.machineId });
@@ -1775,7 +1779,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const settingsAction = isSettingsDeclarationActionIdV1(actionId);
       const settingsInput = settingsAction ? SettingsDeclarationActionInputSchemasV1[actionId].safeParse(input) : null;
       let admittedInput = settingsInput?.success ? settingsInput.data : input;
-      let preparedSessionInput: SessionSpawnNewActionInputV2 | undefined;
+      let preparedSessionInput: unknown;
       const spec = await loadActionSpec(ActionIdSchema.parse(actionId));
       if (originalCliCaller && spec.cli?.wholeInputSchema) {
         // Raw Session Actions and prepared/signed-root dispatch use the same
@@ -2431,7 +2435,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         ...prepared,
         invocation: createOneShotPatInvocation(async () => {
           const executed = await inner.run();
-          if (!executed.ok) return executed;
+          if (!executed.ok || !isDeploymentTransportActionIdV1(actionId)) return executed;
           try {
             const { withDeploymentEnvironmentRecipientDeliveryV1 } = await import('@happier-dev/deployments');
             await withDeploymentEnvironmentRecipientDeliveryV1(

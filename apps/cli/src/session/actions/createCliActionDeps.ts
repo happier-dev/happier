@@ -1520,7 +1520,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const store = () => createCredentialedAccountArtifactStore(credentials);
       // A requester's Session on someone else's Machine has no owner change feed here: read at admission.
       const read = async () => params.savedSecretOperationContext
-        ? readSessionActionConsentOnce({ token: credentials.token, sessionId: boundSessionId, requestId: context.actionRequestId },
+        ? readSessionActionConsentOnce({ token: credentials.token, sessionId: boundSessionId, requestId: context.actionRequestId ?? undefined },
           async () => {
             const record = await loadSessionApprovalConsentsV1(store(), boundSessionId, context.signal);
             return { sessionId: boundSessionId, rows: record?.rows ?? [] };
@@ -1537,7 +1537,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
             ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
           readEnvironmentController: async request => {
             const loaded = await deploymentStorage('deployments.environments.get', request, context);
-            if ('errorCode' in loaded) return loaded;
+            if (isActionExecuteFailure(loaded)) return loaded;
             const opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
             return opened.ok
               ? { ok: true, machineId: opened.environment.controllerMachineId }
@@ -1567,7 +1567,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           }
           const prepared = await prepareEnrolledWorkspaceReturnChildren({ sessionId: input.sessionId, machineId: input.machineId,
             metadata: readTransportSessionOwnerMetadata(transport), activeServerDir: configuration.activeServerDir,
-            actionRequestId: request.context.actionRequestId, readRequesterWorkspaceScope: params.readRequesterWorkspaceScope });
+            actionRequestId: request.context.actionRequestId ?? undefined, readRequesterWorkspaceScope: params.readRequesterWorkspaceScope });
           if (prepared) return { children: prepared.children, executeAdmittedAction: async ({ context }: Readonly<{ context: ActionExecutorContext }>) => {
             try {
               const accountId = readActionPrincipalAccountId(context) ?? readScmAccountScope();
@@ -1676,7 +1676,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const actionId = 'deployments.templates.instantiate';
       const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, () => resolveDeploymentTemplateExecutionMachineIdV1(input, async request => {
         const loaded = await deploymentStorage('deployments.environments.get', request, context);
-        return 'errorCode' in loaded ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+        return isActionExecuteFailure(loaded) ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
       }, request => readRepositoryWorkspaceMachine(request.workspace, context, actionId)));
       if (!execution.ok) return execution;
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
@@ -1804,7 +1804,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
               async readTemplateController() {
                 const loaded = await deploymentStorage('deployments.environments.get', {
                   serverId: authored.data.serverId, environmentId: authored.data.preview!.templateEnvironmentId }, context);
-                if ('errorCode' in loaded) return loaded;
+                if (isActionExecuteFailure(loaded)) return loaded;
                 const result = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
                 return result.ok ? { ok: true, machineId: result.environment.controllerMachineId }
                   : executionRunActionFailure(result.error);
@@ -1932,7 +1932,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
         readEnvironmentController: async request => {
           const loaded = await deploymentStorage('deployments.environments.get', request, context);
-          if ('errorCode' in loaded) return loaded;
+          if (isActionExecuteFailure(loaded)) return loaded;
           opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
           return opened.ok
             ? { ok: true, machineId: opened.environment.controllerMachineId }
@@ -2116,10 +2116,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
         // Signed Source HTTP authority carries no foreign Home Artifact reader;
         // it cannot borrow the custodian's saved-profile credentials.
-        if (ref.kind !== 'doc' && ref.kind !== 'bundle') return null;
+        const { kind } = ref;
+        if (kind !== 'doc' && kind !== 'bundle') return null;
         if (context.externalActionCredential || context.externalActionExecutionAuthorization) return null;
         return withCliPromptLibraryArtifactReader(async reader => {
-          const artifact = await reader.readArtifact(ref);
+          const artifact = await reader.readArtifact({ ...ref, kind });
           return artifact ? { artifactId: artifact.id, header: artifact.header } : null;
         }, { serverId: projectHomeId, signal: options?.signal });
       },
@@ -2463,14 +2464,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
         async listEnvironments(cursor) {
           const raw = await deploymentStorage('deployments.environments.list', { serverId, cursor, projectSourceId: query.projectSourceId,
             ...(query.environmentId ? { environmentIds: [query.environmentId] } : {}) }, context);
-          if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
+          if (isActionExecuteFailure(raw)) throw createActionExecuteFailureError(raw);
           const page = DeploymentEnvironmentListResultV1Schema.parse(raw);
           if (!page.ok) throw failure(page.error);
           return page;
         },
         async listReceipts(environmentId, cursor, filters) {
           const raw = await deploymentStorage('deployments.receipts.list', { serverId, environmentId, cursor, ...filters }, context);
-          if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
+          if (isActionExecuteFailure(raw)) throw createActionExecuteFailureError(raw);
           const page = decodeDeploymentReceiptHistoryPageV1(raw, environmentId);
           if (!page.ok) throw failure(page.error);
           return openReceiptPage(page);

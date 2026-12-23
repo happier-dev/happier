@@ -1399,10 +1399,9 @@ export async function resolveDeploymentPreviewExecutionMachineIdV1(
     'serverId' | 'projectSourceId' | 'preview' | 'controllerMachineId'>,
   read: Readonly<{
     listEnvironments(input: DeploymentEnvironmentListInputV1): Promise<unknown>;
-    readTemplateController(): Promise<Readonly<{ ok: true; machineId: string | null }> | z.infer<typeof ActionExecuteFailureSchema>>;
+    readTemplateController(): Promise<Readonly<{ ok: true; machineId: string | null }> | ActionExecuteFailure>;
   }>,
-): Promise<Readonly<{ ok: true; machineId: string; environment?: DeploymentEnvironmentHeaderV1 }>
-  | z.infer<typeof ActionExecuteFailureSchema>> {
+): Promise<Readonly<{ ok: true; machineId: string; environment?: DeploymentEnvironmentHeaderV1 }> | ActionExecuteFailure> {
   const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
   const preview = input.preview;
   if (!preview) return failure('invalid_parameters');

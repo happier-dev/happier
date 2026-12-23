@@ -418,11 +418,12 @@ export async function tryExecuteLiveDaemonSignedRootAction(
       if (!context?.externalActionExecutionAuthorization) {
         await ensureCliActionPolicySettings(current, serverHttpBaseUrl);
       }
+      const fixedServer = fixedServerId && fixedServerApiUrl ? { serverId: fixedServerId, serverApiUrl: fixedServerApiUrl } : {};
       approvalExecutorPromise ??= Promise.resolve(createCliActionExecutorFromCredentials({
         credentials: current,
         readCredentials: params.readCredentials,
         externalActionClient: true,
-        ...(fixedServerId && fixedServerApiUrl ? { serverId: fixedServerId, serverApiUrl: fixedServerApiUrl } : {}),
+        ...fixedServer,
         ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       }));
       return await (await approvalExecutorPromise).execute(approvalActionId, approvalInput, context);

@@ -1,5 +1,6 @@
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
+  isHistoricalPublishApprovalRequestV2,
   resolveApprovalExecutor,
   type ApprovalRequestV2,
   type StoredApprovalRequestV2,
@@ -33,7 +34,7 @@ export function resolveCliApprovalDecisionPlacement(
   }>,
 ): CliApprovalDecisionPlacement {
   const executor = resolveApprovalExecutor(input.request);
-  if (executor.kind === 'unavailable') return { kind: 'unavailable' };
+  if (executor.kind === 'unavailable' || isHistoricalPublishApprovalRequestV2(input.request)) return { kind: 'unavailable' };
   const origin = input.request.executionOriginV1;
   // Only the person's own unsigned terminal invocation returns to a terminal
   // executor; automation, agents, API-token principals and signed carriers keep

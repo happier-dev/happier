@@ -6,7 +6,8 @@ import { callerInputSchema } from '@happier-dev/protocol/actions/executor/caller
 import { readActionMachineSelectorIdsV1, readExternalActionSessionSelectionV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -99,11 +100,11 @@ export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
   return resolveExternalActionMachineTarget({ ...input, rawInput: parsed.data });
 }
 
-function targetNotLocal(phase: 'target_machine_selection' | 'target_machine_locality' | 'target_session_selection'): ActionExecuteResult {
+function targetNotLocal(phase: 'target_machine_selection' | 'target_machine_locality' | 'target_session_selection'): ActionExecuteFailure {
   return { ok: false, errorCode: 'target_not_local', error: 'target_not_local', details: { phase } };
 }
 
-function targetRequired(): ActionExecuteResult {
+function targetRequired(): ActionExecuteFailure {
   return { ok: false, errorCode: 'target_required', error: 'target_required' };
 }
 
@@ -121,7 +122,7 @@ export type ExternalActionTargetReconciliation =
       /** Present only after schema-admitted input has reached placement classification. */
       executionPlacement?: ReturnType<typeof resolveActionExecutionPlacementForInput>;
     }>
-  | Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }>;
+  | Readonly<{ kind: 'rejected'; execution: ActionExecuteFailure }>;
 
 /**
  * Reconciles the public envelope route metadata with the canonical parsed
@@ -279,11 +280,11 @@ export function resolveExternalActionMachineTarget(input: Readonly<{
   /** Authenticated receiving-Machine or linked-Session ownership; input cannot retarget it. */
   ownerMachineId?: string | null;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
-}>): Readonly<{ kind: 'ready'; machineId: string }> | Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }> {
+}>): Readonly<{ kind: 'ready'; machineId: string }> | Readonly<{ kind: 'rejected'; execution: ActionExecuteFailure }> {
   // Selection has not dispatched Start, so a refusal proves no Run was created.
-  const reject = (execution: ActionExecuteResult): Readonly<{ kind: 'rejected'; execution: ActionExecuteResult }> => ({
+  const reject = (execution: ActionExecuteFailure): Readonly<{ kind: 'rejected'; execution: ActionExecuteFailure }> => ({
     kind: 'rejected',
-    execution: input.actionId === 'execution.run.start' && !execution.ok
+    execution: input.actionId === 'execution.run.start'
       ? { ...execution, details: withExecutionRunStartFailureDetails(execution.details, 'noRunCreated') }
       : execution,
   });

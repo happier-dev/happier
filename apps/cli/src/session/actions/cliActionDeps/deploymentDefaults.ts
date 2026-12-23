@@ -1,6 +1,6 @@
-import { DeploymentEnvironmentGetResultV1Schema, type DeploymentEnvironmentGetResultV1, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentGetResultV1Schema, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
@@ -15,11 +15,11 @@ export async function prepareCliDeploymentAlertDefaults(input: DeploymentEnviron
     context: ActionExecutorContext, host: Omit<DefaultsHost, 'accountId' | 'expectedScopeKey' | 'readAccountSnapshot'> & Readonly<{
         credentials: StoredCredentials;
         savedSecretOperationContext?: SavedSecretOperationContextV1;
-        readEnvironment(): Promise<DeploymentEnvironmentGetResultV1 | ActionExecuteFailure>;
+        readEnvironment(): Promise<unknown>;
     }>) {
     return runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
         const loaded = await host.readEnvironment();
-        if ('errorCode' in loaded) return loaded;
+        if (isActionExecuteFailure(loaded)) return loaded;
         const environment = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
         if (!environment.ok) return environment;
         const accountId = readAccountIdFromToken(host.credentials.token);
