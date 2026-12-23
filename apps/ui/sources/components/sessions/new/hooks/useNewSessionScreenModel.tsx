@@ -1865,6 +1865,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudUsesManagedDirectory = cloudSelected && !cloudUsesCheckout;
     const homeCloudPurpose = homeOffersCloud && cloudUsesManagedDirectory && !executionTarget
         ? readCloudCredential(cloudUi)?.purpose.purpose : undefined;
+    // Models remembered for an Agent on a Machine belong to its Machine catalog.
+    const rememberEngineSelections = rememberLastEngineSelections && homeCloudPurpose === undefined;
     const connectedServicesAgent = React.useMemo(() => resolveNewSessionConnectedServicesAgent({
         projection: daemonMergedProjection,
         selectedBackendTargetKey,
@@ -1874,7 +1876,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }), [daemonMergedProjection.inputs, selectedBackendTargetKey,
         enabledAgentIds, acpCatalog?.catalog, backendEnabledByTargetKey]);
     const rememberedEngineSelection = React.useMemo(() => readRememberedEngineSelection({
-        enabled: rememberLastEngineSelections,
+        enabled: rememberEngineSelections,
         selectionsByScope: lastEngineSelectionsByScope,
         serverId: capabilityServerId,
         backendTarget: selectedBackendEntry?.backendTarget ?? backendTarget,
@@ -1882,7 +1884,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         capabilityServerId,
         lastEngineSelectionsByScope,
-        rememberLastEngineSelections,
+        rememberEngineSelections,
         selectedBackendEntry?.backendTarget,
     ]);
     const agentPolicyType = staticAgentId ?? selectedUiAgentType;
@@ -2006,7 +2008,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return canRetainNewSessionModelSelection(teamCredentialModelRef.current, selection);
     }, [teamCredentialModelRef]);
     const rememberRetainableEngineSelection = useDeferredRememberedEngineSelection({
-        enabled: rememberLastEngineSelections,
+        enabled: rememberEngineSelections,
         selectionsByScope: lastEngineSelectionsByScope,
         serverId: capabilityServerId,
         accountSettingsScope: draftScope,
@@ -2762,7 +2764,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         modelSelectionIsExplicit: modelSelectionForPersistence !== undefined,
         acpSessionModeId, sessionConfigOptionOverrides, setBackendTarget, setModelMode,
         setAcpSessionModeId, setSessionConfigOptionOverrides, setEngineSelectionForBackendTarget,
-        rememberEngineSelectionsEnabled: rememberLastEngineSelections,
+        rememberEngineSelectionsEnabled: rememberEngineSelections,
         rememberedEngineSelectionsByScope: lastEngineSelectionsByScope,
         rememberedEngineSelectionServerId: capabilityServerId,
         onRememberEngineSelection: rememberEngineSelection,
@@ -3500,7 +3502,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setFavoriteBackendTargetKeys,
         initialAgentPickerView: readLastNewSessionAgentPickerView(accountSettingsScope),
         onRememberAgentPickerView: setLastNewSessionAgentPickerView,
-        rememberEngineSelectionsEnabled: rememberLastEngineSelections,
+        rememberEngineSelectionsEnabled: rememberEngineSelections,
         rememberedEngineSelectionsByScope: lastEngineSelectionsByScope,
         rememberedEngineSelectionServerId: capabilityServerId,
         onRememberEngineSelection: rememberEngineSelection,

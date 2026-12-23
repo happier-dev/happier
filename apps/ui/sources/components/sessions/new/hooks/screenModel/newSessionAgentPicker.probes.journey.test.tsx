@@ -56,7 +56,7 @@ function ControlsDetail({ hosted = false }: { hosted?: boolean }) {
         setAcpSessionModeId: ignore, setSessionConfigOptionOverrides: ignore };
     const engineSelectionState = useNewSessionAgentPickerEngineSelectionState(params);
     const controls = useNewSessionAgentPickerControls({ ...params, engineSelectionState,
-        useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+        projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
         resolvedBackendEntries: [carrier], getCompatibleProfileBackendEntries: () => [],
         isBackendEntrySelectable: () => true, selectedMachineId: machineId,
         capabilityServerId: serverId, selectedPath: '/repo', selectedConnectedServices: null,
@@ -65,17 +65,19 @@ function ControlsDetail({ hosted = false }: { hosted?: boolean }) {
     if (!option?.renderDetailContent) throw new Error('Carrier Agent detail missing');
     return option.renderDetailContent({ onRequestClose: ignore });
 }
+const { t } = await import('@/text');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
 const cursor = getResolvedBackendCatalogEntries({ enabledAgentIds: ['cursor'] }).find(entry => entry.agentId.includes('cursor'))!;
-function SelectableCloudDetail({ entry = cursor, onSelection }: {
+function SelectableCloudDetail({ entry = cursor, onSelection, onMachine = true }: {
+    onMachine?: boolean;
     entry?: ResolvedBackendCatalogEntry;
     onSelection?: (selection: SessionAgentPickerSelection) => void;
 }) {
     const [chosen, setChosen] = React.useState<SessionAgentPickerSelection>(
         { modelId: 'default', modelSelection: null, sessionModeId: null, configOverrides: {} });
     const interaction = buildNewSessionAgentPickerOptionInteractions({ entry, disabled: false,
-        preferredPlacement: 'cloud', selectedMachineId: machineId, capabilityServerId: serverId, selectedPath: '/repo',
+        preferredPlacement: 'cloud', selectedMachineId: onMachine ? machineId : null, capabilityServerId: serverId, selectedPath: '/repo',
         runtimeDescriptorV1: { v: 1, agentId: buildQualifiedPluginContributionKey(entry.agentCatalogEntry.identity!), agent: { source: 'cloud' } },
         connectedServices: null, getEngineSelectionForTargetKey: () => chosen, selectBackendTarget: ignore,
         selectEngineSelection: (entry, selection) => {
@@ -145,7 +147,7 @@ it('probes an installed Agent under its operational identity and renders the nat
 
 it('probes the plugin Agent rather than its backend carrier through mounted picker controls', async () => {
     await restoreAccount();
-    const screen = await renderScreen(<ControlsDetail />);
+    const screen = await renderHostedPicker(<ControlsDetail />);
     await waitForHomeGovernance(() => {
         expect(nativeRequests(), screen.getTextContent()).toEqual(expect.arrayContaining([
             expect.objectContaining({ payload: expect.objectContaining({ id: 'cli.antigravity', method: 'probeModels' }) }),
@@ -176,7 +178,7 @@ it('does not present native choices when opening the selected API-native Cloud A
                     availableModels, supportsFreeform: false, runtimeDescriptorV1Accepted: true }) };
         },
     });
-    const screen = await renderScreen(<ControlsDetail hosted />);
+    const screen = await renderHostedPicker(<ControlsDetail hosted />);
     await waitForHomeGovernance(() => {
         const path = '/v1/actions/agents.models.list';
         expect(screen.getTextContent(), JSON.stringify({ receivedModels, modelRequests: account.home.requestsFor(path).length,
@@ -247,6 +249,23 @@ it('offers the Factory Cloud default and commits a manual ID when the vendor pub
     expect(nativeRequests()).toEqual([]);
 });
 
+
+it.each(['cursor', 'droid'])('takes a typed %s model ID with no Machine to list models', async (agent) => {
+    await restoreAccount(true);
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: [agent] }).find(candidate => candidate.catalogAgentId === agent)!;
+    const onSelection = vi.fn<(selection: SessionAgentPickerSelection) => void>();
+    const screen = await renderHostedPicker(<SelectableCloudDetail entry={entry} onSelection={onSelection} onMachine={false} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('model-picker-overlay-custom')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('common.default'));
+    await screen.pressByTestIdAsync('model-picker-overlay-custom');
+    act(() => screen.changeTextByTestId('model-picker-overlay-custom-input', 'typed-model'));
+    const submit = screen.findByTestId('model-picker-overlay-custom-input')?.props.onSubmitEditing;
+    if (typeof submit !== 'function') throw new Error('Custom model entry does not submit');
+    act(() => { (submit as () => void)(); });
+    await waitForHomeGovernance(() => expect(onSelection).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: 'typed-model' })));
+    expect(rpc.state.requests).toEqual([]);
+    expect(account.home.requestsFor('/v1/actions/agents.models.list')).toEqual([]);
+});
 
 it('opening detail reuses the screen projection without repeating its Provider request; Account sources are one separate read', async () => {
     await restoreAccount();

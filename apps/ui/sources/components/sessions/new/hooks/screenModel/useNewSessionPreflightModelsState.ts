@@ -2,6 +2,7 @@ import * as React from 'react';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
+import { CLOUD_MODEL_CATALOG_NOT_PUBLISHED } from '@happier-dev/protocol/capabilities';
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -36,6 +37,13 @@ import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protoc
 import { presentCapabilityInvokeFailure } from '@/components/capabilities/status/presentCapabilityInvokeFailure';
 import { readSessionAgentAvailabilityFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
+
+/** With no Machine nobody can list the vendor's models, so the answer is an unpublished catalog: its default or a typed ID. */
+const UNLISTED_CLOUD_MODELS: PreflightModelList = Object.freeze({
+    availableModels: [],
+    supportsFreeform: true,
+    failureCause: { phase: 'client_start', code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, failureReason: 'unknown', retryable: false },
+});
 
 export function useNewSessionPreflightModelsState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null | undefined;
@@ -166,6 +174,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         [probeContextKey],
     );
     const usesHostedCatalog = probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
+    const hostedCatalogUnlisted = usesHostedCatalog && !params.selectedMachineId;
     const modelSuccessCacheMaxAgeMs = modelListContext?.modelSuccessCacheMaxAgeMs ?? undefined;
 
     const preflightModelsKey = React.useMemo(() => {
@@ -254,7 +263,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                 setRetryNonce((n) => n + 1);
             }, Math.max(0, retryAt - Date.now()));
         };
-        if (!enabled) return;
+        if (!enabled || hostedCatalogUnlisted) return;
         return followSignal(presentation, (presented) => {
             if (!presented) {
                 setConfiguredModel(null);
@@ -318,16 +327,16 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
                 if (retryTimeout) clearTimeout(retryTimeout);
             };
         });
-    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
+    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, hostedCatalogUnlisted, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
 
     const hasCurrentIdentity = lastCacheKeyRef.current === catalogScopeKey;
     // A remounted picker renders before its effect can adopt the retained
     // snapshot. Read that exact current key so the first frame keeps its rows.
     const retainedEntry = dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
         ? readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs) : null;
-    const currentModels = hasCurrentIdentity ? preflightModels
+    const currentModels = hostedCatalogUnlisted ? UNLISTED_CLOUD_MODELS : hasCurrentIdentity ? preflightModels
         : retainedEntry?.kind === 'success' ? retainedEntry.value : null;
-    const currentModelsTargetKey = hasCurrentIdentity ? preflightModelsTargetKey : backendTargetKey;
+    const currentModelsTargetKey = hostedCatalogUnlisted ? backendTargetKey : hasCurrentIdentity ? preflightModelsTargetKey : backendTargetKey;
     const modelOptions = React.useMemo(
         () => {
             if (!agentType) {
@@ -367,9 +376,9 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             spawnFailure: hasCurrentIdentity ? spawnFailure : null,
             ...(hasCurrentIdentity ? failure : {}),
             ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
-            ...(dynamicProbeEnabled && preflightModelsKey && enabled ? { onRefresh } : {}),
+            ...(dynamicProbeEnabled && preflightModelsKey && enabled && !hostedCatalogUnlisted ? { onRefresh } : {}),
         };
-    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
+    }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, hostedCatalogUnlisted, onRefresh, teamCatalogSelected]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
     return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,

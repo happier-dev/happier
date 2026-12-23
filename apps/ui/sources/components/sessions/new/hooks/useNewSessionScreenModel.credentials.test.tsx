@@ -53,6 +53,8 @@ import { createProviderModelProjectionFixture, createProviderModelProjectionGrou
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
+import { buildRememberedEngineSelectionScopeKeyForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -385,7 +387,7 @@ describe('New Session selected credential launch gate', () => {
                 if (model.variant !== 'simple') throw new Error('Expected the simple composer');
                 return model.simpleProps;
             };
-            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites };
+            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites, scope, agentTargetKey };
         }
 
         it.each([
@@ -409,6 +411,34 @@ describe('New Session selected credential launch gate', () => {
                     } } }]);
                 });
                 expect(rpc).not.toHaveBeenCalled();
+            } finally { await hook.unmount(); }
+        });
+
+        it('sends a typed cloud model without inheriting the last model used on a Machine', async () => {
+            const { hook, composer, starts, scope, agentTargetKey } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work'], { picked: 'work' });
+            const start = async (count: number) => {
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(count));
+                return SessionSpawnNewHomeActionInputV2Schema.parse(starts.at(-1)).configuration?.model.value;
+            };
+            try {
+                await act(async () => {
+                    storage.setState({ authoringMemory: projectAuthoringMemory({ ...authoringMemoryDefaults,
+                        lastEngineSelectionsByScopeV1: {
+                            [buildRememberedEngineSelectionScopeKeyForTargetKey({ serverId: scope.serverId, targetKey: agentTargetKey })]: {
+                                v: 1, acpSessionModeId: null, sessionConfigOptionOverrides: null, updatedAt: 1,
+                                modelSelection: { v: 1, updatedAt: 1,
+                                    ref: { agentTargetKey, providerConnectionId: null, modelId: 'local-only-model' } },
+                            },
+                        },
+                    }) });
+                });
+                expect(await start(1)).toBeNull();
+                await act(async () => { composer().setModelMode?.('typed-model'); });
+                expect(await start(2)).toBe('typed-model');
+                expect(JSON.stringify(storage.getState().authoringMemory)).not.toContain('typed-model');
             } finally { await hook.unmount(); }
         });
 
