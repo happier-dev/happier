@@ -261,8 +261,8 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
     }
   }
   const preparedGeminiCliEnvironment = createGeminiMcpCliEnvironment({
-    cwd: options.cwd,
     processEnv: mergedSourceEnv,
+    readinessOnly: options.readinessOnly,
   });
 
   const unsetEnv = [

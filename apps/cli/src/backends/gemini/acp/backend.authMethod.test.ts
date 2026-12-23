@@ -7,6 +7,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAcpSdkEntryFromCwd } from '@/capabilities/probes/agentModelsProbe.testkit';
+import type { AcpBackend } from '@/agent/acp/AcpBackend';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
 
 import { createGeminiBackend } from './backend';
@@ -65,7 +66,7 @@ describe('createGeminiBackend auth method', () => {
   }
 
   async function withFakeGeminiAcpCli<T>(
-    params: { newSessionLogPath: string; authenticateLogPath?: string; catalogAuthentication?: 'cached' | 'missing'; browserLaunchPath?: string },
+    params: { newSessionLogPath: string; authenticateLogPath?: string; catalogAuthentication?: 'cached' | 'missing'; browserLaunchPath?: string; projectSlug?: string },
     fn: (geminiPath: string) => Promise<T> | T,
   ): Promise<T> {
     return await withTempDir('happier-gemini-bin-', async (dir) => {
@@ -74,7 +75,8 @@ describe('createGeminiBackend auth method', () => {
         dir,
         fileName: 'gemini',
         contents: `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { Readable, Writable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
@@ -100,6 +102,7 @@ async function main() {
   const authenticateLogPath = ${JSON.stringify(params.authenticateLogPath ?? null)};
   const catalogAuthentication = ${JSON.stringify(params.catalogAuthentication ?? null)};
   const browserLaunchPath = ${JSON.stringify(params.browserLaunchPath ?? null)};
+  const projectSlug = ${JSON.stringify(params.projectSlug ?? null)};
 
   const app = acp.agent({ name: 'happier-gemini-auth-test-agent' })
     .onRequest('initialize', async () => {
@@ -111,7 +114,7 @@ async function main() {
           { id: 'vertex-ai', name: 'Vertex AI' },
           { id: 'gateway', name: 'AI API Gateway', _meta: { gateway: { protocol: 'google', restartRequired: 'false' } } },
         ],
-        agentCapabilities: { loadSession: false },
+        agentCapabilities: { loadSession: Boolean(projectSlug) },
       };
     })
     .onRequest('authenticate', async ({ params }) => {
@@ -159,12 +162,32 @@ async function main() {
         },
       }) + '\\n', 'utf8');
       const sessionId = randomUUID();
+      if (projectSlug) {
+        const geminiDir = join(process.env.GEMINI_CLI_HOME, '.gemini');
+        const projectDir = join(geminiDir, 'tmp', projectSlug);
+        const chatsDir = join(projectDir, 'chats');
+        mkdirSync(chatsDir, { recursive: true });
+        writeFileSync(join(projectDir, '.project_root'), params.cwd);
+        writeFileSync(join(geminiDir, 'projects.json'), JSON.stringify({ projects: { [params.cwd]: projectSlug } }));
+        writeFileSync(join(chatsDir, 'session-test-' + sessionId.slice(0, 8) + '.jsonl'), JSON.stringify({ sessionId }) + '\\n');
+      }
       if (catalogAuthentication === 'cached') {
         await client.notify('session/update', { sessionId, update: {
           sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'native-review', description: 'Review the project' }],
         } });
       }
       return { sessionId };
+    })
+    .onRequest('session/load', async ({ params }) => {
+      const projectDir = join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp', projectSlug);
+      if (readFileSync(join(projectDir, '.project_root'), 'utf8') !== params.cwd) {
+        throw new Error('Invalid project');
+      }
+      const chat = join(projectDir, 'chats', 'session-test-' + params.sessionId.slice(0, 8) + '.jsonl');
+      if (JSON.parse(readFileSync(chat, 'utf8')).sessionId !== params.sessionId) {
+        throw new Error('Invalid session identifier');
+      }
+      return {};
     })
     .onRequest('session/prompt', async ({ params, client }) => {
       await client.notify('session/update', {
@@ -817,6 +840,27 @@ main().catch((error) => {
             expect(JSON.stringify(payload)).not.toContain('user-secret');
           } finally {
             await result.backend.dispose().catch(() => {});
+          }
+        });
+      });
+    });
+  }, 15_000);
+
+  it('reopens a project journal written by a Gemini ACP child after its isolated home is disposed', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({
+          newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
+          projectSlug: 'custom-workspace-slug',
+        }, async () => {
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir } };
+          const first = createGeminiBackend(options);
+          const { sessionId } = await first.backend.startSession().finally(() => first.backend.dispose());
+          const reopened = createGeminiBackend(options);
+          try {
+            await expect((reopened.backend as unknown as AcpBackend).loadSession(sessionId)).resolves.toMatchObject({ sessionId });
+          } finally {
+            await reopened.backend.dispose();
           }
         });
       });

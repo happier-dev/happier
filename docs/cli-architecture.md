@@ -1446,6 +1446,14 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
+Gemini ACP prepares a private settings home and sources Happier MCP servers
+through the ACP session request. For conversation launches, Gemini writes
+directly to the selected home’s native project journal. The private launch
+registry starts with the selected home’s mappings, and Gemini’s retained
+`.project_root` markers let later launches recover newly created mappings.
+Connected resume admission checks the selected project’s journal after any
+cross-home import. Readiness probes use disposable state.
+
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does
 not authorize borrowing another Session's binding or materialization identity,

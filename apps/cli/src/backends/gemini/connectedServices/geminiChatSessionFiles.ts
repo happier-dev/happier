@@ -1,7 +1,7 @@
 import { copyFile, mkdir, open, readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 /**
@@ -9,12 +9,12 @@ import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
  *
  *   <home>/.gemini/projects.json                      -> { "projects": { [cwd]: <slug> } }
  *   <home>/.gemini/tmp/<slug>/chats/
- *     session-<timestamp>-<first8-of-sessionId>.jsonl -> records carry the full `sessionId` UUID
+ *     session-<timestamp>-<first8-of-sessionId>.json[l] -> contains the full `sessionId` UUID
  *
  * ACP `loadSession(resumeId)` resolves the chat by `sessionId` inside the home it runs with, so
  * native->connected (and re-homed connected->connected) continuity requires the chat file to be
  * carried into the isolated materialized home before spawn. Filename short-id matching is only a
- * pre-filter; the first jsonl record's `sessionId` is the authority.
+ * pre-filter; the session document or first JSONL record contains the full identifier.
  */
 
 const GEMINI_CHAT_SESSION_FILE_HEAD_BYTES = 16_384;
@@ -42,9 +42,9 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-export function resolveGeminiDirForEnv(env: Readonly<Record<string, string | undefined>>): string {
-  const home = asNonEmptyString(env.GEMINI_CLI_HOME) ?? asNonEmptyString(env.HOME) ?? homedir();
-  return join(home, '.gemini');
+function normalizeProjectPath(path: string): string {
+  const absolute = resolve(path);
+  return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
 }
 
 async function readGeminiProjectsMap(geminiDir: string): Promise<Record<string, string>> {
@@ -60,7 +60,9 @@ async function readGeminiProjectsMap(geminiDir: string): Promise<Record<string, 
     const result: Record<string, string> = {};
     for (const [path, slug] of Object.entries(projects)) {
       const normalizedSlug = asNonEmptyString(slug);
-      if (normalizedSlug) result[path] = normalizedSlug;
+      if (normalizedSlug && normalizedSlug !== '.' && normalizedSlug !== '..' && basename(normalizedSlug) === normalizedSlug) {
+        result[normalizeProjectPath(path)] = normalizedSlug;
+      }
     }
     return result;
   } catch {
@@ -69,19 +71,28 @@ async function readGeminiProjectsMap(geminiDir: string): Promise<Record<string, 
 }
 
 function isGeminiChatSessionFileName(fileName: string): boolean {
-  return fileName.startsWith('session-') && fileName.toLowerCase().endsWith('.jsonl');
+  return fileName.startsWith('session-') && /\.jsonl?$/.test(fileName);
 }
 
 function chatSessionFileNameMatchesSessionId(fileName: string, sessionId: string): boolean {
   const shortId = sessionId.slice(0, 8);
-  return isGeminiChatSessionFileName(fileName) && fileName.endsWith(`-${shortId}.jsonl`);
+  return isGeminiChatSessionFileName(fileName)
+    && (fileName.endsWith(`-${shortId}.jsonl`) || fileName.endsWith(`-${shortId}.json`));
 }
 
 /**
- * Read the `sessionId` from the first jsonl record of a Gemini chat session file.
+ * Read the `sessionId` from a legacy JSON document or the first record of a JSONL session.
  * Returns null when the file is missing/unreadable or the head is not a session record.
  */
 export async function readGeminiChatSessionFileSessionId(filePath: string): Promise<string | null> {
+  if (filePath.endsWith('.json')) {
+    try {
+      return asNonEmptyString(readRecord(JSON.parse(await readFile(filePath, 'utf8')))?.sessionId);
+    } catch {
+      return null;
+    }
+  }
+
   let head: string;
   try {
     const handle = await open(filePath, 'r');
@@ -112,25 +123,50 @@ async function readDirEntriesBestEffort(dirPath: string): Promise<string[]> {
   }
 }
 
+async function readProjectOwner(tmpDir: string, slug: string): Promise<string | null | undefined> {
+  try {
+    const owner = asNonEmptyString(await readFile(join(tmpDir, slug, '.project_root'), 'utf8'));
+    return owner === null ? undefined : normalizeProjectPath(owner);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined;
+  }
+}
+
 /**
  * Find the chat session file for `sessionId` inside a `.gemini` dir. The cwd's mapped project
- * slug is searched first; remaining project tmp dirs are scanned as a fallback (sessions can have
- * been recorded before the cwd mapping existed, or under a differently-suffixed slug).
+ * slug uses Gemini's registry and retained ownership markers. Source discovery may search
+ * other slugs for a file to import. Launch admission is restricted to the active project.
  */
 export async function findGeminiChatSessionFile(params: Readonly<{
   geminiDir: string;
   sessionId: string;
   cwd?: string | null;
+  targetProjectOnly?: boolean;
 }>): Promise<GeminiChatSessionFileMatch | null> {
   const tmpDir = join(params.geminiDir, 'tmp');
   const cwd = asNonEmptyString(params.cwd);
-  const cwdSlug = cwd ? (await readGeminiProjectsMap(params.geminiDir))[cwd] ?? null : null;
+  const projectPath = cwd ? normalizeProjectPath(cwd) : null;
+  if (params.targetProjectOnly && !projectPath) return null;
 
-  const slugs: string[] = [];
-  if (cwdSlug) slugs.push(cwdSlug);
-  for (const entry of await readDirEntriesBestEffort(tmpDir)) {
-    if (!slugs.includes(entry)) slugs.push(entry);
+  let cwdSlug: string | null = null;
+  const entries = await readDirEntriesBestEffort(tmpDir);
+  if (projectPath) {
+    const mappedSlug = (await readGeminiProjectsMap(params.geminiDir))[projectPath];
+    if (mappedSlug) {
+      const owner = await readProjectOwner(tmpDir, mappedSlug);
+      if (owner === null || owner === projectPath) cwdSlug = mappedSlug;
+    }
+    if (!cwdSlug) {
+      for (const entry of entries) {
+        if (await readProjectOwner(tmpDir, entry) === projectPath) {
+          cwdSlug = entry;
+          break;
+        }
+      }
+    }
   }
+  const slugs = cwdSlug ? [cwdSlug] : [];
+  if (!params.targetProjectOnly) slugs.push(...entries.filter((entry) => entry !== cwdSlug));
 
   for (const slug of slugs) {
     const chatsDir = join(tmpDir, slug, 'chats');
@@ -159,9 +195,10 @@ async function upsertGeminiProjectMapping(params: Readonly<{
   slug: string;
 }>): Promise<void> {
   const projects = await readGeminiProjectsMap(params.geminiDir);
-  if (projects[params.cwd] === params.slug) return;
+  const projectPath = normalizeProjectPath(params.cwd);
+  if (projects[projectPath] === params.slug) return;
   await writeJsonAtomic(join(params.geminiDir, 'projects.json'), {
-    projects: { ...projects, [params.cwd]: params.slug },
+    projects: { ...projects, [projectPath]: params.slug },
   });
 }
 
@@ -201,7 +238,7 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
   }
   if (!sourceFilePath) {
     const sourceMatch = await findGeminiChatSessionFile({
-      geminiDir: resolveGeminiDirForEnv(params.sourceEnv),
+      geminiDir: resolveGeminiConfigPaths(params.sourceEnv).geminiDir,
       sessionId,
       cwd,
     });

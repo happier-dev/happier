@@ -30,7 +30,6 @@ export function resolveGeminiConfigPaths(env: EnvLike = process.env): Readonly<{
   userAuthPath: string;
   xdgAuthPath: string;
   userOauthCredsPath: string;
-  userMcpOauthTokensPath: string;
 }> {
   const cliHomeDir = resolveGeminiCliHome(env);
   const xdgConfigHome = expandHomeDirPath(readNonEmptyEnv(env, 'XDG_CONFIG_HOME') ?? '', env) || join(cliHomeDir, '.config');
@@ -47,6 +46,5 @@ export function resolveGeminiConfigPaths(env: EnvLike = process.env): Readonly<{
     userAuthPath: join(geminiDir, 'auth.json'),
     xdgAuthPath: join(geminiXdgDir, 'auth.json'),
     userOauthCredsPath: join(geminiDir, 'oauth_creds.json'),
-    userMcpOauthTokensPath: join(geminiDir, 'mcp-oauth-tokens.json'),
   };
 }
