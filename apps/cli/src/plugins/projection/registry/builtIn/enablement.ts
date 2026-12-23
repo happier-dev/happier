@@ -19,16 +19,18 @@ export function resolveBundledPluginEnablement(params: Readonly<{
     pluginIds: readonly string[];
     accountEnabledById?: Pick<ReadonlyMap<string, boolean>, 'get'>;
     accountFailure?: Readonly<{ failureCause: ActionFailureCauseV1; requestId?: string }>;
+    failedAccountPluginIds?: ReadonlySet<string>;
     machineEnabledById?: Readonly<Record<string, boolean>>;
 }>): Readonly<Record<string, ResolvedPluginEnablement>> {
     return Object.freeze(Object.fromEntries(params.pluginIds.map(pluginId => {
-        const accountEnabled = params.accountFailure ? undefined : params.accountEnabledById?.get(pluginId) ?? true;
+        const accountUnavailable = params.accountFailure !== undefined || params.failedAccountPluginIds?.has(pluginId) === true;
+        const accountEnabled = accountUnavailable ? undefined : params.accountEnabledById?.get(pluginId) ?? true;
         const machineEnabled = params.machineEnabledById?.[pluginId] ?? true;
         return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: accountEnabled === true && machineEnabled,
-            ...(params.accountFailure && machineEnabled ? {
+            ...(accountUnavailable && machineEnabled ? {
                 unavailableCode: 'plugin_account_census_failed' as const,
-                unavailableCause: params.accountFailure.failureCause,
-                ...(params.accountFailure.requestId ? { unavailableRequestId: params.accountFailure.requestId } : {}),
+                ...(params.accountFailure ? { unavailableCause: params.accountFailure.failureCause } : {}),
+                ...(params.accountFailure?.requestId ? { unavailableRequestId: params.accountFailure.requestId } : {}),
             } : {}),
         })];
     })));

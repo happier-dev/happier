@@ -502,7 +502,7 @@ export async function executeSpawnSessionRequest(
             await assertCurrent();
             return readSnapshot()?.acpCatalog ?? { status: 'unavailable', reason: 'catalog-unobserved' };
         };
-        await pluginReloadController.recoverFailedAccountCensus(preparationSignal);
+        await pluginReloadController.recoverFailedAccountCensus(preparationSignal, options.agentTarget?.identity?.pluginId);
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
         const refuseScopedPreset = (profileId: string) => scopedSessionRequester
             ? refuseSpawnLaunchProfile({

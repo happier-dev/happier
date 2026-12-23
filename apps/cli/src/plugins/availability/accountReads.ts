@@ -52,30 +52,44 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
     includeDeclarationIdentities?: boolean;
     /** The same Account lifetime fence used by the availability census. */
     isCurrent?: () => boolean;
+    /** Declaration admission can retain verified siblings of a failed read. */
+    failedPluginIds?: Set<string>;
 }>) {
     const pluginIds = [...new Set(input.pluginIds)].sort();
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     for (let start = 0; start < pluginIds.length; start += PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE) {
         const named = pluginIds.slice(start, start + PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE);
-        assertIntentPage(input, PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 pluginIds: named,
                 ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
-            })), reads);
+            }));
+        const pageIds = new Set(named);
+        if (page.intentReads.some(({ pluginId }) => !pageIds.has(pluginId))
+            || page.failedPluginIds.some(pluginId => !pageIds.has(pluginId))) {
+            throw new Error('plugin_account_execution_identity_mismatch');
+        }
+        assertIntentPage(input, page, reads);
     }
-    if (pluginIds.some(pluginId => !reads.has(pluginId))) throw new Error('plugin_account_execution_unavailable');
+    if (pluginIds.some(pluginId => !reads.has(pluginId) && !input.failedPluginIds?.has(pluginId))) {
+        throw new Error('plugin_account_execution_unavailable');
+    }
     return reads;
 }
 
-/** Admits one strict intent page into `reads`: a failed or duplicated read fails the whole read. */
-export function assertIntentPage(input: Readonly<{ isCurrent?: () => boolean }>,
+/** Admits one validated page; callers that require a complete result refuse any failed read. */
+export function assertIntentPage(input: Readonly<{ isCurrent?: () => boolean; failedPluginIds?: Set<string> }>,
     page: ReturnType<typeof PluginAvailabilityIntentsListActionOutputV1Schema.parse>,
     reads: Map<string, PluginAvailabilityIntentReadActionOutputV1>): void {
     if (input.isCurrent?.() === false) throw new Error('plugin_account_execution_retired');
-    if (page.failedPluginIds.length > 0) throw new Error('plugin_account_execution_unavailable');
+    if (!input.failedPluginIds && page.failedPluginIds.length > 0) throw new Error('plugin_account_execution_unavailable');
+    for (const pluginId of page.failedPluginIds) {
+        if (reads.has(pluginId) || input.failedPluginIds?.has(pluginId)) throw new Error('plugin_account_execution_duplicate_read');
+        input.failedPluginIds?.add(pluginId);
+    }
     for (const entry of page.intentReads) {
         const response = snapshotIntentRead(entry.pluginId, entry.response);
-        if (reads.has(entry.pluginId)) throw new Error('plugin_account_execution_duplicate_read');
+        if (reads.has(entry.pluginId) || input.failedPluginIds?.has(entry.pluginId)) throw new Error('plugin_account_execution_duplicate_read');
         reads.set(entry.pluginId, response);
     }
 }

@@ -76,7 +76,8 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
 }) | null> {
   const { agentTarget, executionTarget, context, localMachineId, readMachineAgentProjection } = input;
   const admitted = localMachineId === executionTarget.machineId
-    ? await readAdmittedAgentCatalogSnapshotForRequest() : undefined;
+    ? await readAdmittedAgentCatalogSnapshotForRequest({ pluginId: agentTarget.identity.pluginId, signal: context.signal })
+    : undefined;
   if (admitted) {
     const target = resolveSessionCreationAgentTarget(agentTarget, admitted);
     return target && { ...target, connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(admitted.catalogEntriesById[target.agentId]) };

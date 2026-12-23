@@ -47,6 +47,11 @@ export function readAgentCatalogSnapshot(selection?: Readonly<{ agentId: string 
 }
 
 /** Read the daemon's admitted catalog for a new request. */
-export async function readAdmittedAgentCatalogSnapshotForRequest(): Promise<ResolvedContributionRegistry | undefined> {
+export async function readAdmittedAgentCatalogSnapshotForRequest(
+  selection?: Readonly<{ pluginId: string; signal?: AbortSignal }>,
+): Promise<ResolvedContributionRegistry | undefined> {
+  if (selection) {
+    await pluginReloadController.recoverFailedAccountCensus(selection.signal, selection.pluginId);
+  }
   return readAdmittedContributions();
 }

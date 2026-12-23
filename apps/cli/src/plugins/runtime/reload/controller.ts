@@ -155,10 +155,10 @@ export type PluginReloadController = Readonly<{
     /** The daemon owns startup; executable demand joins its existing restoration. */
     setRuntimeInitialization: (
         initialization: Promise<void>,
-        recoverAccountCensus?: () => Promise<void> | undefined,
+        recoverAccountCensus?: (pluginId?: string) => Promise<void> | undefined,
     ) => void;
     /** Explicit demand joins the daemon owner's retry if the serving census failed. */
-    recoverFailedAccountCensus: (signal?: AbortSignal) => Promise<void> | undefined;
+    recoverFailedAccountCensus: (signal?: AbortSignal, pluginId?: string) => Promise<void> | undefined;
     acquireExecutableRuntimeRegistry: (
         signal?: AbortSignal,
         demand?: Readonly<{ recoverAccountCensus: true }>,
@@ -300,7 +300,7 @@ export function createPluginReloadController(params?: Readonly<{
     let generation = 0;
     let activeRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
     let runtimeInitialization: Promise<boolean> | null = null;
-    let recoverAccountCensus: (() => Promise<void> | undefined) | undefined;
+    let recoverAccountCensus: ((pluginId?: string) => Promise<void> | undefined) | undefined;
     /**
      * The one per-plugin currentness owner: which occurrence serves new
      * admissions. Written only at publication (changed occurrences swap, the
@@ -951,10 +951,10 @@ export function createPluginReloadController(params?: Readonly<{
             runtimeInitialization = initialization.then(() => true, () => false);
             recoverAccountCensus = recover;
         },
-        recoverFailedAccountCensus(signal) {
+        recoverFailedAccountCensus(signal, pluginId) {
             signal?.throwIfAborted();
             if (shutdown.signal.aborted) return;
-            const recovery = recoverAccountCensus?.();
+            const recovery = recoverAccountCensus?.(pluginId);
             return recovery && signal ? raceWithAbort(recovery, signal) : recovery;
         },
         async acquireExecutableRuntimeRegistry(signal, demand) {

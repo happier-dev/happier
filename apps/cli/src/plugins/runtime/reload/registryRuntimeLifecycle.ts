@@ -179,13 +179,20 @@ async function resolveCandidateContributes(
   happyHomeDir: string,
   accountStorageDependencies: AccountPluginDataStorageHostDependencies | undefined,
   onDeclarationCensus: NonNullable<Parameters<typeof readCurrentBundledPluginEnablement>[0]>['onDeclarationCensus'],
+  incumbentEnablement: ResolvedContributionRegistry['pluginEnablementById'],
 ) {
-  const builtIn = getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
+  const recoveringNamedPlugins = candidate.runtimeRefresh === 'accountCensusRecovery' && incumbentEnablement;
+  const enablement = await readCurrentBundledPluginEnablement({
     happyHomeDir, machineEnabledById: resolveBundledPluginMachineEnablement({ state: candidate.runtimeCatalog,
       bundledPluginEnabledById: candidate.installationState.bundledPluginEnabledById }), accountStorageDependencies,
     ...(onDeclarationCensus ? { onDeclarationCensus } : {}),
-    installedPluginIds: Object.entries(candidate.installationState.plugins).flatMap(([id, installation]) => installation.enabled ? [id] : []),
-  }) });
+    ...(recoveringNamedPlugins ? { pluginIds: candidate.changedPluginIds } : {
+      installedPluginIds: Object.entries(candidate.installationState.plugins).flatMap(([id, installation]) => installation.enabled ? [id] : []),
+    }),
+  });
+  const builtIn = getResolvedContributionRegistry({
+    pluginEnablementById: recoveringNamedPlugins ? Object.freeze({ ...incumbentEnablement, ...enablement }) : enablement,
+  });
   if (startupMode === 'pluginRecovery') return builtIn;
   const materializationIdsByPluginId = Object.freeze(Object.fromEntries(
     Object.entries(candidate.installationState.plugins).flatMap(([pluginId, installation]) => (
@@ -372,12 +379,13 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
                 pluginId => pluginId === undefined || !candidate.changedPluginIds.includes(pluginId),
               ))
           : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
-              params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined);
+              params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined,
+              activeRegistry?.contributes.pluginEnablementById);
       const changedPluginIdList = developmentCandidate
         ? Object.freeze([developmentCandidate.pluginId])
         : developmentRemoval
           ? Object.freeze([developmentRemoval.pluginId])
-        : candidate!.runtimeRefresh === 'admission' && activeRegistry
+        : (candidate!.runtimeRefresh === 'admission' || candidate!.runtimeRefresh === 'accountCensusRecovery') && activeRegistry
           ? [...new Set([
               ...candidate!.changedPluginIds,
               ...Object.keys(activeRegistry.contributes.pluginEnablementById ?? {}),

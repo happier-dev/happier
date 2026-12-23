@@ -108,6 +108,7 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
     pluginIds: readonly string[];
     onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
+    failedPluginIds?: Set<string>;
 }>) {
     const reads = await readNamedAccountPluginIntentReads({ ...input,
         includeDeclarationIdentities: input.onDeclarationCensus !== undefined });

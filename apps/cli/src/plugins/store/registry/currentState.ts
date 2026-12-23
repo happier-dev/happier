@@ -177,7 +177,7 @@ export type PluginRunningSessionRevocationScope = Readonly<{
   immutableGenerationId: string;
 }>;
 
-export type PluginRegistryRuntimeRefresh = 'admission' | 'daemonDatabaseAllocation' | 'mcpEventDeclarations';
+export type PluginRegistryRuntimeRefresh = 'admission' | 'accountCensusRecovery' | 'daemonDatabaseAllocation' | 'mcpEventDeclarations';
 
 export type PluginRegistryRuntimeCandidate = Readonly<{
   mutationKind: 'state' | 'install' | 'rollback' | 'uninstall';

@@ -19,6 +19,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   machineEnabledById?: Readonly<Record<string, boolean>>;
   accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
   installedPluginIds?: readonly string[] | 'current';
+  pluginIds?: readonly string[];
   signal?: AbortSignal;
   onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
 }>): Promise<Readonly<Record<string, ResolvedPluginEnablement>>> {
@@ -30,12 +31,13 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   const installedPluginIds = params?.installedPluginIds === 'current'
     ? Object.entries(snapshot?.state.plugins ?? {}).flatMap(([id, installation]) => installation.state.enabled ? [id] : [])
     : params?.installedPluginIds ?? [];
-  const pluginIds = [...new Set([
+  const pluginIds = params?.pluginIds ?? [...new Set([
     ...BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId),
     ...installedPluginIds,
   ])];
   let accountEnabledById: ReadonlyMap<string, boolean> | undefined;
   let accountIntents: Parameters<typeof withAccountPluginProjectScopes>[1] = [];
+  const failedAccountPluginIds = new Set<string>();
   let accountFailure: Parameters<typeof resolveBundledPluginEnablement>[0]['accountFailure'];
   try {
     const [{ readStoredCredentials }, { returnNullOnCliReloginRequired }] = await Promise.all([
@@ -44,13 +46,15 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     ]);
     const credentials = await (params?.accountStorageDependencies?.readCredentials ?? readStoredCredentials)()
       .catch(returnNullOnCliReloginRequired);
+    // A named recovery may only replace an admitted failure with an Account read.
+    if (!credentials && params?.pluginIds) return {};
     if (credentials) {
       const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
       const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
       const intents = await readCurrentAccountPluginEnablementIntents({ credentials,
         serverUrl: params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl(),
-        pluginIds, onDeclarationCensus: params?.onDeclarationCensus, signal: params?.signal });
-      accountEnabledById = new Map(pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
+        pluginIds, failedPluginIds: failedAccountPluginIds, onDeclarationCensus: params?.onDeclarationCensus, signal: params?.signal });
+      accountEnabledById = new Map([...intents].map(([pluginId, intent]) => [pluginId, intent?.enabled ?? true]));
       accountIntents = intents;
     }
   } catch (error) {
@@ -79,7 +83,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     });
     logger.warnLocalFile('[PLUGIN RUNTIME] Account plugin census failed', accountFailure);
   }
-  const enablement = resolveBundledPluginEnablement({ pluginIds, accountEnabledById, machineEnabledById, accountFailure });
+  const enablement = resolveBundledPluginEnablement({ pluginIds, accountEnabledById, machineEnabledById, accountFailure, failedAccountPluginIds });
   return withAccountPluginProjectScopes(enablement, accountIntents);
 }
 

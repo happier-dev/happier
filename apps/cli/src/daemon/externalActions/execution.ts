@@ -1889,8 +1889,7 @@ resolveServerFeaturesSnapshot?: () =>
               externalActionExecutionAuthorization: decorateRequesterAuthorization(authorization),
             };
           }
-          if (!confidential && !replay && !preparation
-            && (actionId === REVIEW_START_ACTION_ID_V1 || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1)) {
+          if (!confidential && !replay && !preparation && actionId === REVIEW_START_ACTION_ID_V1) {
             await pluginRuntimeController.recoverFailedAccountCensus(acceptedContext?.signal);
           }
           // Preparation admits on this same factory and custody; its result
