@@ -56,8 +56,10 @@ const privateLabelOpen = createCliPrivateLabelActionOpener({ type: 'dataKey', ma
   publicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey });
 const ctx = { surface: 'ui', authority: 'present_user', serverId: 'home' } as const;
 const codex = resource('codex', { pluginId: 'happier.agent.codex', localId: 'openai-codex' });
+type PluginProjection = Awaited<ReturnType<NonNullable<ActionExecutorDeps['machinePluginProjectionRead']>>>;
 function dependencies(): ActionExecutorDeps {
-  return { privateLabelOpen, machinePluginProjectionRead: async () => projection,
+  // The daemon RPC is faked with only the Agent and Provider facts these consumers read.
+  return { privateLabelOpen, machinePluginProjectionRead: async () => projection as unknown as PluginProjection,
     homeDomainAction: async ({ actionId, input }) => actionId === 'teams.list' ? { items: [TEAM], nextCursor: null }
       : actionId === 'teams.get' ? TEAM : { resources: [codex], nextCursor: null, ...('teamIds' in (input as Record<string, unknown>) ? { failures: [] } : {}) },
     providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX,
