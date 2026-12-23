@@ -276,7 +276,7 @@ export function resolveServerSelection(params: Readonly<{
 
 type RecoveryHomeSelection =
   | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean }>)
-  | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'unsupported' }>;
+  | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'home_not_selected' | 'home_unreachable' | 'unsupported' }>;
 
 /** Select one destination for a recovery proof while its persisted profile stays selected. */
 export async function resolveRecoveryHomeSelection(params: Readonly<{
@@ -288,7 +288,7 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
 }>): Promise<RecoveryHomeSelection> {
   const [
     { resolveServerProfileHomeIdentityId },
-    { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot },
+    { observeServerFeaturesSnapshot, readMissingHomeIdentityCause, readServerIdentityIdFromFeaturesSnapshot },
     { normalizeServerHttpBaseUrl },
     { canonicalizeKeyChallengeV2AudienceOrigin },
   ] = await Promise.all([
@@ -313,7 +313,7 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   const snapshot = await readHome(selected.apiServerUrl);
   params.signal?.throwIfAborted();
   const reachedIdentity = readServerIdentityIdFromFeaturesSnapshot(snapshot);
-  if (!reachedIdentity) return { ok: false, code: supplied ? 'home-address-mismatch' : 'unsupported' };
+  if (!reachedIdentity) return { ok: false, code: supplied ? 'home-address-mismatch' : readMissingHomeIdentityCause(selected.serverUrl, snapshot) };
   if (savedIdentity && reachedIdentity !== savedIdentity) return { ok: false, code: 'home-identity-mismatch' };
 
   const policyLocked = params.organizationPolicy.status === 'loaded' && params.organizationPolicy.policy.home?.locked;

@@ -185,6 +185,26 @@ it.each([
   expect(signInActive).toBe(false);
 });
 
+it.each([
+  { signIn: 'recovery key', command: () => login() },
+  { signIn: 'email and password', command: emailLogin },
+].flatMap(item => [
+  { ...item, home: 'is unreachable', answer: () => Promise.reject(new TypeError('fetch failed')), code: 'home_unreachable', says: /reach/u },
+  { ...item, home: 'has a passing error', answer: async () => new Response('{}', { status: 503 }), code: 'home_unreachable', says: /reach/u },
+  { ...item, home: 'is too old', answer: async () => new Response('{}', { status: 404 }), code: 'unsupported', says: /Update it/u },
+  { ...item, home: 'is not selected', answer: null, code: 'home_not_selected', says: /happier server set/u },
+]))('names the cause when the Home $home: $signIn', async ({ command, answer, code, says }) => {
+  // An answer is remembered per address, so no case may share one.
+  env.patch({ HAPPIER_SERVER_URL: answer ? `https://${randomBytes(8).toString('hex')}.example.test` : undefined });
+  reloadConfiguration();
+  if (answer) vi.stubGlobal('fetch', vi.fn<typeof fetch>(answer));
+  else expect(configuration.serverUrl).toBe('');
+  const { error } = await command();
+  expect(error.code).toBe(code);
+  expect(error.message).toMatch(says);
+  if (code !== 'unsupported') expect(error.message).not.toMatch(/[Uu]pdate/u);
+});
+
 it('keeps the new email sign-in when it is unknown whether this Machine was registered', async () => {
   serveHome(new URL(configuration.serverUrl).origin, 'b'.repeat(64));
   vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockRejectedValue(new Error('Machine registration unavailable'));

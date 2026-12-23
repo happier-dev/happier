@@ -31,7 +31,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
 import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
@@ -61,6 +61,8 @@ class NativeEmailCommandError extends Error {
   ) {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
+      home_not_selected: 'No Home is selected. Run happier server set --server-url <address> first.',
+      home_unreachable: 'Can\u2019t reach the selected Home. Check its address and your connection, then try again.',
       not_authenticated: 'Run happier auth login for the selected Home first.',
       present_user_required:
         'Use the selected Home\u2019s stored interactive login. API tokens cannot change email or passwords.',
@@ -207,7 +209,7 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
   const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl });
   const serverIdentityId =
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
-  if (!serverIdentityId) throw new NativeEmailCommandError('unsupported');
+  if (!serverIdentityId) throw new NativeEmailCommandError(readMissingHomeIdentityCause(serverUrl, snapshot));
   acceptSignInHome(serverApiUrl);
   const invitationToken = readFlagValue(args, '--invitation-token');
   return {

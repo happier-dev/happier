@@ -36,6 +36,12 @@ export type CliServerFeaturesSnapshot =
       retryLater?: RetryLaterHints;
     }>;
 
+/** Why no Home identified itself. Only a Home that answered without its identity is too old. */
+export function readMissingHomeIdentityCause(serverUrl: string, snapshot: CliServerFeaturesSnapshot): 'home_not_selected' | 'home_unreachable' | 'unsupported' {
+  if (!serverUrl) return 'home_not_selected';
+  return snapshot.status === 'error' ? 'home_unreachable' : 'unsupported';
+}
+
 /** Portable Home identity from an existing observation of the exact bound origin.
  * Undefined preserves retryable context custody; null is a ready older Home
  * without this capability, not permission to substitute a local profile id.
