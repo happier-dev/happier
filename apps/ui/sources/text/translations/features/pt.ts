@@ -4029,6 +4029,7 @@ const addFlowsTranslations = { pt: {
         homeSignInTitleUnnamed: 'Como vai iniciar sessão neste Home?',
         homeReadyUnnamed: 'O seu Home está pronto',
         homeConnectedUnnamed: 'Está ligado a este dispositivo.',
+        cloudMachineBeingSetUp: ({ machine }) => `${machine} está a ser preparado. Esta página continua sozinha quando estiver pronto.`,
         whichMachineTitle: 'Que máquina deve juntar-se?',
         whichMachineSubtitle: ({ home }) => `Junta-se a ${home}.`,
         whichMachineSubtitleSession: ({ home }) => `Junta-se a ${home} e depois esta sessão corre nela.`,

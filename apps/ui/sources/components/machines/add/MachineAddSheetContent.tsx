@@ -1,6 +1,5 @@
 import * as React from 'react';
-import { ManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
-import type { ManagedMachineConfigurationRequest } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
+import { ManagedOneOffMachineFlow, type ManagedMachineFlowRequest } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -20,7 +19,7 @@ export type MachineAddSheetProps = CustomModalInjectedProps &
     onUseMachine: (
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
-    createConfiguration?: ManagedMachineConfigurationRequest;
+    createConfiguration?: ManagedMachineFlowRequest;
   }>;
 
 /** The Connect a machine sheet's content: the one Add a machine flow, in its sheet presentation. */
@@ -57,6 +56,8 @@ export function MachineAddSheetContent(props: MachineAddSheetProps) {
   if (!setChrome) return null;
   if (creating && createConfiguration) return <ManagedOneOffMachineFlow
     {...createConfiguration} setChrome={setChrome} onClose={onClose} onBack={backToWays}
+    // Created here, it is the opener's page that continues, not the new machine's.
+    onCreated={onClose}
   />;
   return (
     <MachineAddFlowSheet

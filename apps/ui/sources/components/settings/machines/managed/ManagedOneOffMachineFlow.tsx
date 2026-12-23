@@ -57,6 +57,8 @@ export function ManagedOneOffMachineFlow(
       onClose: () => void;
       /** An enclosing flow's previous step, before choosing a provider: its one step counts in the dots. */
       onBack?: () => void;
+      /** A flow over a page that waits for the machine: it stays there instead of opening the machine's page. */
+      onCreated?: () => void;
       /** The modal's chrome; a host sheet that presents the flow in place passes none and keeps its own. */
       setChrome?: CustomModalInjectedProps['setChrome'];
     }>,
@@ -196,6 +198,7 @@ export function ManagedOneOffMachineFlow(
           : {})}
         onUse={props.onUse ? use : undefined}
         createOnUse={props.createOnUse}
+        onCreated={props.onCreated}
         startsSession={props.startsSession}
         {...(props.creationScope ? { creationScope: props.creationScope } : {})}
         allowPrewarm={props.allowPrewarm}

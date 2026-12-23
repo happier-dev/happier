@@ -325,6 +325,7 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
 
   const unavailableNote = unavailableReason ? (
     <HappierText
+      variant="meta"
       tone="secondary"
       style={HAPPIER_EMPTY_STATE_FRAME.unavailableReason}
     >

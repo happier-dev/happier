@@ -3994,6 +3994,7 @@ const addFlowsTranslations = { ja: {
         homeSignInTitleUnnamed: 'この Home にどの方法でサインインしますか？',
         homeReadyUnnamed: 'Home の準備ができました',
         homeConnectedUnnamed: 'このデバイスに接続されています。',
+        cloudMachineBeingSetUp: ({ machine }) => `${machine} を準備しています。準備ができると、このページは自動で続行します。`,
         whichMachineTitle: 'どのマシンを参加させますか？',
         whichMachineSubtitle: ({ home }) => `${home} に参加します。`,
         whichMachineSubtitleSession: ({ home }) => `${home} に参加し、このセッションはそこで実行されます。`,

@@ -53,7 +53,7 @@ export type PresentMachineAddSheetInput = Readonly<{
   serverId?: string;
   /** A machine joined and the person chose Use: the sheet closes first, then this runs. */
   onUseMachine: MachineAddSheetProps['onUseMachine'];
-  /** Create one runs the shared one-off flow inside this sheet and returns its draft to the opener. */
+  /** Create one runs the shared one-off flow inside this sheet: its draft returns to an opener that uses it, or it creates. */
   createConfiguration?: MachineAddSheetProps['createConfiguration'];
 }>;
 

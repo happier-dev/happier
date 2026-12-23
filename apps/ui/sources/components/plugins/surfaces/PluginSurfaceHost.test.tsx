@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { TriageSourcesContributionProtocolV1 } from '@happier-dev/triage-protocol/v1';
@@ -4365,8 +4366,8 @@ describe('PluginSurfacePlacementHost', () => {
         }
     });
 
-    it.each(['appPage', 'settingsPage'] as const)(
-        'lets a %s Action failure claim the host Add a machine recovery', async container => {
+    it.each([['appPage', false], ['settingsPage', false], ['settingsPage', true]] as const)(
+        'adds the missing Machine in place from a %s Action failure (cloud Machine on its way: %s)', async (container, beingMade) => {
         const { Action, LoadingState } = await import('@happier-dev/plugin-ui');
         const { projectPluginActionRejectionV1 } = await import('@happier-dev/plugin-ui/hostApi');
         const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
@@ -4377,6 +4378,13 @@ describe('PluginSurfacePlacementHost', () => {
         const retryArchive = vi.fn();
         const push = vi.spyOn(router, 'push');
         onTestFinished(() => push.mockRestore());
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('machine-add');
+        onTestFinished(() => show.mockRestore());
+        const cloudMachine = { id: 'cloud-1', homeId: 'srv_server_a', custodianAccountId: 'account-a',
+            launch: { provider: { pluginId: 'acme.cloud', localId: 'cloud' }, schemaVersion: 1, name: 'Always box', choices: {} },
+            allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } satisfies ManagedMachineV1;
         reactNativeSurfaceRuntime.enabled = true;
         reactNativeSurfaceRuntime.module = {
             renderSurface: defineUiSurface(function Page(context: RenderContext) {
@@ -4395,7 +4403,8 @@ describe('PluginSurfacePlacementHost', () => {
             }),
         };
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
-            path => path === '/v1/machines' ? Response.json([]) : undefined);
+            path => path === '/v1/machines' ? Response.json([])
+                : path === '/v1/machines/managed/actions/list' ? Response.json({ machines: beingMade ? [cloudMachine] : [] }) : undefined);
         const lifetime = pluginSurfaceAccountLifetime.value!;
         act(() => storage.getState().applyMachines([], true, { sourceServerId: lifetime.scope.serverId }));
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
@@ -4444,11 +4453,20 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Retry archive');
             expect(screen.getTextContent()).not.toContain('Try again');
-            expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.noMachine'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(beingMade
+                ? t('addFlows.cloudMachineBeingSetUp', { machine: 'Always box' }) : t('settingsPlugins.targetSelection.noMachine')));
             const action = screen.findByTestId('plugin-surface-machine-required-action');
             expect(action).not.toBeNull();
             await act(async () => { action!.props.onPress(); });
-            expect(push).toHaveBeenCalledWith('/settings/machines/add');
+            if (beingMade) {
+                expect(push).toHaveBeenCalledWith(`/settings/machines/managed/cloud-1?serverId=${encodeURIComponent(lifetime.scope.serverId)}`);
+                expect(show).not.toHaveBeenCalled();
+            } else {
+                // The page stays: the one Connect a machine sheet opens over it, and it can create a cloud machine.
+                expect(push).not.toHaveBeenCalled();
+                expect(show.mock.calls.at(-1)![0].props).toMatchObject({ purpose: 'machine', serverId: lifetime.scope.serverId,
+                    createConfiguration: { serverId: lifetime.scope.serverId, accountId: 'account-a', preset: null } });
+            }
             expect(retry).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
     });

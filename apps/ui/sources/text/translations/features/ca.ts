@@ -4035,6 +4035,7 @@ const addFlowsTranslations = { ca: {
         homeSignInTitleUnnamed: 'Com iniciaràs la sessió en aquest Home?',
         homeReadyUnnamed: 'El teu Home està a punt',
         homeConnectedUnnamed: 'Està connectat a aquest dispositiu.',
+        cloudMachineBeingSetUp: ({ machine }) => `${machine} s’està preparant. Aquesta pàgina continua sola quan estigui a punt.`,
         whichMachineTitle: 'Quina màquina s’hi ha d’unir?',
         whichMachineSubtitle: ({ home }) => `S’uneix a ${home}.`,
         whichMachineSubtitleSession: ({ home }) => `S’uneix a ${home} i després aquesta sessió s’hi executa.`,

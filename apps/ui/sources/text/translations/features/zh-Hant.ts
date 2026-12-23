@@ -3960,6 +3960,7 @@ const addFlowsTranslations = { 'zh-Hant': {
         homeSignInTitleUnnamed: '你將如何登入此 Home？',
         homeReadyUnnamed: '你的 Home 已就緒',
         homeConnectedUnnamed: '它已連線到此裝置。',
+        cloudMachineBeingSetUp: ({ machine }) => `正在準備 ${machine}。準備好後，此頁面會自動繼續。`,
         whichMachineTitle: '要加入哪台機器？',
         whichMachineSubtitle: ({ home }) => `它將加入 ${home}。`,
         whichMachineSubtitleSession: ({ home }) => `它將加入 ${home}，然後此工作階段在它上面執行。`,

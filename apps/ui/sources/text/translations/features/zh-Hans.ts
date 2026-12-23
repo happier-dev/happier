@@ -3939,6 +3939,7 @@ const addFlowsTranslations = { 'zh-Hans': {
         homeSignInTitleUnnamed: '你将如何登录此 Home？',
         homeReadyUnnamed: '你的 Home 已就绪',
         homeConnectedUnnamed: '它已连接到此设备。',
+        cloudMachineBeingSetUp: ({ machine }) => `正在准备 ${machine}。准备好后，此页面会自动继续。`,
         whichMachineTitle: '要加入哪台机器？',
         whichMachineSubtitle: ({ home }) => `它将加入 ${home}。`,
         whichMachineSubtitleSession: ({ home }) => `它将加入 ${home}，然后此会话在它上面运行。`,

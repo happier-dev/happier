@@ -139,6 +139,8 @@ export type AddFlowsTranslation = Readonly<{
     homeSignInTitleUnnamed: string;
     homeReadyUnnamed: string;
     homeConnectedUnnamed: string;
+    /** A page that needs a machine, while the cloud machine made for it is on its way. */
+    cloudMachineBeingSetUp: (params: Readonly<{ machine: string; }>) => string;
     whichMachineTitle: string;
     whichMachineSubtitle: (params: Readonly<{ home: string; }>) => string;
     whichMachineSubtitleSession: (params: Readonly<{ home: string; }>) => string;
@@ -300,6 +302,7 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSignInTitleUnnamed: 'How will you sign in to this Home?',
         homeReadyUnnamed: 'Your Home is ready',
         homeConnectedUnnamed: 'It’s connected to this device.',
+        cloudMachineBeingSetUp: ({ machine }) => `${machine} is being set up. This page continues by itself once it’s ready.`,
         whichMachineTitle: 'Which Machine should join?',
         whichMachineSubtitle: ({ home }) => `It joins ${home}.`,
         whichMachineSubtitleSession: ({ home }) => `It joins ${home}, then this Session runs on it.`,

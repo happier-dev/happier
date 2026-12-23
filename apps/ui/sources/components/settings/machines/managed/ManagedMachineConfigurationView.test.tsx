@@ -3555,6 +3555,43 @@ describe('mounted managed configurator', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
+  it('closes Connect a machine over the page that opened it once its cloud machine is being made', async () => {
+    const initial = await mountAddRoute('create-over-page');
+    const serverId = route.params.serverId!;
+    await initial.unmount();
+    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+      const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
+      const request = readProvisionerRequest(authorization.envelope);
+      return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
+        execution: { ok: true, result: { managedId: 'made-over-page' } } } };
+    } });
+    harness.answer(serverId, '/v1/actions/machines.managed.get', { status: 403, body: { code: 'permission_denied' } });
+    const { MachineAddSheetContent } = await import('@/components/machines/add/MachineAddSheetContent');
+    const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
+    const { t } = await import('@/text');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const onClose = vi.fn();
+    const screen = await renderScreen(<ModalChromeHost>
+      {setChrome => <MachineAddSheetContent purpose="machine" serverId={serverId} setChrome={setChrome} onClose={onClose}
+        onUseMachine={vi.fn()} createConfiguration={{ serverId, accountId: 'owner', preset: null, startsSession: false,
+          initialConfiguration: { serverId, controller: defaultController,
+            provisioner: buildQualifiedPluginContributionKey(provisioner.contribution) } }} />}
+    </ModalChromeHost>);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.choice:create')).not.toBeNull());
+      await screen.pressByTestIdAsync('machine-add-sheet.choice:create');
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create'), screen.getTextContent()).not.toBeNull());
+      await act(async () => screen.tree.findAllByType(HappierChoiceField)
+        .find(node => node.props.label === t('managedMachines.config.size'))!.props.onChange('small'));
+      await waitForHomeGovernance(() => expect(createDisabled(screen), screen.getTextContent()).toBe(false));
+      expect(onClose).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(route.replace).not.toHaveBeenCalled();
+      expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
   it.each(['mounted', 'unmounted'] as const)('answers admitted requester pairing from configurator Create without mounting the detail page (%s)', async visibility => {
     const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const token = createAccountTokenForTests('owner', { currentAccount: true });
