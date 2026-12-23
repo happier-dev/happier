@@ -851,7 +851,7 @@ describe('AuthContext.login', () => {
         const token = buildTokenWithSub('server-test');
         await storeCredentials(home, { token });
         await connection.switchConnectionToActiveServer();
-        await markFirstKeyCustody(home, 'account-test');
+        await markFirstKeyCustody(home, 'server-test');
         await expect(TokenStorage.readPendingExternalAuthState()).resolves.toMatchObject({
             serverMismatch: false,
             value: { accountEncryptionFirstKey: { migrationSubmissionAttempted: true } },

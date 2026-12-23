@@ -16252,7 +16252,10 @@ settingsSession: {
         secretKeyMissing: 'Clau de recuperació no disponible. Restaura el teu compte primer.',
         firstKeyRecovery: {
             title: 'Acaba de configurar el xifratge', description: 'Happier encara conserva la clau de recuperació d’una configuració de xifratge que potser ja s’ha completat. Acaba la configuració abans de tancar la sessió o canviar de compte.',
-            warning: 'Pot ser que el xifratge ja s’hagi aplicat. Descartar aquesta clau de recuperació pot fer que perdis l’accés al compte permanentment.', finish: 'Acaba de configurar el xifratge', keep: 'Conserva la clau de recuperació', abandon: 'Descarta la clau de recuperació', abandonConfirmTitle: 'Vols descartar la clau de recuperació?', failed: 'L’estat de recuperació ha canviat o no s’ha pogut esborrar. S’han conservat les credencials i la clau de recuperació. Torna-ho a provar.',
+            warning: 'Pot ser que el xifratge ja s’hagi aplicat. Descartar aquesta clau de recuperació pot fer que perdis l’accés al compte permanentment.', finish: 'Acaba de configurar el xifratge', keep: 'Conserva la clau de recuperació', abandon: 'Descarta la clau de recuperació', abandonConfirmTitle: 'Vols descartar la clau de recuperació?',
+            keyInUse: 'El teu compte ja fa servir aquesta clau, així que no es pot descartar. Tria «Acaba de configurar el xifratge».',
+            homeUnreachable: 'Ara mateix Happier no ho pot comprovar amb aquest Home. La clau de recuperació es conserva. Torna-ho a provar quan el Home estigui disponible.',
+            failed: 'L’estat de recuperació ha canviat o no s’ha pogut esborrar. S’han conservat les credencials i la clau de recuperació. Torna-ho a provar.',
         },
         restoreRequiredTitle: 'Cal restaurar',
         restoreRequiredBody:

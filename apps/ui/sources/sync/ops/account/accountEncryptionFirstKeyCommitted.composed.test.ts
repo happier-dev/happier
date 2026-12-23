@@ -1,4 +1,4 @@
-import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { expect, it, vi } from 'vitest';
 
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -16,7 +16,9 @@ const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await i
 const { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { resumeAccountEncryptionFirstKeyExternalAuth } = await import('./accountEncryptionFirstKeyExternalAuth');
+const { abandonAccountEncryptionFirstKeyExternalAuth, guardAccountEncryptionFirstKeyCredentialMutation,
+    resumeAccountEncryptionFirstKeyExternalAuth, retryPendingAccountEncryptionFirstKeyExternalAuth } = await import('./accountEncryptionFirstKeyExternalAuth');
+const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 
 it.each(['email_password', 'mtls', 'github'] as const)('stores the committed first key for %s when the Home pushes E2EE before acknowledging the migration', async provider => {
     const localStorage = installLocalStorageMock();
@@ -81,4 +83,88 @@ it.each(['email_password', 'mtls', 'github'] as const)('stores the committed fir
         await homes.reset();
         localStorage.restore();
     }
+});
+
+/** A setup whose migration response never reached this device: the only copy of the key is its pending record. */
+async function interruptedSetup(name: string, committed: boolean) {
+    const localStorage = installLocalStorageMock();
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    const serverUrl = `https://interrupted-${name}.example.test`;
+    const fixture = await createAccountEncryptionFirstKeyFixture({ accountId: `interrupted-${name}` });
+    const serverId = await homes.addHome({ name: 'Interrupted Home', serverUrl, serverIdentityId: `srv_interrupted_${name}`,
+        accountId: fixture.accountId, credentials: fixture.currentCredentials });
+    const target = { serverId, serverUrl };
+    const now = Date.now();
+    const signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(Buffer.from(fixture.request.keyProof!.publicKey, 'base64url'));
+    const home = { reachable: true, accountSeq: 9, committedSeq: null as number | null };
+    homes.answer(serverId, '/v1/account/encryption/currentness', { select: () => home.reachable
+        ? { body: home.committedSeq === null ? createPlainAccountEncryptionCurrentnessFixture()
+            : { ...createAccountEncryptionCurrentnessFixtureForCredentials(fixture.proposedCredentials), signingKeyFingerprint } }
+        : { dispatchThenFail: true } });
+    // The Home replays its receipt only while nothing else has changed on the Account.
+    homes.answer(serverId, 'POST /v1/account/encryption/migrate', { select: () => {
+        if (home.committedSeq === null) {
+            if (committed) home.committedSeq = home.accountSeq;
+            return { dispatchThenFail: true };
+        }
+        return home.committedSeq === home.accountSeq
+            ? { body: { success: true, mode: 'e2ee', accountVersion: home.committedSeq, settingsVersion: 4 } }
+            : { status: 400, body: { error: 'migration_inventory_changed' } };
+    } });
+    const pending = 'first-key-step-up-pending';
+    expect(await TokenStorage.setPendingExternalAuth({
+        ...target, provider: 'email_password', proof: 'first-key-step-up-proof', secret: fixture.proposedCredentials.secret,
+        returnTo: '/settings/account/security',
+        accountEncryptionFirstKey: { accountId: fixture.accountId, pending, requestJson: JSON.stringify(fixture.request),
+            requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({
+                request: fixture.request, accountId: fixture.accountId, sourceMode: 'plain' }),
+            createdAt: now, expiresAt: now + ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS },
+    }, target)).toBe(true);
+    const persistCredentials: Parameters<typeof retryPendingAccountEncryptionFirstKeyExternalAuth>[0]['persistCredentials'] = async credentials => ({
+        kind: await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials) ? 'completed' : 'failed' });
+    await expect(resumeAccountEncryptionFirstKeyExternalAuth({ provider: 'email_password', pending, target,
+        currentCredentials: fixture.currentCredentials, persistCredentials })).rejects.toThrow();
+    // Any other Account change, such as one Session update from a running daemon.
+    home.accountSeq += 1;
+    return {
+        home, fixture, target,
+        finish: () => retryPendingAccountEncryptionFirstKeyExternalAuth({ target, currentCredentials: fixture.currentCredentials, persistCredentials }),
+        abandon: async () => {
+            const guard = await guardAccountEncryptionFirstKeyCredentialMutation(target);
+            if (guard.kind !== 'finish_encryption_setup') throw new Error('Expected the interrupted setup to keep its key');
+            return await abandonAccountEncryptionFirstKeyExternalAuth(guard.recovery);
+        },
+        readPendingSecret: async () => (await TokenStorage.readPendingExternalAuthStateForServerUrl(serverUrl, { serverId })).value?.secret ?? null,
+        readCredentials: () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId }),
+        dispose: async () => { await homes.reset(); localStorage.restore(); },
+    };
+}
+
+it('finishes an interrupted setup after another Account change makes the Home refuse the replay', async () => {
+    const setup = await interruptedSetup('finish', true);
+    try {
+        await expect(setup.finish()).resolves.toMatchObject({ mode: 'e2ee' });
+        expect(await setup.readCredentials()).toEqual(setup.fixture.proposedCredentials);
+        expect(await setup.readPendingSecret()).toBeNull();
+    } finally { await setup.dispose(); }
+});
+
+it('never discards the key an interrupted setup already committed, or one the Home cannot confirm', async () => {
+    const setup = await interruptedSetup('abandon', true);
+    try {
+        await expect(setup.abandon()).resolves.toEqual({ kind: 'key_in_use' });
+        expect(await setup.readPendingSecret()).toBe(setup.fixture.proposedCredentials.secret);
+        setup.home.reachable = false;
+        await expect(setup.abandon()).resolves.toEqual({ kind: 'home_unreachable' });
+        expect(await setup.readPendingSecret()).toBe(setup.fixture.proposedCredentials.secret);
+    } finally { await setup.dispose(); }
+});
+
+it('discards the key of an interrupted setup the Home never committed', async () => {
+    const setup = await interruptedSetup('uncommitted', false);
+    try {
+        await expect(setup.abandon()).resolves.toEqual({ kind: 'abandoned' });
+        expect(await setup.readPendingSecret()).toBeNull();
+    } finally { await setup.dispose(); }
 });

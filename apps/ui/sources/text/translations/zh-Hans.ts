@@ -16350,6 +16350,8 @@ settingsSession: {
       keep: '保留恢复密钥',
       abandon: '丢弃恢复密钥',
       abandonConfirmTitle: '丢弃恢复密钥？',
+      keyInUse: '你的账户已在使用此密钥，因此无法丢弃。请选择“完成加密设置”。',
+      homeUnreachable: 'Happier 目前无法向此 Home 确认。你的恢复密钥已保留。请在 Home 可访问时重试。',
       failed: '恢复状态已更改或无法清除。你的凭据和恢复密钥已保留。请重试。',
     },
       ...accountEncryptionRecoveryTranslations['zh-Hans'],

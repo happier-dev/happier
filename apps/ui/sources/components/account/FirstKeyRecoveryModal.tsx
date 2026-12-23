@@ -10,11 +10,18 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { Modal } from '@/modal';
 import { t, tLoose } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import { HappyError } from '@/utils/errors/errors';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 export type FirstKeyRecoveryActionResult =
     | Readonly<{ kind: 'completed' }>
-    | Readonly<{ kind: 'recovery_failed' }>;
+    | Readonly<{ kind: 'recovery_failed' | 'key_in_use' | 'home_unreachable' }>;
+
+const FAILURE_COPY = {
+    recovery_failed: 'settingsAccount.firstKeyRecovery.failed',
+    key_in_use: 'settingsAccount.firstKeyRecovery.keyInUse',
+    home_unreachable: 'settingsAccount.firstKeyRecovery.homeUnreachable',
+} as const;
 
 const stylesheet = StyleSheet.create((theme) => ({
     body: {
@@ -54,7 +61,7 @@ export function FirstKeyRecoveryModal(
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const [busy, setBusy] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
+    const [failed, setFailed] = React.useState<Exclude<FirstKeyRecoveryActionResult['kind'], 'completed'> | null>(null);
     const inFlightRef = React.useRef(false);
     const run = React.useCallback(async (
         action: () => Promise<FirstKeyRecoveryActionResult>,
@@ -63,16 +70,17 @@ export function FirstKeyRecoveryModal(
         if (inFlightRef.current) return;
         inFlightRef.current = true;
         setBusy(true);
-        setFailed(false);
-        const result = await action()
-            .catch(() => ({ kind: 'recovery_failed' as const }));
+        setFailed(null);
+        const result = await action().catch((error: unknown) => ({
+            kind: error instanceof HappyError && error.kind === 'network' ? 'home_unreachable' as const : 'recovery_failed' as const,
+        }));
         if (result.kind === 'completed') {
             props.onSettled(outcome);
             props.onClose();
             return;
         }
         inFlightRef.current = false;
-        setFailed(true);
+        setFailed(result.kind);
         setBusy(false);
     }, [props]);
     const abandon = React.useCallback(async () => {
@@ -180,9 +188,7 @@ export function FirstKeyRecoveryModal(
                     accessibilityRole="alert"
                     accessibilityLiveRegion="assertive"
                 >
-                    {tLoose(
-                        'settingsAccount.firstKeyRecovery.failed',
-                    )}
+                    {tLoose(FAILURE_COPY[failed])}
                 </Text>
             ) : null}
         </View>

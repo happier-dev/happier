@@ -103,12 +103,7 @@ export async function presentFirstKeyCredentialLifecycle(
                             await abandonAccountEncryptionFirstKeyExternalAuth(
                                 result.recovery,
                             );
-                        if (abandoned.kind !== 'abandoned') {
-                            return {
-                                kind:
-                                    'recovery_failed',
-                            };
-                        }
+                        if (abandoned.kind !== 'abandoned') return abandoned;
                         exactCustodyAbandoned = true;
                     }
                     const mutation = await (

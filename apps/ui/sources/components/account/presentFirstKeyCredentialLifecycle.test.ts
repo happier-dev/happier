@@ -11,6 +11,7 @@ import { createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-d
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { presentFirstKeyCredentialLifecycle } from './presentFirstKeyCredentialLifecycle';
 
@@ -22,7 +23,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 type ShownConfig = Readonly<{
     props: Readonly<{
         finish: () => Promise<Readonly<{ kind: 'completed' | 'recovery_failed' }>>;
-        abandon: () => Promise<Readonly<{ kind: 'completed' | 'recovery_failed' }>>;
+        abandon: () => Promise<Readonly<{ kind: 'completed' | 'recovery_failed' | 'home_unreachable' }>>;
         onSettled: (outcome: 'finish' | 'abandon' | 'keep') => void;
     }>;
     onRequestClose: () => void;
@@ -147,7 +148,7 @@ describe('presentFirstKeyCredentialLifecycle', () => {
 
     it('retries abandonment and the requested mutation without removing custody twice', async () => {
         const beforeCustodyKeys = new Set(storage.store.keys());
-        const { result } = await retainRecovery();
+        const { result, fixture } = await retainRecovery();
         const custodyKeys = new Set([...storage.store.keys()].filter((key) => !beforeCustodyKeys.has(key)));
         expect(custodyKeys.size).toBeGreaterThan(0);
         const afterAbandon = vi.fn().mockResolvedValueOnce({ kind: 'recovery_failed' }).mockResolvedValueOnce({ kind: 'completed' });
@@ -155,6 +156,15 @@ describe('presentFirstKeyCredentialLifecycle', () => {
         const presented = presentFirstKeyCredentialLifecycle({ run: async () => result, afterAbandon, onCompleted });
         await vi.waitFor(() => expect(mocks.show).toHaveBeenCalledTimes(1));
         const config = shownConfig();
+        // The Home is out of reach: nothing shows that the key is unused, so it stays.
+        await expect(config.props.abandon()).resolves.toEqual({ kind: 'home_unreachable' });
+        expect(await pending()).not.toBeNull();
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, fixture.currentCredentials)).toBe(true);
+        setRuntimeFetch(async (input: RequestInfo | URL) => {
+            const response = createPlainAccountEncryptionCurrentnessHttpResponse(new URL(input instanceof Request ? input.url : String(input)).pathname);
+            if (!response) throw new TypeError('Failed to fetch');
+            return response;
+        });
         storage.removeItemMock.mockImplementation((key) => {
             if (custodyKeys.has(key)) throw new Error('Storage unavailable');
             storage.store.delete(key);

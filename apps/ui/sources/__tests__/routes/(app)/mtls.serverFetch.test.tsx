@@ -5,6 +5,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { act } from 'react-test-renderer';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -71,6 +72,7 @@ let claimResponse: unknown;
 let claimStatus: number;
 let claimGate: Promise<void> | null;
 let failRecovery = false;
+let confirmsAccountIsPlain = false;
 let request: ReturnType<typeof vi.fn<typeof import('@/utils/system/runtimeFetch')['runtimeFetch']>>;
 let login: MockInstance<NonNullable<ReturnType<typeof import('@/auth/context/AuthContext')['getCurrentAuth']>>['loginWithCredentials']>;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
@@ -84,6 +86,7 @@ beforeEach(async () => {
     restoreLocks = installWebLockManagerMock().restore;
     boundary.params = { code: 'mtls-code', admissionReference: undefined };
     failRecovery = false;
+    confirmsAccountIsPlain = false;
     const fixture = createDirectoryHttpFixture();
     token = fixture.token;
     claimResponse = { token };
@@ -111,6 +114,8 @@ beforeEach(async () => {
             expect(JSON.parse(String(init?.body))).toEqual({ expectedAccountId: 'account-home' });
             return json({ error: 'internal' }, 503);
         }
+        const plainAccount = confirmsAccountIsPlain ? createPlainAccountEncryptionCurrentnessHttpResponse(url.pathname) : null;
+        if (plainAccount) return plainAccount;
         // Unavailable neighbouring reads do not fabricate Account data or authority.
         return json({ error: 'not-found' }, 404);
     });
@@ -140,6 +145,7 @@ afterEach(async () => {
             const target = { serverId: home.id, serverUrl: home.serverUrl };
             const guarded = await guardAccountEncryptionFirstKeyCredentialMutation(target);
             if (guarded.kind === 'finish_encryption_setup') {
+                confirmsAccountIsPlain = true;
                 expect(await abandonAccountEncryptionFirstKeyExternalAuth(guarded.recovery)).toEqual({ kind: 'abandoned' });
             } else {
                 expect(await TokenStorage.clearPendingExternalAuth(target)).toBe(true);

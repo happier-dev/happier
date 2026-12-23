@@ -16840,6 +16840,8 @@ settingsSession: {
       keep: 'Conservar la clave de recuperación',
       abandon: 'Descartar la clave de recuperación',
       abandonConfirmTitle: '¿Descartar la clave de recuperación?',
+      keyInUse: 'Tu cuenta ya usa esta clave, así que no se puede descartar. Elige «Terminar la configuración del cifrado».',
+      homeUnreachable: 'Happier no puede comprobarlo con este Home ahora mismo. Tu clave de recuperación se conserva. Inténtalo de nuevo cuando el Home esté disponible.',
       failed: 'El estado de recuperación cambió o no se pudo borrar. Se conservaron tus credenciales y tu clave de recuperación. Inténtalo de nuevo.',
     },
       ...accountEncryptionRecoveryTranslations['es'],

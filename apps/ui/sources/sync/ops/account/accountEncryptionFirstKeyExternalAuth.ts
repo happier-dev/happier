@@ -104,6 +104,10 @@ export type AccountEncryptionFirstKeyCredentialMutationResult =
 
 export type AccountEncryptionFirstKeyAbandonResult =
     | Readonly<{ kind: 'abandoned' }>
+    /** The Home already uses this key: it is the only way into the Account. */
+    | Readonly<{ kind: 'key_in_use' }>
+    /** The Home gave no definite answer, so the key stays. */
+    | Readonly<{ kind: 'home_unreachable' }>
     | Readonly<{ kind: 'recovery_failed' }>;
 
 export type AccountEncryptionFirstKeyRejectedCredentialMarkResult =
@@ -300,6 +304,11 @@ export async function abandonAccountEncryptionFirstKeyExternalAuth(
         || !isMarkedFirstKeyCustody(recovery.pending)
     ) {
         return { kind: 'recovery_failed' };
+    }
+    try {
+        if (await isPendingFirstKeyCommitted(recovery)) return { kind: 'key_in_use' };
+    } catch {
+        return { kind: 'home_unreachable' };
     }
     const removed =
         await TokenStorage.clearPendingExternalAuth({
@@ -721,13 +730,59 @@ function resolveFirstKeyReturnTo(
     return normalizeInternalReturnPath(state.returnTo) ?? '/settings/account';
 }
 
+/** Whether the Home's Account already uses this pending key. Throws unless the Home gives a definite answer. */
+async function isPendingFirstKeyCommitted(recovery: AccountEncryptionFirstKeyRecoveryHandle): Promise<boolean> {
+    const state = recovery.pending;
+    if (typeof state.secret !== 'string') return invalidExternalAuth();
+    const target = normalizeFirstKeyHomeTarget({
+        serverId: recovery.serverId ?? state.serverId, serverUrl: recovery.serverUrl ?? state.serverUrl,
+    });
+    const acquired = await acquireFirstKeyTargetRequest(target);
+    try {
+        const current = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+        if (current) {
+            try {
+                return await doesCommittedFirstKeyMatchCustody({
+                    state, credentials: { token: current.token, secret: state.secret }, reader: { token: current.token }, request: acquired.request,
+                });
+            } catch {
+                // This sign-in can't answer for the Account. The key itself can.
+            }
+        }
+        const serverIdentityId = getServerProfileById(target.serverId)?.serverIdentityId?.trim();
+        try {
+            await authGetTokenAtEndpoint({
+                endpointUrl: target.serverUrl, canonicalServerUrl: target.serverUrl, serverId: target.serverId,
+                ...(serverIdentityId ? { serverIdentityId } : {}),
+                ...acquired.transport, runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                secret: decodeBase64(state.secret, 'base64url'), requireExistingAccount: true, requireKeyChallengeV2: true,
+            });
+            return true;
+        } catch (error) {
+            if (error instanceof HappyError && error.code === 'account-not-found') return false;
+            throw error;
+        }
+    } finally {
+        await acquired.close();
+    }
+}
+
 async function assertCommittedFirstKeyCredentialsMatchCustody(
+    params: Parameters<typeof doesCommittedFirstKeyMatchCustody>[0],
+): Promise<void> {
+    if (!await doesCommittedFirstKeyMatchCustody(params)) return invalidExternalAuth();
+}
+
+/** Throws when the custody is malformed or the Home does not answer. */
+async function doesCommittedFirstKeyMatchCustody(
     params: Readonly<{
         state: PendingExternalAuth;
         credentials: LegacyAuthCredentials;
+        /** The sign-in that asks. Without the pending key it can also accept that the Account is still Plain. */
+        reader?: AuthCredentials;
         request: ServerFetch;
     }>,
-): Promise<void> {
+): Promise<boolean> {
     const continuation =
         params.state.accountEncryptionFirstKey;
     if (
@@ -738,6 +793,14 @@ async function assertCommittedFirstKeyCredentialsMatchCustody(
     ) {
         return invalidExternalAuth();
     }
+
+    const current =
+        await fetchAccountEncryptionCurrentness(
+            params.reader ?? params.credentials,
+            { request: params.request },
+        );
+    // Nothing was committed, whatever state this device's own record is in.
+    if (current.mode !== 'e2ee') return false;
 
     let rawRequest: unknown;
     try {
@@ -783,20 +846,8 @@ async function assertCommittedFirstKeyCredentialsMatchCustody(
                 'base64url',
             ),
         );
-    const current =
-        await fetchAccountEncryptionCurrentness(
-            params.credentials,
-            { request: params.request },
-        );
-    if (
-        current.mode !== 'e2ee'
-        || current.signingKeyFingerprint
-            !== expectedSigningKeyFingerprint
-        || current.contentKeyFingerprint
-            !== expectedContentKeyFingerprint
-    ) {
-        return invalidExternalAuth();
-    }
+    return current.signingKeyFingerprint === expectedSigningKeyFingerprint
+        && current.contentKeyFingerprint === expectedContentKeyFingerprint;
 }
 
 function resolveLinkedPurposeBoundProviderFromCapabilities(
@@ -1742,6 +1793,10 @@ async function submitAccountEncryptionFirstKeyMigration(
     });
 }
 
+type FirstKeyMigrationReceipt = Awaited<ReturnType<typeof migrateAccountEncryptionMode>>;
+/** An adopted earlier commit has no receipt of its own, only the Account mode. */
+type ResumedFirstKeyMigration = Pick<FirstKeyMigrationReceipt, 'mode'> & Partial<FirstKeyMigrationReceipt>;
+
 export async function resumeAccountEncryptionFirstKeyExternalAuth(
     params: Readonly<{
         provider: string;
@@ -1758,9 +1813,7 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
 ): Promise<Readonly<{
     returnTo: string;
     sharedReadersAwaitingEncryption?: true;
-    migration: Awaited<
-        ReturnType<typeof migrateAccountEncryptionMode>
-    >;
+    migration: ResumedFirstKeyMigration;
 }>> {
     let shouldClearPending = true;
     let closeTransport = async () => {};
@@ -1884,11 +1937,7 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
                 return pendingCustodyFailed();
             }
         }
-        let migration: Awaited<
-            ReturnType<
-                typeof submitAccountEncryptionFirstKeyMigration
-            >
-        >;
+        let migration: ResumedFirstKeyMigration;
         try {
             migration =
                 await submitAccountEncryptionFirstKeyMigration({
@@ -1916,7 +1965,14 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
                 removeFirstKeyMigrationAttempted =
                     attemptedState;
             }
-            throw error;
+            if (!isDefinitivePreCommitMigrationFailure(error) || !hadPriorMigrationSubmissionAttempt) throw error;
+            // The Home refuses a replay once the Account has moved on. The earlier attempt may still
+            // have committed this key, and then this device holds the only copy.
+            const committed = await doesCommittedFirstKeyMatchCustody({
+                state: attemptedState, credentials: proposedCredentials, reader: { token: proposedCredentials.token }, request: requestAtTarget,
+            }).catch(() => false);
+            if (!committed) throw error;
+            migration = { mode: 'e2ee' };
         }
         // The Home already committed this key. Page retirement only cancels
         // local projection, so the captured Home must still take custody.

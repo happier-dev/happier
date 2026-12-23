@@ -17060,6 +17060,8 @@ settingsSession: {
       keep: 'Conserver la clé de récupération',
       abandon: 'Abandonner la clé de récupération',
       abandonConfirmTitle: 'Abandonner la clé de récupération ?',
+      keyInUse: 'Ton compte utilise déjà cette clé, elle ne peut donc pas être abandonnée. Choisis « Terminer la configuration du chiffrement ».',
+      homeUnreachable: 'Happier ne peut pas vérifier auprès de ce Home pour le moment. Ta clé de récupération est conservée. Réessaie quand le Home sera joignable.',
       failed: 'L’état de récupération a changé ou n’a pas pu être effacé. Tes identifiants et ta clé de récupération ont été conservés. Réessaie.',
     },
   },

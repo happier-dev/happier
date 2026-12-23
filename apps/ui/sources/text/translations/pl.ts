@@ -16674,6 +16674,8 @@ settingsSession: {
       keep: 'Zachowaj klucz odzyskiwania',
       abandon: 'Odrzuć klucz odzyskiwania',
       abandonConfirmTitle: 'Odrzucić klucz odzyskiwania?',
+      keyInUse: 'Twoje konto już używa tego klucza, więc nie można go odrzucić. Wybierz „Dokończ konfigurację szyfrowania”.',
+      homeUnreachable: 'Happier nie może teraz tego sprawdzić w tym Home. Twój klucz odzyskiwania został zachowany. Spróbuj ponownie, gdy Home będzie dostępny.',
       failed: 'Stan odzyskiwania zmienił się lub nie można go było wyczyścić. Twoje poświadczenia i klucz odzyskiwania zostały zachowane. Spróbuj ponownie.',
     },
       ...accountEncryptionRecoveryTranslations['pl'],
