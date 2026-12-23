@@ -161,7 +161,10 @@ describe('connected-service switch continuity capability invariants', () => {
   beforeAll(async () => {
     fixture = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
-      runtimeOptions: { pluginIds: CONTINUITY_PROVIDERS.map((agentId) => `happier.agent.${agentId}`) },
+      runtimeOptions: { pluginIds: [
+        ...CONTINUITY_PROVIDERS.map((agentId) => `happier.agent.${agentId}`),
+        'happier.agent.codebuddy',
+      ] },
     });
     runtime = fixture.registry;
   });
@@ -169,6 +172,23 @@ describe('connected-service switch continuity capability invariants', () => {
   afterAll(async () => {
     await fixture?.dispose();
     fixture = null;
+  });
+
+  it('admits a CodeBuddy Session restart when the selected API key changes within its pool', async () => {
+    const agentId = 'codebuddy';
+    const entry = await runtime.acquireAgentCatalogEntry?.(agentId);
+    const serviceId = entry?.connectedAccountServiceIds?.[0];
+    if (!serviceId) throw new Error(`missing connected-account declaration for ${agentId}`);
+    const binding = { source: 'connected', selection: 'group', groupId: 'pool' } as const;
+    const bindings = { v: 2, bindingsByServiceId: { [serviceId]: binding } } as const;
+
+    expect(await resolveConnectedServiceSwitchContinuity(agentId, {
+      ...createChangedConnectedProfileParams(agentId, serviceId),
+      previousBinding: { ...binding, serviceId, profileId: 'primary' },
+      nextBinding: { ...binding, serviceId, profileId: 'backup' },
+      fromBindings: bindings,
+      toBindings: bindings,
+    })).toEqual({ mode: 'restart_same_home' });
   });
 
   it.each(CONTINUITY_PROVIDERS)(

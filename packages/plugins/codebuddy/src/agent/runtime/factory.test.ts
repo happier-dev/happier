@@ -138,3 +138,48 @@ describe('CodeBuddy admitted Provider startup', () => {
     },
   );
 });
+
+it.each(['session', 'run'] as const)('reopens the same CodeBuddy %s with the newly admitted key', async scope => {
+  const { service, purpose, key } = CODEBUDDY_KEY_ACCOUNTS[0];
+  const profile = { pluginId: CODEBUDDY_PLUGIN.manifest.id, localId: 'codebuddy' };
+  const expectedIdentity = 'retained-conversation';
+  const configuration = {
+    mode: { value: null, updatedAtMs: 0 },
+    model: { value: 'gpt-5.6-sol', updatedAtMs: 0, selectionSource: 'explicit' },
+    permissionIntent: { value: null, updatedAtMs: 0 },
+    options: {},
+  } as const;
+  const sessions = createCodeBuddyAgentRuntime().sessions!;
+
+  for (const accountId of ['primary', 'backup']) {
+    const account = { service, accountId };
+    const open = vi.fn(async (_request: unknown, { transport }: AgentAcpRuntimeOptions) => {
+      if (transport.kind !== 'stdio') throw new Error('Expected native stdio');
+      const model = JSON.parse(transport.env!.ACC_PRODUCT_CONFIG_V3!).models[0];
+      expect(model.apiKey).toBe(`fixture-${accountId}`);
+      return { async dispose() {} };
+    });
+    const context = {
+      services: { connectedAccounts: {
+        getBinding: async (name: string) => name === purpose ? { purpose, service, account,
+          target: { kind: 'account', displayName: accountId } } : null,
+        materialize: async (_name: string, _request: unknown, options: { expectedAccount: typeof account }) => {
+          expect(options.expectedAccount).toEqual(account);
+          return { kind: 'environment', env: { [key]: `fixture-${accountId}` } };
+        },
+      } },
+      protocols: { acp: { open, openExecutionRunConversationV1: open } },
+    } as unknown as AgentRuntimeContext;
+    const request = { cwd: '/repo', profile, configuration, kind: 'resume' } as const;
+    if (scope === 'session') {
+      const runtime = await sessions.open({ ...request, sessionId: 'session', providerSessionId: expectedIdentity }, context);
+      await runtime.dispose('session_closed');
+      expect(open.mock.calls[0]?.[0]).toMatchObject({ providerSessionId: expectedIdentity });
+    } else {
+      const openRun = sessions.executionRunContextV1!.openConversation;
+      const runtime = await openRun({ ...request, runId: 'run', checkpointId: expectedIdentity }, context as Parameters<typeof openRun>[1]);
+      await runtime.dispose();
+      expect(open.mock.calls[0]?.[0]).toMatchObject({ checkpointId: expectedIdentity });
+    }
+  }
+});

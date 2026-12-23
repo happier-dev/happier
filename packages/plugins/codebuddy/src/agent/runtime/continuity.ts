@@ -10,7 +10,7 @@ const restartRequired = () => ({
 
 export const CODEBUDDY_CONNECTED_ACCOUNT_LAUNCH = {
   switchContinuity: { continuityMode: 'restart_same_home',
-    supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'] },
+    supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected', 'same_connected_group'] },
   continuity: {
     generationApplicationScope: 'per_session_runtime',
     runtimeAuthAdapter: {
