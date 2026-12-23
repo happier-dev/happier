@@ -1,7 +1,7 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
@@ -170,5 +170,30 @@ describe('readGitWorkspaceWatchInputs W94-G2 partitioning', { timeout: 20_000 },
             join(mappedGitDir, 'refs', 'stash'),
             join(mappedGitDir, 'packed-refs'),
         ]));
+    });
+
+    // Git 2.42 introduced `git var GIT_CONFIG_*`; current long-term distributions still ship older versions.
+    it.skipIf(process.platform === 'win32')('still watches the checkout when Git cannot name its config candidates', async () => {
+        const { parent, repoDir } = await createTempGitRepo();
+        const globalConfig = join(parent, 'global.gitconfig');
+        await writeFile(globalConfig, '[core]\n\tautocrlf = false\n', 'utf8');
+        const realGit = (await execFile('which', ['git'])).stdout.trim();
+        const olderGitDir = join(parent, 'older-git');
+        await mkdir(olderGitDir);
+        await writeFile(join(olderGitDir, 'git'),
+            `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = var ] && exit 129; done\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+        vi.stubEnv('PATH', `${olderGitDir}${delimiter}${process.env.PATH ?? ''}`);
+        vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+
+        const result = await runWithRealGitScmRuntime(() => readGitWorkspaceWatchInputs({
+            context: {
+                cwd: repoDir,
+                projectKey: `test:${repoDir}`,
+                detection: { isRepo: true, rootPath: repoDir, mode: '.git' },
+            },
+        }));
+
+        expect(result.paths).toContain(join(repoDir, '.git', 'HEAD'));
+        expect(result.paths).toContain(globalConfig);
     });
 });

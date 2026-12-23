@@ -20,7 +20,7 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
         runScmCommand({ bin: 'git', cwd: context.cwd, env, args: ['var', 'GIT_CONFIG_GLOBAL'] }),
         runScmCommand({ bin: 'git', cwd: context.cwd, env, args: ['var', 'GIT_CONFIG_SYSTEM'] }),
     ]);
-    if (!origins.success || !excludes.success || !globalConfig.success || !systemConfig.success) {
+    if (!origins.success || !excludes.success) {
         throw Object.assign(new Error('Git ignore configuration sources are unavailable.'), { code: 'COMMAND_FAILED' });
     }
     const commandPaths = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths;
@@ -62,7 +62,9 @@ export const readGitWorkspaceWatchInputs: NonNullable<NonNullable<ScmBackend['wo
         if (origin.startsWith('file:')) addWatchPath(paths, origin.slice('file:'.length));
     }
     // Origins omit absent files. Git's own candidates keep first creation observable too.
+    // Git before 2.42 cannot name them; the files that exist are already watched from the origins.
     for (const config of [globalConfig, systemConfig]) {
+        if (!config.success) continue;
         for (const path of config.stdout.split(/\r?\n/u).filter(Boolean)) addWatchPath(paths, path);
     }
     const excludePath = excludes.stdout.trim();
