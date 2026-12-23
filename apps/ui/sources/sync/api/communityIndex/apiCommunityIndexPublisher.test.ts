@@ -20,6 +20,7 @@ const {
   appealCommunityListing,
   resolveStorePublishDestinations,
   publishCommunityListingToDestination,
+  readCommunityIndexPublisherPreview,
   readMyCommunityListings,
   reportCommunityListing,
   updateCommunityListingMetadata,
@@ -320,6 +321,67 @@ describe('Community Index publisher client', () => {
     await expect(appealCommunityListing(homeDestination(scope), 'line-icons', 'Appeal details')).resolves.toEqual({
       ok: false, code: 'community_index_not_found',
     });
+  });
+
+  it('shows the linked publisher inventory and preview only for the matching Home requester', async () => {
+    const { buildAccountDirectoryLinkHttpPathV1 } = await import('@happier-dev/protocol/auth/accountDirectory');
+    const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const endpoint = 'https://publisher-index.example.test';
+    const serverIdentityId = 'srv_publisher_index';
+    const directoryAccountId = 'directory-publisher';
+    const foreign = 'foreign-home-account';
+    const linkPath = buildAccountDirectoryLinkHttpPathV1(serverIdentityId);
+    const credentialTarget = { endpoint, serverIdentityId };
+    const indexReads: string[] = [];
+    const preview = { listing: { title: listing.title, summary: listing.summary, license: listing.license, publisherByline: listing.publisherByline } };
+    served = await serveActionHomes({
+      homes: [
+        { key: 'index', serverUrl: endpoint, serverIdentityId, accountId: directoryAccountId, currentAccount: true },
+        { key: 'owner', serverUrl: 'https://publisher-home.example.test', accountId, currentAccount: true },
+        { key: 'foreign', serverUrl: 'https://other-publisher-home.example.test', accountId: foreign, currentAccount: true },
+      ],
+      route: request => {
+        if (request.path === linkPath) {
+          return Response.json({ v: 1, issuerSubjectId: request.accountId === accountId ? directoryAccountId : 'other-directory-publisher' });
+        }
+        if (request.home !== 'index') return undefined;
+        if (request.path === '/v1/account-directory/community-index/publisher-credential') {
+          return Response.json({ token: 'linked-publisher-credential' });
+        }
+        if (request.path !== '/v1/community-index/mine' && request.path !== '/v1/community-index/publisher-preview') return undefined;
+        expect(request).toMatchObject({ method: 'GET' });
+        expect(request.headers.get('Authorization')).toBe('Bearer linked-publisher-credential');
+        expect(request.url.searchParams.get('slug')).toBe(listing.slug);
+        indexReads.push(request.path);
+        return Response.json(request.path.endsWith('/mine') ? { listings: [listing] } : preview);
+      },
+    });
+    const destinationFor = (key: 'owner' | 'foreign', requester: string) => {
+      const [destination] = resolveStorePublishDestinations({
+        scope: { serverId: served!.homes[key]!.id, accountId: requester },
+        homeCommunityIndexEnabled: false, cloudCommunityPublishEnabled: true,
+        homeLabel: 'Home', accountServiceLabel: 'Community', accountServiceTarget: credentialTarget,
+      });
+      return destination!;
+    };
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await TokenStorage.accountDirectoryAuthCredentials.set(credentialTarget, { token: createServedHomeAccountToken(directoryAccountId) });
+    try {
+      const owner = destinationFor('owner', accountId);
+      const other = destinationFor('foreign', foreign);
+      const { signal } = new AbortController();
+      await expect(readMyCommunityListings(owner, { slug: listing.slug })).resolves.toEqual({ ok: true, value: { listings: [listing] } });
+      await expect(readCommunityIndexPublisherPreview(owner, listing.slug, signal)).resolves.toEqual({ ok: true, value: preview });
+      await expect(readMyCommunityListings(other, { slug: listing.slug })).resolves.toMatchObject({
+        ok: false, code: 'action', failure: { errorCode: 'directory_identity_not_linked' },
+      });
+      await expect(readCommunityIndexPublisherPreview(other, listing.slug, signal)).resolves.toMatchObject({
+        ok: false, code: 'action', failure: { errorCode: 'directory_identity_not_linked' },
+      });
+      expect(indexReads).toEqual(['/v1/community-index/mine', '/v1/community-index/publisher-preview']);
+    } finally {
+      await TokenStorage.accountDirectoryAuthCredentials.remove(credentialTarget);
+    }
   });
 
   it('reads My listings and manages one listing through its own routes', async () => {

@@ -55,7 +55,8 @@ export async function executeCliConnectedCommunityIndexPublisher(input: Readonly
     if (!mint.ok) return readFailure(issued, mint.status);
     const { token } = CommunityIndexPublisherCredentialV1Schema.parse(issued);
     if (input.signal?.aborted) return refusal('cancelled');
-    listingDispatched = true;
+    // Only a write can have an uncertain outcome.
+    listingDispatched = input.request.method !== 'GET';
     const response = await fetchWithCredentialRedirectRefusal(`${service.endpoint}${input.request.path}`, {
       method: input.request.method,
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json',

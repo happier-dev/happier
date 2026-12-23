@@ -461,7 +461,6 @@ describe('Publish to Store', () => {
 
     const cloudRequests: Array<{ path: string; query: string; method: string; auth: string | null; body: unknown }> = [];
     const homePosts: ServedHomeRequest[] = [];
-    let linkReads = 0;
     served = await serveActionHomes({
       homes: [
         { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
@@ -491,7 +490,6 @@ describe('Publish to Store', () => {
         }
         // Signing in to the Account Service linked this Home to that identity; publishing reads the link back.
         if (request.path === buildAccountDirectoryLinkHttpPathV1(cloudIdentityId)) {
-          linkReads += 1;
           return linked ? Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: accountId }))
             : Response.json({ error: 'not_found' }, { status: 404 });
         }
@@ -530,6 +528,15 @@ describe('Publish to Store', () => {
     });
     const screen = await renderScreen(<ModalProvider />);
     try {
+      if (!linked) {
+        // The listing belongs to an identity this Home isn't linked to, so opening it already says so; trying again
+        // cannot help until the Home is linked. Nothing is read from the Index or published.
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.home_not_linked')));
+        expect(screen.getTextContent()).not.toContain('Original Byline');
+        expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+        expect(cloudRequests).toEqual([]);
+        return;
+      }
       if (republish) {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
         expect(screen.getTextContent()).toContain('The original Store listing');
@@ -547,15 +554,6 @@ describe('Publish to Store', () => {
       }
       await screen.pressByTestIdAsync('store.publish.primary');
 
-      if (!linked) {
-        // Trying again cannot help until the Home is linked, so the person is told that; nothing is published.
-        await vi.waitFor(() => expect(linkReads).toBe(1));
-        await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.loading).not.toBe(true));
-        expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.home_not_linked'));
-        expect(cloudRequests.filter(({ path }) => path.startsWith('/v1/community-index/listings'))).toHaveLength(0);
-        expect(screen.findByTestId('store.publish.result')).toBeNull();
-        return;
-      }
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(homePosts).toHaveLength(0);
       expect(cloudRequests).toHaveLength(4);

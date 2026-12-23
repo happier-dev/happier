@@ -113,7 +113,8 @@ export type CommunityIndexOperatorActionIdV1 = Extract<
 export const COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1 = [
   COMMUNITY_INDEX_ACTION_IDS_V1.publish, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion,
   COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw,
-  COMMUNITY_INDEX_ACTION_IDS_V1.appeal,
+  COMMUNITY_INDEX_ACTION_IDS_V1.appeal, COMMUNITY_INDEX_ACTION_IDS_V1.mine,
+  COMMUNITY_INDEX_ACTION_IDS_V1.publisherPreview,
 ] as const;
 const communityIndexPublisherActionIds: ReadonlySet<string> = new Set(COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1);
 export function isCommunityIndexPublisherActionIdV1(actionId: string): actionId is typeof COMMUNITY_INDEX_PUBLISHER_ACTION_IDS_V1[number] {

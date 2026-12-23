@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import {
   CommunityIndexMetadataPatchV1Schema, CommunityIndexPublishInputV1Schema,
   CommunityIndexRepublishInputV1Schema, CommunityIndexReportDetailsInputV1Schema,
-  CommunityIndexSlugParamsV1Schema,
+  CommunityIndexPublisherPreviewQueryV1Schema, CommunityIndexSlugParamsV1Schema,
 } from '../registries/communityIndexV1.js';
 
 /** Host routing only. The selected Account Service's credential owner admits the exact saved target. */
@@ -27,6 +27,10 @@ export const CommunityIndexMetadataActionInputV1Schema = lazyZodSchema(() => z.s
 }).check(z.refine(({ slug: _slug, destination: _destination, ...patch }) => CommunityIndexMetadataPatchV1Schema.safeParse(patch).success)));
 export const CommunityIndexWithdrawActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...CommunityIndexSlugParamsV1Schema.shape, destination,
+}));
+/** The two publisher reads name the same optional slug the Home reads take, plus the connected Index. */
+export const CommunityIndexPublisherReadActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...CommunityIndexPublisherPreviewQueryV1Schema.shape, destination,
 }));
 export const CommunityIndexAppealActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexReportDetailsInputV1Schema.shape, destination,

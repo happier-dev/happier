@@ -47,6 +47,8 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
   const linkUrl = homeUrl + buildAccountDirectoryLinkHttpPathV1(directoryServer);
   const mintUrl = endpoint + COMMUNITY_INDEX_PUBLISHER_CREDENTIAL_HTTP_PATH_V1;
   const listingUrl = endpoint + '/v1/community-index/listings/release-notes';
+  const mineUrl = endpoint + '/v1/community-index/mine?slug=release-notes';
+  let indexDown = false;
   const calls: Request[] = [];
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const request = new Request(url, init);
@@ -56,6 +58,10 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
     calls.push(request);
     if (request.url === linkUrl) return Response.json({ v: 1, issuerSubjectId: directoryAccount });
     if (request.url === mintUrl) return Response.json({ token: 'purpose-bound-publisher' });
+    if (request.url === mineUrl) {
+      if (indexDown) throw new TypeError('fetch failed');
+      return Response.json({ listings: [] });
+    }
     expect(request.url).toBe(listingUrl);
     expect(await request.json()).toEqual({ title: 'Release notes' });
     return Response.json({ slug: 'release-notes' });
@@ -77,7 +83,16 @@ it('publishes the retained connected-Index edit with the requester-linked Direct
     [linkUrl, 'GET', `Bearer ${homeToken}`], [mintUrl, 'POST', `Bearer ${directoryToken}`],
     [listingUrl, 'PATCH', 'Bearer purpose-bound-publisher'],
   ]);
+  const { title: _title, ...listing } = input;
+  const readMine = () => executor.execute(action.mine, listing, { surface: 'cli' });
+  calls.length = 0;
+  await expect(readMine()).resolves.toMatchObject({ ok: true, result: { listings: [] } });
+  expect(calls.at(-1)?.headers.get('authorization')).toBe('Bearer purpose-bound-publisher');
+  // A read that never arrives changed nothing, so its failure is not an uncertain outcome.
+  indexDown = true;
+  await expect(readMine()).resolves.toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+  calls.length = 0;
   await session.replaceCredential({ service, credential: { token: accountToken('other-directory-account') } });
   await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
-  expect(calls).toHaveLength(3);
+  expect(calls).toEqual([]);
 });

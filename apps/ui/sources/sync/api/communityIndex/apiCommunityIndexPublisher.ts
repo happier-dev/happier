@@ -7,8 +7,6 @@ import {
   type ArtifactQuotaExceededV1,
 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
-  COMMUNITY_INDEX_HTTP_PATH_V1,
-  COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1,
   CommunityIndexActionErrorV1Schema,
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMineV1Schema,
@@ -35,7 +33,7 @@ import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFa
 import { classifyHomeDomainHttpFailure, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { captureActionAccountTransport, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -137,53 +135,22 @@ function projectPublisherFailure(status: number | undefined, body: unknown): Com
   return null;
 }
 
-async function readPublisherEndpoint<T>(
-  destination: StorePublishDestination,
-  path: string,
-  schema: z.ZodMiniType<T>,
-  signal?: AbortSignal,
-): Promise<CommunityIndexPublisherResult<T>> {
-  let transport: Awaited<ReturnType<typeof captureActionAccountTransport>> | undefined;
-  try {
-    if (destination.kind === 'account_service') {
-      const response = await bindAccountServiceCommunityIndex(destination)({ path, method: 'GET', body: undefined }, signal);
-      if (!response.ok) return projectPublisherFailure(response.failure.httpStatus, response.failure.details)
-        ?? { ok: false, code: 'failed' };
-      const parsed = schema.safeParse(response.value);
-      return parsed.success ? { ok: true, value: parsed.data } : { ok: false, code: 'failed' };
-    }
-    transport = await captureActionAccountTransport(destination.scope, signal);
-    const response = await transport.request(path, { method: 'GET', signal });
-    if (!response.ok) return projectPublisherFailure(response.status, await response.json().catch(() => undefined))
-      ?? { ok: false, code: 'failed' };
-    const parsed = schema.safeParse(await response.json());
-    return parsed.success
-      ? { ok: true, value: parsed.data }
-      : { ok: false, code: 'failed' };
-  } catch {
-    return { ok: false, code: 'failed' };
-  } finally {
-    transport?.dispose();
-  }
+/** Screens hold a read's result whether it settled or was cancelled, so a read answers instead of throwing. */
+async function readFromPublisherIndex<T>(...request: Parameters<typeof executePublisherAction<T>>): Promise<CommunityIndexPublisherResult<T>> {
+  try { return await executePublisherAction(...request); } catch { return { ok: false, code: 'failed' }; }
 }
 
 export function readMyCommunityListings(
   destination: StorePublishDestination,
   { slug, signal }: Readonly<{ slug?: string | null; signal?: AbortSignal }> = {},
 ) {
-  const path = `${COMMUNITY_INDEX_HTTP_PATH_V1}/mine`;
-  return readPublisherEndpoint(
-    destination,
-    slug == null ? path : `${path}?slug=${encodeURIComponent(slug)}`,
-    CommunityIndexMineV1Schema,
-    signal,
-  );
+  return readFromPublisherIndex(destination, COMMUNITY_INDEX_ACTION_IDS_V1.mine, slug == null ? {} : { slug },
+    CommunityIndexMineV1Schema, signal);
 }
 
 export async function readCommunityIndexPublisherPreview(destination: StorePublishDestination, slug: string | undefined, signal: AbortSignal) {
-  const path = slug ? `${COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1}?slug=${encodeURIComponent(slug)}`
-    : COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1;
-  const result = await readPublisherEndpoint(destination, path, CommunityIndexPublisherPreviewV1Schema, signal);
+  const result = await readFromPublisherIndex(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publisherPreview,
+    slug ? { slug } : {}, CommunityIndexPublisherPreviewV1Schema, signal);
   if (result.ok && ('listing' in result.value) !== (slug !== undefined)) return { ok: false, code: 'failed' } as const;
   return result;
 }
@@ -295,7 +262,8 @@ export async function executeConnectedCommunityIndexPublisherAction(
   return result.ok ? result.value : homeDomainActionFailureFromDomainFailure(actionId, result.failure);
 }
 
-async function executePublisherMutation<T>(
+/** Every publisher read and write enters through the Action front door with the destination's own linked identity. */
+async function executePublisherAction<T>(
   destination: StorePublishDestination,
   actionId: CommunityIndexActionId,
   input: Readonly<Record<string, unknown>>,
@@ -317,7 +285,7 @@ export function publishCommunityListingToDestination(
   input: CommunityIndexPublishInputV1,
   signal?: AbortSignal,
 ) {
-  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publish, input,
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publish, input,
     CommunityIndexPublishReceiptV1Schema, signal);
 }
 
@@ -327,24 +295,24 @@ export function publishCommunityListingVersionToDestination(
   input: CommunityIndexRepublishInputV1,
   signal?: AbortSignal,
 ) {
-  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion, { ...input, slug },
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.publishVersion, { ...input, slug },
     CommunityIndexPublishReceiptV1Schema, signal);
 }
 
 export function updateCommunityListingMetadata(
   destination: StorePublishDestination, slug: string, patch: CommunityIndexMetadataPatchV1, signal?: AbortSignal,
 ) {
-  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, { ...patch, slug },
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.updateMetadata, { ...patch, slug },
     CommunityIndexListingUpdateReceiptV1Schema, signal);
 }
 
 export function withdrawCommunityListing(destination: StorePublishDestination, slug: string, signal?: AbortSignal) {
-  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug },
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug },
     CommunityIndexListingUpdateReceiptV1Schema, signal);
 }
 
 export function appealCommunityListing(destination: StorePublishDestination, slug: string, details: string, signal?: AbortSignal) {
-  return executePublisherMutation(destination, COMMUNITY_INDEX_ACTION_IDS_V1.appeal, { slug, details },
+  return executePublisherAction(destination, COMMUNITY_INDEX_ACTION_IDS_V1.appeal, { slug, details },
     CommunityIndexReportReceiptV1Schema, signal);
 }
 
