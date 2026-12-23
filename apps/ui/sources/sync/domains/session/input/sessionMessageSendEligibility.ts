@@ -1,5 +1,5 @@
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
-import { canResumeOrContinueSessionWithOptions } from '@/agents/runtime/resumeCapabilities';
+import { resolveSessionResumeEligibility } from '@/agents/runtime/resumeCapabilities';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { HappyError } from '@/utils/errors/errors';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -18,10 +18,11 @@ export function canSendUserMessageToSession(
         return true;
     }
 
-    return canResumeOrContinueSessionWithOptions(
+    // A recipient's view never carries these facts; the message waits in the Session's queue.
+    return resolveSessionResumeEligibility(
         readSessionOwnerMetadataView(session),
         options?.resumeCapabilityOptions,
-    );
+    ) !== 'ineligible';
 }
 
 export function createSessionMessageSendNotResumableError(): HappyError {

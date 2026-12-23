@@ -32,6 +32,7 @@ import { SESSION_INPUT_TARGET_UPDATE_REQUIRED_ERROR_CODE } from './types';
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE } from './types';
 import { recordSessionMessageDeliveryDecision } from './sessionMessageDeliveryTelemetry';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
     canSendUserMessageToSession,
     SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE,
@@ -682,7 +683,7 @@ async function enqueuePending(
     if (!wakeOpts) {
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
         const running = isSessionRuntimeRunning(opts.session);
-        if (wakeRequested && !running) return pendingInputWakeUnavailable(localId);
+        if (wakeRequested && !running && readSessionOwnerMetadataView(opts.session)) return pendingInputWakeUnavailable(localId);
         return {
             type: !wakeRequested && running && (requestedAction.kind === 'send_now' || requestedAction.kind === 'steer_now')
                 ? 'success'

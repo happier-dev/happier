@@ -3262,7 +3262,8 @@ export function useSessionComposerController({
     // the canonical resume Action still admits or refuses the actual resume.
     const isResumable = resumeEligibility === 'eligible' || (resumeEligibility === 'unknown'
         && hasWriteAccess
-        && sync.canExecuteEmbedSessionAction(sessionId, 'session.message.send'));
+        && (isEmbedWindowContext() ? sync.canExecuteEmbedSessionAction(sessionId, 'session.message.send')
+            : !isSessionAccessOwner(session.access, session.accessLevel)));
     // Send keeps its composer, but an explicit Resume spends Open authority.
     const canOpenSession = !isEmbedWindowContext() || sync.canExecuteEmbedSessionAction(sessionId, 'session.open');
     const isResuming = sessionStatus.state === 'resuming';
@@ -8177,7 +8178,7 @@ export function useSessionComposerController({
                         }
 
                         const ensureReadyForComposerSend = async () => {
-                            if (outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown'
+                            if (isEmbedWindowContext() && outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown'
                                 && !(await handleResumeSession())) return false;
                             return await externalSessionTakeover.ensureReadyForSend();
                         };

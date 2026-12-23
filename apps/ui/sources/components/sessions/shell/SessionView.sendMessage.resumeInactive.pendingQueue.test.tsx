@@ -2276,6 +2276,22 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('lets an Edit recipient write to a stopped Session, whose message waits in its queue', async () => {
+        updateSession({ access: createSessionAccessFixture('edit'), accessLevel: 'edit', owner: 'alice', ownerMetadataView: null });
+        const screen = await renderSessionView();
+        try {
+            await act(async () => { storage.setState({ machineListByServerId: { [runtime.serverId]: [] },
+                machineListStatusByServerId: { [runtime.serverId]: 'idle' } }); });
+            expect(readSessionOwnerMetadataView(currentSession())).toBeNull();
+            await changeText(screen, 'Message to the shared stopped Session');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(modalMockState.current?.spies.alert.mock.calls).toEqual([]);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the composer mounted when the owner Machine leaves and returns to the settled inventory', async () => {
         setMachineOnline(true);
         const screen = await renderSessionView();
