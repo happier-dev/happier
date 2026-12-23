@@ -10,6 +10,7 @@ installSettingsViewCommonModuleMocks({ storage: 'real' });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { t } = await import('@/text');
 const { SessionInvalidLinkFallback } = await import('./SessionInvalidLinkFallback');
 const { primeServerFeaturesSnapshot } = await import("@/sync/api/capabilities/serverFeaturesClient");
 
@@ -32,7 +33,7 @@ describe('Session Home chooser', () => {
             </InjectedAuthProvider>,
         );
         const text = screen.getTextContent();
-        expect(text).toContain('settingsAccount.thisHomeTitle');
+        expect(text).toContain(t('common.homeProductName'));
         expect(text).toContain('Published studio');
         expect(text).not.toContain('unknown-home');
         expect(text).toContain(address);

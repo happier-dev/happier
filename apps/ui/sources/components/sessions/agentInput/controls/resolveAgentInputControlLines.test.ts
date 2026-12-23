@@ -95,7 +95,7 @@ describe('resolveAgentInputControlLines', () => {
 
         expect(lines.primary).toEqual(['attachments', 'engine', 'permission', 'mode', 'connectedServices',
             'profile', 'env', 'workflow', 'capabilities', 'sessionAccess', 'tags']);
-        expect(lines.secondary).toEqual(['machine', 'path', 'resume', 'checkout', 'organization', 'automation']);
+        expect(lines.secondary).toEqual(['machine', 'path', 'checkout', 'organization', 'automation', 'resume']);
         expect(lines.collapsed).toEqual(['files']);
     });
 
