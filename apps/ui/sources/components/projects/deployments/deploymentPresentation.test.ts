@@ -240,6 +240,12 @@ describe('Environment attention slot (DEPLOY-COMPOSE R3): one notice, highest pr
             .toEqual({ value: 'Not checked', offerCheck: true });
         expect(deploymentHealthFact({ status: 'unknown', primarySavedCheck: { sourceInstanceId: 's', automationId: 'a',
             triggerId: 't', checkId: 'c', name: 'Status endpoint', status: 'unknown' } })).toEqual({ value: 'Not checked' });
+        // The same answer once a running service says it declares no check, and it stays put during the next deploy.
+        const unchecked = { status: 'unknown' as const, members: [{ machineId: 'machine', roles: ['runtime' as const],
+            status: 'unknown' as const, evidence: [{ role: 'runtime' as const, source: 'native' as const,
+                status: 'unknown' as const, reason: 'running_unverified' }] }] };
+        expect(deploymentHealthFact(unchecked)).toEqual({ value: 'Not checked', offerCheck: true });
+        expect(deploymentHealthFact(unchecked, 'running')).toEqual({ value: 'Not checked', offerCheck: true });
         expect(deploymentHealthFact(undefined, 'running')).toEqual({ value: 'Not checked' });
         expect(deploymentHealthFact(undefined, 'queued')).toEqual({ value: 'Not checked' });
         const checked = { status: 'degraded' as const, n: 2, down: 0, degraded: 0,

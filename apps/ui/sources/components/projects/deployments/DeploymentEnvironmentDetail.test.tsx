@@ -5479,7 +5479,7 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it('says a missing health check in the Health fact, with where to add one, and no banner above the deploy card', async () => {
+  it('says in the Health fact that nothing checks it, with Add a check, and no banner above the deploy card', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.activeDeploymentId!;
     const serving = createDeploymentReceiptDetailV1({
@@ -5498,8 +5498,8 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
       expect(screen.findByTestId('project-deployments.environment.serving.notice.running_unverified')).toBeNull();
       const { t } = await import('@/text');
       const health = screen.getTextContent();
-      expect(health).toContain(t('projects.deployments.review.noHealthCheck'));
-      expect(health).toContain(t('projects.deployments.overviewStatus.noHealthCheckDetail'));
+      expect(health).toContain(t('projects.deployments.monitoring.notChecked'));
+      expect(screen.findByTestId('project-deployments.environment.facts.addCheck')).not.toBeNull();
     } finally { await screen.unmount(); controller.retire(); }
   });
 

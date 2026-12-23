@@ -82,7 +82,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { PreviewTemplateRows } from './DeploymentPreviewTemplateRows';
-import { deploymentEnvironmentHealthPresentation, deploymentMissingHealthCheckDetail, deploymentPreviewAvailability,
+import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability,
   readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentPreviewVariables } from './DeploymentPreviewVariables';
 import { useDeploymentEnvironmentPreviews } from './useDeploymentProject';
@@ -710,7 +710,7 @@ function EnvironmentCheckRows(props: SectionProps) {
       {Array.from({ length: shared.expected }, (_, index) => <SkeletonItem key={`pending:${index}`} testID={`${props.testID}.shared.pending`} />)}
       <SharedServiceCheckIssues checks={shared} testID={`${props.testID}.shared`} />
       {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
-      <ChecksRows {...props} checkedByOthers={shared.rows.length > 0 || shared.issues.length > 0} />
+      <ChecksRows {...props} />
     </>
   );
 }
@@ -765,12 +765,9 @@ function SavedCheckRows(props: SectionProps) {
   ));
 }
 
-function ChecksRows(props: SectionProps & Readonly<{ checkedByOthers: boolean }>) {
+function ChecksRows(props: SectionProps) {
   const { environment, runtimeTargetLink } = props.detail;
   const { fact: health, causeTitle } = deploymentEnvironmentHealthPresentation(props.detail);
-  // A missing check is said once, as the Overview's Health fact says it, with where one is added (UI-FIDELITY-R4 R4-5).
-  // A colleague's check listed above is a check: nothing asks for a first one beside it.
-  const missingCheck = props.checkedByOthers ? null : deploymentMissingHealthCheckDetail(props.detail.healthAggregate, runtimeTargetLink);
   const checks = useDeploymentEnvironmentChecks(props.controller, environment.id, props.demand);
   const interruptions = useDeploymentServiceInterruptions(props.demand.mounted && props.demand.visible && props.demand.focused
     ? props.controller.scope : null, environment.id, runtimeTargetLink?.id, runtimeTargetLink?.activeDeploymentId);
@@ -780,7 +777,7 @@ function ChecksRows(props: SectionProps & Readonly<{ checkedByOthers: boolean }>
       <Item
         testID={`${props.testID}.health`}
         title={t('projects.deployments.healthTitle')}
-        subtitle={causeTitle ?? missingCheck ?? undefined}
+        subtitle={causeTitle}
         rightElement={<CorePluginUiPresentationScope>
           <Status tone={health.tone ?? 'neutral'} label={health.value} presentation="inline"
             indicator={health.tone !== undefined} />

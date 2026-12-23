@@ -1483,7 +1483,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it('says a missing health check once, with where to add one, and lists no Machine row for services without a check (UI-FIDELITY-R4 R4-5)', async () => {
+  it('says once that health is not checked, and lists no Machine row for services without a check (UI-FIDELITY-R4 R4-5)', async () => {
     const { projectDeploymentHealthFactsV1 } = await import('@happier-dev/deployments');
     const { t } = await import('@/text');
     const detail = createDeploymentEnvironmentDetailV1();
@@ -1507,9 +1507,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const id = 'project-deployments.environment.settings.checks-alerts';
     try {
       expect(await settle(`${id}.health`)).not.toBeNull();
-      // The Health row says it once, as the Overview's Health fact does, with where one is added.
-      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.review.noHealthCheck')));
-      expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.noHealthCheckDetail'));
+      // The Health row says it in the Overview's own words.
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.monitoring.notChecked')));
       // No service declares a check, so there is no Machine row of checks to wait for or open.
       expect(screen.findByTestId(`${id}.member.${member.machineId}`)).toBeNull();
       expect(screen.getTextContent()).not.toContain(t('projects.deployments.checksNoServices'));

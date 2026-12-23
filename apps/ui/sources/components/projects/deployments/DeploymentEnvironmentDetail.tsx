@@ -113,7 +113,6 @@ import {
   deploymentHealthFact,
   deploymentEnvironmentAttention,
   deploymentEnvironmentHealthKind,
-  deploymentMissingHealthCheckDetail,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
@@ -1667,9 +1666,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                         testID="project-deployments.environment.facts"
                         layout="columns" narrow={props.phone}
                         facts={activeReceipt || failedFirstContent
-                          ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state,
-                            deploymentMissingHealthCheckDetail(detail.healthAggregate, runtime), addCheck)
-                          : overviewPendingFacts(detail, latest?.state, deploymentMissingHealthCheckDetail(detail.healthAggregate, runtime), addCheck)}
+                          ? overviewFacts(detail, services.length, activeReceipt ? activeReceipt.facts.retainedPreviousCount ?? null : 0, latest?.state, addCheck)
+                          : overviewPendingFacts(detail, latest?.state, addCheck)}
                       /></BareSectionContent>
                     </ItemGroup>
                   ) : null}
@@ -2367,8 +2365,8 @@ function deploymentServices(content: DeploymentContentV1): readonly DeploymentSe
  * receipt fills (its services, what is kept), so a phone's two-per-row strip keeps its rows when the receipt answers.
  */
 function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState: DeploymentReceiptHeaderV1['state'] | undefined,
-  noCheckDetail: string | null, onAddCheck: (() => void) | null): FactStripFact[] {
-  const facts = overviewFacts(detail, 0, null, latestState, noCheckDetail, onAddCheck);
+  onAddCheck: (() => void) | null): FactStripFact[] {
+  const facts = overviewFacts(detail, 0, null, latestState, onAddCheck);
   const pending = (key: string, label: string): FactStripFact => ({ key, label, value: '—' });
   return [facts[0]!, pending('services', t('projects.deployments.servicesTitle')), ...facts.slice(1),
     ...((detail.content?.retainPreviousDeployments ?? 0) > 0 ? [pending('kept', t('projects.deployments.keptForRollback'))] : [])];
@@ -2376,11 +2374,9 @@ function overviewPendingFacts(detail: DeploymentEnvironmentDetailV1, latestState
 
 /** The four headline facts under the serving version (lab `fc-facts`): health, services, rollout, rollback. */
 function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: number, kept: number | null,
-  latestState: DeploymentReceiptHeaderV1['state'] | undefined, noCheckDetail: string | null,
+  latestState: DeploymentReceiptHeaderV1['state'] | undefined,
   onAddCheck: (() => void) | null): FactStripFact[] {
   const health = detail.healthAggregate;
-  // A missing check says where one is added, while it is missing, deploying or not, so the strip keeps its height.
-  const unchecked = noCheckDetail !== null;
   // The one Health owner says it, never an empty value: where nothing watches it, the strip offers the check
   // (monitoring-1115 a2: "Not checked · Add a check").
   const { offerCheck, ...healthFact } = deploymentHealthFact(health, latestState);
@@ -2389,8 +2385,7 @@ function overviewFacts(detail: DeploymentEnvironmentDetailV1, serviceCount: numb
     testID: 'project-deployments.environment.facts.health',
     label: t('projects.deployments.healthTitle'),
     ...healthFact,
-    ...(unchecked ? { detail: noCheckDetail }
-      : offerCheck && onAddCheck ? { detail: <TextLinkButton testID="project-deployments.environment.facts.addCheck"
+    ...(offerCheck && onAddCheck ? { detail: <TextLinkButton testID="project-deployments.environment.facts.addCheck"
         tone="quiet" size="meta" label={t('projects.deployments.monitoring.addACheck')} onPress={onAddCheck} /> } : {}),
   }];
   if (serviceCount > 0) {

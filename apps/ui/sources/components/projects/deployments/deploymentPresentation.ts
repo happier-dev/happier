@@ -482,28 +482,6 @@ export function deploymentEnvironmentHealthKind(
 }
 
 /**
- * Where a missing health check is added, under the Health fact that says it is missing: a Compose service on its own
- * Machine names its Compose file; a platform's check is the platform's own, so nothing is added there.
- */
-export function deploymentNoHealthCheckDetail(
-  runtime: Pick<NonNullable<DeploymentEnvironmentReadDetailV1['runtimeTargetLink']>, 'source' | 'targetKind'> | null | undefined,
-): string | null {
-  return runtime?.source.kind === 'host' && runtime.targetKind === 'ownServer'
-    ? t('projects.deployments.overviewStatus.noHealthCheckDetail') : null;
-}
-
-/**
- * The Health fact's next step while a running service has no check: where one is added (`deploymentNoHealthCheckDetail`),
- * decided once for the Overview's Health fact and Settings' Health row.
- */
-export function deploymentMissingHealthCheckDetail(
-  health: HealthEvidence | null | undefined,
-  runtime: Parameters<typeof deploymentNoHealthCheckDetail>[0],
-): string | null {
-  return deploymentEnvironmentHealthKind(health) === 'unchecked' ? deploymentNoHealthCheckDetail(runtime) : null;
-}
-
-/**
  * What the rail says about an Environment's latest attempt (lab d1 rail): trouble only when there is
  * trouble, and work in progress by name. A settled success or cancellation says nothing.
  */
@@ -637,9 +615,10 @@ export function deploymentDeployAvailability(
 }
 
 /**
- * One word for the Environment's health, never an empty value (monitoring-1115 a2). Unread health is "Not checked";
- * `offerCheck` says nothing watches it yet, so the place that shows the fact offers Add a check. A deploy still
- * running, or a saved check that has not answered, offers none. The separate attention presentation names the
+ * One word for the Environment's health, never an empty value (monitoring-1115 a2). Health nobody has checked is
+ * "Not checked", whether its services say they have no check or have not said anything yet: the answer must not change
+ * as that evidence ages. `offerCheck` says nothing watches it yet, so the place that shows the fact offers Add a check.
+ * A saved check that has not answered offers none, nor does a deploy still running unless no check is known to exist. The separate attention presentation names the
  * leading cause.
  */
 export function deploymentHealthFact(
@@ -648,13 +627,12 @@ export function deploymentHealthFact(
 ): Readonly<{ value: string; tone?: 'danger' | 'attention'; offerCheck?: true }> {
   const kind = deploymentEnvironmentHealthKind(health);
   const deploying = latestState === 'queued' || latestState === 'running';
-  if (kind === 'unchecked' && !deploying) return { value: t('projects.deployments.review.noHealthCheck') };
   if (health?.savedChecksUnavailable && (kind === 'unknown' || kind === 'unchecked')) {
     return { value: t('projects.deployments.services.checkSavedResultsUnavailable'), tone: 'attention' };
   }
   if (!health || kind === 'unknown' || kind === 'unchecked') {
     return { value: t('projects.deployments.monitoring.notChecked'),
-      ...(deploying || health?.primarySavedCheck ? {} : { offerCheck: true as const }) };
+      ...((deploying && kind !== 'unchecked') || health?.primarySavedCheck ? {} : { offerCheck: true as const }) };
   }
   if (kind === 'up') return { value: t('projects.deployments.healthUp') };
   return kind === 'down'
