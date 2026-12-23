@@ -17,7 +17,7 @@ import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
 import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
-import { parseWorkflowStoredContentEnvelopeV1, validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { validateWorkflowStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -368,9 +368,8 @@ function hasClaimableFrozenRecipe(params: {
     parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>;
 }): boolean {
     if (params.originKind === "direct") {
-        if (params.workflowAcceptedSnapshotEnvelope === null) return false;
-        const envelope = parseWorkflowStoredContentEnvelopeV1(params.workflowAcceptedSnapshotEnvelope);
-        return envelope !== null && validateWorkflowStoredEnvelopeOuterForModeV1({
+        if (typeof params.workflowAcceptedSnapshotEnvelope !== "string") return false;
+        return validateWorkflowStoredEnvelopeOuterForModeV1({
             mode: params.accountCurrentness.mode,
             binding: {
                 v: 1,
@@ -378,7 +377,7 @@ function hasClaimableFrozenRecipe(params: {
                 accountId: params.accountId,
                 runId: params.runId,
             },
-            envelope,
+            serializedEnvelope: params.workflowAcceptedSnapshotEnvelope,
         }).kind === "available";
     }
 
@@ -628,11 +627,10 @@ async function projectSucceededCheckpointTx(
     const witness = params.accountCurrentness !== undefined
         ? params.accountCurrentness
         : await fetchAutomationAccountCurrentnessWitnessTx(tx, params.accountId);
-    const parsed = parseWorkflowStoredContentEnvelopeV1(checkpointEnvelope);
-    if (!witness || parsed === null
+    if (!witness
         || validateWorkflowStoredEnvelopeOuterForModeV1({ mode: witness.mode,
             binding: { v: 1, purpose: "checkpoint", accountId: params.accountId, runId: params.previous.id },
-            envelope: parsed,
+            serializedEnvelope: checkpointEnvelope,
         }).kind !== "available") return undefined;
     return { runId: params.previous.id, checkpointEnvelope };
 }

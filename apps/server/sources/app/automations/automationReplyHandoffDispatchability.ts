@@ -69,11 +69,13 @@ export function classifyAutomationReplyHandoffDispatchability(input: Readonly<{
     if (!target.success) return "immutableHandoffInvalid";
 
     const result = facts.workflowCustodyState != null
-        ? validateWorkflowStoredEnvelopeOuterForModeV1({
-            mode: input.mode,
-            binding: { v: 1, purpose: "final_result", accountId: facts.accountId, runId: facts.id },
-            envelope: parseJson(facts.resultEnvelope),
-        })
+        ? (facts.resultEnvelope === null
+            ? { kind: "contentInvalid" as const }
+            : validateWorkflowStoredEnvelopeOuterForModeV1({
+                mode: input.mode,
+                binding: { v: 1, purpose: "final_result", accountId: facts.accountId, runId: facts.id },
+                serializedEnvelope: facts.resultEnvelope,
+            }))
         : validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1({
             content: "result",
             mode: input.mode,
