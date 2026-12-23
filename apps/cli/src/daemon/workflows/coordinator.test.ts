@@ -445,7 +445,7 @@ describe('workflow coordinator', () => {
     const workflow = definition([
       { kind: 'action', id: 'series', actionId: sourceActionId, input: {
         viewRef: { kind: 'literal', value: viewRef },
-        range: { kind: 'metric_series_range', granularity: 'week', seasonality: 'weekday', previewDays: 30 },
+        range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
       } },
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
         input: { message: { kind: 'literal', value: 'Metric changed' } },
@@ -484,11 +484,12 @@ describe('workflow coordinator', () => {
         readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
         invokeContributedAction: async request => {
           sourceRequests.push({ input: request.input, requester: request.context.runtimeAccountId });
-          const periods = Array.from({ length: 7 }, (_, index) => ({ period: {
-            from: (scheduledDay - (7 - index) * 7) * day,
-            to: (scheduledDay - (6 - index) * 7) * day }, value: index === 6 ? 40 : 10 }));
+          // The source answers for the days it was asked about, so a too short range leaves too few matching weekdays.
+          const { from, to } = (request.input as { range: { from: number; to: number } }).range;
+          const periods = Array.from({ length: (to - from) / day }, (_, index) => ({ period: {
+            from: from + index * day, to: from + (index + 1) * day }, value: from + (index + 1) * day === to ? 40 : 10 }));
           return { ok: true, result: { periods,
-            ...(complete ? {} : { incompleteCurrentPeriod: { from: scheduledDay * day, to: (scheduledDay + 7) * day } }),
+            ...(complete ? {} : { incompleteCurrentPeriod: { from: scheduledDay * day, to: (scheduledDay + 1) * day } }),
             provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete } },
           } };
         },

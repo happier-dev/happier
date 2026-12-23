@@ -3230,7 +3230,11 @@ async function executeActionBlock(
         : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
       : undefined;
     const runtime = { ...createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
-      ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs }) };
+      ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
+        // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
+        metricSeriesSeasonalities: walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(context.authoredDefinition)).flatMap(block =>
+          'onlyWhen' in block && isWorkflowSeriesCondition(block.onlyWhen)
+            && block.onlyWhen.series.producer.blockId === leaf.id ? [block.onlyWhen.seasonality] : []) }) };
     // Only this producer's explicit no-effect consent hold permits re-admission.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.

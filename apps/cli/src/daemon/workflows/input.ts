@@ -129,6 +129,8 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
 export type WorkflowValueResolutionRuntime = Readonly<{
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
   metricSeriesAnchorMs?: number;
+  /** Seasonality of each alert condition reading this series. */
+  metricSeriesSeasonalities?: readonly WorkflowSeriesCondition['seasonality'][];
   stepFailure?: Readonly<{ reason?: string; failureCause?: ActionFailureCauseV1 }>;
   triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
@@ -238,7 +240,9 @@ export async function resolveWorkflowValueReference(
   switch (reference.kind) {
     case 'metric_series_range':
       if (runtime.metricSeriesAnchorMs === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return deriveMetricSeriesRange(runtime.metricSeriesAnchorMs, reference.granularity, reference.seasonality);
+      return [reference.seasonality, ...(runtime.metricSeriesSeasonalities ?? [])]
+        .map(seasonality => deriveMetricSeriesRange(runtime.metricSeriesAnchorMs!, reference.granularity, seasonality))
+        .reduce((longest, range) => range.from < longest.from ? range : longest);
     case 'literal':
       return reference.value;
     case 'discussion_context': {
