@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { USAGE_QUERY_INPUT_FIELDS } from '@happier-dev/protocol/inputs/usageQuery';
-import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, listActionSpecs, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ARTIFACT_FOLDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
@@ -8,6 +8,7 @@ import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/
 import { SESSION_ATTENTION_SET_ACTION_ID } from '@happier-dev/protocol/sessions/organization/attentionActionIdsV1';
 import {
   getPreferredLanguage,
+  hasTranslation,
   preloadTranslations,
   preloadTranslationsForSettings,
   setPreferredLanguageFromSettings,
@@ -60,6 +61,15 @@ describe('host input declarations read in the viewer’s language', () => {
     }
   });
 
+  it('names every field title and choice an Action writes as a translation key (VC p380)', () => {
+    // A key that names no copy reads raw on the card: "sharing.expiresOn" stood on the public-link approval.
+    const keyLike = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)+$/;
+    const unresolved = listActionSpecs().flatMap(spec => [...(spec.approvalPresentation?.inputHints?.fields ?? []), ...(spec.inputHints?.fields ?? [])]
+      .flatMap(field => [field.title, ...(field.options ?? []).map(option => option.labelKey)])
+      .filter((key): key is string => typeof key === 'string' && keyLike.test(key) && !hasTranslation(key))
+      .map(key => `${spec.id}: ${key}`));
+    expect(unresolved).toEqual([]);
+  });
   it('localizes the shared chart own inputs without changing their Style identities', () => {
     const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_rhythm' })!;
     const fields = localizeBuiltinInputHints(descriptor.inputs!).fields;
