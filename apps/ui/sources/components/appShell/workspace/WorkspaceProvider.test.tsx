@@ -529,9 +529,10 @@ describe('consumed workspace navigation owner', () => {
         try {
             const workspace = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
             const tab = () => { const { state } = workspace(); return workspace().navigationForTab(state.groups[state.focusedGroupId].activeTabId); };
-            const owner = createPluginPageLocationOwner<string>({
+            type Route = Parameters<ReturnType<typeof tab>['replace']>[0];
+            const owner = createPluginPageLocationOwner<Route>({
                 currentSubPath: () => location.pathname.slice(list.length + 1),
-                routePathFor: subPath => subPath ? `${list}/${subPath}` : list,
+                routePathFor: subPath => (subPath ? `${list}/${subPath}` : list) as Route,
                 replaceLocation: route => { tab().replace(route); },
                 returnToLocation: route => tab().returnTo?.(route) === true,
                 pushLocation: route => { tab().push(route); },

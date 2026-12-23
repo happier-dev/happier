@@ -121,7 +121,8 @@ describe('plugin page header actions', () => {
             <HappierPageChromeProvider chrome={chrome}>
               <Collection model={model} presentation="list" detail="none" minListWidth={300} minDetailWidth={300}
                 preferredListRatio={0.5} accessibilityLabel="Entries"
-                anatomy={{ title: () => 'Entry', accessibilityLabel: () => 'Entry', columnTitles: { title: 'Entry' } }}
+                anatomy={{ title: () => 'Entry', accessibilityLabel: () => 'Entry', glyph: () => null,
+                  columnTitles: { title: 'Entry' } }}
                 header={slots => props.toolbar === null ? null : <CollectionToolbar key={props.toolbar} testID="list-toolbar" slots={slots}
                   more={{ label: 'More', items: [{ id: 'organize', label: 'Organize' }], onSelect: () => {} }} />}
                 empty={<PageHeader testID="first-run" title="Connect a source" leading={<Icon name="list" />} />} />
