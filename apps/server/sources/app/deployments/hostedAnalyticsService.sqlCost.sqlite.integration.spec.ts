@@ -478,7 +478,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             .reduce((total, statement) => total + statement.count, 0);
 
         try {
-            // Warm up once so both N=5 and N=20 execute on an existing usage bucket and ingest epoch.
+            // Warm up once so both N=5 and N=20 execute on an existing usage bucket.
             const warmup = await service.ingestHostedAnalyticsEvents({
                 key: f.key,
                 origin,

@@ -267,6 +267,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 }
                 return new Response(JSON.stringify({ bucket: 0, step: 1, actors: selected.length, median: null }));
             }
+            if (sql.includes('AS curEvents')) {
+                const since = Number(input.searchParams.get('param_currentSince'));
+                const current = selected.filter(([, row]) => row.at >= since).length;
+                return new Response(JSON.stringify({ isTotal: 1, bucket: 0, curEvents: current, curActors: 0,
+                    prevEvents: selected.length - current, prevActors: 0, curPvEvents: 0, curPvActors: 0, prevPvEvents: 0, prevPvActors: 0 }));
+            }
+            if (sql.includes('AS effectiveNextAt')) {
+                const at = Number(input.searchParams.get('param_currentSince'));
+                return new Response(selected.length ? JSON.stringify({ period: 'current', at, visits: 1, bounces: 1 }) : '');
+            }
             if (sql.includes('grouping(bucket)')) {
                 expect(sql).toContain('FINAL');
                 return new Response(JSON.stringify({ isTotal: 1, bucket: 0, events: selected.length, actors: 0 }));
@@ -373,7 +383,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             trend: { totalEvents: 1 },
             previous: { buckets: expect.any(Array) },
             pageviews: { buckets: expect.any(Array) },
-            visitMetrics: { current: { visits: 1, bounces: 1 }, previous: { visits: 1, bounces: 1 } },
+            visitMetrics: { current: { visits: 1, bounces: 1 }, previous: { visits: 0, bounces: 0 } },
             breakdowns: Object.fromEntries(['browser', 'device', 'event', 'path', 'referrer', 'service'].map(
                 name => [name, { rows: [], hasMore: false }],
             )),
@@ -1161,9 +1171,32 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(retry.statusCode, retry.body).toBe(200);
             expect(retry.json()).toMatchObject({ ok: true, accepted: 1 });
         };
-        expect((await submit()).statusCode).toBe(503);
+        const delayed = await submit();
+        expect(delayed.statusCode, delayed.body).toBe(200);
+        expect(delayed.json()).toMatchObject({ ok: true, accepted: 0 });
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it('stores and charges every visit when different batches arrive together', async () => {
+        await start();
+        const f = await fixture();
+        const visitors = 3;
+        // Hold every batch at its first lookup, so all of them have read before any of them is admitted.
+        let waiting = 0;
+        let release!: () => void;
+        const together = new Promise<void>(resolve => { release = resolve; });
+        onReadExisting = async () => {
+            if (++waiting === visitors) release();
+            await together;
+        };
+        const responses = await Promise.all(Array.from({ length: visitors }, (_, visitor) =>
+            ingest(f, { origin }, [{ id: `visit-${visitor}`, name: '$pageview', actorId: `visitor-${visitor}` }])));
+        expect(responses.map(response => [response.statusCode, response.json().accepted]))
+            .toEqual(Array.from({ length: visitors }, () => [200, 1]));
+        expect(rows.size).toBe(visitors);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: visitors });
+        expect((await query(f)).json()).toMatchObject({ result: { totalEvents: visitors } });
     });
 
     it('replays an expired submitted event without a second charge or a refund from the old attempt', async () => {
