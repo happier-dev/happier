@@ -110,7 +110,7 @@ beforeAll(async () => {
 afterAll(async () => await runtimeFixture?.dispose());
 
 describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
-  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); io.mockReset(); });
+  afterEach(() => { vi.restoreAllMocks(); io.mockReset(); });
   it.each(['accepted', 'refused', 'invalid', 'unverified'] as const)('preserves the runner adoption result through an exhausted-account switch (%s)', async (outcome) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-account-switch-transport-'));
     const sessionId = 'c1234567890123456789012345';
@@ -309,16 +309,11 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         materializeConnectedServicesForExecutionRun: (input, signal) => bridge.materialize(input, signal),
         releaseConnectedServicesForExecutionRun: input => bridge.release(input),
       } as Parameters<typeof createDaemonControlApp>[0]);
-      const controlApp = app;
-      vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: process.pid, httpPort: 43210,
+      // Real loopback transport: routing, scoped authorization, refusal serialization and
+      // client parsing all stay live. Only the daemon discovery file is replaced.
+      const httpPort = Number(new URL(await app.listen({ host: '127.0.0.1', port: 0 })).port);
+      vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: process.pid, httpPort,
         controlToken: 'fixture-control-token', startedAt: 1, startedWithCliVersion: '0.3.0-dev' });
-      // Replace only the issued HTTP/OS discovery boundaries. Real routing,
-      // scoped authorization, refusal serialization and client parsing stay live.
-      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-        const response = await controlApp.inject({ method: 'POST', url: new URL(String(url)).pathname,
-          headers: Object.fromEntries(new Headers(init?.headers).entries()), payload: String(init?.body) });
-        return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
-      });
       let failure: unknown;
       try {
         await resolveExecutionRunConnectedServicesEnv({ runId: 'refine-run', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
@@ -427,7 +422,9 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
           expect(input).toMatchObject({ sessionId, values: expect.arrayContaining(['dummy-switched-access']) });
           writtenAtRegistration.push((await readFile(credentialsFile, 'utf8').catch(() => '')).includes('dummy-switched-access'));
         } });
-      expect(writtenAtRegistration).toEqual([false]);
+      // The Agent takes this credential for more than one purpose; every registration precedes its write.
+      expect(writtenAtRegistration.length).toBeGreaterThan(0);
+      expect(writtenAtRegistration).not.toContain(true);
       await expect(readFile(credentialsFile, 'utf8')).resolves.toContain('dummy-switched-access');
 
       // The runner that writes this Session's transcript is unreachable: the switch is refused with
@@ -721,10 +718,6 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
       },
     });
 
-    if (authenticationModeId === 'manual') {
-      await expect(pendingSelection).rejects.toThrow('authentication mode has no native credential projection');
-      return;
-    }
     const selection = await pendingSelection;
     expect(selection).toMatchObject({ credential: {
       kind: 'oauth', serviceId: 'openai-codex', profileId: 'work',
