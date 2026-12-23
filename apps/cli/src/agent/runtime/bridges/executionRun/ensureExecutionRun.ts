@@ -323,8 +323,13 @@ export async function ensureExecutionRun(args: Readonly<{
       args.onPublicStateUpdated?.(args.runId);
       return { ok: true, ...(resumedRun.actionInvocation ? { actionInvocation: resumedRun.actionInvocation } : {}) };
     } catch (error: unknown) {
+      const superseded = !isCurrentResumeOccurrence();
       if (!startedVoice) materialization.rollback();
       await retireVoiceResumeOccurrence();
+      // Stop also cancels the pending Voice start; that cancellation is not a failed start.
+      if (superseded) {
+        return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
+      }
       return {
         ok: false,
         errorCode: readExecutionRunErrorCode(error) ?? 'execution_run_not_allowed',
