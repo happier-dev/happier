@@ -88,7 +88,7 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
     }),
     Object.freeze({
       // Spent credits or the key's own limit (openrouter.ai/docs/api_reference/limits). A request
-      // too large for a remaining balance does not exhaust the account.
+      // larger than the remaining credit counts too unless its code names that reason.
       pattern: '^openrouter_(credits(?!:weight_exceeds_budget$)|key_limit)(:.+)?$',
       category: 'usage_limit' as const,
       quotaScope: 'account' as const,

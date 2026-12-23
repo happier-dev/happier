@@ -2368,8 +2368,9 @@ allowance recovery or a reset credit.
 A refusal that names spent account credit or the key's own spending limit is an
 account-scoped `usage_limit`: the managed runtime reports the code from a 402 body
 (or a 403 naming the key limit), `classifyProviderLimitEvidence` decides its meaning,
-and a pool moves to its next member. A 402 for requests still in flight, one request
-too large for the balance, or a free-model daily 429 stays on the account.
+and a pool moves to its next member. A request larger than the remaining credit can
+move the pool too, because the service may send the same code for it. A 402 for requests
+still in flight or a free-model daily 429 stays on the account.
 In 0.3 development source, a Voice turn consumes the daemon's existing
 usage-limit recovery waiting fact and retry date. The Voice stream emits a
 short spoken waiting notice and its normal terminal result, allowing listening
