@@ -8,8 +8,7 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AccountScopedCryptoMaterial,
-    type AccountScopedWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
+    type AccountScopedWritePolicy, type AdmittedAccountWritePolicy, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import type { Encryption } from './encryption';
 import { resolveScopedAccountEncryption } from './scopedAccountEncryption';
@@ -37,7 +36,7 @@ export type AccountStorageContext = Readonly<{
     encryption: RawAccountStorageDecryption | null;
     rotatedAccountMaterial?: AccountScopedContentCryptoMaterial;
     accountScopedMaterial?: AccountScopedContentCryptoMaterial;
-}> & AccountScopedWritePolicy & Pick<Parameters<typeof createAccountKvCipher>[0], 'readPredecessorHistory'>;
+}> & AccountScopedWritePolicy & Readonly<{ readPredecessorHistory?: ReadAccountScopedPredecessorHistory }>;
 
 type AccountStorageReadOptions = Readonly<{
     encryption?: AccountStorageContext['encryption'];
