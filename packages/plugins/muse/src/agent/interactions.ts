@@ -217,14 +217,17 @@ export function createMuseInteractions(options: Readonly<{
                 const key = requiredString(answer, 'questionId');
                 answers[key] = typeof answer.selectedLabel === 'string' ? [answer.selectedLabel]
                     : Array.isArray(answer.selectedLabels) ? answer.selectedLabels.filter((label): label is string => typeof label === 'string') : [];
-                answerDetails[key] = { ...(typeof answer.freeText === 'string' ? { freeText: answer.freeText } : {}),
-                    ...(typeof answer.note === 'string' ? { note: answer.note } : {}) };
+                // A plain choice carries no detail; an empty one would contradict the answer the person sent.
+                if (typeof answer.freeText === 'string' || typeof answer.note === 'string') {
+                    answerDetails[key] = { ...(typeof answer.freeText === 'string' ? { freeText: answer.freeText } : {}),
+                        ...(typeof answer.note === 'string' ? { note: answer.note } : {}) };
+                }
             }
         }
         void permissions!.settleObservedDecision!({ requestId: occurrence.requestId,
             source: kind === 'approval' ? NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE : QUESTION_SOURCE,
             decision: decision === 'approved_for_session' || decision === 'approved_execpolicy_amendment' ? 'approved' : decision,
-            ...(kind === 'question' ? { answers, answerDetails } : {}),
+            ...(kind === 'question' ? { answers, ...(Object.keys(answerDetails).length ? { answerDetails } : {}) } : {}),
         }).catch(error => report(error, params));
     }
     const onRequest: NonNullable<MuseMspOpenOptions['onRequest']> = {
