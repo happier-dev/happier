@@ -28,6 +28,7 @@ export function useSecretRequirementFlow(params: Readonly<{
     shouldShowSecretSection: boolean;
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
+    savedSecretIsLoading: boolean;
     secrets: readonly SavedSecret[];
     secretBindingsByProfileId: Record<string, Record<string, string>>;
     setSecretBindingsByProfileId: (next: Record<string, Record<string, string>>) => Promise<void>;
@@ -230,6 +231,7 @@ export function useSecretRequirementFlow(params: Readonly<{
             shouldShowSecretSection: params.shouldShowSecretSection,
             isModalOpen: params.isSecretRequirementModalOpenRef.current,
             machineEnvPresenceIsLoading: params.machineEnvPresence.isLoading,
+            savedSecretIsLoading: params.savedSecretIsLoading,
             selectedMachineId: params.selectedMachineId,
         });
         if (!isEligible) return;
@@ -277,6 +279,7 @@ export function useSecretRequirementFlow(params: Readonly<{
         params.secrets,
         params.secretBindingsByProfileId,
         params.machineEnvPresence.isLoading,
+        params.savedSecretIsLoading,
         params.machineEnvPresence.meta,
         openSecretRequirementModal,
         params.selectedSecretIdByProfileIdByEnvVarName,

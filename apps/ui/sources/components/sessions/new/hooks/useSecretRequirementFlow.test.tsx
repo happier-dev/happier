@@ -71,6 +71,7 @@ describe('useSecretRequirementFlow', () => {
             setSelectedProfileId: vi.fn(),
             shouldShowSecretSection: true,
             selectedMachineId: 'machine-1',
+            savedSecretIsLoading: false,
             machineEnvPresence: {
                 isLoading: false,
                 isPreviewEnvSupported: false,
