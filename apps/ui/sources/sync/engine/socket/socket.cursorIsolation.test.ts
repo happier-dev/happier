@@ -16,6 +16,7 @@ import { encodeBase64 } from '@/encryption/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDeferred } from '@/dev/testkit';
@@ -191,12 +192,8 @@ describe('socket update handling cursor isolation', () => {
 
     it('reads an unloaded streaming Session row through the row owner instead of re-reading the Session list', async () => {
         const sessionId = 's_unloaded_stream';
-        servedSessionRecords.set(sessionId, V2SessionRecordSchema.parse({
+        servedSessionRecords.set(sessionId, createPlainSessionCurrentProjectionRecordFixture({
             id: sessionId, seq: 3, createdAt: 1, updatedAt: 2, active: true, activeAt: 2,
-            encryptionMode: 'plain', metadata: JSON.stringify({ path: '/elsewhere', host: 'test' }), metadataVersion: 1,
-            agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null,
-            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
-                capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
         }));
         const socketOwner = runtime as unknown as { handleUpdate(update: unknown): Promise<void> };
         const sessionsQueue = Reflect.get(runtime, 'sessionsSync') as { awaitQueue(): Promise<unknown> };
@@ -388,8 +385,8 @@ describe('socket update handling cursor isolation', () => {
             expect(appliedSession?.metadata?.name).toBe('Wave 11 created elsewhere');
             await expect(encryption.getSessionEncryption('s_new')!.decryptRaw(metadataCiphertext)).resolves.toEqual(metadata);
             await vi.waitFor(() => expect(sessionRequests).toContain('/v2/sessions/s_new'));
-            expect(sessionRequests.filter((path) => path !== '/v2/sessions/s_new'
-                && !path.startsWith('/v2/sessions/s_new/'))).toEqual([]);
+            // A record from before layout 1 may also start the metadata upgrade; it never re-reads the list.
+            expect(sessionRequests.filter((path) => path === '/v2/sessions' || path === '/v2/sessions/active')).toEqual([]);
             expect(saveChangesCursorSpy).not.toHaveBeenCalled();
         } finally {
             detail.resolve(detailResponse);

@@ -289,7 +289,11 @@ describe('Session hydration publication', () => {
         const batches: string[][] = [];
         const readTransport = createCapturedServerReadTransport({ serverId: home, credentials, prepared: {
             endpointUrl: 'https://home-publication.example', generation: 1,
-            request: createResponseRequest(async (_path, init) => {
+            request: createResponseRequest(async (path, init) => {
+                if (path === '/v1/account/encryption/currentness') {
+                    started.resolve();
+                    return await currentnessResponse.promise;
+                }
                 const selected = JSON.parse(String(init?.body)).sessionIds as string[];
                 batches.push(selected);
                 return jsonResponse({ results: selected.map(id => ({ sessionId: id,
@@ -312,11 +316,7 @@ describe('Session hydration publication', () => {
             } : {}),
             encryption: getScopedSessionByIdEncryption(null), sessionDataKeys: new Map(),
             applySessions: storage.getState().applySessions, applySessionListRows, log: { log: () => {} },
-            request: async path => {
-                expect(path).toBe('/v1/account/encryption/currentness');
-                started.resolve();
-                return await currentnessResponse.promise;
-            },
+            request: async () => { throw new Error('A captured Account read must use its transport'); },
         }));
         try {
             await started.promise;

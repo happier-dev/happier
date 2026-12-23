@@ -5,7 +5,7 @@ import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes'
 import { storage } from '@/sync/domains/state/storage';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { Encryption } from '@/sync/encryption/encryption';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { fetchAndApplyPendingMessagesV2 } from '@/sync/engine/pending/pendingQueueV2';
@@ -158,10 +158,14 @@ function carriesTheUtterance(state: ReturnType<typeof storage.getState>): boolea
 }
 
 describe('socket pending -> committed ordering', () => {
+    let home: Awaited<ReturnType<typeof upsertServerProfile>>;
     let unregisterConsumer: (() => void) | null = null;
     let unsubscribe: (() => void) | null = null;
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        // Only a saved Home delivers updates; the Session belongs to it.
+        home = await upsertServerProfile({ serverUrl: 'https://crossover.example.test', name: 'Crossover' });
+        await setActiveServer({ serverId: home.id });
         vi.useFakeTimers();
         storage.setState(initialStorageState, true);
         projectManager.clear();
@@ -184,7 +188,7 @@ describe('socket pending -> committed ordering', () => {
     });
 
     function armSession(coalescing: Readonly<{ enabled: boolean; windowMs: number }>) {
-        storage.getState().applySessions([buildSession(SESSION_ID)]);
+        storage.getState().applySessions([{ ...buildSession(SESSION_ID), serverId: home.id }]);
         storage.setState((state: any) => ({
             settings: {
                 ...state.settings,
@@ -287,7 +291,6 @@ describe('socket pending -> committed ordering', () => {
         // which is the state a slow client is in for as long as that window lasts.
         const framesWithoutTheUtterance = armSession({ enabled: true, windowMs: 200 });
         const params = buildBaseParams();
-        const server = await upsertServerProfile({ serverUrl: 'https://crossover.example.test', name: 'Crossover' });
         const encryption = await Encryption.create(new Uint8Array(32).fill(6));
 
         await handleUpdateContainer({
@@ -301,7 +304,7 @@ describe('socket pending -> committed ordering', () => {
         await fetchAndApplyPendingMessagesV2({
             sessionId: SESSION_ID,
             encryption,
-            outboxScope: { serverId: server.id, accountId: 'account' },
+            outboxScope: { serverId: home.id, accountId: 'account' },
             isOutboxScopeCurrent: () => true,
             request: async () => new Response(
                 JSON.stringify({ pending: [] }),
@@ -317,8 +320,7 @@ describe('socket pending -> committed ordering', () => {
     it('publishes a queued settlement version before an older pending snapshot can finish', async () => {
         armSession({ enabled: false, windowMs: 0 });
         const params = buildBaseParams({ applySessions: (sessions) => storage.getState().applySessions(sessions) });
-        const serverId = getActiveServerSnapshot().serverId;
-        storage.getState().applySessions([{ ...storage.getState().sessions[SESSION_ID]!, serverId }]);
+        const serverId = home.id;
         const encryption = await Encryption.create(new Uint8Array(32).fill(6));
         vi.useFakeTimers();
         try {

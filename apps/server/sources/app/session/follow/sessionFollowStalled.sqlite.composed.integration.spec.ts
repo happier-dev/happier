@@ -1424,11 +1424,11 @@ describe('session → Follow WorkerUpdate acceptance', () => {
     it('uses stored Important policy for real completion/failure and withdraws a prepared wake after a policy-only edit', async () => {
         const f = await fixture('in_progress', { preset: 'important' });
         const intake = await f.originals();
-        await f.appendReply('Finished quietly', 'policy-turn');
-        expect(await intake.prepare('wake')).toBeNull();
-        const natural = await intake.prepare('natural');
-        expect(natural?.workerUpdates).toMatchObject([{ ownerState: 'settled', result: 'Finished quietly' }]);
-        await intake.accept(natural!);
+        // A manager wakes when its own worker finishes, unlike an ordinary follower.
+        await f.appendReply('Finished the work', 'policy-turn');
+        const finished = await intake.prepare('wake');
+        expect(finished?.workerUpdates).toMatchObject([{ ownerState: 'settled', result: 'Finished the work' }]);
+        await intake.accept(finished!);
         await f.appendTurnInput('failed-policy-turn');
         await f.recordTerminalTurn('failed-policy-turn', 'failed');
         const failed = await intake.prepare('wake');

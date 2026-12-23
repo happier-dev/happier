@@ -17,6 +17,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import {
     markSessionSurfaceVisible,
     resetSessionSurfaceVisibilityForTests,
@@ -66,7 +67,8 @@ describe('committed usage source wake', () => {
                     { type: 'usage-sources-invalidated', machineId: 'machine', installationId: 'installation' },
                 ]) await handleEphemeralSocketUpdate(buildEphemeralParams({ sourceServerId: 'home-b', update }));
             }
-            expect({ configurationReads, corpusReads, usageReads }).toEqual({ configurationReads: 0, corpusReads: 0, usageReads: 40 });
+            // A new usage source by itself changes no usage answer; its accounting arrives as `usage`.
+            expect({ configurationReads, corpusReads, usageReads }).toEqual({ configurationReads: 0, corpusReads: 0, usageReads: 20 });
             publishHomeAccountChange('home-b', [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] });
             expect({ configurationReads, corpusReads }).toEqual({ configurationReads: 1, corpusReads: 1 });
             publishHomeAccountChange('home-b', ['new-source'], { changeKinds: ['session'], sessionListQueryAffects: true });
@@ -259,6 +261,8 @@ function buildEmptyCanonicalTurnDiffInput() {
     return {
         files: [],
         _happier: {
+            v: 2,
+            protocol: 'codex',
             sessionChangeScope: 'turn',
             workspaceMutationSignal: 'turn-change-set',
             turnId: 'turn-stream-1',
@@ -779,8 +783,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         encryption.captureMachineEncryptionContext('m-current', { dataEncryptionKey: currentEnvelope, expectedDataEncryptionKey: currentEnvelope });
         await encryption.initializeMachines(new Map([['m-current', key]]));
         const cipher = encryption.getMachineEncryption('m-current');
-        const machine = createMachineFixture({ id: 'm-current', dataEncryptionKey: currentEnvelope, metadataVersion: 3, daemonStateVersion: 3 });
-        storage.getState().applyMachines([machine]);
+        storage.getState().applyMachines([createMachineFixture({ id: 'm-current', dataEncryptionKey: currentEnvelope, metadataVersion: 3, daemonStateVersion: 3 })]);
+        const machine = storage.getState().machines['m-current']!;
         const params = buildBaseParams({ encryption });
         await handleUpdateContainer({ ...params, encryption, updateData: {
             id: 'late-envelope', seq: 2, createdAt: 2,
@@ -1201,7 +1205,7 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
         expect(applyMessages).not.toHaveBeenCalled();
     });
 
-    it('applies transcript stream segments immediately when the queued session becomes visible', async () => {
+    it('drops a hidden transcript stream segment and applies the next one as soon as the session is visible', async () => {
         vi.useFakeTimers();
         const sessionId = 'promoted_stream_session';
         enableTranscriptStreamingCoalescingForTest();
@@ -1217,7 +1221,7 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
             ...baseParams,
             update: buildTranscriptStreamSegmentUpdate(
                 sessionId,
-                buildPlainTranscriptStreamSegmentContent('queued while hidden', 'segment-hidden'),
+                buildPlainTranscriptStreamSegmentContent('sent while hidden', 'segment-hidden'),
                 'segment-hidden',
             ),
         });
@@ -1235,27 +1239,24 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
             ),
         });
 
-        expect(applyMessages).toHaveBeenCalledTimes(2);
+        expect(applyMessages).toHaveBeenCalledTimes(1);
         expect(applyMessages.mock.calls[0]?.[1]?.[0]).toMatchObject({
-            localId: 'segment-hidden',
-            content: [{ type: 'text', text: 'queued while hidden' }],
-        });
-        expect(applyMessages.mock.calls[1]?.[1]?.[0]).toMatchObject({
             localId: 'segment-visible',
             content: [{ type: 'text', text: 'visible live' }],
         });
 
         await vi.runAllTimersAsync();
 
-        expect(applyMessages).toHaveBeenCalledTimes(2);
+        expect(applyMessages).toHaveBeenCalledTimes(1);
     });
 
     it('coalesces stream segment applies behind an in-flight durable message window', async () => {
         vi.useFakeTimers();
         const sessionId = 'coalesced_stream_session';
+        const home = await upsertServerProfile({ serverUrl: 'https://coalesced-stream.example.test', name: 'Coalesced stream' });
         enableTranscriptStreamingCoalescingForTest();
-        markSessionSurfaceVisible(sessionId);
-        storage.getState().applySessions([buildSession(sessionId, 'plain')]);
+        markSessionSurfaceVisible(sessionId, home.id);
+        storage.getState().applySessions([{ ...buildSession(sessionId, 'plain'), serverId: home.id }]);
 
         const applyMessages = vi.fn<(appliedSessionId: string, messages: NormalizedMessage[]) => void>();
         const markSessionMaterializedMaxSeq = vi.fn();
@@ -1267,6 +1268,7 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
 
         await handleUpdateContainer({
             ...baseParams,
+            sourceServerId: home.id,
             updateData: {
                 id: 'durable_update_1',
                 seq: 10,
@@ -1291,6 +1293,7 @@ describe('socket update handling: transcript-stream-segment ephemerals', () => {
         expect(markSessionMaterializedMaxSeq).toHaveBeenCalledWith(sessionId, 2);
 
         await handleEphemeralSocketUpdate(buildEphemeralParams({
+            sourceServerId: home.id,
             update: buildTranscriptStreamSegmentUpdate(sessionId, {
                 t: 'plain',
                 v: {
@@ -1431,11 +1434,12 @@ describe('flushMachineActivityUpdates', () => {
             metadata: { ...one.metadata!, host: 'another computer' } });
         storage.getState().applyMachines([one], true, { sourceServerId: activeHome });
         storage.getState().applyMachines([other], true, { sourceServerId: otherHome });
+        const current = storage.getState().machines['same-id']!;
         for (const [active, activeAt] of [[true, now + 2], [false, now + 1]] as const) flushMachineActivityUpdates({
             updates: new Map([['same-id', { id: 'same-id', active, activeAt }]]), sourceServerId: otherHome,
         });
-        expect(storage.getState().machines['same-id']).toBe(one);
-        expect(one.activeAt).toBe(now);
+        expect(storage.getState().machines['same-id']).toBe(current);
+        expect(readMachineActivity(current).activeAt).toBe(now);
         const foreign = storage.getState().machineListByServerId[otherHome]![0];
         expect(foreign).toMatchObject({ active: true, activeAt: now, metadata: { host: 'another computer' } });
         expect(readMachineActivity(foreign).activeAt).toBe(now + 2);
