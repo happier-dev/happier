@@ -22,6 +22,7 @@ import { splitAgentInputDocumentPreviewText } from '@/components/sessions/agentI
 import {
     readSessionDraftConflictFieldName,
     readSessionDraftConflictValue,
+    showSessionDraftConflictDifference,
     type SessionDraftConflictReading,
 } from './sessionDraftConflictReading';
 import { useComposerBannerCollapse } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
@@ -109,9 +110,10 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
     const [pendingAction, setPendingAction] = React.useState<'useSynced' | 'keepDevice' | null>(null);
     const [copied, setCopied] = React.useState(false);
     const mine = readSessionDraftConflictValue(props.field.path, props.field.mine);
+    const synced = readSessionDraftConflictValue(props.field.path, props.field.synced);
+    const [shownMine, shownSynced] = showSessionDraftConflictDifference(mine, synced);
     const fieldName = readSessionDraftConflictFieldName(props.field.path);
     const writeClipboard = useClipboardWrite(props.scope);
-    const synced = readSessionDraftConflictValue(props.field.path, props.field.synced);
     // A message keeps its chips when it is pasted back; anything else copies as it reads here.
     const copyText = typeof props.field.mine === 'string' ? props.field.mine : mine.text;
 
@@ -146,9 +148,9 @@ const SessionDraftConflictFieldView = React.memo(function SessionDraftConflictFi
             actionsPlacement="title"
             content={<SessionDraftConflictComparison
                 draftLabel={t('sessionDrafts.conflict.mine')}
-                draftText={<ConflictReading reading={mine} />}
+                draftText={<ConflictReading reading={shownMine} />}
                 otherLabel={t('sessionDrafts.conflict.synced')}
-                otherText={<ConflictReading reading={synced} />}
+                otherText={<ConflictReading reading={shownSynced} />}
             />}
             actionTestID={`session-draft-conflict-action:${props.field.fieldId}:use-synced`}
             actionLabel={t('sessionDrafts.conflict.useSynced')}

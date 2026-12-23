@@ -102,6 +102,48 @@ export function readSessionDraftConflictValue(
     return unreadable();
 }
 
+/** Shared text kept before the first difference: about two lines of the narrowest version column. */
+const SHARED_LEAD_LENGTH = 40;
+
+/** The length a stretch of the text takes on screen, where a chip shows its label and not its token. */
+function shownLength(reading: SessionDraftConflictReading, start: number, end: number): number {
+    return reading.references.reduce((length, reference) => reference.start >= start && reference.end <= end
+        ? length - (reference.end - reference.start) + reference.label.length : length, end - start);
+}
+
+function startAt(reading: SessionDraftConflictReading, start: number): SessionDraftConflictReading {
+    const lead = '… ';
+    const shift = lead.length - start;
+    return { text: lead + reading.text.slice(start), references: reading.references.flatMap((reference) => reference.start < start ? []
+        : [{ ...reference, start: reference.start + shift, end: reference.end + shift }]) };
+}
+
+/**
+ * Both versions from the same point, shortly before they first differ. A version shows only its first
+ * lines, and two long ones that differ further down would look the same.
+ */
+export function showSessionDraftConflictDifference(
+    mine: SessionDraftConflictReading,
+    synced: SessionDraftConflictReading,
+): readonly [SessionDraftConflictReading, SessionDraftConflictReading] {
+    if (mine.note || synced.note) return [mine, synced];
+    const shorter = Math.min(mine.text.length, synced.text.length);
+    let difference = 0;
+    while (difference < shorter && mine.text[difference] === synced.text[difference]) difference += 1;
+    // Go back over whole words, chips and at most one line break.
+    let start = difference;
+    let breaks = 0;
+    for (let at = difference; at > 0;) {
+        const chip = mine.references.find((reference) => reference.start < at && reference.end >= at);
+        const next = chip ? chip.start : at - 1;
+        if (mine.text[next] === '\n' && (breaks += 1) > 1) break;
+        if (shownLength(mine, next, difference) > SHARED_LEAD_LENGTH) break;
+        at = next;
+        if (chip || at === 0 || /\s/u.test(mine.text[at - 1]!)) start = at;
+    }
+    return start === 0 ? [mine, synced] : [startAt(mine, start), startAt(synced, start)];
+}
+
 /** Which part of the draft the two versions differ in; null when that part has no name people know. */
 export function readSessionDraftConflictFieldName(path: SessionDraftConflictField['path']): string | null {
     switch (path.kind) {
