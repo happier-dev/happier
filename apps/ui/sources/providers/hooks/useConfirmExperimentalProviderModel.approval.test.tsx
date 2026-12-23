@@ -72,6 +72,8 @@ describe('experimental model confirmation and approval', () => {
         expect(hook.getCurrent().pendingModelName).toBeNull();
         expect(hook.getCurrent().pending).toBe(false);
         expect(hook.getCurrent().pendingApproval).toBeNull();
+        // Keeping the current model is a choice: the picker must not report a Provider problem.
+        expect(hook.getCurrent().error).toBeNull();
         expect(confirmSpy).toHaveBeenCalledOnce();
         expect(account.home.artifacts(serverId).list()).toHaveLength(0);
         expect(navigation.spies.push).not.toHaveBeenCalled();

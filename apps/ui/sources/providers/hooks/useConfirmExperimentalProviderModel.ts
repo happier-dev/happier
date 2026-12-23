@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import type {
@@ -104,6 +105,8 @@ export function useConfirmExperimentalProviderModel(input: Readonly<{
             }, { retainInvocationSignal: invocationLifetime.controller.signal });
         } catch (caught) {
             if (!isCurrentScope()) return false;
+            // Keeping the current model is the person's choice, not a Provider problem.
+            if (isActionApprovalDeclinedErrorCode((caught as { code?: unknown } | null)?.code)) return false;
             const error = providerErrorFromRpcFailure(caught, {
                 connectionId: confirmation.connectionId,
                 ...(input.machineId ? { machineId: input.machineId } : {}),
