@@ -192,8 +192,8 @@ import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFr
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import { WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema, type WorkspaceSyncPrepareBetweenRequestV1, type WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { decodeBase64 } from './encryption';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -775,6 +775,12 @@ const UPDATE_MACHINE_CONTENT_FIELDS_APPLIED_LIVE: ReadonlySet<string> = new Set(
 type AutomationWorkInvalidation =
     | Readonly<{ kind: 'catch-up' }>
     | (AutomationAssignmentChanges & Readonly<{ kind: 'exact'; runIds: readonly string[] }>);
+
+type WorkspaceSyncProjectSourceCall = Readonly<{ machineId: string; operationId: string;
+    sourceWorkspace: WorkspaceRefV1; context: RpcHandlerContext;
+    credentials: import('@/persistence').StoredCredentials }>;
+type WorkspaceSyncMaterializeForOpenCall = Readonly<{ method?: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN; request: OpenProjectInputV1 }>;
+type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN; request: WorkspaceSyncPrepareBetweenRequestV1 }>;
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
@@ -5127,12 +5133,10 @@ export class ApiMachineClient {
     }
 
     /** The installed chosen Project child retains its actual envelope and original SOURCE namespace. */
-    async callWorkspaceSyncProjectSource(input: Readonly<{ machineId: string; operationId: string;
-        sourceWorkspace: WorkspaceRefV1; context: RpcHandlerContext;
-        credentials: import('@/persistence').StoredCredentials }> & (
-            Readonly<{ method?: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN; request: OpenProjectInputV1 }>
-            | Readonly<{ method: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN; request: WorkspaceSyncPrepareBetweenRequestV1 }>
-        )): Promise<unknown> {
+    async callWorkspaceSyncProjectSource(input: WorkspaceSyncProjectSourceCall & WorkspaceSyncMaterializeForOpenCall): Promise<ProjectOpenSyncMaterializationResultV1>;
+    async callWorkspaceSyncProjectSource(input: WorkspaceSyncProjectSourceCall & WorkspaceSyncPrepareBetweenCall): Promise<WorkspaceSyncPrepareBetweenResultV1>;
+    async callWorkspaceSyncProjectSource(input: WorkspaceSyncProjectSourceCall & (WorkspaceSyncMaterializeForOpenCall | WorkspaceSyncPrepareBetweenCall)):
+        Promise<ProjectOpenSyncMaterializationResultV1 | WorkspaceSyncPrepareBetweenResultV1> {
         const authorization = input.context.callerInputAuthorization;
         const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.context.originalActionEnvelope);
         const preparation = input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN;
