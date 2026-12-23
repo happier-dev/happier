@@ -1,5 +1,5 @@
 import type { AuthCredentials } from './authCredentials';
-import { TokenStorage } from './tokenStorage';
+import { isSignInHeldForNewKey, TokenStorage } from './tokenStorage';
 import { admitHomeCredential, captureHomeCredentialReadSuccessor } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
@@ -62,6 +62,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     if (!stored || stored.token !== input.credentials.token
         || input.credentials.refreshCredential !== undefined
             && stored.refreshCredential !== input.credentials.refreshCredential) return stored;
+    if (isSignInHeldForNewKey(stored)) return stored;
     if ('secret' in stored) {
         // Released bearers go through the focused Home's admitted exchange.
         if (isLegacyHomeAccountToken(stored.token)) return stored;

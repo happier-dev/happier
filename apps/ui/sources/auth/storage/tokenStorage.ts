@@ -227,12 +227,42 @@ export function subscribeHomeCredentialMutations(
     };
 }
 
+/**
+ * The keyless sign-ins this browser tab has read, by storage key. When another tab adds the Account's first key, this
+ * tab keeps reading its keyless sign-in until the observer below has asked about unsaved text: any reader that met the
+ * key first would replace the workspace without a question.
+ */
+const keylessTabSignIns = new Map<string, AuthCredentials>();
+const heldTabSignIns = new WeakSet<AuthCredentials>();
+
+function readTabSignIn(key: string, stored: AuthCredentials): AuthCredentials {
+    if (!stopBrowserHomeCredentialObserver) return stored;
+    if (!holdsAccountE2eeMaterial(stored)) {
+        keylessTabSignIns.set(key, stored);
+        return stored;
+    }
+    const opened = keylessTabSignIns.get(key);
+    if (!opened || homeAccountCredentialScope(key, opened.token)?.accountId !== homeAccountCredentialScope(key, stored.token)?.accountId) return stored;
+    // The other tab still renews this sign-in; only its key waits.
+    const held: AuthCredentials = isSameAuthBearerSignIn(opened.token, stored.token)
+        ? { token: stored.token, ...(stored.refreshCredential ? { refreshCredential: stored.refreshCredential } : {}) }
+        : opened;
+    heldTabSignIns.add(held);
+    return held;
+}
+
+/** This tab has not taken over its Account's new key yet, so the tab that holds the key renews the sign-in. */
+export function isSignInHeldForNewKey(credentials: AuthCredentials): boolean {
+    return heldTabSignIns.has(credentials);
+}
+
 /** Another tab removed a Home's sign-in, or gave the same Account's sign-in its first key. */
 function observeBrowserHomeCredentials(): (() => void) | undefined {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || desktopHostKind() !== null || usesVolatileBrowserStorage()) return;
     const target = window;
     const onStorage = ({ key, oldValue, newValue, storageArea }: StorageEvent) => {
         if (!key?.startsWith(`${AUTH_KEY}__srv_`) || !storageArea || storageArea !== target.localStorage) return;
+        if (newValue === null) keylessTabSignIns.delete(key);
         const previous = newValue === null ? null : parseCredentialsRaw(oldValue);
         if (newValue !== null && (!previous || holdsAccountE2eeMaterial(previous))) return;
         const readGainedKey = async (authority: HomeMutationAuthority, serverUrl: string, serverId: string | null | undefined) => {
@@ -251,7 +281,10 @@ function observeBrowserHomeCredentials(): (() => void) | undefined {
                     if (previous) {
                         const current = await readGainedKey(authority, serverUrl, serverId);
                         if (current && serverId && areServerProfileIdentifiersEquivalent(serverId, getActiveServerId())) gainedAtFocus = { serverUrl, serverId };
-                        else if (current) emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+                        else if (current) {
+                            keylessTabSignIns.delete(key);
+                            emitHomeCredentialMutation('credentials_set', serverUrl, lookup, current, previous);
+                        }
                         continue;
                     }
                     if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
@@ -266,7 +299,9 @@ function observeBrowserHomeCredentials(): (() => void) | undefined {
             await withHomeMutationAuthority(undefined, async (authority) => {
                 const { serverUrl, serverId } = focusedGain;
                 const current = await readGainedKey(authority, serverUrl, serverId);
-                if (current && previous) emitHomeCredentialMutation('credentials_set', serverUrl, { serverId }, current, previous);
+                if (!current || !previous) return;
+                keylessTabSignIns.delete(key);
+                emitHomeCredentialMutation('credentials_set', serverUrl, { serverId }, current, previous);
             });
         })(), { tag: 'TokenStorage.browserHomeCredentialChange', logError: false });
     };
@@ -847,7 +882,7 @@ async function readHomeCredentials(
         if (primary && capturedScope && currentScope
             && currentScope.serverId === capturedScope.serverId
             && currentScope.normalizedUrl === capturedScope.normalizedUrl
-            && storageScope === readStorageScopeFromEnv()) return primary;
+            && storageScope === readStorageScopeFromEnv()) return keys ? readTabSignIn(keys.primary, primary) : primary;
     }
 
     // Only legacy migration mutates credential layouts. Re-resolve and re-read
@@ -2202,6 +2237,7 @@ async function writeCredentialRawByKey(
     try {
         await writeDeviceLocalStorageString(key, raw);
         if (Platform.OS !== 'web') credentialsCacheByKey.set(key, raw);
+        keylessTabSignIns.delete(key);
         return true;
     } catch (error) {
         if (storageWriteFailure === 'surface') throw error;
@@ -2217,6 +2253,7 @@ async function removeCredentialByKey(
     try {
         await removeDeviceLocalStorageString(key);
         if (Platform.OS !== 'web') credentialsCacheByKey.delete(key);
+        keylessTabSignIns.delete(key);
         return true;
     } catch (error) {
         if (storageWriteFailure === 'surface') throw error;

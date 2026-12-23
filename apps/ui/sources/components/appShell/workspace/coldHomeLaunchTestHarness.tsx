@@ -798,17 +798,50 @@ export async function expectColdHomeLaunch(
             const area = window.localStorage;
             const key = `auth_credentials__srv_${restore.serverId}`;
             expect(JSON.parse(area.getItem(key) ?? 'null'), 'the sign-in as this tab saved it').toMatchObject({ token });
+            const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+            /** What any reader of this Home does, such as a list or an Action. */
+            const readSignIn = async () => {
+                await act(async () => { await resolveServerCredentialAccountScope(restore.serverId); });
+                await paint();
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+            };
             // Another tab finished the setup: the shared storage now holds this Account's sign-in with its key.
+            // This tab's own reads can meet the key before the browser tells it that the storage changed.
             const gainKey = () => act(async () => {
                 const newValue = JSON.stringify({ token, secret });
                 encryptedCurrentness = createAccountEncryptionCurrentnessFixtureForCredentials({ token, secret });
                 area.setItem(key, newValue);
-                window.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: JSON.stringify({ token }), newValue, storageArea: area }));
+            });
+            const hearOfKey = () => act(async () => {
+                window.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue: JSON.stringify({ token }), newValue: area.getItem(key), storageArea: area }));
             });
             await type('half a sentence');
+            await readSignIn();
             await gainKey();
+            await readSignIn();
+            expect(editor().props.text, 'a read that meets the key first').toBe('half a sentence');
+            await hearOfKey();
             await vi.waitFor(() => expect(answers).toHaveBeenCalledTimes(1), { timeout: 8000 });
             expect(editor().props.text).toBe('half a sentence');
+            // While the question is open the Home announces the change, the socket reconnects and the sign-in is applied again.
+            const socket = activeSocket;
+            if (!socket) throw new Error('The open workspace must have a socket');
+            const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+            for (const [event, happens] of [
+                ['the Home announces encryption', async () => { deliverServerSocketUpdate(socket, { id: 'encryption-on', seq: 2, createdAt: Date.now(),
+                    body: { t: 'update-account', id: accountId, encryptionCurrentness: encryptedCurrentness } }); }],
+                ['the socket reconnects', async () => {
+                    socket.connected = false;
+                    for (const listener of socket.listeners('disconnect')) listener('transport close');
+                    socket.connect();
+                }],
+                ['the sign-in is applied again', async () => { await switchConnectionToActiveServer(); await getCurrentAuth()?.refreshFromActiveServer(); }],
+            ] as const) {
+                await act(happens);
+                await readSignIn();
+                expect(editor().props.text, event).toBe('half a sentence');
+                expect(answers, event).toHaveBeenCalledTimes(1);
+            }
             await answer('Keep editing');
             await paint();
             // The tab stays usable with everything typed.
@@ -816,8 +849,10 @@ export async function expectColdHomeLaunch(
             await type('half a sentence, and more');
             expect(editor().props.text).toBe('half a sentence, and more');
             expect(getCurrentAuth()?.credentials).toEqual({ token });
+            await readSignIn();
+            expect(editor().props.text, 'a read after Keep editing').toBe('half a sentence, and more');
 
-            await gainKey();
+            await hearOfKey();
             await vi.waitFor(() => expect(answers).toHaveBeenCalledTimes(2), { timeout: 8000 });
             await answer('Discard');
             await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toMatchObject({ secret }), { timeout: 8000 });
