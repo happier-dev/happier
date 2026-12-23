@@ -48,6 +48,7 @@ import {
   ProcessesControllerContext,
   useProcessesController,
 } from '@/components/machines/processes/useProcessesController';
+import { useStableProcessOrder } from '@/components/machines/processes/useStableProcessOrder';
 import { readMachinePublishedResources } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineCpuCapacityCores } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -230,7 +231,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
     ? buildMachineProcessesView({ answer: scoped.answer, readings: scoped.readings, scope: 'happier', sort, sessionId,
       hidden: controller.hidden, unfolded })
     : null, [controller.hidden, scoped, sessionId, sort, unfolded]);
-  const items = view?.items ?? EMPTY_ITEMS;
+  const { items, onPointerMove } = useStableProcessOrder(view?.items ?? EMPTY_ITEMS, `${sort.key}:${sort.direction}`);
   // The Session's own owner is not drawn as a row (its processes are), but Stop and Kill tree act on it.
   const sessionOwner = view?.sessionOwner ?? null;
   const openBranches = React.useMemo(() => new Set(items.flatMap(item =>
@@ -414,10 +415,12 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                         </>
                       )}
                     </BareSectionContent>
-                    <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
-                      accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
-                      presentation="table" detail="none" scroll="page" preferredListRatio={1}
-                      loading={loading} sort={{ ...sort, onChange: onSortChange }} selection={focusRequest ? { focusRequest } : {}} />
+                    <View testID="session-resources-list" onPointerMove={onPointerMove} onTouchStart={onPointerMove}>
+                      <ProcessesCollection testID="machine-processes-table" model={model} anatomy={anatomy}
+                        accessibilityLabel={t('machineProcesses.tableLabel', { machine: machineName })}
+                        presentation="table" detail="none" scroll="page" preferredListRatio={1}
+                        loading={loading} sort={{ ...sort, onChange: onSortChange }} selection={focusRequest ? { focusRequest } : {}} />
+                    </View>
                   </ItemGroup>
               </ProcessesRowNotesContext.Provider>
             </ProcessesShowDetailsContext.Provider>

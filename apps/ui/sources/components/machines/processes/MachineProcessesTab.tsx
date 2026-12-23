@@ -58,10 +58,8 @@ import {
 } from './processesCollectionAnatomy';
 import { useProcessOwnerTitles } from './processOwnerIdentity';
 import {
-  applyProcessOrder,
   buildMachineProcessesView,
   listMachineProcessesKinds,
-  mergeStableProcessOrder,
   PROCESS_OWNER_KIND_TITLE_KEYS,
   selectMachineProcessesTotals,
   type ProcessOwnerKind,
@@ -74,12 +72,10 @@ import {
   ProcessesControllerContext,
   useProcessesController
 } from './useProcessesController';
+import { useStableProcessOrder } from './useStableProcessOrder';
 
 type ProcessesParams = Extract<MachinePageTabParams, { id: 'processes' }>;
 type Scope = 'happier' | 'all';
-
-/** A live sample never reorders rows under the pointer: the order holds until it has rested this long. */
-const ORDER_HOLD_AFTER_POINTER_MS = 5_000;
 
 /** The owners a person opened, per machine, for this app session (lab `rp` ST: the tree keeps what was open). */
 const OPEN_OWNERS_THIS_SESSION = new Map<string, readonly string[]>();
@@ -119,7 +115,6 @@ export const ProcessesBarAccessory = React.memo(function ProcessesBarAccessory(p
   );
 });
 
-const keyOf = (item: ProcessesItem) => item.key;
 const groupOf = (item: ProcessesItem) => item.group;
 
 /** Reads the tab's params from the route query; unknown values fall back to the defaults. */
@@ -154,41 +149,6 @@ export function parseMachineProcessesParams(
             ...(raw.owner ? { owner: raw.owner } : {}),
           }
         : {}),
-  };
-}
-
-/**
- * Order recomputes when the sort changes, when the tab opens, or after the pointer has rested
- * {@link ORDER_HOLD_AFTER_POINTER_MS}; until then rows keep their place and new ones join the end of their level.
- */
-function useStableProcessOrder(
-  freshKeys: readonly string[],
-  signature: string,
-) {
-  const [held, setHeld] = React.useState<readonly string[] | null>(null);
-  const fresh = React.useRef(freshKeys);
-  fresh.current = freshKeys;
-  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  React.useEffect(() => {
-    setHeld(null);
-  }, [signature]);
-  React.useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const onPointerMove = React.useCallback(() => {
-    setHeld((current) => current ?? fresh.current);
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(
-      () => setHeld(null),
-      ORDER_HOLD_AFTER_POINTER_MS,
-    );
-  }, []);
-  return {
-    order: held ? mergeStableProcessOrder(held, freshKeys) : null,
-    onPointerMove,
   };
 }
 
@@ -369,12 +329,11 @@ function MachineProcessesTree(
     [answer, controller.hidden, kind, leftBehindOnly, query, sort, titles, unfolded, wireScope],
   );
   const fresh = React.useMemo(() => view?.items ?? [], [view]);
-  const freshKeys = React.useMemo(() => fresh.map(keyOf), [fresh]);
   const stableOrder = useStableProcessOrder(
-    freshKeys,
+    fresh,
     `${sort.key}:${sort.direction}:${wireScope}:${query}:${kind ?? ''}`,
   );
-  const items = React.useMemo(() => (allOff ? [] : applyProcessOrder(fresh, stableOrder.order)), [allOff, fresh, stableOrder.order]);
+  const items = React.useMemo(() => (allOff ? [] : stableOrder.items), [allOff, stableOrder.items]);
   itemsRef.current = items;
 
   // A phone's band names the group and its count; what the rows share is said on the owner's page (lab `rp` Hp).

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
@@ -118,6 +119,32 @@ it.each(['inline detail', 'pushed page'] as const)('returns from Resources Proce
     await measureMountedCollections(screen, { width: 390, height: 844 });
     expect(screen.findHostByTestId('session-resources-detail')).toBeNull();
     await vi.waitFor(() => expect(focused).toContain(rowId));
+  } finally { await screen.unmount(); }
+});
+
+it('keeps rows in place under the pointer when a sample changes their memory', async () => {
+  const live = SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!.detail;
+  if (live?.state !== 'live' || !live.sessionOwner) throw new Error('Expected a live Session');
+  const { sessionOwner } = live;
+  // The next sample: the smallest process is now the largest.
+  const smallest = sessionOwner.members.at(-1)!;
+  const next = { ...live, sessionOwner: { ...sessionOwner, members: sessionOwner.members.map(member => member === smallest
+    ? { ...member, memoryBytes: { state: 'known' as const, value: 8 * 1024 ** 3 } } : member) } };
+  const body = (detail: typeof live) => hosted(<CorePluginUiPresentationScope>
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={null} cores={null} detail={detail} connection="live" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />
+  </CorePluginUiPresentationScope>);
+  const screen = await renderScreen(body(live));
+  const rows = () => screen.root.findAll(node => typeof node.type === 'string' && /^machine-processes-row-p:/u.test(String(node.props.testID)))
+    .map(node => node.props.testID as string);
+  try {
+    await measureMountedCollections(screen, { width: 390, height: 844 });
+    const before = rows();
+    expect(before.at(-1)).toBe(`machine-processes-row-p:${smallest.rowId}`);
+    await act(async () => { screen.findHostByTestId('session-resources-list')?.props.onPointerMove(); });
+    await screen.update(body(next));
+    expect(rows()).toEqual(before);
   } finally { await screen.unmount(); }
 });
 
