@@ -17,6 +17,7 @@ import {
 
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import type { PluginSurfaceResourceReadTransport } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
 import {
     createLifetime,
@@ -29,7 +30,7 @@ import { createPluginAccountAvailabilityReaderStore } from './reader';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
 
-function fixture() {
+function fixture(accountScope: Readonly<{ serverId: string; accountId: string }> = scope) {
     const pluginId = 'acme.assets';
     const bytes = new TextEncoder().encode('exact packaged resource');
     const manifest = {
@@ -67,14 +68,14 @@ function fixture() {
         snapshots: [{ serverIdentityId: materialization.serverIdentityId, machineId: materialization.machineId, materializations: [materialization] }],
     };
     const store = createPluginAccountAvailabilityReaderStore();
-    store.replace({ scope, snapshot });
-    const reader = store.bind(scope);
+    store.replace({ scope: accountScope, snapshot });
+    const reader = store.bind(accountScope);
     const projection = PluginProjectionV2Schema.parse({
         v: 2, generation: 19, familiesById: {},
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Assets', version: '1.0.0', enabled: true,
             source: { kind: 'archive', locator: 'package.tgz' }, immutableGenerationId: 'generation-a', occurrenceId: 'assets-occurrence-a' } },
     });
-    const { lifetime, retire } = createLifetime(scope);
+    const { lifetime, retire } = createLifetime(accountScope);
     const request = vi.fn(async (_path: string, init?: RequestInit) => {
         const payload = JSON.parse(String(init?.body));
         return Response.json({ outcome: 'created', link: { release: release.ref, artifactId: payload.artifactId,
@@ -88,7 +89,7 @@ function fixture() {
             bytesBase64: encodeBase64(bytes, 'base64') },
     }));
     const input = { pluginId, reader, accountLifetime: lifetime, projection,
-        daemon: { serverId: scope.serverId, serverIdentityId: 'identity-a', machineId: 'machine-a' }, isCurrent: () => true };
+        daemon: { serverId: accountScope.serverId, serverIdentityId: 'identity-a', machineId: 'machine-a' }, isCurrent: () => true };
     return { input, publisher, request, resourceRead, archive, bytes, store, snapshot, retire };
 }
 
@@ -137,6 +138,53 @@ describe('exact daemon package-asset publication', () => {
             daemon: { ...current.input.daemon, serverId },
         }, current);
         expect(current.resourceRead).not.toHaveBeenCalled();
+    });
+
+    it('publishes the selected archive when the daemon route uses the same Home profile alias', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', 'p9-package-asset-home-alias');
+        const serverUrl = 'https://package-home.example.test';
+        const daemonProfileId = 'package-home-profile';
+        const serverIdentityId = 'srv_package_asset_home';
+        try {
+            await seedPersistedHomeProfilesForTests({ activeServerId: daemonProfileId, profiles: [{
+                id: daemonProfileId, serverIdentityId, name: 'Package Home', serverUrl,
+                createdAt: 1, updatedAt: 1, lastUsedAt: 1, source: 'manual',
+            }] });
+            const current = fixture({ ...scope, serverId: serverIdentityId });
+            await expect(acquireAndPublishPluginAccountPackageAssets({
+                ...current.input, daemon: { ...current.input.daemon, serverId: daemonProfileId },
+            }, current)).resolves.toMatchObject({ kind: 'published' });
+            expect(current.request).toHaveBeenCalledOnce();
+            expect(current.resourceRead.mock.calls[0]).toMatchObject(['machine-a', {
+                serverId: daemonProfileId, accountId: scope.accountId,
+            }]);
+        } finally {
+            await seedPersistedHomeProfilesForTests({ activeServerId: '', profiles: [] });
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('distinguishes a mismatched daemon route from a retired Account lifetime', async () => {
+        const current = fixture();
+        await expect(acquireAndPublishPluginAccountPackageAssets({
+            ...current.input, daemon: { ...current.input.daemon, serverId: 'foreign-server' },
+        }, current)).resolves.toEqual({ kind: 'blocked', code: 'server_scope_mismatch' });
+        current.retire();
+        await expect(acquireAndPublishPluginAccountPackageAssets(current.input, current))
+            .resolves.toEqual({ kind: 'blocked', code: 'account_scope_retired' });
+        expect(current.resourceRead).not.toHaveBeenCalled();
+        expect(current.request).not.toHaveBeenCalled();
+    });
+
+    it('preserves a typed Resource refusal before publishing the archive', async () => {
+        const current = fixture();
+        current.resourceRead.mockResolvedValue({
+            supported: true, result: { ok: false, code: 'plugin_resource_not_found' },
+        });
+        await expect(acquireAndPublishPluginAccountPackageAssets(current.input, current))
+            .resolves.toEqual({ kind: 'failed', stage: 'resource', code: 'plugin_resource_not_found' });
+        expect(current.resourceRead).toHaveBeenCalledOnce();
+        expect(current.request).not.toHaveBeenCalled();
     });
 
     it('rejects a local path projection even when an older portable materialization remains in the Account inventory', async () => {

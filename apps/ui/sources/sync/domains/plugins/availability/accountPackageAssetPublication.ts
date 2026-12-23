@@ -8,7 +8,8 @@ import {
     type ActivePluginAccountHostedArtifactPublisher,
     type ActivePluginAccountPackageAssetsPublishResult,
 } from '@/sync/api/plugins/availability/activePluginAccountHostedArtifactRead';
-import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { log } from '@/log';
+import { selectActiveServerAccountScopeForServer, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 import type { PluginAccountAvailabilityReader } from './reader';
@@ -29,8 +30,11 @@ export type PluginAccountPackageAssetPublicationDependencies = Readonly<{
 }>;
 
 function readPublicationSource(input: PluginAccountPackageAssetPublicationInput) {
-    if (!input.accountLifetime.isCurrent() || !input.isCurrent() || input.signal?.aborted) return null;
-    if (input.daemon.serverId !== input.accountLifetime.scope.serverId) return null;
+    if (!input.isCurrent() || input.signal?.aborted) return null;
+    if (!input.accountLifetime.isCurrent()) return { kind: 'blocked', code: 'account_scope_retired' } as const;
+    if (!selectActiveServerAccountScopeForServer(input.accountLifetime.scope, input.daemon.serverId)) {
+        return { kind: 'blocked', code: 'server_scope_mismatch' } as const;
+    }
     const admitted = input.reader.readCurrentHostedPackageAssetPublicationTarget({ pluginId: input.pluginId });
     if (admitted.kind !== 'available') return null;
     const installed = input.projection.installedPackagesById[input.pluginId];
@@ -52,6 +56,7 @@ function readPublicationSource(input: PluginAccountPackageAssetPublicationInput)
     const classification = input.reader.classifyRelease(materialization);
     if (classification.validation.kind !== 'admitted' || classification.releaseContent !== 'matched') return null;
     return {
+        kind: 'ready' as const,
         target: admitted.target,
         materializationId: materialization.materializationId,
         installedGeneration: installed.immutableGenerationId,
@@ -64,10 +69,22 @@ function samePublicationSource(
     right: ReturnType<typeof readPublicationSource>,
 ): boolean {
     if (!left || !right) return left === right;
+    if (left.kind === 'blocked') return right.kind === 'blocked' && left.code === right.code;
+    if (right.kind !== 'ready') return false;
     return left.installedGeneration === right.installedGeneration && left.occurrenceId === right.occurrenceId
         && left.materializationId === right.materializationId
         && left.target.release.version === right.target.release.version
         && left.target.descriptor.archiveDigestSha256 === right.target.descriptor.archiveDigestSha256;
+}
+
+type PublicationFailure = Readonly<{ kind: 'failed'; stage: 'resource' | 'archive' | 'publish'; code: string }>;
+
+function safeFailureCode(code: unknown): string {
+    return typeof code === 'string' && /^[a-z][a-z0-9_.-]{0,80}$/i.test(code) ? code : 'unexpected_error';
+}
+
+function reportPublicationFailure(stage: string, code: string): void {
+    log.log(`Plugin Account package asset publication stopped at ${stage} (${safeFailureCode(code)})`);
 }
 
 /**
@@ -79,9 +96,11 @@ function samePublicationSource(
 export async function acquireAndPublishPluginAccountPackageAssets(
     input: PluginAccountPackageAssetPublicationInput,
     dependencies: PluginAccountPackageAssetPublicationDependencies = {},
-): Promise<ActivePluginAccountPackageAssetsPublishResult | void> {
+): Promise<ActivePluginAccountPackageAssetsPublishResult | PublicationFailure
+    | Extract<ReturnType<typeof readPublicationSource>, { kind: 'blocked' }> | void> {
     const source = readPublicationSource(input);
     if (!source) return;
+    if (source.kind === 'blocked') return source;
     const sourceIsCurrent = () => samePublicationSource(source, readPublicationSource(input));
 
     const cancellation = new AbortController();
@@ -92,12 +111,14 @@ export async function acquireAndPublishPluginAccountPackageAssets(
         if (!sourceIsCurrent()) cancellation.abort();
     });
     const isCurrent = () => !signal?.aborted && sourceIsCurrent();
+    let stage: PublicationFailure['stage'] = 'resource';
     try {
         const client = createPluginContextualResourceReadClient({
             pluginId: input.pluginId,
             resource: {
                 machineId: input.daemon.machineId,
                 serverId: input.daemon.serverId,
+                accountId: input.accountLifetime.scope.accountId,
                 expectedCallerOccurrenceId: source.occurrenceId,
                 ...(dependencies.resourceRead ? { read: dependencies.resourceRead } : {}),
             },
@@ -111,18 +132,19 @@ export async function acquireAndPublishPluginAccountPackageAssets(
                 || read.digest !== resource.digestSha256 || read.bytes.byteLength !== resource.byteSize) return;
             files.set(resource.path, read.bytes);
         }
+        stage = 'archive';
         const archive = createPackageAssetArchiveV1({
             manifest: source.target.normalizedManifest,
             files: [...files].map(([path, bytes]) => ({ path, bytes })),
         });
         if (!archive || !sameStrictJsonValue(archive.descriptor, source.target.descriptor) || !isCurrent()) return;
+        stage = 'publish';
         const publish = dependencies.publisher?.publishPackageAssets ?? publishActivePluginAccountPackageAssets;
         const result = await publish({ accountLifetime: input.accountLifetime, release: source.target.release, archive, signal });
         return isCurrent() ? result : undefined;
-    } catch {
-        // Failure never fabricates a hosted link or status. The canonical
-        // projection also owns response-loss recovery after a real commit.
-        return;
+    } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+        return { kind: 'failed', stage, code: safeFailureCode(code) };
     } finally {
         unsubscribe();
         retirement.dispose();
@@ -144,10 +166,20 @@ export function observePluginAccountPackageAssetPublication(
         acquisition?.abort();
         acquisition = null;
         if (!next) return;
+        if (next.kind === 'blocked') {
+            reportPublicationFailure('source', next.code);
+            return;
+        }
         const controller = new AbortController();
         acquisition = controller;
         const merged = mergeAbortSignals([controller.signal, input.signal]);
         void acquireAndPublishPluginAccountPackageAssets({ ...input, signal: merged.signal }, dependencies)
+            .then((result) => {
+                if (!result || merged.signal?.aborted) return;
+                if (result.kind === 'failed') reportPublicationFailure(result.stage, result.code);
+                if (result.kind === 'unavailable') reportPublicationFailure('publish', result.code);
+                if (result.kind === 'blocked') reportPublicationFailure('source', result.code);
+            })
             .finally(() => merged.dispose());
     };
     const unsubscribe = input.reader.subscribe(update);
