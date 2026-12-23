@@ -535,7 +535,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
     ): Promise<
         | Readonly<{ kind: 'completed'; profile: ServerProfile }>
         | ScannedHomeEnrollmentPartialCommit
-        | Readonly<{ kind: 'failed' | 'kept' }>
+        | Readonly<{ kind: 'failed' }>
+        | Readonly<{ kind: 'kept' }>
     > => {
         try {
             const descriptor = observedDescriptor;

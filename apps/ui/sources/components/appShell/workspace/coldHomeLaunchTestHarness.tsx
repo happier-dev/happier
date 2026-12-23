@@ -724,7 +724,7 @@ export async function expectColdHomeLaunch(
             const stored = () => TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: restore.serverId });
             const cached = () => Object.keys(loadMachineDisplayWarmCacheEntries(restore.serverId, accountId));
             saveMachineDisplayWarmCacheEntries(restore.serverId, accountId, { 'machine-seen-before': {
-                id: 'machine-seen-before', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, revokedAt: null, metadataVersion: 1,
+                seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, revokedAt: null, metadataVersion: 1,
                 metadata: { displayName: 'Seen before', host: 'seen-before', homeDir: '/home/seen' } } });
             const asked = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');
             // A dialog drawn above the workspace, such as a transcript table.
