@@ -32,6 +32,8 @@ import { lockTaskMutationInTx } from './taskResourceService';
 
 // The real Task client drives the real Task routes; only HTTP transport and the
 // platform cipher (a symmetric box standing in for the app's Account cipher) are adapters.
+const noOwnerRefreshDue = () => { throw new Error('Every owner copy here is current'); };
+
 describe('Task keys for later Team members', () => {
   let harness: LightSqliteHarness;
   let app: ReturnType<typeof createAuthenticatedTestApp>;
@@ -301,7 +303,7 @@ describe('Task keys for later Team members', () => {
 
     // The membership-change wake's repair: one owed census page, then one fenced commit for the owed Task.
     const wake: string[] = [];
-    await client(owner, wake).prepareOwed();
+    await client(owner, wake).prepareOwed(noOwnerRefreshDue);
     expect(wake).toEqual(['GET /v1/tasks/recipients/owed',
       `POST /v1/tasks/${owner.id}/${taskId}/recipients/commit`]);
 
@@ -320,12 +322,12 @@ describe('Task keys for later Team members', () => {
     // Nothing owed: a second wake is exactly one request and commits nothing.
     const before = await db.taskKeyEnvelope.findMany({ where: { taskId: row.id }, orderBy: { recipientAccountId: 'asc' } });
     const idle: string[] = [];
-    await client(owner, idle).prepareOwed();
+    await client(owner, idle).prepareOwed(noOwnerRefreshDue);
     expect(idle).toEqual(['GET /v1/tasks/recipients/owed']);
     expect(await db.taskKeyEnvelope.findMany({ where: { taskId: row.id }, orderBy: { recipientAccountId: 'asc' } })).toEqual(before);
     // The owed census is owner-only by query: a member's own wake sees nothing of the owner's Tasks.
     const memberWake: string[] = [];
-    await client(later, memberWake).prepareOwed();
+    await client(later, memberWake).prepareOwed(noOwnerRefreshDue);
     expect(memberWake).toEqual(['GET /v1/tasks/recipients/owed']);
   });
 });

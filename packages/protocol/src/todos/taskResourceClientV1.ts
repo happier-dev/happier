@@ -9,7 +9,7 @@ import {
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
-  type TaskResourcePromotionV1,
+  type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
 } from './taskResourceV1.js';
 
 export class TaskResourceClientErrorV1 extends Error {
