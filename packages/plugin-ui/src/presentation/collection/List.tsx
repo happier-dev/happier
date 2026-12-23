@@ -5,6 +5,7 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -31,6 +32,7 @@ import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageS
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../text/middleEllipsis.js';
 import { HAPPIER_META_COLUMN_STYLE } from '../text/metaColumn.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
@@ -703,6 +705,7 @@ export function HappierListItem({
   const titleMiddleNative = titleMiddleRequested && titleMiddle === null;
   const paintColor = useHappierMaterialColorResolver();
   const environmentTheme = useOptionalHappierUiTheme();
+  const environmentTextScale = useOptionalHappierUiAccessibility()?.textScale;
   const hostTypography = useOptionalHappierUiTypography();
   // React Native Web 0.21 drops `accessibilityHint` entirely and emits a
   // description only from `aria-describedby`, so a web row needs a referenced
@@ -771,7 +774,11 @@ export function HappierListItem({
   const [detailWidthPx, setDetailWidthPx] = useState<number | null>(null);
   const [titleNaturalWidthPx, setTitleNaturalWidthPx] = useState<number | null>(null);
   const [leadingWidthPx, setLeadingWidthPx] = useState<number | null>(null);
-  const pageLeadingWidth = icon ? leadingWidthPx ?? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 0;
+  // The icon beside the title grows with the title's text, and its column with it; a catalog page's mark keeps its box.
+  const rowTextScale = textScale ?? environmentTextScale;
+  const rowTextGrowth = resolveHappierRowTextGrowth(rowTextScale, useHappierHostFontScale(rowTextScale));
+  const iconGrowth = pageCatalogRow ? 1 : rowTextGrowth;
+  const pageLeadingWidth = icon ? leadingWidthPx ?? resolveHappierIconBesideLabelPx(HAPPIER_PAGE_METRICS.rowLeadingColumnPx, iconGrowth) : 0;
   const pageTextInset = icon ? pageLeadingWidth + HAPPIER_PAGE_METRICS.rowLeadingGapPx : 0;
   // The hairline under a page row starts at its text: past the measured leading glyph column and its gap.
   const pageRowDividerInset = pageSection === null ? null : happierPageRowDividerInset({
@@ -1015,13 +1022,13 @@ export function HappierListItem({
               ? pageCatalogRow
                 ? { width: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox, alignItems: 'center', justifyContent: 'center' }
                 // A column's catalog row fits its mark from the text edge (an avatar widens it); glyphs keep the box.
-                : catalogRow ? { minWidth: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
-                : { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center', justifyContent: 'center' }
+                : catalogRow ? { minWidth: resolveHappierIconBesideLabelPx(HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, iconGrowth), alignItems: 'center', justifyContent: 'center' }
+                : { width: resolveHappierIconBesideLabelPx(HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, iconGrowth), alignItems: 'center', justifyContent: 'center' }
               : pageSection
-              ? { minWidth: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, alignItems: 'center', justifyContent: 'center' }
+              ? { minWidth: resolveHappierIconBesideLabelPx(HAPPIER_PAGE_METRICS.rowLeadingColumnPx, iconGrowth), alignItems: 'center', justifyContent: 'center' }
               : { alignItems: 'center', justifyContent: 'center' }}
           >
-            {icon}
+            <HappierIconLabelGrowthContext.Provider value={iconGrowth}>{icon}</HappierIconLabelGrowthContext.Provider>
           </View>
         ) : null}
         <StackedTitleLine wrap={stackedTitleLine} gapPx={resolvedTheme.spacing.small}>

@@ -11,13 +11,7 @@ import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/sema
 import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 import { usePageHeaderMarkGlyphPx } from './pageHeaderMark.js';
-import { resolveHappierIconBesideLabelPx } from '../presentation/text/hostFontScale.js';
-
-/**
- * The text growth of the label an icon stands beside (a collection row's title), so the icon grows with it by the rule
- * core's label slots use. 1 outside a label slot: a standalone control's icon keeps its size.
- */
-export const PluginUiIconLabelGrowthContext = createContext(1);
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx } from '../presentation/text/hostFontScale.js';
 
 /** Closed portable concepts. The app privately maps them to its incumbent pack. */
 export type IconName = HappierIconName;
@@ -40,7 +34,7 @@ export function Icon({ name, size = 'medium', tone, accessibilityLabel, testID }
   // A glyph that is a page header's mark draws at the header's mark step, as a `BrandMark` there does: the header
   // owns its mark's footprint, so a page never picks a mark size of its own.
   const pageHeaderGlyphPx = usePageHeaderMarkGlyphPx();
-  const pixels = resolveHappierIconBesideLabelPx(pageHeaderGlyphPx ?? resolveHappierIconSize(size), useContext(PluginUiIconLabelGrowthContext));
+  const pixels = resolveHappierIconBesideLabelPx(pageHeaderGlyphPx ?? resolveHappierIconSize(size), useContext(HappierIconLabelGrowthContext));
   return <PluginUiIconGlyph name={name} size={pixels} tone={tone} accessibilityLabel={accessibilityLabel} testID={testID} />;
 }
 

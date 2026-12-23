@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useSyncExternalStore } from 'react';
 import { Dimensions, Platform } from 'react-native';
 
 import { useHappierTextPresentation } from './Text.js';
@@ -46,3 +46,9 @@ export function resolveHappierRowTextGrowth(textScale: number | undefined, hostF
 export function resolveHappierIconBesideLabelPx(restingPx: number, textGrowth: number): number {
   return textGrowth > 1 ? Math.round(restingPx * textGrowth) : restingPx;
 }
+
+/**
+ * @internal The text growth of the label an icon stands beside (a row's title), provided by the slot that holds the icon
+ * and read by the plugin `Icon`. 1 outside a label slot: a standalone control's icon keeps its size.
+ */
+export const HappierIconLabelGrowthContext = createContext(1);

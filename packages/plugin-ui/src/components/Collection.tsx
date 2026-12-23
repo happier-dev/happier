@@ -50,7 +50,7 @@ import { createHappierNodeOutlet, HappierNodeOutletView } from '../presentation/
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import { HappierStatusDot } from '../presentation/status/StatusDot.js';
-import { PluginUiIconGlyph, PluginUiIconLabelGrowthContext, type IconName } from './Icon.js';
+import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { MarkSlotGlyphPx } from './pageHeaderMark.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
@@ -104,7 +104,7 @@ import { useHappierCollectionViewport, type HappierCollectionModel, type Happier
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
-import { resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
 import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
 import { Dropdown } from './Overlay.js';
@@ -2163,8 +2163,8 @@ function ListCells<Item>(props: Readonly<{
             </View>
           ) : leadingControl !== null || catalog || !hasMark ? mark
             // The glyph stands beside the title, so it grows with the title's text (the rule core's rows use).
-            : <PluginUiIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
-              : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</PluginUiIconLabelGrowthContext.Provider>}
+            : <HappierIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
+              : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</HappierIconLabelGrowthContext.Provider>}
         </View>
       ) : null}
       <View
