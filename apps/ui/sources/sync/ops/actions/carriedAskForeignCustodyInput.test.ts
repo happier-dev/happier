@@ -41,9 +41,10 @@ function builtInAsk(requesterAccountId: string) {
 
 describe('a built-in Action\u2019s encrypted Ask on another person\u2019s Machine', () => {
     it.each([
-        { asker: 'this Account', carries: true },
-        { asker: 'another Account', carries: false },
-    ] as const)('carries its content key only when $asker requested it', async ({ asker, carries }) => {
+        { asker: 'this Account', carries: true, keyOpens: true },
+        { asker: 'another Account', carries: false, keyOpens: true },
+        { asker: 'this Account', carries: false, keyOpens: false },
+    ] as const)('carries its content key only when $asker requested it (key opens: $keyOpens)', async ({ asker, carries, keyOpens }) => {
         const credentials = {
             token: createAccountTokenForTests(accountId, { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url'),
@@ -57,7 +58,11 @@ describe('a built-in Action\u2019s encrypted Ask on another person\u2019s Machin
             kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 3, bodyVersion: 5,
             header: await cipher.encryptHeader(buildApprovalRequestArtifactHeaderV1(request)),
             body: await cipher.encryptBody({ body: JSON.stringify(request) }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
+            dataEncryptionKey: keyOpens
+                ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64')
+                // Wrapped for someone else's Account key: this Account cannot unwrap it.
+                : encodeBase64(await (await createEncryptionFromAuthCredentials({ token: credentials.token,
+                    secret: encodeBase64(new Uint8Array(32).fill(77), 'base64url') })).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
         };
         const connection = await restoreServerAccountForTest({
             serverUrl, serverIdentityId, accountId, credentials,
@@ -76,10 +81,16 @@ describe('a built-in Action\u2019s encrypted Ask on another person\u2019s Machin
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected a restored Account');
             const account = await captureLazyActionAccountContext(lifetime.scope.serverId);
-            const input = { artifactId, decision: 'approve', serverIdentityId, originServerId: serverIdentityId };
+            const input = { artifactId, decision: 'approve', serverIdentityId, originServerId: serverIdentityId,
+                triggerConsent: { kind: 'test-consent' }, narrowedInput: { command: 'printf narrowed' } };
 
             const carried = await carriedAskForeignCustodyInput(account, artifactId, input)(undefined);
 
+            if (!keyOpens && asker === 'this Account') {
+                // Nothing is sent without the key: the person gets the App's typed refusal, not the other Machine's.
+                expect(carried).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+                return;
+            }
             if (!carries) {
                 expect(carried).toBeNull();
                 return;

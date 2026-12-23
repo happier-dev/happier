@@ -1370,10 +1370,12 @@ export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadP
     const dataKey = await resolveArtifactDataKey({ artifact, encryption: params.encryption,
         artifactDataKeys: params.artifactDataKeys, workClass: 'interactive' });
     throwIfAborted(params.signal);
-    if (!dataKey) return null;
+    // This Account's own encrypted Ask exists but its key cannot be opened: refuse here, before anything is sent.
+    const keyUnavailable = () => Object.assign(new Error('approval_context_unavailable'), { code: 'approval_context_unavailable' });
+    if (!dataKey) throw keyUnavailable();
     const opened = await openArtifactWithRecipientKeyPreparation({ ...params, artifact, prepareRecipientKeys: false,
         resolvedDataKey: dataKey, workClass: 'interactive' });
-    if (!opened?.isDecrypted) return null;
+    if (!opened?.isDecrypted) throw keyUnavailable();
     return { artifact: opened, dataKey, dataEncryptionKey: artifact.dataEncryptionKey,
         headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion, storedBody: artifact.body };
 }
