@@ -1,5 +1,5 @@
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isMachineManagedInstallationActionIdV1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationRequesterInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
@@ -2696,7 +2696,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // Session's own channel, continues below; work declared for the Machine stays refused.
           const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
           const machineAdmission = spec?.originalExecution?.machineAdmission;
-          if (spec?.executionPlacement !== 'session' || machineAdmission === 'requester_own_work'
+          // An input's result is a Home read; that Machine adds nothing to it.
+          const homeRead = spec?.id === SESSION_INPUT_RESULT_GET_ACTION_ID_V1;
+          if (spec?.executionPlacement !== 'session' || machineAdmission === 'requester_own_work' && !homeRead
             || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot) return result;
         }
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
