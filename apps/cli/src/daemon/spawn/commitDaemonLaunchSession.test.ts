@@ -14,7 +14,7 @@ import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineSessionSecretGrantV1, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
 import { configuration } from '@/configuration';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -351,8 +351,8 @@ describe('commitDaemonLaunchSession', () => {
           credentialRevision: 'csr_abcdefghijklmnopqrstuv', payload: { v: 1, values: { token: 'member-token' } },
         };
         if (expiring) {
-          const mode = CODEX_MANIFEST.contributes.connectedAccountDescriptors?.find(account => account.id === service.localId)
-            ?.authentication.modes.find(mode => mode.id === 'oauth');
+          const descriptor = CODEX_MANIFEST.contributes.connectedAccountDescriptors?.find(account => account.id === service.localId);
+          const mode = PluginConnectedAccountAuthenticationV2Schema.parse(descriptor?.authentication).modes.find(mode => mode.id === 'oauth');
           if (!mode) throw new Error('Expected the bundled Codex OAuth declaration');
           const lent = projectConnectedServiceSessionGrantContentV1({
             ...resolveConnectedAccountExportDeclarationV1(mode, 'oauth'),
