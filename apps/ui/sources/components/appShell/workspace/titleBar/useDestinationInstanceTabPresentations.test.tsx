@@ -51,7 +51,13 @@ describe('workspace session tab presentation', () => {
         expect(hook.getCurrent().get('tab')).toMatchObject({ status: { tone: 'working', label: 'status.working' } });
         await act(async () => { seed({ latestTurnStatus: 'in_progress', hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now() }); });
         expect(hook.getCurrent().get('tab')).toMatchObject({ status: { tone: 'attention', label: 'status.permissionRequired' } });
-        await act(async () => { seed({ latestTurnStatus: 'failed' }); });
+        // A failure is this person's news until they have seen it; the Home says so in their viewer facts.
+        await act(async () => { seed({ latestTurnStatus: 'failed', viewer: {
+            latestFailureSeq: 1, readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
+            follow: { follows: false, notificationLevel: null },
+            attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' },
+            notification: { level: 'important', source: 'owner' },
+        } }); });
         expect(hook.getCurrent().get('tab')).toMatchObject({ status: { tone: 'failed' } });
         await act(async () => { seed({ latestTurnStatus: 'in_progress', presence: 999_000 }); });
         expect(hook.getCurrent().get('tab')).toMatchObject({ status: { tone: 'offline', label: 'status.offline' } });
@@ -92,7 +98,7 @@ describe('workspace session tab presentation', () => {
     });
 
     it('withdraws a working spinner at the canonical freshness deadline without a store update', async () => {
-        seed({ latestTurnStatus: 'in_progress' });
+        seed({ thinking: true, thinkingAt: Date.now() });
         const hook = await renderHook(() => useDestinationInstanceTabPresentations(entries));
         expect(hook.getCurrent().get('tab')?.status?.tone).toBe('working');
         await act(async () => { await vi.advanceTimersByTimeAsync(SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1); });

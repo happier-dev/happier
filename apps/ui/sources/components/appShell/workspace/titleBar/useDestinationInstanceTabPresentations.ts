@@ -116,7 +116,8 @@ function resolveTabStatus(row: Parameters<typeof getSessionStatus>[0], nowMs: nu
     const presentation = getSessionStatus(row, nowMs, { includeTitle: false, disconnectedTextMode: 'offline' });
     if (presentation.tone === 'danger') return { tone: 'failed', label: presentation.statusText };
     if (presentation.tone === 'attention') return { tone: 'attention', label: presentation.statusText };
-    if (presentation.bucket === 'working') return { tone: 'working', label: presentation.statusText };
-    if (presentation.bucket === 'offline') return { tone: 'offline', label: presentation.statusText };
+    // A resuming or stopped Session rests in the idle bucket of the work list; its tab still says which it is.
+    if (presentation.bucket === 'working' || presentation.state === 'resuming') return { tone: 'working', label: presentation.statusText };
+    if (presentation.bucket === 'offline' || presentation.state === 'stopped') return { tone: 'offline', label: presentation.statusText };
     return null;
 }
