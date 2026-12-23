@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { BrowserRecordingCapsule } from '@/components/browser/recording/BrowserRecordingCapsule';
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -12,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { listRegisteredManagedBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
+import { isRunningComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -37,6 +39,7 @@ const execute = createFrontDoorActionExecute();
 const styles = StyleSheet.create(theme => ({
     column: { gap: theme.space.s8 },
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+    shared: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
 }));
 
 type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string; onStop(): void }>;
@@ -69,6 +72,10 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     const controlResult = React.useSyncExternalStore(
         mounted?.feature.subscribeComputerControlResult ?? noSubscription, readComputerResult, readComputerResult,
     );
+    const readRecording = () => mounted?.feature.readComputerRecording() ?? null;
+    const recording = React.useSyncExternalStore(
+        mounted?.feature.subscribeComputerControlResult ?? noSubscription, readRecording, readRecording,
+    );
     const regionWatch = mounted?.feature.regionWatch;
     const readRegion = () => computerShare ? regionWatch?.read(computerShare) ?? null : null;
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
@@ -86,9 +93,15 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
                     : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;
         const watchStatus = resolveComputerRegionWatchMessage(region);
         return <View style={styles.column}>
-            <Text variant="meta">{status}</Text>
+            <View style={styles.shared}>
+                <Text variant="meta">{status}</Text>
+                {recording && recording.sourceId === computerShare.sourceId && isRunningComputerRecording(recording)
+                    ? <BrowserRecordingCapsule recording={recording} testID="voice-glance-computer-recording"
+                        onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
+                    : null}
+            </View>
             {controlStatus && <Text variant="meta">{controlStatus}</Text>}
-            {watchStatus && <Text variant="meta">{watchStatus}</Text>}
+            {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
             <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
                 transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />
             {mounted?.feature.canStopSharedWork() && <RoundButton size="small" display="secondary"

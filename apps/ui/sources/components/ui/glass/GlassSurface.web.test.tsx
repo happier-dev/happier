@@ -970,6 +970,34 @@ describe('web glass material', () => {
         expect(await contrastOverPaper(false)).toBeLessThan(4.5);
         themeMode.dark = false;
     });
+    it('keeps the Voice card legible over a bright shared window under dark-theme ink', async () => {
+        const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
+        const { glassPresetMaterials } = await import('./glassMaterial');
+        const { glassQuietThemeInks, resolveGlassBackedInk } = await import('./glassBackedInk');
+        const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
+        const { VoiceGlancePopover } = await import('@/components/voice/presence/VoiceGlancePopover');
+        const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+        const { darkTheme } = await import('@/theme');
+        themeMode.dark = true;
+        const portal = installReactDomPortalBoundaryForTests();
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true });
+        try {
+            const screen = await renderScreen(<GlassMaterialSettingsProvider value={{ glassSurfaceMaterials: glassPresetMaterials('auto') }}>
+                <VoiceGlancePopover open anchorRef={React.createRef()} placement="bottom" onRequestClose={() => {}} />
+            </GlassMaterialSettingsProvider>);
+            const style = flattenTestStyle(screen.findAll(hasBackdrop)[0]!.props.style) as Record<string, string>;
+            await screen.unmount();
+            const coat = Color(resolveBrowserMaterialPaint(style.backgroundColor!));
+            const over = Color.rgb(renderGlassOver({ filter: style.backdropFilter!, coat: [coat.red(), coat.green(), coat.blue()], opacity: coat.alpha(), backdrop: [255, 255, 255] }));
+            const { primary, secondary } = darkTheme.colors.text;
+            const quiet = Color(resolveGlassBackedInk(primary, secondary, glassQuietThemeInks(darkTheme.colors)).secondary);
+            expect(over.contrast(Color(primary))).toBeGreaterThanOrEqual(4.5);
+            expect(over.contrast(over.mix(quiet.alpha(1), quiet.alpha()))).toBeGreaterThanOrEqual(3);
+        } finally {
+            act(() => resetVoiceSessionStoreForTests());
+            portal.restore();
+        }
+    });
     it('applies a customized tint exactly as set over a live picture, as it would anywhere else (only the shipped default takes the readable coat)', async () => {
         const { GlassMaterialSettingsProvider } = await import('./useGlassMaterialSettings');
         const { glassPresetMaterials } = await import('./glassMaterial');

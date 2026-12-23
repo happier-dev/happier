@@ -507,7 +507,7 @@ export function createVoiceToolHandlers(
         }, ctx?.signal, share, refresh);
       };
       const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
-      const recording = stopsRecording ? feature.readComputerRecording()?.recording : undefined;
+      const recording = stopsRecording ? feature.readComputerRecording() : null;
       if (stopsRecording && (!recording || recording.sourceId !== share?.sourceId)) {
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }

@@ -215,7 +215,7 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
     (edit: TextEdit | null, fromKeyboard = false) => {
       setTextEdit(null);
       // A keyboard commit hands focus back to the canvas, so Delete, nudges and ⌘D reach the label at once.
-      if (fromKeyboard) svgRef.current?.focus();
+      if (fromKeyboard) svgRef.current?.focus({ preventScroll: true });
       if (!edit) return;
       const text = edit.text.replace(/\s+$/u, '');
       const existing = annotator.store
@@ -263,7 +263,8 @@ export function AnnotatorCanvas(props: import('./types').AnnotatorCanvasProps) {
         commitText(textEdit);
         return;
       }
-      svgRef.current?.focus();
+      // The picture stays where the person aimed: focus would otherwise scroll a partly hidden one into view mid-stroke.
+      svgRef.current?.focus({ preventScroll: true });
       if (state.tool === 'element') {
         // A finger has no hover: down shows the box, sliding retargets it, lift places the mark.
         fingerPick.current = event.pointerType === 'touch';

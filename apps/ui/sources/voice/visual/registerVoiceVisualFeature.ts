@@ -2,7 +2,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/p
 import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
-import { readAnsweredComputerRecording, type PublishedComputerRecording } from '@/sync/domains/computer/computerRecording';
+import { isRunningComputerRecording, readAnsweredComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import { prepareVoicePicture } from './prepareVoicePicture';
@@ -15,6 +15,7 @@ import type { VoiceBrowserAutomationOperandsV1 } from '@happier-dev/protocol/bro
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
+import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import {
@@ -85,9 +86,13 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     publishComputerControlResult(selection: VoiceVisualComputerBinding, outcome: ComputerOutcome<ComputerActionResultV1>): void;
     readComputerControlResult(selection: VoiceVisualComputerBinding): ComputerOutcome<ComputerActionResultV1> | null;
     subscribeComputerControlResult(listener: () => void): () => void;
-    /** Follows the recording Voice started: an open viewer shows it, and it stops when this share ends. */
+    /** Follows the recording Voice started: the card and an open viewer show it, and it stops when this share or its requested length ends. */
     followComputerRecording(selection: VoiceVisualComputerBinding, answer: unknown, durationMs?: unknown): void;
-    readComputerRecording(): PublishedComputerRecording | null;
+    /** What an open viewer's own Record, Stop or Discard answered. */
+    publishComputerRecording(recording: ComputerRecordingSessionV1): void;
+    readComputerRecording(): ComputerRecordingSessionV1 | null;
+    /** The person's own Stop, also pressed for them once nobody is left who asked for this recording. */
+    stopComputerRecording(selection: VoiceVisualComputerBinding, recording: ComputerRecordingSessionV1): Promise<void>;
     browserWatch: Readonly<{
         read(selection: VoiceVisualSelection): VoiceVisualWatchState | null;
         subscribe(listener: () => void): () => void;
@@ -452,14 +457,17 @@ export async function registerVoiceVisualFeature(
         computerControlResult = { selection, outcome };
         for (const listener of computerControlListeners) listener();
     };
-    let computerRecording: PublishedComputerRecording | null = null;
-    const publishComputerRecording = (next: PublishedComputerRecording) => {
+    let computerRecording: ComputerRecordingSessionV1 | null = null;
+    const publishComputerRecording: RegisteredVoiceVisualFeature['publishComputerRecording'] = next => {
+        // An older clip settling is no news while another recording runs.
+        if (computerRecording && computerRecording.recordingId !== next.recordingId
+            && isRunningComputerRecording(computerRecording) && !isRunningComputerRecording(next)) return;
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
-    /** The person's own Stop, pressed for them because nobody is left who asked for this recording. */
-    const stopComputerRecording = async ({ accountScope: { serverId, accountId } }: VoiceVisualComputerBinding,
-        { machineId, sourceId, recordingId }: PublishedComputerRecording['recording']) => {
+    const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (
+        { accountScope: { serverId, accountId } }, { machineId, sourceId, recordingId },
+    ) => {
         const result = await executeSharedComputerAction(recordingIds.stop, { machineId, sourceId, recordingId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId },
@@ -468,7 +476,7 @@ export async function registerVoiceVisualFeature(
         const recording = readAnsweredComputerRecording(result.result);
         // No recording in the answer: the person had already discarded it.
         if (!recording) return;
-        publishComputerRecording({ recording });
+        publishComputerRecording(recording);
         presentRecordingStopOutcome(result.result);
     };
     const mounted: RegisteredVoiceVisualFeature = {
@@ -535,13 +543,22 @@ export async function registerVoiceVisualFeature(
         followComputerRecording(selection, answer, durationMs) {
             const recording = readAnsweredComputerRecording(answer);
             if (!recording) return;
-            publishComputerRecording({ recording, ...(typeof durationMs === 'number' ? { endsAt: performance.now() + durationMs } : {}) });
+            publishComputerRecording(recording);
             if (recording.stoppedAtMs !== undefined) return;
             const stop = () => fireAndForget(stopComputerRecording(selection, recording), { tag: 'VoiceComputer.recording.stop' });
             if (selection.signal.aborted) stop();
             else selection.signal.addEventListener('abort', stop, { once: true });
+            // The Machine ends a timed recording itself; Stop at that moment only joins it and answers with the clip.
+            // Past the longest delay a client timer can hold, the person's own Stop answers with the clip.
+            if (typeof durationMs !== 'number' || durationMs > 2_147_483_647) return;
+            setTimeout(() => {
+                if (!selection.signal.aborted && computerRecording?.recordingId === recording.recordingId
+                    && isRunningComputerRecording(computerRecording)) stop();
+            }, durationMs);
         },
+        publishComputerRecording,
         readComputerRecording: () => computerRecording,
+        stopComputerRecording,
         readSharedContext() {
             const computer = registered.readComputerShare();
             if (!computer) {

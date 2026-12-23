@@ -19,8 +19,9 @@ export function readAnsweredComputerRecording(answer: unknown): ComputerRecordin
         ? ComputerRecordingSessionV1Schema.safeParse((answer as { recording?: unknown }).recording).data ?? null : null;
 }
 
-/** A recording Voice started outside the viewer; `endsAt` (performance time) is the requested end of a timed one. */
-export type PublishedComputerRecording = Readonly<{ recording: ComputerRecordingSessionV1; endsAt?: number }>;
+export function isRunningComputerRecording(recording: ComputerRecordingSessionV1): boolean {
+    return recording.status === 'starting' || recording.status === 'recording' || recording.status === 'stopping';
+}
 
 export function isFinishedComputerCapture(recording: ComputerRecordingSessionV1): boolean {
     return 'destination' in recording && (recording.status === 'finalized' || recording.status === 'completed');

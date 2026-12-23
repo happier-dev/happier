@@ -2,10 +2,9 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as ids } from '@happier-dev/protocol/actions/actionIds';
 
-import { ComputerRecordingSessionV1Schema } from '@happier-dev/protocol/computer/recording';
+import { ComputerRecordingSessionV1Schema, type ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 
 import type { ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
-import type { PublishedComputerRecording } from '@/sync/domains/computer/computerRecording';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -112,8 +111,10 @@ describe('useSessionComputerRecording', () => {
             outcomeReason: 'user_stopped', stoppedAtMs: 2_000 });
         const machine = createMachine({ [ids.list]: [], [ids.start]: { status: 'started', recording: standalone },
             [ids.stop]: { status: 'finalized', recording: completed } });
+        const heard: string[] = []; // What the Voice card is told.
+        const publish = (recording: ComputerRecordingSessionV1) => { heard.push(recording.status); };
         const hook = await renderHook(() => useSessionComputerRecording({
-            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true, execute: machine.execute,
+            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true, execute: machine.execute, publish,
         }));
         await act(async () => { hook.getCurrent()?.onStart(); await flushHookEffects(); });
         expect(machine.calls.find(call => call.actionId === ids.start)?.input).toEqual({
@@ -122,29 +123,7 @@ describe('useSessionComputerRecording', () => {
         await act(async () => { hook.getCurrent()?.onStop(standalone); await flushHookEffects(); });
         expect(hook.getCurrent()?.recording).toBeNull();
         expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
-    });
-
-    it('shows the clip of a timed recording Voice started once it ends, without reopening the viewer', async () => {
-        const { mediaTarget: _mediaTarget, ...fields } = base;
-        const running = ComputerRecordingSessionV1Schema.parse({ ...fields, status: 'recording',
-            sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' } });
-        const completed = ComputerRecordingSessionV1Schema.parse({ ...running, status: 'finalized', outcomeReason: 'user_stopped', stoppedAtMs: 2_000 });
-        const machine = createMachine({ [ids.list]: [], [ids.stop]: { status: 'finalized', recording: completed } });
-        const hook = await renderHook((props: { published: PublishedComputerRecording | null }) => useSessionComputerRecording({
-            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true,
-            execute: machine.execute, published: props.published,
-        }), { initialProps: { published: null as PublishedComputerRecording | null } });
-        await flushHookEffects();
-        vi.useFakeTimers();
-        try {
-            await hook.rerender({ published: { recording: running, endsAt: performance.now() + 5_000 } });
-            expect(hook.getCurrent()?.recording?.recordingId).toBe('recording-1');
-            await act(async () => { await vi.advanceTimersByTimeAsync(4_900); });
-            expect(hook.getCurrent()?.finishedCapture).toBeUndefined();
-            await act(async () => { await vi.advanceTimersByTimeAsync(200); });
-        } finally { vi.useRealTimers(); }
-        expect(hook.getCurrent()?.recording).toBeNull();
-        expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
+        expect(heard).toEqual(['recording', 'finalized']);
     });
 
     it.each([
@@ -156,12 +135,12 @@ describe('useSessionComputerRecording', () => {
         const finished = (fields: object) => ComputerRecordingSessionV1Schema.parse({ ...running, status: 'finalized',
             outcomeReason: 'user_stopped', stoppedAtMs: 90_000, ...fields });
         const machine = createMachine({ [ids.list]: newer ? [finished({ recordingId: 'recording-2', startedAtMs: 60_000 })] : [running] });
-        const hook = await renderHook((props: { published: PublishedComputerRecording | null }) => useSessionComputerRecording({
+        const hook = await renderHook((props: { published: ComputerRecordingSessionV1 | null }) => useSessionComputerRecording({
             capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true,
             execute: machine.execute, published: props.published,
-        }), { initialProps: { published: { recording: running } as PublishedComputerRecording | null } });
+        }), { initialProps: { published: running as ComputerRecordingSessionV1 | null } });
         await flushHookEffects();
-        await hook.rerender({ published: { recording: finished({}) } });
+        await hook.rerender({ published: finished({}) });
         expect(hook.getCurrent()?.recording).toBeNull();
         expect(hook.getCurrent()?.finishedCapture?.recordingId).toBe(shows);
     });

@@ -79,7 +79,7 @@ function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePerso
     const readPublished = React.useCallback(() => registration?.feature.readComputerRecording() ?? null, [registration]);
     const published = React.useSyncExternalStore(registration?.feature.subscribeComputerControlResult ?? noSubscription, readPublished, readPublished);
     const recording = useSessionComputerRecording({
-        published,
+        published, publish: registration?.feature.publishComputerRecording,
         capture: true, machineId: props.scope.machineId, serverId: props.accountLifetime.scope.serverId,
         sourceId: model.shared && !computerCaptureNeedsPermission(model) ? model.sourceId : null,
         // Keep a started clip stoppable when Voice ends, without reading recordings before its first admission.

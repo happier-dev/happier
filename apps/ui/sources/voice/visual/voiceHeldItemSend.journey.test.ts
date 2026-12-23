@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -283,7 +284,7 @@ async function startCall({ recordingAsks = false } = {}) {
         source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
-        inReply, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
+        inReply, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
@@ -294,7 +295,7 @@ async function startCall({ recordingAsks = false } = {}) {
             const started = await startsRecording();
             const recordingId = (started.recording ?? started.result?.recording)?.recordingId;
             if (!recordingId) throw new Error(`Expected a started recording: ${JSON.stringify(started)}`);
-            expect(feature.readComputerRecording()?.recording.recordingId).toBe(recordingId);
+            expect(feature.readComputerRecording()?.recordingId).toBe(recordingId);
             expect(await presses(recordingIds.stop, recordingId)).toMatchObject({ status: 'finalized' });
             return recordingId;
         },
@@ -508,6 +509,34 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         await (await held.card()).approve();
         expect(await sending).toMatchObject({ ok: true, status: 'replied' });
         held.hangUp();
+        await expectFinishedAndShown();
+    });
+
+    it('says so on the Voice card for as long as it runs, and stops from there', async () => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', onStop() {} }));
+        const running = () => card.findByTestId('voice-glance-computer-recording-status-recording');
+        try {
+            await vi.waitFor(() => expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull());
+            expect(running()).toBeNull();
+            await act(async () => { await held.startsRecording(); });
+            expect(running()?.props.accessibilityLabel).toBe(t('browserPresence.recording.elapsedA11y', { elapsed: '0:00' }));
+            await card.pressByTestIdAsync('voice-glance-computer-recording-stop');
+            await act(expectFinishedAndShown);
+            expect(running()).toBeNull();
+            // Sharing goes on: only the recording ended.
+            expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull();
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it('ends a recording of a requested length with no viewer open', async () => {
+        await begin();
+        expect(idOf(await held.startsRecording({ durationMs: 300 }))).toBeTruthy();
+        expect(held.shown()?.status).toBe('recording');
         await expectFinishedAndShown();
     });
 

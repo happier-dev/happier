@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover, type PopoverCloseReason } from '@/components/ui/popover';
 import { useVoiceSurfaceModel, type VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
@@ -124,24 +125,27 @@ export function VoiceGlanceOverlay(props: VoiceGlanceOverlayProps & Readonly<{ m
                     </React.Suspense>
                 </View>
             ) : (
-                <FloatingOverlay
-                    maxHeight={maxHeight}
-                    surfaceChrome="theme"
-                    containerStyle={{ width: Math.min(maxWidth, VOICE_GLANCE_POPOVER_WIDTH) }}
-                    keyboardShouldPersistTaps="always"
-                >
-                    <View style={styles.inset}>
-                        <React.Suspense fallback={null}>
-                            <LazyVoiceGlance
-                                model={model}
-                                presentation="popover"
-                                readAloud={readAloud}
-                                testID={testID}
-                                menu={<VoiceGlanceSettingsButton testID={testID} requestClose={requestClose} />}
-                            />
-                        </React.Suspense>
-                    </View>
-                </FloatingOverlay>
+                // It hangs from the app's bar over whatever the page shows, a shared screen or web page included.
+                <GlassLivePictureBackdropContext.Provider value>
+                    <FloatingOverlay
+                        maxHeight={maxHeight}
+                        surfaceChrome="theme"
+                        containerStyle={{ width: Math.min(maxWidth, VOICE_GLANCE_POPOVER_WIDTH) }}
+                        keyboardShouldPersistTaps="always"
+                    >
+                        <View style={styles.inset}>
+                            <React.Suspense fallback={null}>
+                                <LazyVoiceGlance
+                                    model={model}
+                                    presentation="popover"
+                                    readAloud={readAloud}
+                                    testID={testID}
+                                    menu={<VoiceGlanceSettingsButton testID={testID} requestClose={requestClose} />}
+                                />
+                            </React.Suspense>
+                        </View>
+                    </FloatingOverlay>
+                </GlassLivePictureBackdropContext.Provider>
             )}
         </Popover>
     );

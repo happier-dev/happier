@@ -120,6 +120,20 @@ describe('AnnotatorCanvas (web)', () => {
     expect(annotator.store.getState().document.marks).toBe(marks);
   });
 
+  it('puts a shape where the pointer went down on a picture that is partly scrolled out of view', () => {
+    const { annotator, svg } = mounted;
+    const page = { scrolled: 0 };
+    const bounds = svg.getBoundingClientRect.bind(svg);
+    svg.getBoundingClientRect = () => ({ ...bounds(), top: 300 - page.scrolled, bottom: 800 - page.scrolled });
+    // A browser scrolls whatever takes focus into view unless it is told not to.
+    svg.focus = options => { if (!options?.preventScroll) page.scrolled = 306; };
+    act(() => annotator.setTool('rectangle'));
+    act(() => svg.dispatchEvent(pointer('pointerdown', 100, 400)));
+    act(() => svg.dispatchEvent(pointer('pointermove', 300, 500)));
+    act(() => svg.dispatchEvent(pointer('pointerup', 300, 500)));
+    expect(annotator.store.getState().document.marks[0]).toMatchObject({ kind: 'rectangle', rect: { x: 100, y: 100, width: 200, height: 100 } });
+  });
+
   it.each(['freehand', 'highlighter'] as const)('appends %s samples without publishing, then exports the exact preview path', tool => {
     const { annotator, svg, publishes } = mounted;
     act(() => annotator.setTool(tool));

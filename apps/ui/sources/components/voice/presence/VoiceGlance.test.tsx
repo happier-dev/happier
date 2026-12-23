@@ -161,6 +161,8 @@ describe('VoiceGlance', () => {
             await act(async () => { await review.share(); });
             expect(screen.getTextContent()).toContain(t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') }));
             expect(browserPickerIsVisible()).toBe(false);
+            // The web View reports any bare string inside it, an empty one included, as an unexpected text node.
+            expect(screen.findAll(node => String(node.type) === 'View' && [node.props.children].flat().some(child => typeof child === 'string'))).toEqual([]);
             // A Machine may report an interruption without naming what it was working in.
             const share = feature.readComputerShare()!;
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
