@@ -671,8 +671,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
             onSend: () => {},
             autocompleteKinds: [],
             autocompleteSuggestions: async () => [],
-            agentType: 'codebuddy',
-            metadata: { path: '/tmp', host: 'test-host', flavor: 'codebuddy' },
+            agentType: 'devin',
+            metadata: { path: '/tmp', host: 'test-host', flavor: 'devin' },
             onAcpSessionModeChange,
             acpSessionModeOptionsOverride: [
                 { id: 'default', name: 'Native Default' },
@@ -706,8 +706,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
             onSend: () => {},
             autocompleteKinds: [],
             autocompleteSuggestions: async () => [],
-            agentType: 'codebuddy',
-            metadata: { path: '/tmp', host: 'test-host', flavor: 'codebuddy' },
+            agentType: 'devin',
+            metadata: { path: '/tmp', host: 'test-host', flavor: 'devin' },
             onAcpSessionModeChange,
             acpSessionModeOptionsOverride: [
                 { id: 'default', name: 'Native Default' },

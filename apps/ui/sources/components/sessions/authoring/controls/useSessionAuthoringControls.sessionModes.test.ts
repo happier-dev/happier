@@ -13,7 +13,8 @@ const modeOptions = [
 
 function modeInput(extra: Partial<SessionAuthoringControlsInput> = {}): SessionAuthoringControlsInput {
     return {
-        agentId: 'codebuddy',
+        // An Agent whose Mode picker lists its native approval levels as well.
+        agentId: 'devin',
         canChangeModel: false,
         canChangeSessionMode: true,
         canChangeConfigOption: false,
@@ -100,12 +101,21 @@ describe('useSessionAuthoringControls session modes', () => {
         await hook.unmount();
     });
 
+    it('leaves the approval levels of an Agent that separates them to the permission control', async () => {
+        const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
+            agentId: 'codebuddy', acpSessionModeOptionsOverride: modeOptions, acpSessionModeSelectedIdOverride: 'dontAsk',
+        })));
+        expect(hook.getCurrent().sessionModePickerOptions.map((option) => option.id)).toEqual(['', 'plan']);
+        expect(hook.getCurrent().sessionModeChipControl?.selectedId).toBe('');
+        await hook.unmount();
+    });
+
     it.each([null, 'default'] as const)('selects live override intent independently of reported mode (%s)', async (modeId) => {
         const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
             metadata: {
-                path: '/tmp', host: 'test-host', flavor: 'codebuddy',
+                path: '/tmp', host: 'test-host', flavor: 'devin',
                 sessionModesV2: {
-                    v: 2, agentId: 'codebuddy', updatedAt: 1, currentModeId: 'auto',
+                    v: 2, agentId: 'devin', updatedAt: 1, currentModeId: 'auto',
                     availableModes: modeOptions,
                 },
                 sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId },

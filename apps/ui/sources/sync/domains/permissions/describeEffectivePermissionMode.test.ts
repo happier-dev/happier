@@ -66,7 +66,7 @@ describe('describeEffectivePermissionMode', () => {
         expect(reasonCodes(res)).toContain('native_sandbox_on');
         expect(reasonCodes(res)).not.toContain('native_sandbox_off');
     });
-    it.each(['codebuddy', 'devin', 'fx'] as const)('describes %s native policy native approval policy while preserving host permission enforcement', (agentType) => {
+    it.each(['devin', 'fx'] as const)('describes %s native policy native approval policy while preserving host permission enforcement', (agentType) => {
         const res = describeEffectivePermissionMode({
             agentType,
             selectedMode: 'read-only',
@@ -85,10 +85,10 @@ describe('describeEffectivePermissionMode', () => {
 
     it('keeps the reported policy visible while a native override is pending', () => {
         const res = describeEffectivePermissionMode({
-            agentType: 'codebuddy', selectedMode: 'read-only', applyTiming: 'immediate',
+            agentType: 'devin', selectedMode: 'read-only', applyTiming: 'immediate',
             metadata: buildMetadata({
                 sessionModesV1: {
-                    v: 1, agentId: 'codebuddy', updatedAt: 1, currentModeId: 'dontAsk',
+                    v: 1, agentId: 'devin', updatedAt: 1, currentModeId: 'dontAsk',
                     availableModes: [{ id: 'dontAsk', name: 'No prompts' }, { id: 'bypassPermissions', name: 'Bypass permissions' }],
                 },
                 sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'bypassPermissions' },
@@ -155,10 +155,10 @@ describe('describeEffectivePermissionMode', () => {
 
     it('stops describing override precedence after an explicit clear', () => {
         const res = describeEffectivePermissionMode({
-            agentType: 'codebuddy', selectedMode: 'read-only', applyTiming: 'immediate',
+            agentType: 'devin', selectedMode: 'read-only', applyTiming: 'immediate',
             metadata: buildMetadata({
                 sessionModesV1: {
-                    v: 1, agentId: 'codebuddy', updatedAt: 3, currentModeId: 'dontAsk',
+                    v: 1, agentId: 'devin', updatedAt: 3, currentModeId: 'dontAsk',
                     availableModes: [{ id: 'dontAsk', name: 'No prompts' }],
                 },
                 sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: '' },

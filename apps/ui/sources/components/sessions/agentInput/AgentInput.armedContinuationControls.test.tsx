@@ -25,6 +25,7 @@ installAgentInputCommonModuleMocks({
 
 vi.mock('@/agents/registry/AgentIcon', () => ({
     AgentIcon: (props: Record<string, unknown>) => React.createElement('AgentIcon', props),
+    AgentGlyphSlotMark: (props: Record<string, unknown>) => React.createElement('AgentGlyphSlotMark', props),
 }));
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('react-native-svg', async () => await import('@/dev/testkit/mocks/reactNativeSvg'));
