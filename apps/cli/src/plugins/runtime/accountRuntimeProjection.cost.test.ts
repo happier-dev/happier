@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import * as scmRuntimeRegistry from '@/scm/pluginBackends/runtimeRegistry';
 import * as manifestDigest from '@happier-dev/protocol/plugins/manifest/digest';
 import * as admission from '@/plugins/projection/registry/normalize/admission';
+import * as normalizePackage from '@/plugins/projection/registry/normalize/package';
+import * as fullProjection from '@/plugins/projection/registry/fullProjection';
+import * as resolveBuiltIn from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { createRuntimeDiagnostics } from './composition/runtimeDiagnostics';
 import { projectAccountContributionRegistry } from './accountContributionProjection';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
@@ -64,6 +67,45 @@ describe('Account plugin runtime projection and diagnostics cost', () => {
       expect(digestSpy.mock.calls.length).toBe(callsAfterFirst);
     } finally {
       digestSpy.mockRestore();
+    }
+  });
+
+  it('reuses built-in declaration projections across equal-enabled enablement shapes and full bundled Account projections', () => {
+    const baseHost = getResolvedContributionRegistry();
+    const resolveBuiltInSpy = vi.spyOn(resolveBuiltIn, 'resolveBuiltInContributions');
+    const buildRegistrySpy = vi.spyOn(normalizePackage, 'buildPluginContributionRegistry');
+    const projectLoadedSpy = vi.spyOn(fullProjection, 'projectLoadedPluginContributes');
+    try {
+      const baseEnablement = baseHost.pluginEnablementById ?? {};
+      const withAccountMetadata = Object.fromEntries(
+        Object.entries(baseEnablement).map(([pluginId, fact]) => [
+          pluginId,
+          { ...fact, accountEnabled: true, projectScopes: { scopedProjectKeys: ['proj-alpha'] } },
+        ]),
+      );
+      const fromAccountEnablement = getResolvedContributionRegistry({ pluginEnablementById: withAccountMetadata });
+      expect(fromAccountEnablement.actions.length).toBeGreaterThan(0);
+      expect(resolveBuiltInSpy).toHaveBeenCalledTimes(0);
+
+      const locator = loadCurrentBundledPluginLocatorResult();
+      const selected = locator.loadedPlugins.map((declaration) => ({ declaration, custodyId: `custody:${declaration.pluginId}` }));
+      const firstAccount = projectAccountContributionRegistry({
+        host: fromAccountEnablement,
+        accountScopeKey: 'account-reuse-a',
+        selected,
+      });
+      const secondAccount = projectAccountContributionRegistry({
+        host: baseHost,
+        accountScopeKey: 'account-reuse-b',
+        selected,
+      });
+      expect(secondAccount).toBe(firstAccount);
+      expect(buildRegistrySpy).toHaveBeenCalledTimes(0);
+      expect(projectLoadedSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      resolveBuiltInSpy.mockRestore();
+      buildRegistrySpy.mockRestore();
+      projectLoadedSpy.mockRestore();
     }
   });
 

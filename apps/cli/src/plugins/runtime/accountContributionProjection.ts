@@ -15,6 +15,7 @@ const MAX_PROJECTIONS_PER_HOST = 32;
 // Keep the current declaration projections alongside their host declaration generation.
 // Request-owned custody, credentials and activation are resolved by the caller.
 const currentProjectionByHost = new WeakMap<ResolvedContributionRegistry, Map<string, AccountContributionRegistry>>();
+const bundledOnlyAccountProjectionByAdmittedGraph = new WeakMap<object, AccountContributionRegistry>();
 const manifestDigestByManifest = new WeakMap<object, string>();
 
 function readCachedManifestDigest(manifest: LoadedPlugin['manifest']): string {
@@ -69,25 +70,44 @@ export function projectAccountContributionRegistry(input: Readonly<{
             referenceGraph: bundledLocator.admittedGraph,
         })
         : { loadedPlugins: [], diagnosticsByPluginId: {}, unavailablePlugins: [] };
-    // Bundled declarations stand on their own, while a portable declaration
-    // can still reference the host's admitted bundled universe.
-    const loadedPlugins = [...bundledGraph.loadedPlugins, ...portableGraph.loadedPlugins];
-    const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({
-        provenance: plugin => plugin.sourceSpec.kind === 'bundled' ? 'first_party' : 'external',
-        loadResult: { loadedPlugins, diagnosticsByPluginId: {} },
-        admittedGraph: {
-            loadedPlugins,
-            diagnosticsByPluginId: { ...bundledGraph.diagnosticsByPluginId, ...portableGraph.diagnosticsByPluginId },
-            unavailablePlugins: [...(bundledGraph.unavailablePlugins ?? []), ...(portableGraph.unavailablePlugins ?? [])],
-        },
-    }));
-    const contributes = Object.freeze({
-        ...registry,
-        agents: Object.freeze([]),
-        resources: Object.freeze(registry.resources.filter(resource => 'execution' in resource.definition
-            && resource.definition.execution?.target === 'account')),
-        activationTargets: collectAccountActivationTargets(registry),
-    });
+    const bundledOnlyFullAdmitted = allBundledMatchHostAdmitted && portable.length === 0;
+    let contributes = bundledOnlyFullAdmitted
+        ? bundledOnlyAccountProjectionByAdmittedGraph.get(bundledLocator.admittedGraph)
+        : undefined;
+    if (!contributes) {
+        // Bundled declarations stand on their own, while a portable declaration
+        // can still reference the host's admitted bundled universe.
+        const loadedPlugins = bundledOnlyFullAdmitted
+            ? bundledGraph.loadedPlugins
+            : [...bundledGraph.loadedPlugins, ...portableGraph.loadedPlugins];
+        const registry = createResolvedContributionRegistry(projectLoadedPluginContributes(
+            bundledOnlyFullAdmitted
+                ? {
+                    provenance: 'first_party',
+                    loadResult: { loadedPlugins, diagnosticsByPluginId: {} },
+                    admittedGraph: bundledGraph,
+                }
+                : {
+                    provenance: plugin => plugin.sourceSpec.kind === 'bundled' ? 'first_party' : 'external',
+                    loadResult: { loadedPlugins, diagnosticsByPluginId: {} },
+                    admittedGraph: {
+                        loadedPlugins,
+                        diagnosticsByPluginId: { ...bundledGraph.diagnosticsByPluginId, ...portableGraph.diagnosticsByPluginId },
+                        unavailablePlugins: [...(bundledGraph.unavailablePlugins ?? []), ...(portableGraph.unavailablePlugins ?? [])],
+                    },
+                },
+        ));
+        contributes = Object.freeze({
+            ...registry,
+            agents: Object.freeze([]),
+            resources: Object.freeze(registry.resources.filter(resource => 'execution' in resource.definition
+                && resource.definition.execution?.target === 'account')),
+            activationTargets: collectAccountActivationTargets(registry),
+        });
+        if (bundledOnlyFullAdmitted) {
+            bundledOnlyAccountProjectionByAdmittedGraph.set(bundledLocator.admittedGraph, contributes);
+        }
+    }
     if (!projections) {
         projections = new Map();
         currentProjectionByHost.set(input.host, projections);

@@ -111,10 +111,23 @@ function readBuiltInPluginEnablement(): Readonly<Record<string, ResolvedPluginEn
  */
 let lastBuiltInDeclarations: Readonly<{ key: string; declarations: ResolvedContributionRegistry }> | null = null;
 
+function buildBuiltInDeclarationEnablementKey(
+  pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
+): string {
+  // resolveBuiltInContributions only consumes withdrawn plugins and their codes;
+  // applyBuiltInRegistryAdmission joins full enablement metadata afterward.
+  const withdrawn: [string, string][] = [];
+  for (const [pluginId, fact] of Object.entries(pluginEnablementById)) {
+    if (!fact.enabled) withdrawn.push([pluginId, fact.unavailableCode ?? 'plugin_disabled']);
+  }
+  withdrawn.sort(([left], [right]) => left.localeCompare(right));
+  return JSON.stringify(withdrawn);
+}
+
 function resolveBuiltInDeclarations(
   pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
 ): ResolvedContributionRegistry {
-  const key = JSON.stringify(Object.keys(pluginEnablementById).sort().map(pluginId => [pluginId, pluginEnablementById[pluginId]]));
+  const key = buildBuiltInDeclarationEnablementKey(pluginEnablementById);
   if (lastBuiltInDeclarations?.key === key) return lastBuiltInDeclarations.declarations;
   const declarations = createResolvedContributionRegistry(resolveBuiltInContributions({ pluginEnablementById }));
   lastBuiltInDeclarations = { key, declarations };
