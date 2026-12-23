@@ -85,9 +85,18 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
     const logicalMethod = (this.method ?? 'get').toLowerCase();
     executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
     if (!['get', 'post', 'put', 'patch', 'delete'].includes(logicalMethod)) return data;
+    const proofHeaders: Record<string, unknown> = {};
+    let hasProofHeader = false;
+    for (const header of EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1) {
+      const value = headers.get(header);
+      if (value !== undefined) {
+        proofHeaders[header] = value;
+        hasProofHeader = true;
+      }
+    }
+    if (!hasProofHeader) return data;
     // A caller may hand over JSON bytes its own serializer produced; the proof signed their value.
-    const frame = encodeExternalActionHttpBodyV1(Object.fromEntries(
-      EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1.map(header => [header, headers.get(header)])), readLogicalJsonBody(data, headers));
+    const frame = encodeExternalActionHttpBodyV1(proofHeaders, readLogicalJsonBody(data, headers));
     if (frame === null) return data;
     if (executionProof) executionProof = 'body';
     for (const header of EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1) headers.delete(header);
