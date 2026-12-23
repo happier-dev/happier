@@ -210,7 +210,8 @@ describe('DestinationInstanceHost', () => {
 
     it('inherits the root declaration for a phone page before any leaf options arrive', async () => {
         const screen = await renderScreen(<DestinationInstanceHost tabId="history-phone" phone
-            ref={{ kind: 'sessionRecent', params: {} }} pathname="/session/recent" focused visible>
+            ref={{ kind: 'sessionRecent', params: {} }} pathname="/session/recent" focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
             {React.createElement('HistoryBody')}
         </DestinationInstanceHost>);
         expect(screen.findByTestId('workspace-destination-header')).not.toBeNull();
@@ -239,8 +240,6 @@ describe('DestinationInstanceHost', () => {
         ['/deployments/source-a', 'Deployments', '/projects/deployments', 'deployment-back'],
         // A Review's file, opened from its Changes on a phone.
         ['/files/captured', 'allocations.ts', '/reviews', 'captured-file-back'],
-        // An older automation run link redirects here.
-        ['/workflows/runs/run-a', 'Run', '/workflows', 'workflow-run-fallback-back'],
     ] as const)('keeps the phone title and can leave %s from a cold link or a push', async (pathname, title, fallback, testID) => {
         let hasHistory = false;
         const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => hasHistory };
@@ -257,6 +256,31 @@ describe('DestinationInstanceHost', () => {
         expect(navigation.back).toHaveBeenCalledOnce();
         expect(navigation.replace).toHaveBeenCalledOnce();
         await screen.unmount();
+    });
+    it.each([
+        ['/boards/board-a', '/boards'],
+        ['/workflows/workflow-a', '/workflows'],
+        // An older automation run link redirects here.
+        ['/workflows/runs/run-a', '/workflows'],
+        ['/artifacts/edit/artifact-a', '/artifacts'],
+        ['/session/recent', '/'],
+    ] as const)('leads from a titled phone page opened by its link (%s) to %s', async (pathname, fallback) => {
+        const page = (canGoBack: boolean) => {
+            const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), canGoBack: () => canGoBack };
+            return { navigation, element: <DestinationInstanceHost tabId="linked-page" phone
+                ref={{ kind: 'destination', params: { href: pathname } }} pathname={pathname} focused visible navigation={navigation}>
+                {React.createElement('MissingItem')}
+            </DestinationInstanceHost> };
+        };
+        const cold = page(false);
+        const screen = await renderScreen(cold.element);
+        await screen.pressByTestIdAsync('route-fallback-back');
+        expect(cold.navigation.replace).toHaveBeenCalledWith(fallback);
+        await screen.unmount();
+        // With history the bar keeps its ordinary Back.
+        const pushed = await renderScreen(page(true).element);
+        expect(pushed.findByTestId('route-fallback-back')).toBeNull();
+        await pushed.unmount();
     });
     it('claims no Back on a phone page that draws no bar, so the page keeps its own way back', async () => {
         const { useNavigationChromeShowsBack } = await import('@/components/ui/layout/navigationTitleChrome');

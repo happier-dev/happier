@@ -138,7 +138,6 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
                 headerShown: true,
                 headerTitle: t('workflows.run.title'),
                 headerBackTitle: back,
-                ...fallbackBack('workflow-run-fallback-back', '/workflows'),
             },
             workflowsEvent: {
                 headerShown: true,
@@ -356,6 +355,16 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'monitoring/index': {},
         'projects/deployments': {},
     };
+    // A titled page opened by its link has nothing behind it, so its bar leads to the page's section (Home without one).
+    // A page's own Back, and the ordinary one once there is history, come first.
+    for (const [name, route] of Object.entries(routes)) {
+        if (TAB_DESTINATION_ROUTES.has(name) || route.headerShown === false || !route.headerTitle
+            || route.headerLeft || route.headerFallbackLeft) continue;
+        const section = name.split('/', 1)[0];
+        const fallbackHref = (TAB_DESTINATION_ROUTES.has(`${section}/index`) ? `/${section}` : '/') as Href;
+        routes[name] = { ...route, headerFallbackLeft: ({ tintColor, canGoBack }) => canGoBack ? null
+            : createElement(RouteFallbackBackButton, { testID: 'route-fallback-back', fallbackHref, tintColor }) };
+    }
     for (const name of TAB_DESTINATION_ROUTES) routes[name] = { ...routes[name], ...MAIN_TAB_STACK_SCREEN_OPTIONS };
     return routes;
 }
