@@ -51,7 +51,7 @@ async function reclaimCompileCaches({ cacheRoot, stacksRoot, cliHome, tempRoot, 
   // Share the historical reaper's complete process observation. A missing
   // observation retains files; imports and ordinary validation never sweep.
   let references;
-  try { references = observeHistoricalTempProcessReferences('/proc', uid); }
+  try { references = await observeHistoricalTempProcessReferences('/proc', uid); }
   catch (error) { result.observationUnavailable = error.message; return result; }
   for (const { path, info } of candidates) {
     try {
@@ -95,7 +95,7 @@ export async function reclaimToolCachesMain(argv) {
   if (process.platform === 'linux' && tempRoot) {
     const candidateNames = (await entries(tempRoot)).filter(entry => entry.isDirectory()
       && (entry.name === 'happier-commit-tree' || entry.name.startsWith('happier-typescript-package-build-'))).map(entry => entry.name);
-    result.historicalTemp = reapHistoricalTempRoots(tempRoot, '/proc', { dryRun: !apply, candidateNames });
+    result.historicalTemp = await reapHistoricalTempRoots(tempRoot, '/proc', { dryRun: !apply, candidateNames });
   }
   if (option('qa-stack-dir')) result.qaIdentityPayloads = await reclaimQaIdentityPayloads({ stackDir: resolve(option('qa-stack-dir')), apply });
   else if (stacksRoot) {

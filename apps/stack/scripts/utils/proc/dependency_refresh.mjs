@@ -477,7 +477,7 @@ async function retireInterruptedDependencyView(installDir) {
   const rootModules = join(installDir, 'node_modules');
   const owner = await readTemporaryDependencyViewOwner(rootModules);
   if (!owner) return false;
-  reapHistoricalTempRoots(dirname(owner), '/proc', { candidateNames: [basename(owner)], minimumAgeMs: null });
+  await reapHistoricalTempRoots(dirname(owner), '/proc', { candidateNames: [basename(owner)], minimumAgeMs: null });
   if (await pathExists(owner)) {
     throw Object.assign(new Error(`Borrowed dependency view still has command custody at ${owner}`), {
       code: 'HAPPIER_DEPENDENCY_VIEW_BUSY',

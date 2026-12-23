@@ -143,7 +143,7 @@ export function createWorkerFilesystemSweep() {
   });
 }
 
-function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {
+async function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {
   // The former remote runtime producer wrote per-stack source generations and
   // private artifact stores here. Current builds use custody-owned temporary
   // roots and import final artifacts into the controller's retained store.
@@ -158,7 +158,7 @@ function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {
       const candidateNames = readdirSync(generationParent).filter(name =>
         /^(?:linux|darwin|win32)-(?:x64|arm64)$/.test(name)
         || name === 'store' || name.startsWith('.incoming-happier-runtime-build-'));
-      const sweep = reapHistoricalTempRoots(generationParent, procRoot, { ownerUid, candidateNames });
+      const sweep = await reapHistoricalTempRoots(generationParent, procRoot, { ownerUid, candidateNames });
       for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots']) result[key] += sweep[key];
       result.observationUnavailable ??= sweep.observationUnavailable;
     }
@@ -169,7 +169,7 @@ function reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid) {
 }
 
 async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, ownerUid) {
-  const result = reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid);
+  const result = await reapRetiredRuntimeBuildRoots(cacheBaseDir, procRoot, ownerUid);
   const namespace = getHappierTempRootForUid(scratchRoot, ownerUid);
   if (!directory(namespace) || lstatSync(namespace).uid !== ownerUid) return result;
   const candidates = readdirSync(namespace).filter(name => {
@@ -179,7 +179,7 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
     return owner?.purpose === 'runtime-build' && readHappierTempDirOwnerLiveness(owner) === 'gone';
   });
   const cleanups = candidates.map(name => prepareHappierTempDirOwnerCleanup(join(namespace, name), ownerUid));
-  const sweep = reapHistoricalTempRoots(namespace, procRoot, { ownerUid, candidateNames: candidates });
+  const sweep = await reapHistoricalTempRoots(namespace, procRoot, { ownerUid, candidateNames: candidates });
   // The SDK removes only the captured unchanged sidecar after its directory
   // is absent; directory eligibility and removal remain the canonical reaper's.
   for (const cleanup of cleanups) await cleanup();
@@ -287,7 +287,7 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
       && directory(scratchParent)) {
       const parent = realpathSync(scratchParent);
       for (const ready of focusedIdleDirectories(parent, ownerUid)) {
-        reclamation.push({ kind: 'focused-checkout', ...reapHistoricalTempRoots(parent, procRoot, {
+        reclamation.push({ kind: 'focused-checkout', ...await reapHistoricalTempRoots(parent, procRoot, {
           ownerUid, registeredDirectories: [ready], minimumAgeMs: null, singleDevice: true,
         }) });
         current = await inspectWorkerDiskBudget(options);
@@ -299,13 +299,13 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
   if ((maintenance || (!current.admitted && !current.capacityExceeded)) && process.platform === 'linux') {
     const steps = [
       ['runtime-build', () => reapRuntimeBuildStaging(cacheBaseDir, scratchRoot ?? tmpdir(), procRoot, ownerUid)],
-      ['scratch', () => {
+      ['scratch', async () => {
         const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0, observationUnavailable: null };
         // Keep sweeping the former CLI-home scratch parent alongside the
         // persistent system temp root, even with an explicit TMPDIR.
         for (const parent of new Set([scratchRoot ?? tmpdir(), join(dirname(cacheBaseDir), 'tmp'), ...additionalScratchRoots])) {
           if (!directory(parent)) continue;
-          const sweep = reapHistoricalTempRoots(parent, procRoot, { ownerUid });
+          const sweep = await reapHistoricalTempRoots(parent, procRoot, { ownerUid });
           for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots']) result[key] += sweep[key];
           result.observationUnavailable ??= sweep.observationUnavailable;
         }

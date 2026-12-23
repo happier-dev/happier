@@ -70,7 +70,7 @@ export async function withSourceRuntimeStaging(sourceRoot, prepare) {
   if (process.platform === 'linux') {
     const candidates = (await readdir(sourceRoot, { withFileTypes: true }))
       .filter(entry => entry.isDirectory() && /^(?:shared-inputs|revision)-/.test(entry.name)).map(entry => entry.name);
-    if (candidates.length) reapHistoricalTempRoots(sourceRoot, '/proc', { candidateNames: candidates,
+    if (candidates.length) await reapHistoricalTempRoots(sourceRoot, '/proc', { candidateNames: candidates,
       retainCandidate: directory => {
         const pid = /^(?:shared-inputs|revision)-(\d+)-/.exec(basename(directory))?.[1];
         return pid !== undefined && observePidLiveness(pid).status !== 'dead';
@@ -930,7 +930,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
       && /^(?:\.retired-)?runtime-/.test(basename(candidate.directory));
     const sharedRuntimes = nominations.filter(isSharedRuntime);
     if (sharedRuntimes.length) {
-      activeRuntimeReferences = observeSourceRuntimePaths();
+      activeRuntimeReferences = await observeSourceRuntimePaths();
       if (!activeRuntimeReferences) return { observationUnavailable: true, stacks: [] };
     }
     const qualified = new Set();
@@ -945,7 +945,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     // Private legacy runtimes also need environment bindings, which only procfs observes.
     const legacy = process.platform === 'linux' ? nominations.filter(candidate => !isSharedRuntime(candidate)) : [];
     for (const parent of new Set(legacy.map(candidate => dirname(candidate.directory)))) {
-      const observation = reapHistoricalTempRoots(parent, '/proc', {
+      const observation = await reapHistoricalTempRoots(parent, '/proc', {
         candidateNames: legacy.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
         minimumAgeMs: null, dryRun: true,
         retainCandidate: directory => { qualified.add(directory); return false; },
@@ -962,7 +962,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const qualified = [];
     // Web exports are served outputs, never a process's scratch binding, so a
     // macOS run (no readable environments) still decides each root.
-    const qualification = reapHistoricalTempRoots(group.parent, '/proc', { candidateNames, dryRun: true, bindingFree: true,
+    const qualification = await reapHistoricalTempRoots(group.parent, '/proc', { candidateNames, dryRun: true, bindingFree: true,
       retainCandidate: (directory, _references, tree) => {
         if (privateSourceRecordRetains(directory, group.records)) return true;
         qualified.push({ directory, info: tree.info, bytes: tree.bytes, privateStack: dirname(group.parent) });
@@ -1020,7 +1020,7 @@ async function retainSourceBundleSiblings({ bundleRoot, newest, dryRun, signal }
     .sort((left, right) => right.at - left.at || left.name.localeCompare(right.name));
   const result = { cargo: null, reclaimableFiles: [], reclaimedFiles: [] };
   if (cargo.length > 1 && !unfinishedBuild()) {
-    result.cargo = reapHistoricalTempRoots(cargoRoot, '/proc', { candidateNames: cargo.slice(1).map(entry => entry.name),
+    result.cargo = await reapHistoricalTempRoots(cargoRoot, '/proc', { candidateNames: cargo.slice(1).map(entry => entry.name),
       minimumAgeMs: null, dryRun, retainCandidate: directory => unfinishedBuild()
         || records().some(record => record.irohInputDigest === basename(directory)) });
   }

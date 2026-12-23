@@ -149,7 +149,7 @@ test('artifact retirement reads an unchanged inventory once per pass, independen
   });
   syncBuiltinESMExports();
   try {
-    const result = reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [inventoryPath],
+    const result = await reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [inventoryPath],
       procRoot, dryRun: true, retainCandidate: () => false });
     assert.equal(result.reclaimableRoots, 64);
     assert.equal(inventoryReads, 1, 'reference parsing scales with publications, not retired generations');

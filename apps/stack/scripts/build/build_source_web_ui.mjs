@@ -72,7 +72,7 @@ export async function retireSourceWebExpoCacheKeys({ baseDir, keys, dryRun = tru
     });
     if (!info) return { reclaimableRoots: 0, reclaimedRoots: 0, reclaimedNames: [] };
     if (!info.isDirectory()) throw new Error('Source-web Expo cache root must be a directory');
-    return reapHistoricalTempRoots(cacheRoot, '/proc', {
+    return await reapHistoricalTempRoots(cacheRoot, '/proc', {
       candidateNames: [...new Set(keys)], minimumAgeMs: null, singleDevice: true, dryRun,
     });
   }, { lockPath: sourceWebCaptureLockPath(baseDir), wait: false, staleAfterMs: Infinity,

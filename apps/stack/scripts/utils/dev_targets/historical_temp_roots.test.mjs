@@ -1,8 +1,10 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { createConnection, createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -11,6 +13,22 @@ import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+
+test('a host process census leaves the caller answering requests while it runs', { skip: process.platform !== 'linux' }, async t => {
+  // The repo-dev launcher serves its Home proxy on the same event loop that asks for this census.
+  const server = createHttpServer((_request, response) => response.end('ok'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  let settled = false;
+  const observation = Promise.resolve(observeHistoricalTempProcessReferences('/proc', process.getuid(), {
+    pathnamesOnly: true, processIds: [String(process.pid)] })).finally(() => { settled = true; });
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/`);
+  assert.equal(await response.text(), 'ok');
+  assert.equal(settled, false, 'the request must be answered while the census is still running');
+  const { paths } = await observation;
+  assert.ok(paths.includes(process.cwd()));
+});
 
 test('historical sweep keeps shared service bindings while expiring adjacent job scratch', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'sweep-', parentDir: '/tmp' });
@@ -37,7 +55,7 @@ test('historical sweep keeps shared service bindings while expiring adjacent job
     for (const selection of [{}, { candidateNames: names }, { registeredDirectories: names.map(name => join(root, name)) }]) {
       await mkdir(join(root, expired));
       await utimes(join(root, expired), old, old);
-      const result = reapHistoricalTempRoots(root, '/proc', { ...selection, processIds: [String(process.pid)] });
+      const result = await reapHistoricalTempRoots(root, '/proc', { ...selection, processIds: [String(process.pid)] });
       assert.equal(result.observationUnavailable, null);
       assert.deepEqual(result.reclaimedNames, [expired]);
       assert.deepEqual(await binding(), original);
@@ -73,7 +91,7 @@ test('a private commit-tree root owned by another user does not block adjacent s
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
 
-  const result = reapHistoricalTempRoots(parent, proc);
+  const result = await reapHistoricalTempRoots(parent, proc);
   assert.deepEqual(result.reclaimedNames, ['hstack-completed']);
   await access(foreign);
 });
@@ -105,7 +123,7 @@ test('historical sweep uses exactly two real process censuses independent of can
       t.mock.method(console, 'error', () => {});
       syncBuiltinESMExports();
       t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-      const result = reapHistoricalTempRoots(parent, proc);
+      const result = await reapHistoricalTempRoots(parent, proc);
       assert.equal(result.reclaimedRoots, count);
       assert.deepEqual(result.reclaimedNames.sort(), Array.from({ length: count }, (_, index) => `hstack-completed-${index}`).sort());
       assert.equal(result.retainedRoots, 0);
@@ -149,7 +167,7 @@ test('final census follows every tree recheck and retains references acquired si
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const result = reapHistoricalTempRoots(parent, proc, { candidateNames: candidates.map(path => path.slice(parent.length + 1)) });
+  const result = await reapHistoricalTempRoots(parent, proc, { candidateNames: candidates.map(path => path.slice(parent.length + 1)) });
   assert.equal(result.reclaimedRoots, 1);
   assert.equal(result.retainedRoots, 1);
   assert.deepEqual(result.reclaimedNames, ['hstack-unused']);
@@ -183,7 +201,7 @@ test('deletion pass retains a root replaced or refreshed during the final proces
       });
       syncBuiltinESMExports();
       t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-      const result = reapHistoricalTempRoots(parent, proc);
+      const result = await reapHistoricalTempRoots(parent, proc);
       assert.equal(result.reclaimedRoots, 0);
       assert.equal(result.retainedRoots, 1);
       await access(candidate);
@@ -216,7 +234,7 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
       });
       syncBuiltinESMExports();
       t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-      const result = reapHistoricalTempRoots(temp, proc);
+      const result = await reapHistoricalTempRoots(temp, proc);
       assert.equal(fs.existsSync(processRoot), true);
       assert.equal(result.reclaimedRoots, code === 'ESRCH' ? 1 : 0);
       assert.equal(result.retainedRoots, code === 'ESRCH' ? 0 : 1);
@@ -288,7 +306,7 @@ test('unreadable process supervisors require their approved identity and preserv
       });
       syncBuiltinESMExports();
       t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-      const result = reapHistoricalTempRoots(temp, proc, { dryRun: true });
+      const result = await reapHistoricalTempRoots(temp, proc, { dryRun: true });
       assert.equal(result.observationUnavailable === null, skip);
       assert.equal(result.reclaimableRoots, skip ? 1 : 0);
       assert.equal(result.retainedRoots, skip ? 1 : 2);
@@ -325,7 +343,7 @@ test('privileged collector entry skips procfs ESRCH without suppressing live per
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), { paths: [], identities: [] });
     } else {
-      assert.notEqual(result.status, 0);
+      assert.equal(result.status, 3, 'same-UID denial asks the caller for one privileged observation');
       assert.match(result.stderr, /references unavailable \(EACCES\)/);
     }
   }
@@ -367,7 +385,7 @@ test('historical retention reclaims read-only Go-cache trees without changing he
   await symlink(held, join(proc, '42', 'cwd'));
   await utimes(join(fresh, 'go-cache/module'), new Date(), new Date());
   for (const directory of directories) await chmod(directory, 0o500);
-  const result = reapHistoricalTempRoots(temp, proc);
+  const result = await reapHistoricalTempRoots(temp, proc);
   assert.equal(result.reclaimedRoots, stale.length, 'N completed, expired read-only roots must leave zero retained stale roots');
   for (const directory of stale) await assert.rejects(access(directory), { code: 'ENOENT' });
   for (const directory of [outside, join(held, 'go-cache'), join(fresh, 'go-cache')]) {
@@ -376,49 +394,48 @@ test('historical retention reclaims read-only Go-cache trees without changing he
   await access(join(outside, 'keep'));
 });
 
-test('same-UID procfs permission denial uses complete read-only observation, never a process-name exemption', async t => {
+test('same-UID procfs permission denial uses one complete read-only privileged observation per census', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-proc-permission-' });
-  const temp = join(root, 'tmp'), proc = join(root, 'proc');
-  await mkdir(join(proc, '42', 'fd'), { recursive: true });
-  await writeFile(join(proc, '42', 'status'), `Name:\tunknown-native\nState:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
-  await writeFile(join(proc, '42', 'environ'), `PRIVATE_SECRET=must-not-be-emitted\0TMPDIR=${join(temp, 'happier-inherited')}\0`);
-  await writeFile(join(proc, '42', 'cmdline'), '');
-  await writeFile(join(proc, '42', 'maps'), '');
+  const temp = join(root, 'tmp');
   const old = new Date(Date.now() - 48 * 3600000);
   for (const name of ['happier-old', 'happier-held', 'happier-inherited']) {
     await mkdir(join(temp, name), { recursive: true });
     await utimes(join(temp, name), old, old);
   }
-  await symlink(join(temp, 'happier-held'), join(proc, '42', 'cwd'));
-  const originals = Object.fromEntries(['readFileSync', 'readlinkSync', 'readdirSync', 'statSync', 'existsSync'].map(name => [name, fs[name]]));
-  const fixturePath = path => typeof path === 'string' && (path === '/proc' || path.startsWith('/proc/')) ? proc + path.slice(5) : path;
-  // Procfs/coreutils are the OS boundary. Keep the actual reaper and tree/inode
-  // comparisons real; model the kernel's nondumpable same-user cwd denial.
-  for (const [name, original] of Object.entries(originals)) t.mock.method(fs, name, (path, ...args) => {
-    if (typeof path === 'string' && path.startsWith('/proc/42/') && !path.endsWith('/status') && name !== 'existsSync') {
-      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
-    }
-    return original(fixturePath(path), ...args);
-  });
+  const collector = fileURLToPath(new URL('./historical_temp_roots.mjs', import.meta.url));
+  const census = ['--observe-process-references', String(process.getuid())];
   let privilegedAvailable = false;
   let privilegedCalls = 0;
-  t.mock.method(childProcess, 'spawnSync', (command, args) => {
-    assert.equal(command, 'sudo');
-    assert.ok(args.every(arg => !arg.includes('\0')), 'spawn arguments must not contain NUL bytes');
-    assert.deepEqual(args.slice(0, 2), ['-n', '--']);
-    if (!privilegedAvailable) return { status: 1, stdout: '', stderr: 'permission denied' };
-    privilegedCalls++;
-    assert.equal(args[2], process.execPath);
-    assert.deepEqual(args.slice(-2), ['--observe-process-references', String(process.getuid())]);
-    return { status: 0, stdout: JSON.stringify({
-      paths: [join(temp, 'happier-held'), join(temp, 'happier-inherited')], identities: [],
-    }) };
+  // Processes are the OS boundary. The collector entry's own denial exit code is
+  // covered above; here its outcome is modelled and the reaper stays real.
+  t.mock.method(childProcess, 'spawn', (command, args) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() });
+    const finish = (status, stdout, stderr) => setImmediate(() => {
+      child.stdout.end(stdout); child.stderr.end(stderr);
+      setImmediate(() => child.emit('close', status, null));
+    });
+    if (command === process.execPath) {
+      assert.deepEqual(args, [collector, ...census]);
+      finish(3, '', 'live process 42 references unavailable (EACCES)\n');
+    } else {
+      assert.equal(command, 'sudo');
+      assert.deepEqual(args, ['-n', '--', process.execPath, collector, ...census]);
+      if (!privilegedAvailable) finish(1, '', 'a password is required\n');
+      else {
+        privilegedCalls++;
+        finish(0, JSON.stringify({ paths: [join(temp, 'happier-held'), join(temp, 'happier-inherited')], identities: [] }), '');
+      }
+    }
+    return child;
   });
+  t.mock.method(console, 'error', () => {});
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  assert.equal(reapHistoricalTempRoots(temp).reclaimedRoots, 0, 'unavailable privileged observation must remain closed');
+  const unavailable = await reapHistoricalTempRoots(temp);
+  assert.equal(unavailable.reclaimedRoots, 0, 'unavailable privileged observation must remain closed');
+  assert.match(unavailable.observationUnavailable, /references unavailable \(EACCES\)/);
   privilegedAvailable = true;
-  const result = reapHistoricalTempRoots(temp);
+  const result = await reapHistoricalTempRoots(temp);
   assert.equal(result.observationUnavailable, null);
   assert.equal(result.reclaimedRoots, 1);
   await assert.rejects(access(join(temp, 'happier-old')), { code: 'ENOENT' });
@@ -467,12 +484,7 @@ test('native privileged observation reclaims an unused root while preserving act
   // following deletion fixture's process inventory to its known holder: a
   // new unrelated nondumpable process can otherwise correctly block sweeping
   // between those observations. All holder cwd/fd/environ reads stay real.
-  const readdir = fs.readdirSync;
-  t.mock.method(fs, 'readdirSync', (path, ...args) => path === '/proc'
-    ? [String(child.pid)] : readdir(path, ...args));
-  syncBuiltinESMExports();
-  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const result = reapHistoricalTempRoots(parent);
+  const result = await reapHistoricalTempRoots(parent, '/proc', { processIds: [String(child.pid)] });
   assert.equal(result.observationUnavailable, null);
   assert.equal(result.reclaimedRoots, 1);
   await assert.rejects(access(join(parent, 'happier-old')), { code: 'ENOENT' });
@@ -509,7 +521,7 @@ test('historical sweep reclaims only old known roots with no cwd, fd or mapped-f
   await utimes(join(temp, 'yarn--recent-child', 'data'), new Date(), new Date());
   await symlink(join(temp, 'random-name'), join(temp, 'happier-symlink'));
   const freshPaths = [];
-  const result = reapHistoricalTempRoots(temp, proc, { retainCandidate: (_directory, references) => {
+  const result = await reapHistoricalTempRoots(temp, proc, { retainCandidate: (_directory, references) => {
     freshPaths.push(references?.paths ?? []);
     return false;
   } });
@@ -521,7 +533,7 @@ test('historical sweep reclaims only old known roots with no cwd, fd or mapped-f
     await assert.rejects(access(join(temp, name)), { code: 'ENOENT' });
   }
   for (const name of ['yarn--live', 'yarn--recent-child', 'happier-metro-cache', 'happier-plugin-inventory', 'happier-cwd', 'happier-fd', 'happier-mapped', 'happier-recent-child', 'happier-weird\\name', 'random-name', 'happier-symlink']) await access(join(temp, name));
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 0);
+  assert.equal((await reapHistoricalTempRoots(temp, proc)).reclaimedRoots, 0);
 });
 
 test('historical sweep retains old roots when live process observation is unavailable', async t => {
@@ -533,12 +545,12 @@ test('historical sweep retains old roots when live process observation is unavai
   await writeFile(join(proc, '42', 'status'), 'State:\tS (sleeping)\n');
   const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
   await utimes(dir, old, old);
-  const result = reapHistoricalTempRoots(temp, proc);
+  const result = await reapHistoricalTempRoots(temp, proc);
   assert.equal(result.reclaimedRoots, 0);
   assert.equal(result.retainedRoots, 1);
   await access(dir);
   await rm(join(proc, '42'), { recursive: true });
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 1);
+  assert.equal((await reapHistoricalTempRoots(temp, proc)).reclaimedRoots, 1);
 });
 
 test('unavailable fresh process observation settles the sweep and reports retained remaining roots', async t => {
@@ -566,7 +578,7 @@ test('unavailable fresh process observation settles the sweep and reports retain
   });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const result = reapHistoricalTempRoots(parent, proc);
+  const result = await reapHistoricalTempRoots(parent, proc);
   assert.equal(result.reclaimedRoots, 0);
   assert.equal(result.retainedRoots, 3);
   assert.equal(bindingReads, 2, 'an unavailable fresh census settles cleanup instead of retrying once per root');
@@ -588,10 +600,10 @@ test('sweep retains inherited TMPDIR, command lifetime and test roots before a d
     await utimes(join(temp, name), old, old);
   }
   await writeFile(join(proc, '42', 'environ'), `TMPDIR=${join(temp, 'hstack-command')}\0HAPPIER_REMOTE_EXEC_COMMAND_TEMP=${join(temp, 'hstack-lifetime')}\0HAPPIER_TEST_TEMP_ROOTS=${join(temp, 'happier-test')}\0`);
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 0);
+  assert.equal((await reapHistoricalTempRoots(temp, proc)).reclaimedRoots, 0);
   for (const name of ['hstack-command', 'hstack-lifetime', 'happier-test']) await access(join(temp, name));
   await rm(join(proc, '42'), { recursive: true });
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 3);
+  assert.equal((await reapHistoricalTempRoots(temp, proc)).reclaimedRoots, 3);
 });
 
 test('owner-supplied staging candidates reuse historical custody and retain mapped hard links and symlinks', async t => {
@@ -613,11 +625,11 @@ test('owner-supplied staging candidates reuse historical custody and retain mapp
   await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), `1-2 r--p 0 00:00 1 ${join(root, 'mapped-output')}\n`);
   await symlink(join(parent, 'unknown'), join(parent, 'linux-x64'));
-  const result = reapHistoricalTempRoots(parent, proc, { candidateNames: ['linux-arm64', 'darwin-arm64', 'linux-x64'] });
+  const result = await reapHistoricalTempRoots(parent, proc, { candidateNames: ['linux-arm64', 'darwin-arm64', 'linux-x64'] });
   assert.equal(result.reclaimedRoots, 1);
   await assert.rejects(access(join(parent, 'linux-arm64')), { code: 'ENOENT' });
   for (const name of ['darwin-arm64', 'unknown', 'linux-x64']) await access(join(parent, name));
-  assert.throws(() => reapHistoricalTempRoots(parent, proc, { candidateNames: ['../mapped-output'] }), /candidate/);
+  await assert.rejects(reapHistoricalTempRoots(parent, proc, { candidateNames: ['../mapped-output'] }), /candidate/);
 });
 
 test('dry-run measures verified eligible roots without deleting or changing their bytes', async t => {
@@ -630,12 +642,12 @@ test('dry-run measures verified eligible roots without deleting or changing thei
   const old = new Date(Date.now() - 48 * 3600000);
   await utimes(join(candidate, 'data'), old, old);
   await utimes(candidate, old, old);
-  const result = reapHistoricalTempRoots(parent, proc, { dryRun: true });
+  const result = await reapHistoricalTempRoots(parent, proc, { dryRun: true });
   assert.equal(result.reclaimedRoots, 0);
   assert.deepEqual(result.reclaimedNames, []);
   assert.equal(result.reclaimableRoots, 1);
   await access(candidate);
-  const removed = reapHistoricalTempRoots(parent, proc);
+  const removed = await reapHistoricalTempRoots(parent, proc);
   assert.equal(result.reclaimableBytes, removed.reclaimedBytes);
   assert.equal(removed.reclaimedRoots, 1);
   assert.deepEqual(removed.reclaimedNames, ['happier-obsolete']);
@@ -655,8 +667,8 @@ test('count-retention owners can reclaim recent unheld candidates while retainin
   await utimes(join(parent, 'obsolete'), recent, recent);
   const allocatedBytes = ((await stat(join(parent, 'obsolete'))).blocks + (await stat(join(parent, 'obsolete', 'data'))).blocks) * 512;
   const options = { candidateNames: ['obsolete'], minimumAgeMs: 0 };
-  assert.equal(reapHistoricalTempRoots(parent, proc, { ...options, ownerUid: process.getuid() + 1 }).reclaimedRoots, 0);
-  const result = reapHistoricalTempRoots(parent, proc, options);
+  assert.equal((await reapHistoricalTempRoots(parent, proc, { ...options, ownerUid: process.getuid() + 1 })).reclaimedRoots, 0);
+  const result = await reapHistoricalTempRoots(parent, proc, options);
   assert.equal(result.reclaimedRoots, 1);
   assert.equal(result.reclaimedBytes, allocatedBytes, 'hard-linked Cargo outputs occupy storage once');
 });
@@ -686,7 +698,7 @@ test('process census stats each mapped path once and never stats kernel-object d
     await symlink('socket:[123]', join(proc, pid, 'fd', '3'));
     await symlink('pipe:[456]', join(proc, pid, 'fd', '4'));
   }
-  const { paths } = observeHistoricalTempProcessReferences(proc, process.getuid(), { pathnamesOnly: true });
+  const { paths } = await observeHistoricalTempProcessReferences(proc, process.getuid(), { pathnamesOnly: true });
   assert.equal(paths.filter(path => path === library).length, 1, 'shared mappings contribute one live pathname per census');
   const statSync = fs.statSync;
   const stats = new Map();
@@ -697,7 +709,7 @@ test('process census stats each mapped path once and never stats kernel-object d
   t.mock.method(console, 'error', () => {});
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const result = reapHistoricalTempRoots(parent, proc);
+  const result = await reapHistoricalTempRoots(parent, proc);
   assert.deepEqual(result.reclaimedNames, ['hstack-unused']);
   await access(join(parent, 'hstack-mapped'));
   // Two censuses per sweep: the shared library is stat'd once per census, not once per mapping line.
@@ -729,7 +741,7 @@ test('the final scratch census protects a cwd held by a live task whose leader i
     path === proc && ++inventories === 1 ? [] : realRead(path, ...args));
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const result = reapHistoricalTempRoots(fixture.root, proc, {
+  const result = await reapHistoricalTempRoots(fixture.root, proc, {
     candidateNames: ['hstack-alien-holder'], minimumAgeMs: null,
   });
   assert.equal(result.observationUnavailable, null);
@@ -761,8 +773,8 @@ test('a completed macOS command root is retired from the lsof census while a cwd
   t.mock.property(process, 'platform', 'darwin');
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const freeResult = reapCompletedCommandTempRoot(free);
-  const heldResult = reapCompletedCommandTempRoot(held);
+  const freeResult = await reapCompletedCommandTempRoot(free);
+  const heldResult = await reapCompletedCommandTempRoot(held);
   assert.equal(freeResult.observationUnavailable, null);
   assert.equal(heldResult.observationUnavailable, null);
   await assert.rejects(access(free), { code: 'ENOENT' });

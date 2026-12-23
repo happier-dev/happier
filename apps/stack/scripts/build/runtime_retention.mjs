@@ -372,7 +372,7 @@ async function pruneComponentArtifactsContents({ stackBaseDir, component, keepCo
     const { reapHistoricalTempRoots } = await import('../utils/dev_targets/historical_temp_roots.mjs');
     // Count/reference retention owns eligibility. Custody proves the entire
     // component batch unused with two shared process censuses.
-    const result = reapHistoricalTempRoots(componentDir, unusedArtifactProcRoot, {
+    const result = await reapHistoricalTempRoots(componentDir, unusedArtifactProcRoot, {
       candidateNames: eligibleIds, minimumAgeMs: 0,
     });
     const reclaimed = new Set(result.reclaimedNames);

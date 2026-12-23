@@ -418,7 +418,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
         throw error;
       });
       if (bytes === null) return;
-      const observation = reapHistoricalTempRoots(root, '/proc', {
+      const observation = await reapHistoricalTempRoots(root, '/proc', {
         candidateNames: [name], minimumAgeMs: null, singleDevice: true, dryRun,
       });
       if (dryRun ? observation.reclaimableRoots : observation.reclaimedRoots) {
@@ -451,7 +451,7 @@ export async function sweepUnreferencedInstalls({ treesRoot, keep = new Set(), d
       // same install lock used by the finite reader's registration.
       if ((await readBundleInstallReferences(treesRoot, retiredBundles)).has(name)) return;
       if (await revisionTreesUseInstall(treesRoot, name, retiredBases)) return;
-      if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
+      if (processReferences === undefined) processReferences = await observeSourceRuntimePaths();
       if (!processReferences || isHistoricalTreeReferenced(await realpath(dir), processReferences)) return;
       const bytes = await revisionReclaimableBytes(dir);
       if (!dryRun) {

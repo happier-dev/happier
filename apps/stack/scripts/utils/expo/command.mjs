@@ -27,7 +27,7 @@ import {
 const CANONICAL_UI_PREFLIGHT_ERROR_CODE = 'HAPPIER_EXPO_CANONICAL_UI_PREFLIGHT_FAILED';
 const activePreparationRoots = new Set();
 
-export function reapExpoPreparationRoots({ tmpDir, dryRun = false }) {
+export async function reapExpoPreparationRoots({ tmpDir, dryRun = false }) {
   const retained = { reclaimedBytes: 0, reclaimedRoots: 0, reclaimableBytes: 0, reclaimableRoots: 0,
     retainedRoots: 0, observationUnavailable: null };
   try {
@@ -37,7 +37,7 @@ export function reapExpoPreparationRoots({ tmpDir, dryRun = false }) {
       return { ...retained, retainedRoots: candidateNames.length,
         observationUnavailable: 'historical process references require Linux procfs' };
     }
-    return reapHistoricalTempRoots(parent, '/proc', { candidateNames, dryRun,
+    return await reapHistoricalTempRoots(parent, '/proc', { candidateNames, dryRun,
       retainCandidate: directory => activePreparationRoots.has(directory) });
   } catch (error) {
     retained.observationUnavailable = String(error.code ?? error.name);
@@ -57,7 +57,7 @@ export async function withExpoPreparationEnv(envIn, action) {
     ? String(env.TMPDIR ?? env.TMP ?? env.TEMP ?? tmpdir()).trim() || tmpdir()
     : '/tmp';
   await mkdir(scratchBase, { recursive: true });
-  reapExpoPreparationRoots({ tmpDir: scratchBase });
+  await reapExpoPreparationRoots({ tmpDir: scratchBase });
   const scratchDir = await mkdtemp(join(realpathSync(scratchBase), 'happier-expo-preparation-'));
   activePreparationRoots.add(scratchDir);
   env.TMPDIR = scratchDir;

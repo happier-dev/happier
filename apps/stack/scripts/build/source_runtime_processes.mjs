@@ -27,9 +27,9 @@ export async function readSourceRuntimeProcessCommands() {
   return liveCommands;
 }
 
-export function observeSourceRuntimePaths() {
+export async function observeSourceRuntimePaths() {
   try {
-    return observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
+    return await observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true });
   } catch (error) {
     console.error(`[source-bundle] retaining shared runtimes and revision trees: ${error.message}`);
     return null;

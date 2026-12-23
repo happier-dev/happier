@@ -13,7 +13,7 @@ import { observeWorkerFilesystem, WORKER_DISK_RECLAIM_TARGET_BYTES } from './wor
 // agent logs, and mirror sync ignores `.project/logs`, so nothing else ends these.
 const WORKER_RUN_LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
-function reclaimRunLogs(repoDir) {
+async function reclaimRunLogs(repoDir) {
   const root = join(repoDir, '.project', 'logs', 'e2e');
   // `ui-playwright` holds one folder per run; it is not a run itself.
   const container = join(root, 'ui-playwright');
@@ -22,7 +22,7 @@ function reclaimRunLogs(repoDir) {
     if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) continue;
     const candidateNames = readdirSync(parent, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && join(parent, entry.name) !== container).map(entry => entry.name);
-    removed += reapHistoricalTempRoots(parent, '/proc', { candidateNames, minimumAgeMs: WORKER_RUN_LOG_RETENTION_MS }).reclaimedRoots;
+    removed += (await reapHistoricalTempRoots(parent, '/proc', { candidateNames, minimumAgeMs: WORKER_RUN_LOG_RETENTION_MS })).reclaimedRoots;
   }
   return removed;
 }
@@ -36,7 +36,7 @@ async function reclaimWorkerDisk({ repoDir, cacheBaseDir }) {
   const run = async () => {
     const free = () => observeWorkerFilesystem(cacheBaseDir).availableBytes;
     const before = free();
-    let roots = reclaimRunLogs(repoDir);
+    let roots = await reclaimRunLogs(repoDir);
     for (const stacksRoot of [resolveRemoteStackStorageDir(dirname(cacheBaseDir)), hostRoot]) {
       if (!existsSync(stacksRoot)) continue;
       const satisfied = () => observeWorkerFilesystem(stacksRoot).availableBytes >= WORKER_DISK_RECLAIM_TARGET_BYTES;

@@ -156,7 +156,7 @@ export async function retireStack({ stackName, date, dryRun = false }) {
     // Do the existing process-path census after the disk walk. Detached readers
     // can hold a Stack path even after the recorded runner has exited.
     const commands = await readSourceRuntimeProcessCommands();
-    const references = observeSourceRuntimePaths();
+    const references = await observeSourceRuntimePaths();
     if (commands === null || !references) refuseLive('process path observation is unavailable on this host');
     // The publication lock is the open descriptor held by this retirement.
     const observedPaths = dryRun ? references.paths : references.paths.filter(path => path !== runtime.lockPath);

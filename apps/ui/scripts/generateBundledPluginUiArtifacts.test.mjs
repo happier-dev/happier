@@ -778,7 +778,7 @@ test('historical artifact retention settles unavailable process observations acr
     });
     syncBuiltinESMExports();
     try {
-      const result = reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], procRoot });
+      const result = await reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], procRoot });
       assert.equal(result.reclaimedRoots, 0);
       assert.ok(result.observationUnavailable);
       assert.equal(censusAttempts, 1, 'one unavailable global process observation settles the complete artifact-store sweep');
@@ -838,15 +838,15 @@ test('historical artifact retention preserves current, last-green and delayed se
     const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
     try {
       Object.defineProperty(process, 'getuid', { value: undefined, configurable: true });
-      const unsupported = reap({ retainCandidate: () => false });
+      const unsupported = await reap({ retainCandidate: () => false });
       assert.equal(unsupported.reclaimedRoots, 0);
       assert.ok(unsupported.observationUnavailable, 'unsupported ownership observation retains without breaking publication');
     } finally { Object.defineProperty(process, 'getuid', getuid); }
-    const serving = reap();
+    const serving = await reap();
     assert.equal(serving.reclaimedRoots, 1, 'only abandoned staging can be reaped without retirement evidence');
     assert.ok(await stat(superseded), 'old browser/native URLs remain readable while their Expo may serve');
     assert.ok(await stat(legacyDiscarded), 'legacy preparation roots may also contain delayed serving graphs');
-    assert.equal(reap({ retainCandidate: () => undefined }).reclaimedRoots, 0,
+    assert.equal((await reap({ retainCandidate: () => undefined })).reclaimedRoots, 0,
       'an unknown lifecycle observation cannot authorize graph deletion');
     const aliasParent = join(fixture.repoRoot, 'consumer-alias');
     await symlink(dirname(artifactStoreDir), aliasParent, 'dir');
@@ -864,19 +864,19 @@ test('historical artifact retention preserves current, last-green and delayed se
     // to the inventory through either path alias no longer pins superseded graphs.
     for (const [inventoryPath, binding] of [[aliasInventory, outputPath], [outputPath, aliasInventory]]) {
       await writeFile(join(detached, 'environ'), `HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY=${binding}\0`);
-      assert.equal(reap({ inventoryPaths: [inventoryPath, retainedPath, legacyInventoryPath], dryRun: true,
-        retainCandidate: () => false }).reclaimableRoots, 2,
+      assert.equal((await reap({ inventoryPaths: [inventoryPath, retainedPath, legacyInventoryPath], dryRun: true,
+        retainCandidate: () => false })).reclaimableRoots, 2,
       'a live inventory binding retains only the graphs its inventories name');
       assert.ok(await stat(superseded));
     }
     await rm(detached, { recursive: true });
     const retainedInventory = await readFile(retainedPath, 'utf8');
     await writeFile(retainedPath, 'invalid inventory');
-    const unavailable = reap({ retainCandidate: () => false });
+    const unavailable = await reap({ retainCandidate: () => false });
     assert.equal(unavailable.reclaimedRoots, 0, 'unreadable last-green membership cannot authorize graph deletion');
     assert.ok(unavailable.observationUnavailable);
     await writeFile(retainedPath, retainedInventory);
-    const republished = reap({ artifactStoreDir: aliasStore, retainCandidate(directory) {
+    const republished = await reap({ artifactStoreDir: aliasStore, retainCandidate(directory) {
       if (directory !== superseded && directory !== superseded.replace(artifactStoreDir, aliasStore)) return true;
       writeFileSync(retainedPath, supersededInventory.replaceAll(artifactStoreDir, aliasStore));
       return false;
@@ -884,11 +884,11 @@ test('historical artifact retention preserves current, last-green and delayed se
     assert.equal(republished.reclaimedRoots, 0, 'a selection published through a path alias during observation is rechecked before deletion');
     assert.ok(await stat(superseded));
     await writeFile(retainedPath, retainedInventory);
-    const preview = reap({ dryRun: true, retainCandidate: () => false });
+    const preview = await reap({ dryRun: true, retainCandidate: () => false });
     assert.equal(preview.reclaimableRoots, 2);
     assert.equal(preview.reclaimedRoots, 0);
     assert.ok(await stat(superseded));
-    const retired = reap({ retainCandidate: () => false });
+    const retired = await reap({ retainCandidate: () => false });
     assert.equal(retired.reclaimedRoots, 2, 'a retired serving runtime releases only superseded graphs');
     await assert.rejects(stat(superseded), { code: 'ENOENT' });
     await assert.rejects(stat(legacyDiscarded), { code: 'ENOENT' });

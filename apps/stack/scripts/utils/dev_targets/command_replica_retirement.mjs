@@ -85,7 +85,7 @@ async function observeOrRemoveWorkerReplicas(target, replicas, dryRun, env, runP
 // retains the batch. No worker-side sweep is authorized by disk pressure.
 export async function retireWorkerCommandReplicas(targets, { dryRun = false, procRoot = '/proc', now = Date.now() } = {}) {
   let references;
-  try { references = observeHistoricalTempProcessReferences(procRoot, process.getuid()); }
+  try { references = await observeHistoricalTempProcessReferences(procRoot, process.getuid()); }
   catch (error) { return [`observation-unavailable ${error.message}`, ...targets.map(target => `retained ${target.repoDir}`)]; }
   const lines = [];
   for (const target of targets) {

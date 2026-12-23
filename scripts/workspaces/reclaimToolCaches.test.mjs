@@ -20,7 +20,7 @@ test('historical controller sweep reclaims individual trees while the shared con
   const old = new Date(Date.now() - 49 * 3600000);
   await utimes(tree, old, old);
   await writeFile(join(temp, 'happier-commit-tree', 'report.lock'), 'current');
-  const result = reapHistoricalTempRoots(temp, proc);
+  const result = await reapHistoricalTempRoots(temp, proc);
   assert.equal(result.reclaimedRoots, 1);
   assert.equal(await present(tree), false);
   assert.equal(await present(join(temp, 'happier-commit-tree', 'report.lock')), true);

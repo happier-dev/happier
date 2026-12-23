@@ -85,7 +85,7 @@ export function resolveBundledPluginUiArtifactsInputPaths(inventoryPath) {
  * every served graph. Modern excluded stages were never published to clients.
  * Deletion, historical age and process/identity rechecks stay with Stack's reaper.
  */
-export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths = [],
+export async function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths = [],
   procRoot = '/proc', dryRun = false, stagingOnly = false, retainCandidate = () => true }) {
   const result = { reclaimedBytes: 0, reclaimedRoots: 0, retainedRoots: 0,
     observationUnavailable: null, reclaimableBytes: 0, reclaimableRoots: 0 };
@@ -144,7 +144,7 @@ export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPa
       return [];
     }
   };
-  const sweep = (parent, names) => {
+  const sweep = async (parent, names) => {
     const candidates = names.filter(name => {
       if (isStage(name)) return true;
       const directory = join(parent, name);
@@ -160,7 +160,7 @@ export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPa
       return true;
     });
     if (candidates.length === 0) return;
-    const swept = reapHistoricalTempRoots(parent, procRoot, { candidateNames: candidates, dryRun, retainCandidate: keep });
+    const swept = await reapHistoricalTempRoots(parent, procRoot, { candidateNames: candidates, dryRun, retainCandidate: keep });
     for (const key of ['reclaimedBytes', 'reclaimedRoots', 'retainedRoots', 'reclaimableBytes', 'reclaimableRoots']) result[key] += swept[key];
     result.observationUnavailable ??= swept.observationUnavailable;
     return swept.observationUnavailable === null;
@@ -168,14 +168,14 @@ export function reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPa
   // Earlier source preparation published directly from preparation-XXXXXX.
   // These are served graphs, unlike the current excluded compiler stages.
   const parent = dirname(store);
-  if (sweep(parent, children(parent).filter(entry => isStage(entry.name)
+  if (await sweep(parent, children(parent).filter(entry => isStage(entry.name)
     || (!stagingOnly && /^preparation-[A-Za-z0-9]{6}$/u.test(entry.name))).map(entry => entry.name)) === false) return result;
   if (stagingOnly) return result;
   const entries = children(store);
-  if (sweep(store, entries.filter(entry => isStage(entry.name)).map(entry => entry.name)) === false) return result;
+  if (await sweep(store, entries.filter(entry => isStage(entry.name)).map(entry => entry.name)) === false) return result;
   for (const entry of entries.filter(entry => !isStage(entry.name))) {
     const pluginRoot = join(store, entry.name);
-    if (sweep(pluginRoot, children(pluginRoot).filter(child => isStage(child.name)
+    if (await sweep(pluginRoot, children(pluginRoot).filter(child => isStage(child.name)
       || /^[a-f0-9]{64}$/u.test(child.name)).map(child => child.name)) === false) return result;
   }
   return result;

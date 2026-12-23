@@ -158,7 +158,7 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
   const { prepareSourcePluginUiInventory } = await import('../../stack/scripts/build/build_source_web_ui.mjs');
   // The artifact owner already knows excluded compiler scratch and its age,
   // process custody and inventory references. Reuse it before allocating again.
-  reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], stagingOnly: true });
+  await reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], stagingOnly: true });
   // Compiler scratch has no serving consumer. Only verified content-addressed
   // assets outlive this call; the Stack retires them once no inventory names them.
   // Metro already excludes this canonical staging prefix at its crawl boundary;

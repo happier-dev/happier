@@ -131,7 +131,7 @@ export async function reclaimRegisteredScratch(root, { observe = observeAvailabl
   if (pressure && worktreeRepo) addRetiredReviewWorktrees(candidates, parent, worktreeRepo, uid, device);
   const registeredDirectories = [...candidates.keys()].sort((left, right) =>
     candidates.get(left).mtimeMs - candidates.get(right).mtimeMs || left.localeCompare(right));
-  const sweep = reapHistoricalTempRoots(parent, procRoot, {
+  const sweep = await reapHistoricalTempRoots(parent, procRoot, {
     ownerUid: uid, minimumAgeMs: null, singleDevice: true, registeredDirectories,
     retainCandidate: directory => (candidates.get(directory).pressureOnly !== false && !underPressure())
       || candidates.get(directory).stillEligible?.() === false,
@@ -231,8 +231,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const result = trimTsxTransformCache(directory);
     if (result.removed) console.log(`[tsx-transform-cache] ${JSON.stringify(result)}`);
   } else if (operation === '--retire-command-temp-root') {
-    reapCompletedCommandTempRoot(directory, { completedScope });
-    void reclaimScratchBeforeAllocation(dirname(directory));
+    reapCompletedCommandTempRoot(directory, { completedScope }).then(
+      () => { void reclaimScratchBeforeAllocation(dirname(directory)); },
+      (error) => { console.error(error); process.exitCode = 1; },
+    );
   } else {
     throw new Error('Unknown temporary storage operation: ' + operation);
   }

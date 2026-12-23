@@ -603,7 +603,7 @@ export async function sweepSourceRevisionBases({ treesRoot, repoDir, signal, dry
   const retire = async (dir, clones = new Map(), payloadDir, guestOnly = false) => {
     const clonePaths = [...clones.keys()];
     const paths = payloadDir && existsSync(payloadDir) ? [...clonePaths, payloadDir] : clonePaths;
-    if (processReferences === undefined) processReferences = observeSourceRuntimePaths();
+    if (processReferences === undefined) processReferences = await observeSourceRuntimePaths();
     if (!processReferences) return false;
     let bytes;
     try {

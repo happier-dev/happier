@@ -1546,7 +1546,7 @@ fi
   // represents the idle worker state in which pressure can evict the entry.
   const proc = join(repo, 'idle-proc');
   mkdirSync(proc);
-  const retired = reapHistoricalTempRoots(sandbox, proc, {
+  const retired = await reapHistoricalTempRoots(sandbox, proc, {
     registeredDirectories: pending, minimumAgeMs: null, singleDevice: true,
   });
   assert.deepEqual(retired.reclaimedDirectories, pending);

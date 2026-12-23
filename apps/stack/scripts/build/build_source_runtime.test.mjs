@@ -1992,8 +1992,8 @@ test('source plugin UI preparation retains empty compiler graphs across disposab
     await utimes(retainedRoot, historical, historical);
     const procRoot = fixture.path('empty-proc');
     await mkdir(procRoot);
-    assert.equal(reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], procRoot,
-      retainCandidate: () => false }).reclaimedRoots, 0, 'the current empty compiler root is owned by its inventory lifetime');
+    assert.equal((await reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], procRoot,
+      retainCandidate: () => false })).reclaimedRoots, 0, 'the current empty compiler root is owned by its inventory lifetime');
     assert.ok(await stat(retainedRoot));
   });
   await writeFile(join(repoRoot, 'packages/plugins/empty/src/changed.ts'), 'export const revision = 2;');

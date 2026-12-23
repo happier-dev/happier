@@ -98,7 +98,7 @@ export async function reclaimQaIdentityPayloads({ stackDir, apply = false, now =
   }));
   if (!candidates.some(paths => paths.length)) return result;
 
-  const references = observeHistoricalTempProcessReferences('/proc', process.getuid?.(), { bindingFree: true });
+  const references = await observeHistoricalTempProcessReferences('/proc', process.getuid?.(), { bindingFree: true });
   const current = apply ? await readRetentionState(stackDir, homes) : state;
   if (current.unattributed) return { ...result, skipped: 'active-stack-daemon' };
   const outcomes = await Promise.all(candidates.map(async (possiblePayloads, index) => {

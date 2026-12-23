@@ -33,7 +33,7 @@ export async function sweepSourceRevisionUploads({ root, dryRun = false, procRoo
   }
   const { observeHistoricalTempProcessReferences, isHistoricalTempPathReferenced } = await import('./historical_temp_roots.mjs');
   let references;
-  try { references = observeHistoricalTempProcessReferences(procRoot, ownerUid); }
+  try { references = await observeHistoricalTempProcessReferences(procRoot, ownerUid); }
   catch (error) {
     result.observationUnavailable = error.message;
     return result;

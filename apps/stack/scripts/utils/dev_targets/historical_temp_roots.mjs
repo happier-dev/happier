@@ -2,7 +2,7 @@ import { HOST_ADMISSION_ROOT } from '../proc/admission_socket.mjs';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
 import { linuxProcessPathnameTasks, visitLinuxProcessPathnameTask } from '../proc/process_pathnames.mjs';
@@ -203,37 +203,80 @@ function collectDarwinProcessReferences(ownerUid, { allIdentities = false } = {}
   return { paths, identities };
 }
 
-function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, bindingFree = false, processIds } = {}) {
+// The collector entry exits with this code when same-UID procfs denial can be
+// completed by one read-only privileged observation.
+const PRIVILEGED_RETRY_EXIT = 3;
+
+function readReferenceObservation(stdout) {
+  // Only paths, inode identities and explicitly selected non-secret temp
+  // bindings leave the collector. Never log its output or environment bytes.
+  let references;
+  try { references = JSON.parse(stdout); }
+  catch { throw new Error('process reference observation returned an invalid result'); }
+  if (!references || Object.keys(references).sort().join(',') !== 'identities,paths'
+    || !Array.isArray(references.paths) || !references.paths.every(path => typeof path === 'string')
+    || !Array.isArray(references.identities) || !references.identities.every(key => typeof key === 'string' && /^\d+:\d+$/.test(key))) {
+    throw new Error('process reference observation returned an invalid result');
+  }
+  return { paths: references.paths, identities: new Set(references.identities) };
+}
+
+function runReferenceCollector(command, args, input) {
+  return new Promise(resolve => {
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const stdout = [], stderr = [];
+    child.stdout.on('data', chunk => stdout.push(chunk));
+    child.stderr.on('data', chunk => stderr.push(chunk));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+    child.once('error', error => resolve({ status: null, stdout: '', stderr: error.code ?? error.message }));
+    child.once('close', (status, signal) => resolve({ status, signal,
+      stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
+  });
+}
+
+/**
+ * The host census reads every same-UID process and may need one privileged
+ * observation. It runs in a child so the caller's event loop (for example the
+ * Stack launcher serving its Home proxy) keeps answering while it runs.
+ */
+/** One procfs census in this process, as the collector entry reports it. */
+function collectHere(ownerUid, { bindingsOnly, pathnamesOnly, processIds }) {
+  try {
+    const references = collectProcessReferences('/proc', ownerUid, { bindingsOnly, pathnamesOnly, processIds });
+    return { status: 0, references };
+  } catch (error) {
+    return { status: error.canRetryPrivilegedReferences ? PRIVILEGED_RETRY_EXIT : 1, stderr: error.message };
+  }
+}
+
+// A collector entry already runs in its own process and collects there.
+async function processReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, bindingFree = false, processIds } = {}, { inThisProcess = false } = {}) {
   // macOS has a native cwd/descriptor/mapping census but no readable process
   // environments. Only callers whose candidates can never be a scratch binding
   // (bindingFree) or that need pathnames alone use it; others stay unavailable.
   if (procRoot === '/proc' && process.platform === 'darwin' && !bindingsOnly && (pathnamesOnly || bindingFree)) {
     return collectDarwinProcessReferences(ownerUid, { allIdentities: !pathnamesOnly });
   }
-  try { return collectProcessReferences(procRoot, ownerUid, { bindingsOnly, pathnamesOnly, processIds }); }
-  catch (error) {
-    // Nondumpable same-UID processes still hold real references. Acquire one
-    // complete read-only observation with existing noninteractive authorization,
-    // reusing this collector instead of spawning sudo for every proc entry.
-    // Unknown UID/visibility remains closed, and deletion keeps the caller's UID.
-    if (!error.canRetryPrivilegedReferences || procRoot !== '/proc' || ownerUid !== process.getuid()) throw error;
-    const operation = bindingsOnly ? '--observe-temp-bindings'
-      : pathnamesOnly ? '--observe-process-pathnames' : '--observe-process-references';
-    const result = spawnSync('sudo', ['-n', '--', process.execPath, fileURLToPath(import.meta.url), operation, String(ownerUid)], {
-      encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: Infinity,
-      input: processIds === undefined ? '' : JSON.stringify(processIds),
-    });
-    if (result.error || result.status !== 0) throw error;
-    // Only paths, inode identities and explicitly selected non-secret temp
-    // bindings leave the collector. Never log its output or environment bytes.
-    try {
-      const references = JSON.parse(result.stdout);
-      if (!references || Object.keys(references).sort().join(',') !== 'identities,paths'
-        || !Array.isArray(references.paths) || !references.paths.every(path => typeof path === 'string')
-        || !Array.isArray(references.identities) || !references.identities.every(key => typeof key === 'string' && /^\d+:\d+$/.test(key))) throw error;
-      return { paths: references.paths, identities: new Set(references.identities) };
-    } catch { throw error; }
+  if (procRoot !== '/proc' || process.platform !== 'linux') {
+    return collectProcessReferences(procRoot, ownerUid, { bindingsOnly, pathnamesOnly, processIds });
   }
+  const operation = bindingsOnly ? '--observe-temp-bindings'
+    : pathnamesOnly ? '--observe-process-pathnames' : '--observe-process-references';
+  const args = [fileURLToPath(import.meta.url), operation, String(ownerUid)];
+  const input = processIds === undefined ? '' : JSON.stringify(processIds);
+  const own = inThisProcess ? collectHere(ownerUid, { bindingsOnly, pathnamesOnly, processIds })
+    : await runReferenceCollector(process.execPath, args, input);
+  if (own.status === 0) return own.references ?? readReferenceObservation(own.stdout);
+  // Nondumpable same-UID processes still hold real references. Acquire one
+  // complete read-only observation with existing noninteractive authorization.
+  // Unknown UID/visibility remains closed, and deletion keeps the caller's UID.
+  if (own.status === PRIVILEGED_RETRY_EXIT && ownerUid === process.getuid()) {
+    const privileged = await runReferenceCollector('sudo', ['-n', '--', process.execPath, ...args], input);
+    if (privileged.status === 0) return readReferenceObservation(privileged.stdout);
+  }
+  const reason = own.stderr.trim().split('\n').pop();
+  throw new Error(reason || `live process census unavailable (${own.signal ?? own.status})`);
 }
 
 // Reuse the same host observation for regenerable upload files as for scratch roots.
@@ -274,7 +317,7 @@ function removeHistoricalCandidate(directory, expected) {
   if (!retireHistoricalFocusedWorktree(directory, expected)) removeOwnedDirectorySync(directory, { force: false });
 }
 
-export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
+export async function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   candidateNames, ownerUid = process.getuid(), minimumAgeMs = historicalAgeMs, dryRun = false, retainCandidate, processIds, singleDevice = false,
   registeredDirectories, bindingFree = false, removeCandidate = removeHistoricalCandidate,
 } = {}) {
@@ -349,7 +392,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   }
   if (!candidates.length) return result;
   let references;
-  try { references = processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
+  try { references = await processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
   catch (error) {
     result.retainedRoots += candidates.length;
     result.observationUnavailable = error.message;
@@ -377,7 +420,7 @@ export function reapHistoricalTempRoots(tempParent, procRoot = '/proc', {
   }
   if (!qualified.length) return result;
   let currentReferences;
-  try { currentReferences = processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
+  try { currentReferences = await processReferences(procRoot, ownerUid, { processIds, bindingFree }); }
   catch (error) {
     result.retainedRoots += qualified.length;
     result.observationUnavailable = error.message;
@@ -434,7 +477,7 @@ function readProcessCensus() {
   return processIds;
 }
 
-export function reapCompletedCommandTempRoot(directory, { completedScope } = {}) {
+export async function reapCompletedCommandTempRoot(directory, { completedScope } = {}) {
   // Custody supplies the lifetime boundary. Build artifacts can preserve
   // future timestamps, so only historical discovery applies an age cutoff.
   if (!knownRoot.test(basename(directory))) throw new Error('Owned temporary root required');
@@ -461,7 +504,7 @@ export function reapCompletedCommandTempRoot(directory, { completedScope } = {})
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void (async () => {
   if (process.argv[2] === '--test-temp-users') {
     try {
       // Reuse the native custody census. The observer is born after this
@@ -470,7 +513,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const scope = process.env.HAPPIER_TEST_PROCESS_SCOPE;
       const processIds = process.argv.includes('--census') ? readProcessCensus()
         : scope ? readFileSync(join('/sys/fs/cgroup', scope, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean) : undefined;
-      const references = processReferences('/proc', process.getuid(), { bindingsOnly: !process.argv.includes('--references'), processIds });
+      const references = await processReferences('/proc', process.getuid(),
+        { bindingsOnly: !process.argv.includes('--references'), processIds }, { inThisProcess: true });
       const users = new Set();
       for (const path of references.paths) {
         // Native cleanup consumers match exact roots; a binding below a root
@@ -504,7 +548,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const processIds = request ? JSON.parse(request) : undefined;
     if (processIds !== undefined && (!Array.isArray(processIds) || !processIds.length
       || !processIds.every(pid => typeof pid === 'string' && /^\d+$/.test(pid)))) throw new Error('process custody census unavailable');
-    const references = collectProcessReferences('/proc', ownerUid, { bindingsOnly, pathnamesOnly, processIds });
-    process.stdout.write(JSON.stringify({ paths: references.paths, identities: [...references.identities] }) + '\n');
-  } else console.error(JSON.stringify(reapHistoricalTempRoots(process.argv[2])));
-}
+    const { status, references, stderr } = collectHere(ownerUid, { bindingsOnly, pathnamesOnly, processIds });
+    if (status === 0) process.stdout.write(JSON.stringify({ paths: references.paths, identities: [...references.identities] }) + '\n');
+    else {
+      console.error(stderr);
+      process.exitCode = status;
+    }
+  } else console.error(JSON.stringify(await reapHistoricalTempRoots(process.argv[2])));
+})().catch((error) => { console.error(error); process.exitCode = 1; });

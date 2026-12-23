@@ -109,10 +109,10 @@ function laneActive(name, activity, p03) {
 // Holders come from the canonical same-UID process census, the one every
 // other sweep uses (cwd, descriptors, mappings, with its own complete
 // privileged retry). Unlink and permission changes run as the maintenance user.
-function observeHolders() {
+async function observeHolders() {
   const paths = new Set();
   let references;
-  try { references = observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true }); }
+  try { references = await observeHistoricalTempProcessReferences('/proc', process.getuid(), { pathnamesOnly: true }); }
   catch (error) { return { paths, unavailable: error.message }; }
   for (const target of references.paths) {
     if (!target.startsWith('/')) continue;
@@ -245,7 +245,7 @@ export async function reclaimLaneEvidence({ repo, apply = false, writeInventory,
     }
   }
 
-  const holders = observeHolders();
+  const holders = await observeHolders();
   // A process working in (or holding) the P03 hub keeps its whole ledger tree.
   const p03Cwd = holders.directReferences?.has(join(repo, p03Directory)) ?? false;
   for (const row of census) {

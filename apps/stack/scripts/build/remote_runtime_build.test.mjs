@@ -118,7 +118,7 @@ test('final artifacts import only on publication and private transfer staging is
             await utimes(directory, old, old);
           };
           await age(namespace);
-          reapHistoricalTempRoots(dirname(namespace));
+          await reapHistoricalTempRoots(dirname(namespace));
           await stat(request.outputDir);
         }
         await assert.rejects(stat(join(stackBaseDir, 'artifacts/server/server-code')), { code: 'ENOENT' });
