@@ -1045,6 +1045,8 @@ async function publishFrozenCommit({
       return prepared;
     };
     let priorRefusal;
+    // Cutting a replay short costs a large packet its whole preparation again. Once is enough.
+    let replayWasCutShort = false;
     do {
       // A retry keeps the packet's preparation admission. A moved HEAD can
       // reuse checked output under the lock, or trigger a new render here.
@@ -1089,13 +1091,14 @@ async function publishFrozenCommit({
           if (workerFree && (prepared.value?.commit || comparable)) {
             const started = performance.now();
             let rebased;
-            replayDeadline = started + PUBLICATION_LOCK_WAIT_NOTICE_MS;
+            replayDeadline = replayWasCutShort ? undefined : started + PUBLICATION_LOCK_WAIT_NOTICE_MS;
             reportCommitPublicationSegment('lock-step-start', { candidate, head: currentHead, step: 'validate parent delta' });
             try {
               rebased = await rebaseWithoutWorker(head, currentHead, prepared.value);
             } catch (error) {
               if (error.code !== 'ETIMEDOUT') throw error;
               indexInterrupted = true;
+              replayWasCutShort = true;
               reportCommitPublicationSegment('lock-yield', {
                 candidate, head, currentHead, reason: 'preparation-budget-exceeded',
               });

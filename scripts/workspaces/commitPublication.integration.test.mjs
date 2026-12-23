@@ -2348,6 +2348,42 @@ test('a timed-out publication replay releases the lock and retries outside it', 
   assert.equal(git('rev-parse', result.commit + '^'), parent);
 });
 
+test('a packet that already lost one replay to the time budget finishes the next one', async t => {
+  const { repo, base, git, commit } = fixture(t, { 'before.txt': 'before' });
+  const candidate = commit('candidate.txt', 'candidate');
+  git('read-tree', base);
+  const first = commit('first.txt', 'first');
+  git('read-tree', first);
+  const second = git('commit-tree', git('write-tree'), '-p', first, '-m', 'second');
+  const ref = 'refs/heads/twice-moved-replay';
+  git('update-ref', ref, base);
+  const nativeExec = childProcess.execFileSync;
+  let locked = false;
+  let turns = 0;
+  // A large packet: every bounded comparison under the lock takes too long.
+  const injected = t.mock.method(childProcess, 'execFileSync', (command, args, options) => {
+    if (locked && command === 'git' && args[0] === 'diff-tree' && options.timeout > 0) {
+      throw Object.assign(new Error('simulated Git timeout'), { code: 'ETIMEDOUT' });
+    }
+    return nativeExec(command, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { injected.mock.restore(); syncBuiltinESMExports(); });
+  const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, async (_, run) => {
+    turns += 1;
+    if (turns === 1) git('update-ref', ref, first, base);
+    if (turns === 2) git('update-ref', ref, second, first);
+    locked = true;
+    try {
+      return await run();
+    } finally {
+      locked = false;
+    }
+  });
+  assert.equal(turns, 2);
+  assert.equal(git('rev-parse', result.commit + '^'), second);
+});
+
 for (const scenario of ['unrelated commit', 'new importer', 'conflicting edit']) {
   test(`a worker-free writer handles a moved HEAD (${scenario})`, async t => {
     const producer = 'apps/example/producer.mjs';
