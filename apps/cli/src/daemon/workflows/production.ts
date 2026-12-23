@@ -2128,7 +2128,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
     artifactStore: {
       ...artifactStore,
       // Trigger execution reads saved content. Artifact sharing owns recipient delivery.
-      read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false }),
+      read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false, allowHostedDeploymentRead: false }),
     },
   });
   return resolveWorkflowDefinitionRefV1(params.target.ref, {

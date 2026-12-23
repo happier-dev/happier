@@ -2249,6 +2249,7 @@ describe('daemon managed Machine Action factory', () => {
             const path = new URL(String(url)).pathname;
             if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200,
                 data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: accountSettings }, version: 1 } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (path.startsWith('/v1/artifacts/')) {

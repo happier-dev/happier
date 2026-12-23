@@ -16,6 +16,7 @@ import { createManagedPresetHydrator } from './presetHydration';
 async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     hydrator: ReturnType<typeof createManagedPresetHydrator>;
     preset: ReturnType<typeof ManagedMachinePresetV1Schema.parse>;
+    plainPreset: ReturnType<typeof ManagedMachinePresetV1Schema.parse>;
     refuseCurrentness: (reason: 'unauthorized' | 'different-key') => void;
     holdCurrentness: () => Promise<void>;
     currentnessReads: () => number;
@@ -35,8 +36,8 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     app.get('/v1/account/encryption/currentness', async (_request, reply) => {
         currentnessReads++;
         if (refusal === 'unauthorized') return reply.code(401).send({ error: 'unauthorized' });
-        return { mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
-            contentKeyFingerprint: refusal === 'different-key' ? `aemk1_${'A'.repeat(43)}` : fingerprint, updatedAt: 1 };
+        return { mode, version: 1, settingsVersion: 1, signingKeyFingerprint: null,
+            contentKeyFingerprint: mode === 'plain' ? null : refusal === 'different-key' ? `aemk1_${'A'.repeat(43)}` : fingerprint, updatedAt: 1 };
     });
     const plain = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId, revision: 5,
         owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v: {
@@ -59,7 +60,7 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
     let holder: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness> | undefined;
     try {
-        await run({ hydrator: createManagedPresetHydrator({ credentials, serverUrl }), preset,
+        await run({ hydrator: createManagedPresetHydrator({ credentials, serverUrl }), preset, plainPreset: plain,
             currentnessReads: () => currentnessReads,
             holdCurrentness: async () => {
                 channel = await createRequesterCurrentnessSocketHarness();
@@ -70,6 +71,23 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     } finally { await holder?.dispose(); await channel?.close(); restore(); await app.close(); secret.fill(0); }
 }
 
+it('refuses opening a plain personal Preset under the admitted encrypted Account mode', async () => {
+    await withCustody('e2ee', async ({ hydrator, plainPreset }) => {
+        let entered = false;
+        await expect(hydrator.withPresetDefinition(plainPreset, async () => {
+            entered = true;
+        })).rejects.toMatchObject({ code: 'account_mode_mismatch' });
+        expect(entered).toBe(false);
+    });
+});
+
+it('retains the stored mode when opening a Preset owned by another Account', async () => {
+    await withCustody('e2ee', async ({ hydrator, plainPreset }) => {
+        const shared = { ...plainPreset, owner: { kind: 'account' as const, accountId: 'other-owner' } };
+        await expect(hydrator.withPresetDefinition(shared, async content => content.name)).resolves.toBe('Kept image');
+    });
+});
+
 it('opens saved revisions from the held Account observation and checks currentness at the seal boundary', async () => {
     await withCustody('e2ee', async ({ hydrator, preset, holdCurrentness, currentnessReads }) => {
         await holdCurrentness();
@@ -77,7 +95,7 @@ it('opens saved revisions from the held Account observation and checks currentne
         for (let count = 0; count < 3; count++) {
             expect(await hydrator.withPresetDefinition(preset, async content => content.name)).toBe('Kept image');
         }
-        await expect(hydrator.withE2eePreparationCustody(async ({ accountId }) => accountId)).resolves.toBe('preset-owner');
+        await expect(hydrator.withPreparationCustody(preset, async custody => custody.mode === 'e2ee' ? custody.accountId : null)).resolves.toBe('preset-owner');
         expect(currentnessReads() - before).toBe(1);
     });
 });

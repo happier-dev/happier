@@ -1153,6 +1153,8 @@ export function createAccountArtifactStore(params: Readonly<{
     prepareRecipients?: boolean;
     /** Ordinary Artifact reads do not publish native widget audience admission. */
     includeSharedAudience?: boolean;
+    /** Execution uses the Account's admitted mode even for previously disclosed hosted content. */
+    allowHostedDeploymentRead?: boolean;
   }>, openedCodec?: Codec, history?: ResourceDataKeyHistory): Promise<AccountArtifact> => {
     options?.signal?.throwIfAborted();
     const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options,
@@ -2388,7 +2390,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.items;
   };
   const readArtifactContents = async (artifactIds: readonly string[],
-    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly'>):
+    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'allowHostedDeploymentRead'>):
     Promise<PromiseSettledResult<AccountArtifact | null>[]> => {
     if (artifactIds.length === 0) return [];
     const options = { ...access, prepareRecipients: false, includeSharedAudience: false };

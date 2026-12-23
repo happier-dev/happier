@@ -44,7 +44,7 @@ export async function resolveCliMachinePresetArchiveExecutionTarget(input: Machi
     const accountId = readAccountIdFromToken(host.credentials.token);
     if (!accountId) throw new ManagedMachineControllerError('credential_unavailable');
     const content = await createManagedPresetHydrator(host).openRecipientProjection({ presetId: preset.id,
-        mode: preset.contentEncryptionMode, projection: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: accountId }),
+        mode: preset.contentEncryptionMode, owner: preset.owner, projection: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: accountId }),
         signal: host.signal });
     return await resolveManagedMachinePresetArchiveExecutionTargetV1({ prepared: content.prepared,
         readDestroyExecution: async launch => ({ execution: (await readArchivePreparationProvider(launch, host, host.signal)).destroy.execution }),
@@ -74,9 +74,7 @@ export async function executeCliMachinePresetArchive(request: Parameters<NonNull
         storage: { read, compareAndSwap: async update => PresetMutationResultV1Schema.parse(await host.transport({
             actionId: 'machines.presets.update', input: { homeId: input.homeId, id: input.id,
                 expectedRevision: update.expectedRevision, patch: { content: update.content, recipients: update.recipients } }, context, signal })) },
-        withCustody: async (preset, run) => preset.contentEncryptionMode === 'plain'
-            ? await run({ mode: 'plain' })
-            : await createManagedPresetHydrator(host).withE2eePreparationCustody(run, signal),
+        withCustody: (preset, run) => createManagedPresetHydrator(host).withPreparationCustody(preset, run, signal),
         resolveCleanup: async prepared => {
             const launch = prepared.binding.configuration.launch;
             const { selected, provisioner, destroy } = await readArchivePreparationProvider(launch, host, signal);

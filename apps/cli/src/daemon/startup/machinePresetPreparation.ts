@@ -236,6 +236,5 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         accept();
         return accepted;
     };
-    return preset.contentEncryptionMode === 'plain' ? await run({ mode: 'plain' })
-        : await hydrator.withE2eePreparationCustody(run, signal);
+    return await hydrator.withPreparationCustody(preset, run, signal);
 }

@@ -397,7 +397,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context)) => {
         await assertCurrent(context);
         return atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
-            includeSharedAudience: false, authorizationHeaders }));
+            includeSharedAudience: false, authorizationHeaders,
+            allowHostedDeploymentRead: context.authority !== 'account_automation' }));
     };
     const pendingDeploymentContent = (context: ActionExecutorContext) => ({
         // The Environment resource carries the sealed pending intent. Its
@@ -412,7 +413,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const openMany = async (ids: readonly string[], context: ActionExecutorContext) => {
         await assertCurrent(context);
         return atHome(() => artifacts.readArtifactContents(ids, { signal: context.signal,
-            authorizationHeaders: artifactAuthorization(context) }));
+            authorizationHeaders: artifactAuthorization(context),
+            allowHostedDeploymentRead: context.authority !== 'account_automation' }));
     };
     const openReceipt = async (deployment: DeploymentReceiptHeaderV1, context: ActionExecutorContext): Promise<DeploymentReceiptDetailV1> => {
         return openDeploymentReceiptForHost(deployment, context, { open, assertCurrent });

@@ -4138,6 +4138,9 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       artifactId: 'hosted-env-1',
       header: { kind: 'deployment-environment.v1', title: 'PagesM1' },
     });
+    mockGet.mockResolvedValueOnce({ status: 200, data: hostedEnvRow });
+    await expect(store.read(hostedEnvRow.id, { allowHostedDeploymentRead: false }))
+      .rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
     // Updates to a plain hosted deployment Artifact on an E2EE Account still refuse plain writes.
     mockGet.mockResolvedValueOnce({ status: 200, data: hostedEnvRow });
     await expect(store.update({ artifactId: 'hosted-env-1', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
@@ -4151,6 +4154,19 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     await expect(store.read('plain-role-1')).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
   });
 
+  it.each(['plain', 'e2ee'] as const)('uses the admitted %s mode for execution of a saved Workflow', async mode => {
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => mode });
+    const row = { id: 'personal-workflow', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+      header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }),
+      body: encodePlainArtifactStoredContent({ body: 'saved' }),
+      headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 1 };
+    mockGet.mockResolvedValueOnce({ status: 200, data: row });
+    const result = store.read(row.id, { allowHostedDeploymentRead: false });
+    if (mode === 'e2ee') await expect(result).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+    else await expect(result).resolves.toMatchObject({ artifactId: row.id, body: 'saved' });
+  });
+
   it('uses the resource owner mode and retains shared access when a keyless viewer opens a plain grant', async () => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
       getAccountEncryptionMode: async () => 'e2ee' });
@@ -4158,7 +4174,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), body: encodePlainArtifactStoredContent({ body: 'shared' }),
       headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 1 };
     mockGet.mockResolvedValueOnce({ status: 200, data: row });
-    await expect(store.read('shared-1')).resolves.toMatchObject({ artifactId: 'shared-1', ownerAccountId: 'other-owner', access: 'edit', body: 'shared' });
+    await expect(store.read('shared-1', { allowHostedDeploymentRead: false })).resolves.toMatchObject({ artifactId: 'shared-1', ownerAccountId: 'other-owner', access: 'edit', body: 'shared' });
     mockGet.mockResolvedValueOnce({ status: 200, data: [row] });
     await expect(store.list()).resolves.toMatchObject({ items: [{ artifactId: 'shared-1', ownerAccountId: 'other-owner', access: 'edit' }] });
   });
