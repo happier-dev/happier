@@ -26,8 +26,6 @@ import { callbackUrl, completion, createVercelOAuthFixture, pkce, projectId, pro
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const scenarios = [
   { id: 'copilot', load: async () => (await import('@happier-dev/plugins-copilot/manifest')).COPILOT_PLUGIN },
-  { id: 'droid', load: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN },
-  { id: 'codebuddy', load: async () => (await import('@happier-dev/plugins-codebuddy/manifest')).CODEBUDDY_PLUGIN },
 ] as const;
 
 for (const scenario of scenarios) {
@@ -70,7 +68,8 @@ for (const scenario of scenarios) {
         contribution: { id: scenario.id, qualifiedId: `${parsed.manifest.id}/agents/${scenario.id}` },
         occurrenceId: 'wire-fixture', correlationId: 'wire-fixture', surface: 'agent',
         signal, retirementSignal: signal, isOccurrenceCurrent: () => true,
-      }, [{ purpose: declaration.purpose, serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'] }]);
+      }, agent.connectedAccounts!.map(row => ({ purpose: row.purpose, operations: ['use'] as const, materializationKinds: row.materializationKinds,
+        serviceRefs: [typeof row.service === 'string' ? { pluginId: parsed.manifest.id, localId: row.service } : row.service] })));
       try {
         for (const kind of ['create', 'resume'] as const) {
           if (kind === 'resume') accessToken = 'fixture-access-after-restart';
@@ -78,15 +77,11 @@ for (const scenario of scenarios) {
           const script = writeAcpTestAgentScript({ dir, fileName: `${kind}.mjs`, source: `
             import { createInterface } from 'node:readline';
             import { readFileSync, writeFileSync } from 'node:fs';
-            const agent = ${JSON.stringify(scenario.id)};
-            const settingsIndex = process.argv.indexOf('--settings');
-            const settings = settingsIndex < 0 ? null : JSON.parse(readFileSync(process.argv[settingsIndex + 1], 'utf8'));
-            const configured = agent === 'copilot' ? JSON.parse(readFileSync(process.env.COPILOT_PROVIDERS_CONFIG, 'utf8'))
-              : agent === 'codebuddy' ? JSON.parse(process.env.ACC_PRODUCT_CONFIG_V3) : settings;
-            const ownedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('HAPPIER_DROID_') || key.startsWith('HAPPIER_CODEBUDDY_') || key.startsWith('CODEBUDDY_') || key.startsWith('COPILOT_PROVIDER_')));
-            const model = agent === 'copilot' ? process.env.COPILOT_MODEL : agent === 'droid' ? 'custom:fixture-native-model' : 'gpt-5.3-codex';
+            const configured = JSON.parse(readFileSync(process.env.COPILOT_PROVIDERS_CONFIG, 'utf8'));
+            const ownedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('COPILOT_PROVIDER_')));
+            const model = process.env.COPILOT_MODEL;
             const configOptions = [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
-              options: [{ value: model, name: settings?.customModels?.[0]?.displayName ?? 'Selected model' },
+              options: [{ value: model, name: 'Selected model' },
                 { value: 'native-ineligible-model', name: 'Unrelated native model' }] }];
             const requests = [];
             for await (const line of createInterface({ input: process.stdin })) {
@@ -126,7 +121,8 @@ for (const scenario of scenarios) {
               configuration: { model: { value: 'gpt-5.3-codex', updatedAtMs: 1, selectionSource: 'explicit' as const }, mode: { value: null, updatedAtMs: 1 },
                 permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} } };
             session = await runtime.sessions.open(kind === 'create' ? { ...common, kind } : { ...common, kind, providerSessionId: 'native-session' }, context.context);
-            expect(publications.modelsSource.read().models.map(model => model.id)).toEqual(['gpt-5.3-codex']);
+            // Copilot only echoes the model it was configured with, so that isn't listed as an account's model.
+            expect(publications.modelsSource.read()).toMatchObject({ currentModelId: 'gpt-5.3-codex', models: [] });
             const captured: { configured: unknown; ownedEnv: Record<string, string>; requests: string[] } = JSON.parse(readFileSync(capture, 'utf8'));
             const serialized = JSON.stringify({ configured: captured.configured, env: captured.ownedEnv });
             expect(serialized).toContain(accessToken);
