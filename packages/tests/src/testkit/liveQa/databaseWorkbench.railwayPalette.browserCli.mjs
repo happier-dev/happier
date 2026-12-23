@@ -290,50 +290,53 @@ async function linkedWorkbench(resources, { descriptor, environmentId }) {
     if (journey === 'palette') {
         const query = descriptor.databaseName ?? descriptor.label;
         const openExact = page => openWorkbenchFromPalette(page, { targetLinkId, environmentId, query });
-        const verifyBrowse = async page => {
+        const browseExact = async page => {
+            await openExact(page);
             report('palette-exact-link');
             await page.getByRole('button', { name: 'dbw_shipments', exact: true }).filter({ visible: true }).last().click();
             await page.getByTestId('database-data').getByText(marker(), { exact: true }).first().waitFor();
             assert.equal(decodeWorkbenchSubPath(new URL(page.url()).searchParams.get('deploymentPluginPath') ?? '').target?.targetLinkId,
                 targetLinkId);
-            report('row-4-native-browse', { status: 'PASS', sha: config.values['loaded-sha'] });
         };
         let missingExactOption = false;
-        await resources.browserStep(async (page, open) => {
-            const readHomeRequests = observePaletteHomeRequests(page, resources.home);
-            await openSignedPage(resources, page, open, '/');
-            await page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).first().waitFor();
-            try {
-                await openExact(page);
-            } catch (error) {
-                const palette = page.getByTestId('universal-search-host').filter({ visible: true });
-                missingExactOption = await palette.count() === 1
-                    && await palette.locator(`[data-testid*=":option:"][data-testid*="${targetLinkId}"]`).count() === 0;
-                await diagnoseMountedCatalogue(page, resources, descriptor, readHomeRequests).catch(controlError => {
-                    report('mounted-workbench-catalogue-control-incomplete', { name: controlError.name });
-                });
-                if (!missingExactOption) throw error;
-                return;
-            }
-            await verifyBrowse(page);
-        }, { managedSession: `dbw-palette-${randomUUID()}` });
-        if (missingExactOption) {
-            // Same signed Account and Link, with the mounted Restore entry used by the passing Supabase replay.
+        try {
             await resources.browserStep(async (page, open) => {
                 const readHomeRequests = observePaletteHomeRequests(page, resources.home);
-                await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
-                report('palette-restored-browser');
-                const startedAt = performance.now();
+                await openSignedPage(resources, page, open, '/');
+                await page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).first().waitFor();
                 try {
-                    await openExact(page);
+                    await browseExact(page);
+                } catch (error) {
+                    const palette = page.getByTestId('universal-search-host').filter({ visible: true });
+                    missingExactOption = await palette.count() === 1
+                        && await palette.locator(`[data-testid*=":option:"][data-testid*="${targetLinkId}"]`).count() === 0;
+                    await diagnoseMountedCatalogue(page, resources, descriptor, readHomeRequests).catch(controlError => {
+                        report('mounted-workbench-catalogue-control-incomplete', { name: controlError.name });
+                    });
+                    throw error;
+                }
+            }, { managedSession: `dbw-palette-${randomUUID()}` });
+        } catch (error) {
+            // A missing entry is the regression this journey exists to catch. The restored browser only
+            // tells whether a fresh sign-in shows the entry; it never turns the failure into a pass.
+            if (missingExactOption) await resources.browserStep(async (page, open) => {
+                const readHomeRequests = observePaletteHomeRequests(page, resources.home);
+                const startedAt = performance.now();
+                let restored = false;
+                try {
+                    await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+                    report('palette-restored-browser');
+                    await browseExact(page);
+                    restored = true;
                 } finally {
-                    report('palette-restored-catalogue-trace', {
-                        ...readHomeRequests(), elapsedMs: Math.round(performance.now() - startedAt),
+                    report('palette-restored-diagnostic', {
+                        restored, ...readHomeRequests(), elapsedMs: Math.round(performance.now() - startedAt),
                     });
                 }
-                await verifyBrowse(page);
-            }, { restoreAccount: true, managedSession: `dbw-palette-${randomUUID()}` });
+            }, { restoreAccount: true, managedSession: `dbw-palette-${randomUUID()}` }).catch(() => {});
+            throw error;
         }
+        report('row-4-native-browse', { status: 'PASS', sha: config.values['loaded-sha'] });
         return;
     }
     await resources.browserStep(async (page, open) => {
