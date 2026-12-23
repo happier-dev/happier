@@ -4,7 +4,7 @@ import { Platform, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { StepWayWell, StepWayWells, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
+import { StepWayWells, type StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -241,16 +241,7 @@ function WelcomeActionGround(props: Readonly<{ fill: string; radius: number }>) 
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: props.radius - CARD_BORDER, pointerEvents: 'none' }} />;
 }
 
-/**
- * One way in on the ways row (direction A, owner 2026-11-19): a round mark without a caption; its title is the
- * tooltip on hover and focus and its accessible name, its subtitle the hint. Admitted like every welcome action.
- */
-export const WelcomeWayButton = React.memo(function WelcomeWayButton(props: WelcomeWayButtonProps) {
-    const admission = React.useContext(WelcomeActionAdmissionContext);
-    return <StepWayWell way={admittedWelcomeWay(props, admission)} />;
-});
-
-type WelcomeWayButtonProps = Readonly<{
+type AdmittedWelcomeWay = Readonly<{
     testID: string;
     actionId?: string;
     title: string;
@@ -262,7 +253,7 @@ type WelcomeWayButtonProps = Readonly<{
 }>;
 
 /** A welcome way as a step way, admitted like every welcome action, whether it is drawn as a well or a row of More. */
-function admittedWelcomeWay(way: WelcomeWayButtonProps, admission: React.ContextType<typeof WelcomeActionAdmissionContext>): StepWay {
+function admittedWelcomeWay(way: AdmittedWelcomeWay, admission: React.ContextType<typeof WelcomeActionAdmissionContext>): StepWay {
     const actionId = way.actionId ?? way.testID;
     return {
         testID: way.testID,

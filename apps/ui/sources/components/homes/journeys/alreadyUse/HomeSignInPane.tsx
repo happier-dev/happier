@@ -10,7 +10,6 @@ import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthentica
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
-import { WelcomeWayButton } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { projectWelcomeEntryViewModel } from '@/components/onboarding/preAuth/welcomeEntryViewModel';
@@ -229,10 +228,10 @@ export function HomeSignInPane(props: Readonly<{
                     showBackAction={false}
                 />
             ) : (
-                <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? (
-                    <WelcomeWayButton testID="welcome-home-key" iconName="key" title={t('welcome.continueWithKey')}
-                        onPress={() => setChosen(keyAction)} />
-                ) : undefined} interaction={{
+                <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? [{
+                    testID: 'welcome-home-key', iconName: 'key', title: t('welcome.continueWithKey'),
+                    disabled: pendingActionId !== null, onPress: () => setChosen(keyAction),
+                }] : undefined} interaction={{
                     admission,
                     getActionId: (index) => model.actions[index]?.id,
                     onAction: choose,

@@ -204,3 +204,54 @@ it('keeps the entered recovery key when the last-used way moves to the first row
         onboardingAuthHistoryState.remove('completed');
     }
 });
+
+it.each([
+    { otherWay: false, ways: 'its only way in' },
+    { otherWay: true, ways: 'one of two ways in' },
+])('opens the recovery key from "I already use Happier" when it is $ways', async ({ otherWay }) => {
+    onboardingAuthHistoryState.remove('completed');
+    const origin = 'https://page-ways.example.test';
+    const identity = 'srv_page_ways';
+    const profile = await profiles.upsertServerProfile({ serverUrl: origin, name: 'Chosen Home' });
+    await profiles.setServerProfileIdentityForUrl(profile.serverUrl, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const base = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+            auth: {
+                ...base.capabilities.auth,
+                methods: [
+                    ...(otherWay ? [{ id: 'github', actions: [{ id: 'login' as const, enabled: true, mode: 'keyless' as const }] }] : []),
+                    { id: 'key_challenge', actions: [
+                        { id: 'provision', enabled: true, mode: 'keyed' },
+                        { id: 'login', enabled: true, mode: 'keyed' },
+                    ] },
+                ],
+            },
+        },
+    });
+    setRuntimeFetch(async (input) => {
+        const url = new URL(String(input));
+        return url.origin === origin && url.pathname === '/v1/features' ? Response.json(features) : new Response(null, { status: 404 });
+    });
+    const crashes: unknown[] = [];
+    class CrashRecorder extends React.Component<React.PropsWithChildren, { crashed: boolean }> {
+        state = { crashed: false };
+        static getDerivedStateFromError() { return { crashed: true }; }
+        componentDidCatch(error: unknown) { crashes.push(error); }
+        render() { return this.state.crashed ? null : this.props.children; }
+    }
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <CrashRecorder><HomeSignInPane profile={saved} onBack={() => {}} onDone={() => {}} /></CrashRecorder>
+        </AuthProvider>,
+    );
+    await vi.waitFor(() => expect(screen.findByTestId('welcome-scan-existing-home')).toBeTruthy());
+    await screen.pressByTestIdAsync('welcome-scan-existing-home');
+    await vi.waitFor(() => expect(crashes.length > 0 || screen.findByTestId('welcome-home-key') !== null).toBe(true));
+    expect(crashes).toEqual([]);
+    await screen.pressByTestIdAsync('welcome-home-key');
+    await vi.waitFor(() => expect(screen.findByTestId('restore-manual-secret-input')).toBeTruthy());
+});
