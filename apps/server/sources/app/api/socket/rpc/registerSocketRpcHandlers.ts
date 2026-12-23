@@ -1305,6 +1305,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         let method: string | null = null;
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
+        let cancellationKey: string | undefined;
         let releaseModelInventoryAccess: (() => void) | undefined;
         let modelInventoryAccessWithdrawn = false;
         let machineAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
@@ -1367,8 +1368,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.({ ok: false, error: 'Invalid RPC cancellation result policy' });
                 return;
             }
-            if (callerRequestId) {
-                if (activeCancellations.has(callerRequestId)) {
+            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
+            const rawSeparator = method?.indexOf(':') ?? -1;
+            const rawUnscopedMethod = rawSeparator > 0 ? method!.slice(rawSeparator + 1) : method;
+            const requiresDisconnectCancellation = rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH
+                || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST
+                || rawUnscopedMethod === RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW;
+            cancellationKey = callerRequestId ?? (requiresDisconnectCancellation ? `anon:${randomUUID()}` : undefined);
+            if (cancellationKey) {
+                if (callerRequestId && activeCancellations.has(callerRequestId)) {
                     callback?.({
                         ok: false,
                         error: "RPC request correlation is already active",
@@ -1382,9 +1390,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     targetSocketId: null,
                     cancelled: false,
                 };
-                activeCancellations.set(callerRequestId, cancellation);
+                activeCancellations.set(cancellationKey, cancellation);
             }
-            method = normalizeRpcMethodName((data as { method?: unknown } | undefined)?.method);
             const callParams = (data as { params?: unknown } | undefined)?.params;
             const separator = method?.indexOf(':') ?? -1;
             const usesAnsweringClientRouting = separator > 0
@@ -3001,11 +3008,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 }, machineCall ? "Machine RPC relay completed" : "RPC call completed");
             }
             if (
-                callerRequestId
+                cancellationKey
                 && cancellation
-                && activeCancellations.get(callerRequestId) === cancellation
+                && activeCancellations.get(cancellationKey) === cancellation
             ) {
-                activeCancellations.delete(callerRequestId);
+                activeCancellations.delete(cancellationKey);
             }
         }
     });

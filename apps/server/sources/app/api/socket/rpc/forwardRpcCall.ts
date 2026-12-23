@@ -65,6 +65,7 @@ import { classifySocketClusterFetchFailureReason, discoverRpcTargets, isSessionR
 import { readSocketRoomSnapshot, subscribeToSocketRoomJoins } from '../socketRoomDiscovery';
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '../machineSocketInstallationProof';
 import { buildRpcMethodRoom } from './rpcMethodRoom';
+import { cancelRpcTarget } from './cancelRpcTarget';
 import { projectRpcFailureDiagnostic } from './rpcFailureDiagnostic';
 import type { RpcAckResponseEmitter, RpcForwardTargetGuard } from "./_types";
 
@@ -612,6 +613,9 @@ async function executeRpcForwardCall(params: Readonly<{
                 failure = params.cancellation?.signal.aborted ? 'cancelled'
                     : error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED' ? 'disconnected'
                     : isSocketIoAckTimeoutError(error) ? 'timeout' : 'request_error';
+                if (failure === 'timeout' && targetRequestId) {
+                    cancelRpcTarget({ io: params.io, targetSocketId: selection.target.id, targetRequestId });
+                }
                 throw error;
             } finally {
                 if (correlation || params.outerRequestId || targetRequestId) log({

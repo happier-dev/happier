@@ -1040,4 +1040,49 @@ describe('forwardRpcCall', () => {
         expect(emittedPayload.receivingMachineAdmission).not.toHaveProperty('accessClass');
     });
 
+
+    it('cancels the selected daemon target when the forwarded RPC acknowledgement times out', async () => {
+        const io = new Server();
+        const method = 'machine-1:daemon.workspaceFiles.search.v1';
+        const cancelEmits: Array<{ room: string; event: string; payload: unknown }> = [];
+        const target = {
+            id: 'daemon-sock-timeout',
+            connected: true,
+            data: { machineId: 'machine-1' },
+            timeout: () => ({
+                emitWithAck: async () => { throw new Error('operation has timed out'); },
+            }),
+        };
+        io.sockets.sockets.set(target.id, target as unknown as Socket);
+        io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: 'user-1', method }), new Set([target.id]));
+        const toSpy = vi.spyOn(io, 'to').mockImplementation((room: string | string[]) => ({
+            emit: (event: string, payload: unknown) => {
+                cancelEmits.push({ room: String(room), event, payload });
+                return true;
+            },
+        }) as unknown as ReturnType<Server['to']>);
+        try {
+            const result = await forwardRpcCall({
+                io,
+                targetUserId: 'user-1',
+                callerSocketId: 'browser-sock',
+                method,
+                callParams: { rootPath: '/repo', query: 'needle' },
+                timeoutMs: 250,
+                cancellation: {
+                    targetRequestId: 'rpc_target_timeout_1',
+                    signal: new AbortController().signal,
+                    onTargetSelected: () => {},
+                },
+            });
+            expect(result.ok).toBe(false);
+            expect(cancelEmits).toEqual([{
+                room: 'daemon-sock-timeout',
+                event: 'rpc-cancel',
+                payload: { requestId: 'rpc_target_timeout_1' },
+            }]);
+        } finally {
+            toSpy.mockRestore();
+        }
+    });
 });
