@@ -20,6 +20,7 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 
 import { runWithRunnerHomeTransport } from './runWithRunnerHomeTransport';
+import { createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
 
 type NativeModule = NonNullable<Parameters<typeof createNodeIrohHomeTunnelSession>[0]['native']>;
 const nativeBoundary = vi.hoisted(() => ({ current: null as NativeModule | null }));
@@ -47,6 +48,8 @@ const DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
 
 function createNativeBoundary() {
   let nextEndpoint = 0;
+  let nextTunnel = 0;
+  let connectionActive = true;
   let failure: IrohError | null = null;
   let reportedHomeId = DESCRIPTOR.homeServerIdentityId;
   let reportedEndpointId = 'a'.repeat(64);
@@ -65,7 +68,13 @@ function createNativeBoundary() {
   const native = {
     getAvailability: (): never => { throw new Error('Unexpected availability read'); },
     startHomeAcceptor: unexpected, stopHomeAcceptor: unexpected,
-    getEndpointStatus: unexpected, getTunnelStatus: unexpected,
+    getEndpointStatus: unexpected,
+    getTunnelStatus: async (tunnelId) => {
+      const listener = listeners.get(tunnelId);
+      return listener ? { tunnelId, endpointHandle: listener.endpointHandle, runtimeOrigin: listener.origin,
+        homeServerIdentityId: reportedHomeId, carrier: 'iroh', observedPath: 'direct', connectionActive,
+        streamsOpened: 0, startedAtMs: 1 } : null;
+    },
     startMachineAcceptor: unexpected, stopMachineAcceptor: unexpected,
     getMachineAcceptorStatus: unexpected, startMachineTunnel: unexpected,
     startMachineHttpTunnel: unexpected, stopMachineTunnel: unexpected, getMachineTunnelStatus: unexpected,
@@ -81,6 +90,8 @@ function createNativeBoundary() {
       // This substitutes the native tunnel's loopback HTTP listener only. It
       // intentionally exposes public features, not synthetic Session/RPC routes.
       const server = createServer((request, response) => {
+        if (!connectionActive) { request.socket.destroy(); return; }
+        if (request.url === '/v1/auth/ping') { response.writeHead(200).end(); return; }
         if (request.url !== '/v1/features') { response.writeHead(404).end(); return; }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ features: {}, capabilities: {
@@ -94,7 +105,7 @@ function createNativeBoundary() {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected native fixture TCP address');
       const runtimeOrigin = `http://127.0.0.1:${address.port}`;
-      const tunnelId = `tunnel-${input.endpointHandle}`;
+      const tunnelId = `tunnel-${++nextTunnel}`;
       listeners.set(tunnelId, { server, origin: runtimeOrigin, endpointHandle: input.endpointHandle });
       return { tunnelId, endpointHandle: input.endpointHandle,
         homeServerIdentityId: reportedHomeId, homeEndpointId: reportedEndpointId,
@@ -110,6 +121,11 @@ function createNativeBoundary() {
   } satisfies NativeModule;
   return { native, endpoints, listeners,
     failWith: (error: IrohError) => { failure = error; },
+    disconnectHome: () => {
+      connectionActive = false;
+      for (const listener of listeners.values()) listener.server.closeAllConnections();
+      failure = new IrohError('home_unreachable', 'Home no longer answers at the old Iroh address');
+    },
     reportHomeId: (id: string) => { reportedHomeId = id; },
     reportEndpointId: (id: string) => { reportedEndpointId = id; },
     close: async () => {
@@ -186,6 +202,58 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
   });
+
+  it.each(['socket reconnect', 'new Session'] as const)('recovers the Session Host bridge when %s reaches it first after Home returns', async (first) => {
+    let serving = false;
+    const web = createServer((request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (!serving) { response.writeHead(503).end('{}'); return; }
+      if (request.url === '/v1/auth/ping') { response.writeHead(200).end('{}'); return; }
+      response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES,
+        serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+      } }));
+  });
+    await new Promise<void>((resolve, reject) => {
+      web.once('error', reject);
+      web.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const address = web.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
+        endpoints: [...DESCRIPTOR.endpoints, { kind: 'https', url: `http://127.0.0.1:${address.port}` }] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor,
+      } } }));
+      const probe = (serverUrl: string) => createLoopbackReadinessProbe({ serverUrl, token: 'fixture-session-token' });
+      await runWithRunnerHomeTransport(async () => {
+        const runningSession = createAccountSessionClientTransport('fixture-session-token');
+        const readiness = probe(runningSession.serverUrl);
+        expect(await readiness()).toEqual({ status: 'ready' });
+        boundary.disconnectHome();
+        expect(await readiness()).toMatchObject({ status: 'server_unreachable' });
+        serving = true;
+        if (first === 'socket reconnect') expect(await readiness()).toEqual({ status: 'ready' });
+
+        await runAddedHostedSession({ environment: {}, workingDirectory: homeDir, end: () => undefined }, async () => {
+          await runWithRunnerHomeTransport(async () => {
+            const nextSession = createAccountSessionClientTransport('fixture-session-token');
+            expect(nextSession.serverUrl).toBe(runningSession.serverUrl);
+            expect((await fetch(`${nextSession.serverUrl}/v1/features`)).status).toBe(200);
+          });
+        });
+        expect(await readiness()).toEqual({ status: 'ready' });
+        expect(boundary.listeners.size).toBe(0);
+      });
+      await runWithRunnerHomeTransport(async () => {
+        expect(resolveServerHttpBaseUrl()).toBe(`http://127.0.0.1:${address.port}`);
+        expect(boundary.endpoints.size).toBe(0);
+      });
+    } finally {
+      web.closeAllConnections();
+      await new Promise<void>(resolve => { web.close(() => resolve()); });
+    }
+    });
 
   it.each(['plain', 'e2ee'] as const)('admits %s requester MCP on an added Session with an independent Home carrier', async mode => {
     const sessionId = 'crunnerhomesession01';

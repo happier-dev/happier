@@ -97,9 +97,11 @@ export type DaemonMachineIrohRuntime = Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     /** Retain exact descriptor authority while dialing through its stable relay hint. */
     relayOnly?: boolean;
+    signal?: AbortSignal;
   }>) => Promise<Readonly<{
     runtimeOrigin: string;
     observedPath: 'direct' | 'relay' | 'unknown';
+    isConnectionActive?(): Promise<boolean>;
     release(): Promise<void>;
   }>>;
   startAttemptAcceptor: (input: Readonly<{ admissionPort: number }>) => Promise<void>;
@@ -476,6 +478,7 @@ export async function createDaemonMachineIrohRuntime(input: Readonly<{
       return {
         runtimeOrigin: tunnel.runtimeOrigin,
         observedPath: tunnel.observedPath,
+        isConnectionActive: async () => (await native.getTunnelStatus(tunnel.tunnelId))?.connectionActive === true,
         release,
       };
     },

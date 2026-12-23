@@ -5,9 +5,11 @@ import {
   type ReadinessProbeResult,
 } from '@happier-dev/connection-supervisor';
 import type { FeaturesResponse, HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   acquireHomeCarrierByPolicy,
+  HomeCarrierPolicyError,
   readHomeApplicationCarrierEligibilityFromEnv,
   resolveDescriptorApplicationOrigin,
   type HomeApplicationCarrierEligibility,
@@ -17,6 +19,7 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHom
 import {
   createLoopbackHomeIdentityProbe,
   createLoopbackReadinessProbe,
+  HOME_IDENTITY_MISMATCH_FAILURE_CODE,
 } from '@/api/connection/createLoopbackReadinessProbe';
 import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
@@ -58,7 +61,7 @@ export type DaemonHomeTransport = Readonly<{
   authenticatedHomeServerIdentityId: string | null;
   selectionReason?: 'client_certificate_missing';
   release(): Promise<void>;
-  reacquire(): Promise<ReadinessProbeResult>;
+  reacquire(mode?: 'closed'): Promise<ReadinessProbeResult>;
   verifyAuthenticated(token: string): Promise<ReadinessProbeResult>;
 }>;
 
@@ -98,8 +101,11 @@ export async function resolveCurrentDaemonHomeProfile(): Promise<ServerProfile> 
 }
 
 type PrepareDaemonHomeIrohTransportInput = Readonly<{
-  runtime: DaemonMachineIrohRuntime | null;
+  runtime: (Pick<DaemonMachineIrohRuntime, 'ensureHomeTunnel'> & Readonly<{
+    endpoint?: Pick<DaemonMachineIrohRuntime['endpoint'], 'relayUrls'>;
+  }>) | null;
   profile: DaemonHomeProfile;
+  runner?: true;
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
   token?: string;
   readProfile?: () => Promise<DaemonHomeProfile>;
@@ -111,7 +117,10 @@ type PrepareDaemonHomeIrohTransportInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
-type ActiveDaemonHomeTransport = Omit<DaemonHomeTransport, 'reacquire'>;
+type ActiveDaemonHomeTransport = Omit<DaemonHomeTransport, 'reacquire'> & Readonly<{
+  isConnectionActive?(): Promise<boolean>;
+  verifyIdentity?(): Promise<ReadinessProbeResult>;
+}>;
 
 function homeTransportFailureReadiness(error: unknown): ReadinessProbeResult {
   if (error instanceof DaemonHomeReadinessError) return error.probe;
@@ -188,11 +197,15 @@ function withReacquisition(
   const readinessSignal = input.signal
     ? AbortSignal.any([input.signal, readinessCancellation.signal])
     : readinessCancellation.signal;
-  async function reacquire(token = authenticatedToken): Promise<ReadinessProbeResult> {
+  async function reacquire(token = authenticatedToken, mode?: 'closed'): Promise<ReadinessProbeResult> {
     if (released || closing) return { status: 'server_unreachable', errorMessage: 'Home transport is released' };
     if (reacquireInFlight) return await reacquireInFlight;
     reacquireInFlight = (async (): Promise<ReadinessProbeResult> => {
       try {
+        const connectionActive = await active.isConnectionActive?.().catch(() => undefined);
+        // A new Session uses a healthy host bridge without an HTTP readiness
+        // probe. A closed native lease needs the same recovery as a reconnect.
+        if (mode === 'closed' && connectionActive !== false) return { status: 'ready' };
         const currentProfile = await (input.readProfile ?? (async () => input.profile.id
           ? withCliInvocationHomeEndpoints(await getServerProfile(input.profile.id))
           : input.profile))().catch((error: unknown) => {
@@ -201,6 +214,10 @@ function withReacquisition(
           throw new DaemonHomeReadinessError({ status: 'auth_failed',
             errorMessage: error instanceof Error ? error.message : 'Home profile is unavailable' });
         });
+        if (input.runner && currentProfile.homeConnectionDescriptor?.homeServerIdentityId
+          !== input.profile.homeConnectionDescriptor?.homeServerIdentityId) {
+          return { status: 'auth_failed', errorMessage: 'Home identity did not match the running Session Host' };
+        }
         if (active.carrier === 'iroh' && !currentProfile.homeConnectionDescriptor) {
           return {
             status: 'server_unreachable',
@@ -217,14 +234,19 @@ function withReacquisition(
           && Boolean(input.runtime?.endpoint?.relayUrls?.length)
           && currentDescriptor.endpoints.some((endpoint) => endpoint.kind === 'iroh'
             && Boolean(endpoint.relayUrls?.length && endpoint.directAddresses?.length));
-        if (sameIrohDescriptor && token) {
-          const currentReadiness = await active.verifyAuthenticated(token);
-          if (currentReadiness.status === 'ready' || currentReadiness.status === 'auth_failed') return currentReadiness;
+        // Once QUIC has ended, verifying its old listener can block on a
+        // redial of the old address. Select a verified route directly.
+        if (sameIrohDescriptor && connectionActive !== false) {
+          const currentReadiness = token
+            ? await active.verifyAuthenticated(token)
+            : await active.verifyIdentity?.();
+          if (currentReadiness?.status === 'ready' || currentReadiness?.status === 'auth_failed') return currentReadiness;
         }
         const replacement = await prepareDaemonHomeIrohTransportOnce(
           {
             ...input,
             ...(token ? { token } : {}),
+            ...(input.runner ? { signal: readinessSignal } : {}),
             isCancelled: () => closing || released,
           },
           currentProfile,
@@ -295,7 +317,7 @@ function withReacquisition(
       });
       return await releaseInFlight;
     },
-    reacquire: () => reacquire(),
+    reacquire: mode => reacquire(undefined, mode),
     async verifyAuthenticated(token) {
       if (released || closing) return { status: 'server_unreachable', errorMessage: 'Home transport is released' };
       if (isSavedHttpHome(input.profile)) {
@@ -417,7 +439,8 @@ async function prepareDaemonHomeIrohTransportOnce(
     if (!ensureHomeTunnel) {
       throw new IrohError('unavailable', 'Native Iroh Home transport is unavailable');
     }
-    return await ensureHomeTunnel({ descriptor, ...(options.relayOnlyRecovery ? { relayOnly: true } : {}) });
+    return await ensureHomeTunnel({ descriptor, ...(input.runner && input.signal ? { signal: input.signal } : {}),
+      ...(options.relayOnlyRecovery ? { relayOnly: true } : {}) });
   };
   let verifiedApplicationOrigin: string | null = null;
   let missingCertificate: DaemonHomeReadinessError | undefined;
@@ -426,6 +449,9 @@ async function prepareDaemonHomeIrohTransportOnce(
       canonicalAuthUrl: descriptor.canonicalServerUrl,
       applicationUrl: applicationOrigin,
     });
+    if (input.runner && !HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
+      throw new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable');
+    }
     const standardReadiness = input.token
       ? await verifyAuthenticatedConnection(runtimeOrigin, input.token)
       : await identityProbe({
@@ -433,6 +459,10 @@ async function prepareDaemonHomeIrohTransportOnce(
           expectedServerIdentityId: expectedHomeServerIdentityId,
         });
     if (standardReadiness.status !== 'ready') {
+      if (input.runner && (standardReadiness.status === 'auth_failed' || (standardReadiness.status === 'server_unreachable'
+        && standardReadiness.failure?.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE))) {
+        throw new IrohError('identity_mismatch', standardReadiness.errorMessage ?? 'Declared HTTPS origin does not report the selected Home');
+      }
       const failure = new DaemonHomeReadinessError({
         ...standardReadiness,
         errorMessage: `Trusted HTTPS Home verification failed: ${standardReadiness.errorMessage ?? standardReadiness.status}`,
@@ -519,7 +549,7 @@ async function prepareDaemonHomeIrohTransportOnce(
   }
   let unpublish: () => void;
   try {
-    unpublish = await publish(nativeLease.runtimeOrigin, 'iroh', {
+    unpublish = await publish(nativeLease.runtimeOrigin, 'iroh', input.runner ? undefined : {
       descriptor,
       acquire: async () => ({
         ...await acquireNativeLease(),
@@ -536,6 +566,12 @@ async function prepareDaemonHomeIrohTransportOnce(
   return {
     carrier: 'iroh',
     observedPath: nativeLease.observedPath,
+    isConnectionActive: nativeLease.isConnectionActive,
+    ...(input.runner ? { verifyIdentity: () => identityProbe({
+      serverUrl: nativeLease.runtimeOrigin,
+      expectedServerIdentityId: expectedHomeServerIdentityId,
+      signal: input.signal,
+    }) } : {}),
     ...(missingCertificate ? { selectionReason: 'client_certificate_missing' as const } : {}),
     get authenticatedHomeServerIdentityId() { return authenticatedHomeServerIdentityId; },
     async release() {
@@ -552,16 +588,25 @@ export async function prepareDaemonHomeIrohTransport(
   input: PrepareDaemonHomeIrohTransportInput,
 ): Promise<DaemonHomeTransport> {
   let origin: Awaited<ReturnType<typeof createHomeCarrierOrigin>> | undefined;
+  let transport: DaemonHomeTransport;
   const releaseOrigin = async () => { await origin?.release(); };
   const publish = input.publishRuntimeOrigin ?? publishServerHttpRuntimeOrigin;
   const routedInput: PrepareDaemonHomeIrohTransportInput = {
     ...input,
     publishRuntimeOrigin: async (upstream, carrier, homeTunnelOwner, serverId) => {
-      // Native leases each own an ephemeral listener. Keep one daemon-owned
+      // Native leases each own an ephemeral listener. Keep one process-owned
       // origin once Iroh is selected, including a later verified HTTPS fallback.
       if (carrier === 'iroh') origin ??= await createHomeCarrierOrigin(upstream);
       origin?.setVerifiedUpstream(upstream);
-      return await publish(origin?.origin ?? upstream, carrier, homeTunnelOwner, serverId);
+      const runtimeOrigin = origin?.origin ?? upstream;
+      const identityId = input.profile.homeConnectionDescriptor?.homeServerIdentityId;
+      if (input.runner && identityId) {
+        return await publish(runtimeOrigin, carrier, undefined, serverId, {
+          identityId,
+          ...(origin ? { recover: (mode?: 'closed') => transport.reacquire(mode) } : {}),
+        });
+      }
+      return await publish(runtimeOrigin, carrier, homeTunnelOwner, serverId);
     },
   };
   try {
@@ -569,7 +614,9 @@ export async function prepareDaemonHomeIrohTransport(
     // Supervise acquisition, not one failed carrier: after a boot-time Iroh
     // outage, an unreachable declared origin must not strand startup on HTTPS.
     // The existing connection supervisor owns the only retry/backoff lifecycle.
-    if ((input.profile.homeConnectionDescriptor && resolveDescriptorApplicationOrigin(input.profile.homeConnectionDescriptor))
+    if (input.runner) {
+      initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { initialSelection: true });
+    } else if ((input.profile.homeConnectionDescriptor && resolveDescriptorApplicationOrigin(input.profile.homeConnectionDescriptor))
       || hasConfiguredHomeCertificateForUrl(resolveServerProfileApiUrl(input.profile))) {
       let lastError: unknown;
       const readiness = await waitForDaemonHomeReadiness(async () => {
@@ -588,11 +635,12 @@ export async function prepareDaemonHomeIrohTransport(
     } else {
       initial = await prepareDaemonHomeIrohTransportOnce(routedInput, input.profile, { superviseReadiness: true });
     }
-    return withReacquisition(
+    transport = withReacquisition(
       routedInput,
       initial,
       releaseOrigin,
     );
+    return transport;
   } catch (error) {
     await releaseOrigin();
     input.observeUnavailable?.(homeTransportFailureReadiness(error));

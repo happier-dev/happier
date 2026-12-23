@@ -37,12 +37,14 @@ export type NodeIrohHomeTunnelLease = Readonly<{
   runtimeOrigin: string;
   observedPath: 'direct' | 'relay' | 'unknown';
   status: 'ready';
+  isConnectionActive?(): Promise<boolean>;
   release(): Promise<void>;
 }>;
 
 export type NodeIrohHomeTunnelSession = Readonly<{
   ensureHomeTunnel(input: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
+    relayOnly?: boolean;
     signal?: AbortSignal;
   }>): Promise<NodeIrohHomeTunnelLease>;
   shutdown(): Promise<void>;
@@ -88,7 +90,7 @@ export async function createNodeIrohHomeTunnelSession(input: Readonly<{
   );
 
   return {
-    async ensureHomeTunnel({ descriptor, signal }) {
+    async ensureHomeTunnel({ descriptor, relayOnly, signal }) {
       if (shutdownRequested) throw new IrohError('transport_closed', 'Iroh Home tunnel session is shut down');
       if (signal?.aborted) throw abortError();
       const parsed = HomeConnectionDescriptorV1Schema.parse(descriptor);
@@ -98,7 +100,7 @@ export async function createNodeIrohHomeTunnelSession(input: Readonly<{
         endpointHandle: endpoint.endpointHandle,
         homeServerIdentityId: parsed.homeServerIdentityId,
         endpointId: target.endpointId,
-        ...(target.directAddresses ? { directAddresses: target.directAddresses } : {}),
+        ...(!relayOnly && target.directAddresses ? { directAddresses: target.directAddresses } : {}),
         ...(target.relayUrls ? { relayUrls: target.relayUrls } : {}),
       });
       let release!: () => Promise<void>;
@@ -125,6 +127,7 @@ export async function createNodeIrohHomeTunnelSession(input: Readonly<{
         runtimeOrigin: started.runtimeOrigin,
         observedPath: started.observedPath,
         status: 'ready',
+        isConnectionActive: async () => (await native.getTunnelStatus(started.tunnelId))?.connectionActive === true,
         release,
       };
     },

@@ -10,7 +10,7 @@ import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { holdsSignedRequests, readSavedHttpHomeIdentityIds, recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
@@ -168,7 +168,11 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       return { status: 'auth_failed', errorMessage: 'Restricted Machine credential does not match the expected Home' };
     }
     const expectedServerIdentityId = params.expectedServerIdentityId ?? restrictedScope?.homeId;
-    const identity = await createLoopbackHomeIdentityProbe({
+    const recovery = readServerHttpRuntimeHomeRecovery(serverUrl);
+    if (recovery && expectedServerIdentityId && recovery.homeIdentityId !== expectedServerIdentityId) {
+      return { status: 'auth_failed', errorMessage: 'Home identity did not match the expected profile' };
+    }
+    const identity = recovery ? await recovery.recover() : await createLoopbackHomeIdentityProbe({
       ...params, serverUrl, expectedServerIdentityId,
       savedServerIdentityIds: expectedServerIdentityId ? []
         : readSavedHttpHomeIdentityIds(configuration.activeServerId, serverUrl),

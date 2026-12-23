@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import type { NodeIrohHomeTunnelLease } from '@happier-dev/iroh-native/node';
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { configuration } from '@/configuration';
 
@@ -12,11 +13,16 @@ type PublishedHomeTunnelOwner = Readonly<{
   acquire(): Promise<NodeIrohHomeTunnelLease>;
 }>;
 
+type VerifiedRuntimeHome = Readonly<{
+  identityId: string;
+  recover?: (mode?: 'closed') => Promise<ReadinessProbeResult>;
+}>;
+
 type ServerHttpRuntimePublication = Readonly<{
   origin: string;
   serverId: string;
   carrier: 'iroh' | 'https';
-  verifiedHomeIdentityId?: string;
+  verifiedHome?: VerifiedRuntimeHome;
   homeTunnelOwner?: PublishedHomeTunnelOwner;
 }>;
 
@@ -64,13 +70,13 @@ export function publishServerHttpRuntimeOrigin(
   carrier: 'iroh' | 'https',
   homeTunnelOwner?: PublishedHomeTunnelOwner,
   serverId: string = configuration.activeServerId,
-  verifiedHomeIdentityId?: string,
+  verifiedHome?: VerifiedRuntimeHome,
 ): () => void {
   const publication = {
     origin: normalizeServerHttpBaseUrl(runtimeOrigin),
     serverId,
     carrier,
-    verifiedHomeIdentityId,
+    verifiedHome,
     ...(homeTunnelOwner ? {
       homeTunnelOwner: {
         descriptor: structuredClone(homeTunnelOwner.descriptor),
@@ -84,6 +90,13 @@ export function publishServerHttpRuntimeOrigin(
   };
 }
 
+/** Recover only this process's published bridge. */
+export function readServerHttpRuntimeHomeRecovery(origin: string) {
+  const publication = runtimePublication;
+  const home = publication?.origin === normalizeServerHttpBaseUrl(origin) ? publication.verifiedHome : undefined;
+  return home?.recover ? { recover: home.recover, homeIdentityId: home.identityId } : undefined;
+}
+
 /** The local end of this process's Iroh tunnel: Iroh already proved which Home is behind it. */
 export function isPublishedIrohOrigin(origin: string): boolean {
   return runtimePublication?.carrier === 'iroh' && runtimePublication.origin === origin;
@@ -93,7 +106,7 @@ export function isPublishedIrohOrigin(origin: string): boolean {
 export function readVerifiedServerHttpRuntimeHomeIdentityId(serverId: string, origin: string): string | undefined {
   const publication = runtimePublication;
   return publication?.serverId === serverId && publication.origin === origin
-    ? publication.verifiedHomeIdentityId
+    ? publication.verifiedHome?.identityId
     : undefined;
 }
 
