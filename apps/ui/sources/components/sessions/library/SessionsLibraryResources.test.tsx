@@ -360,7 +360,7 @@ it('publishes the whole committed viewport in one replacement when two rows cros
     }
 });
 
-it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 'leaving the app and coming back'] as const)('settles the captured Memory order after %s', async mode => {
+it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 'leaving the app and coming back', 'losing the connection for a moment'] as const)('settles the captured Memory order after %s', async mode => {
     const serverId = await homes.addHome({ name: 'Library Resources', serverUrl: 'https://library-resources.test',
         serverIdentityId: 'srv_library_resources', accountId: 'owner', currentAccount: true });
     await setActiveServer({ serverId, scope: 'tab' });
@@ -382,20 +382,26 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
     const snapshots: string[] = [];
     const parkedOff = createDeferred<unknown>();
     const watches: string[] = [];
+    const connectionLost = createDeferred<never>();
+    let measured = true;
+    connectionLost.promise.catch(() => {});
     network.execute.mockImplementation(async (input: { machineId: string;
         payload: { cursor?: string; sessionIds: string[] }; signal: AbortSignal }) => {
         if (input.payload.cursor) {
             const selector = `${input.machineId}:${input.payload.sessionIds.join(',')}`;
             watches.push(selector);
             if (offscreenOff && selector === 'm1:c' && input.payload.cursor !== 'off') return parkedOff.promise;
-            return new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+            const parked = new Promise(resolve => input.signal.addEventListener('abort', () => resolve({ changed: false }), { once: true }));
+            return mode === 'losing the connection for a moment' ? Promise.race([parked, connectionLost.promise]) : parked;
         }
         snapshots.push(input.machineId);
         return { changed: true, cursor: `summary-${snapshots.length}`, answer: { kind: 'summary',
             sessions: input.payload.sessionIds.map(sessionId => ({ sessionId,
                 result: { state: 'live', observedAtMs: 1000, total: { state: 'measured', processCount: 1,
                     cpuPercent: { state: 'known', value: 0, warmingCount: 0, missingCount: 0 },
-                    memoryBytes: { state: 'known', value: (input.machineId === 'm1' ? 420 : sessionId === 'a' ? 256 : 64) * MB, missingCount: 0 },
+                    memoryBytes: measured
+                        ? { state: 'known', value: (input.machineId === 'm1' ? 420 : sessionId === 'a' ? 256 : 64) * MB, missingCount: 0 }
+                        : { state: 'unknown', reason: 'missing_coverage' },
                 } } })) } };
     });
     const rows = [row('a'), row('b')];
@@ -432,9 +438,22 @@ it.each(['offline', 'handoff', 'offscreen handoff', 'offscreen monitoring Off', 
             expect(rowOrder).toEqual(['b', 'a']);
             await act(async () => { storage.getState().setSocketStatus('paused'); appState.emit('background'); });
             expect(cells()).toEqual(['—', '—']);
+            measured = false;
             await act(async () => { storage.getState().setSocketStatus('connected'); appState.emit('active'); });
-            await vi.waitFor(() => expect(cells()).toEqual(['64 MiB', '420 MiB']));
-            // Coming back reads both Machines again; the order stays the one the person chose.
+            // Coming back reads both Machines again, first without a figure; the order stays the one the person chose.
+            await vi.waitFor(() => expect(snapshots).toHaveLength(4));
+            await act(async () => {});
+            expect(cells()).toEqual(['—', '—']);
+            expect(rowOrder).toEqual(['b', 'a']);
+            return;
+        } else if (mode === 'losing the connection for a moment') {
+            await act(async () => { changeSort?.('memory'); });
+            expect(rowOrder).toEqual(['b', 'a']);
+            await act(async () => { storage.getState().setSocketStatus('disconnected'); connectionLost.reject(new Error('socket closed')); });
+            await act(async () => { storage.getState().setSocketStatus('connecting'); });
+            expect(cells()).toEqual(['—', '—']);
+            expect(rowOrder).toEqual(['b', 'a']);
+            await act(async () => { storage.getState().setSocketStatus('connected'); });
             expect(rowOrder).toEqual(['b', 'a']);
             return;
         } else if (mode === 'offscreen monitoring Off') {

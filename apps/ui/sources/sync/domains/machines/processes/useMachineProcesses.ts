@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { EMPTY_MACHINE_PROCESSES_STATE, machineProcessesStore, EMPTY_SCOPED_MACHINE_PROCESSES_STATE,
-    readSessionSummaryAvailability, readSessionSummaryMetric, scopedMachineProcessesFacet, scopedMachineProcessesResourceKey,
+    readSessionSummaryAvailability, scopedMachineProcessesFacet, scopedMachineProcessesResourceKey,
     scopedMachineProcessesStore, type ScopedMachineProcessesStoreKey,
     type SessionSummaryLiveTotal, type SessionSummaryReading } from './machineProcessesStore';
 import type { MachineProcessesKey, MachineProcessesScopedKey } from './machineProcessesRpc';
@@ -158,10 +158,9 @@ function useSessionSummaryMachineDisposition(input: Readonly<{
     const withdrawn = useMachineInventoryWithdrawal(input.resource, input.machineIsKnown, input.initiallyKnown);
     const socketStatus = useSessionResourcesHomeSocketStatus(input.serverId);
     const reconnecting = socketStatus === 'connecting' || socketStatus === 'disconnected';
-    const paused = socketStatus === 'paused';
-    const available = Boolean(input.binding) && !input.offline && !withdrawn && !reconnecting
-        && !paused && socketStatus !== 'error';
-    return { available, paused, reconnecting, withdrawn };
+    const present = Boolean(input.binding) && !input.offline && !withdrawn;
+    const available = present && !reconnecting && socketStatus !== 'paused' && socketStatus !== 'error';
+    return { present, available, reconnecting, withdrawn };
 }
 
 const sameSummaryMachinePresence = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
@@ -169,7 +168,6 @@ const sameSummaryMachinePresence = (left: MachinePresenceSummary, right: Machine
 
 type CapturedSummaryInput = Readonly<{
     sessionId: string;
-    metric: 'cpu' | 'memory';
     machineIsKnown: boolean;
 }>;
 
@@ -179,7 +177,7 @@ export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryIn
 ): readonly T[] {
     const { serverId } = binding.scope;
     const presence = useMachinePresenceSummary(serverId, key.machineId, binding, sameSummaryMachinePresence);
-    const { available, paused } = useSessionSummaryMachineDisposition({
+    const { present } = useSessionSummaryMachineDisposition({
         serverId, resource: scopedMachineProcessesResourceKey(key), binding,
         initiallyKnown: captured.some(input => input.machineIsKnown), machineIsKnown: presence.machineIsKnown === true,
         offline: isMachineDaemonReadUnreachable(presence.reachability),
@@ -193,18 +191,17 @@ export function useCapturedSessionSummaryRetirements<T extends CapturedSummaryIn
     const snapshot = React.useMemo(() => {
         let retired: readonly T[] = [];
         return () => {
-            // Leaving the app pauses its Home connection; that says nothing about the order the person chose.
-            const eligible = (available || paused) && binding.isCurrent();
-            const { accessRefused, failure } = scopedMachineProcessesStore.getState(key);
+            // A paused or lost connection, a failed read or a figure still warming up says nothing about the order the person chose.
+            const eligible = present && binding.isCurrent();
+            const { accessRefused } = scopedMachineProcessesStore.getState(key);
             const next = captured.filter(input => {
                 const reading = scopedMachineProcessesStore.getSessionSummary(key, input.sessionId)?.reading;
-                const current = readSessionSummaryAvailability({ eligible, refused: accessRefused === true, held: Boolean(failure), reading });
-                return current.kind === 'unavailable' || (current.kind === 'live' && readSessionSummaryMetric(current, input.metric) === null);
+                return readSessionSummaryAvailability({ eligible, refused: accessRefused === true, held: false, reading }).kind === 'unavailable';
             });
             if (next.length !== retired.length || next.some((input, index) => input !== retired[index])) retired = next;
             return retired;
         };
-    }, [available, binding, captured, key, paused]);
+    }, [binding, captured, key, present]);
     return React.useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
