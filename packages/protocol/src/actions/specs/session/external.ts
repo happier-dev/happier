@@ -313,6 +313,7 @@ function createExternalSessionOperationActionSpecsV1() {
   },
   {
     id: 'sessions.external.operation.discard', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { summary: () => discardSummary },
     title: 'Discard external Session operation',
     description: 'Destructively discard an eligible initial partial operation and its private staging.',
     safety: 'danger',
@@ -342,7 +343,7 @@ function createExternalSessionOperationActionSpecsV1() {
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationDiscardInputV1Schema,
     inputHints: {
-      description: 'Throw away an unfinished import of an outside session and the partial copy it made.',
+      description: discardSummary,
       title: 'Discard external session operation',
       fields: EXTERNAL_SESSION_OPERATION_REFERENCE_INPUT_HINT_FIELDS,
     },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { serializeActionSpec } from './actionCatalog.js';
+import { buildApprovalPreviewSummary } from './actionExecutor.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 
@@ -73,7 +74,8 @@ describe('external-session operation ActionSpecs', () => {
       'sessions.external.operation.discard',
     ] as const;
     const expectedFields = [
-      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text', required: true },
+      { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'select', required: true,
+        optionsSourceId: 'sessions.ids', allowCustomValue: true },
       { path: 'operationId', title: 'Operation id', widget: 'text', required: true },
       { path: 'revision', title: 'Revision', widget: 'text', required: true },
     ] as const;
@@ -102,6 +104,12 @@ describe('external-session operation ActionSpecs', () => {
         }).success).toBe(false);
       }
     }
+  });
+
+  it('tells the person approving a discard that the partial copy goes away', () => {
+    expect(buildApprovalPreviewSummary(getActionSpec('sessions.external.operation.discard'), {
+      sessionId: 'session-1', operationId: 'operation-1', revision: 4,
+    })).toBe('Throw away an unfinished import of an outside session and the partial copy it made.');
   });
 
   it('projects complete owner progress and rejects private fields for every plugin operation action', async () => {
