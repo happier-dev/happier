@@ -36,13 +36,15 @@ it('reports the missing host fact and recovery when discovery has no admitted Ma
 it('carries the existing dotenv scan evidence across the empty target-list Action', async () => {
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { storage,
         worktreeEnvironment: {
-            async listDotenv() { return { candidates: [], filesRead: ['.env.local'] }; },
+            async listDotenv() { return { candidates: [], filesRead: ['.env.local'],
+                discovery: { kind: 'checked', missingFiles: ['.env'] } }; },
             async readDotenv() { return undefined; },
         },
     } });
     try {
         const result = await kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1), { scope }, identity);
-        expect(result).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'] });
+        expect(result).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'],
+            dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } });
     } finally { await kit.dispose(); }
 });
 

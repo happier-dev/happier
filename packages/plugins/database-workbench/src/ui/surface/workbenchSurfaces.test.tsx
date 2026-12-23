@@ -5487,9 +5487,11 @@ describe('Database workbench surfaces', () => {
   });
 
   it.each([
-    ['servicesPanel', false], ['rightSidebarTab', false],
-    ['servicesPanel', true], ['rightSidebarTab', true],
-  ] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s (partial: %s)', async (container, partial) => {
+    ['servicesPanel', 'checked'], ['rightSidebarTab', 'checked'],
+    ['servicesPanel', 'skipped'], ['rightSidebarTab', 'skipped'],
+    ['servicesPanel', 'partial'], ['rightSidebarTab', 'partial'],
+    ['servicesPanel', 'legacy'], ['rightSidebarTab', 'legacy'],
+  ] as const)('discloses a typed target-list refusal and shows discovery after Retry on %s (%s)', async (container, discovery) => {
     const refusal = new PluginError({ code: 'database_machine_unavailable', message: 'The selected machine could not list databases.' });
     let reachable = false;
     const render = container === 'servicesPanel' ? renderPanel : renderRail;
@@ -5511,12 +5513,15 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { executeAction: async (): Promise<JsonValue> => {
         if (!reachable) throw refusal;
-        if (partial) return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
+        if (discovery === 'partial') return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
           completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
             code: 'project_environment_binding_unavailable',
             details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
           }] };
-        return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } };
+        if (discovery === 'skipped') return { targets: [], completeness: { complete: true },
+          dotenvDiscovery: { kind: 'skipped', reason: 'no_declared_config' } };
+        return { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true },
+          ...(discovery === 'checked' ? { dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } } : {}) };
       } },
     });
     try {
@@ -5525,7 +5530,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
-      if (partial) {
+      if (discovery === 'partial') {
         expect(await fixture.getByText(descriptor.label)).toBeTruthy();
         await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
         expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();
@@ -5533,10 +5538,21 @@ describe('Database workbench surfaces', () => {
         expect(await fixture.getByText('unresolved_dotenv_reference')).toBeTruthy();
         return;
       }
-      // The fold says how many places it read (lab dbFind/notFound), its count named apart from its title.
-      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked, 1' }));
+      // The fold counts checked places (lab dbFind/notFound), with the count named apart from its title.
+      const name = discovery === 'skipped' ? 'Where Happier looked' : `Where Happier looked, ${discovery === 'checked' ? 2 : 1}`;
+      const disclosure = (await fixture.getAllByRole('button')).find(button => button.name === name);
+      expect(disclosure).toBeDefined();
+      await fixture.press(disclosure!);
+      if (discovery === 'skipped') {
+        expect(await fixture.getByText('.env files weren’t checked: this project’s setup declares no variables')).toBeTruthy();
+        return;
+      }
       expect(await fixture.getByText('.env.local')).toBeTruthy();
       expect(await fixture.getByText('No database address')).toBeTruthy();
+      if (discovery === 'checked') {
+        expect(await fixture.getByText('.env')).toBeTruthy();
+        expect(await fixture.getByText('No file')).toBeTruthy();
+      }
     } finally { await fixture.dispose(); }
   });
 

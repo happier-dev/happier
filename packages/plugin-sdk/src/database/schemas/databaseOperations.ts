@@ -167,6 +167,10 @@ export type DatabaseTargetsListInputV1 = z.infer<typeof DatabaseTargetsListInput
 export const DatabaseTargetsListResultV1Schema = z.strictObject({
     targets: z.array(DatabaseDescriptorV1Schema), completeness: DatabaseCompletenessV1Schema,
     dotenvFilesRead: z.optional(z.array(name)),
+    dotenvDiscovery: z.optional(z.discriminatedUnion('kind', [
+        z.strictObject({ kind: z.literal('checked'), missingFiles: z.array(name) }),
+        z.strictObject({ kind: z.literal('skipped'), reason: z.enum(['no_declared_config', 'workspace_missing']) }),
+    ])),
     dotenvUnavailable: z.optional(z.array(z.strictObject({
         code: z.literal('project_environment_binding_unavailable'),
         details: z.strictObject({ file: name, name: z.optional(name), code: name }),

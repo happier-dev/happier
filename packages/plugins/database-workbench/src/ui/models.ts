@@ -54,6 +54,7 @@ export type WorkbenchTarget = Readonly<{
 export type DatabaseTargets = Readonly<{
     targets: readonly WorkbenchTarget[];
     looked: readonly string[];
+    dotenvDiscovery?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvDiscovery']>>;
     dotenvUnavailable?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvUnavailable']>>;
     completeness: DatabaseCompletenessV1;
 }>;

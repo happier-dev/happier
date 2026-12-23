@@ -393,6 +393,8 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
             candidates: readonly Readonly<{ path: string; variable: string; value: string }>[];
             /** Relative filenames read by the same preparation, including files with no matching binding. */
             filesRead: readonly string[];
+            /** Missing files observed by that preparation, or the reason it skipped file checks. */
+            discovery?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvDiscovery']>>;
             unavailable?: Readonly<NonNullable<DatabaseTargetsListResultV1['dotenvUnavailable']>>;
         }> | undefined>;
     /** Reads files inside one requester-admitted checkout. Unavailable files retain their input position. */

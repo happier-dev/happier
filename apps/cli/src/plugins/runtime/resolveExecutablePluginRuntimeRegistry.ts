@@ -5411,6 +5411,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return selected ? {
                     candidates: selected.sources.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
                     filesRead: selected.filesRead,
+                    discovery: selected.discovery,
                     ...(refusal ? { unavailable: refusal.diagnostics.map(details => ({
                         code: refusal.code, details,
                     })) } : {}),

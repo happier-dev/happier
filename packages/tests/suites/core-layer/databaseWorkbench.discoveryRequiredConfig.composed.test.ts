@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
@@ -21,8 +21,13 @@ it('shows dotenv discovery evidence even when a required launch binding is absen
       if (!result.ok) throw new Error(`Signed dotenv discovery refused (${result.errorCode})`);
       return DatabaseTargetsListResultV1Schema.parse(result.result);
     };
-    await writeFile(dotenv, '# No declared launch bindings are set\n');
-    expect(await list()).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'] });
+    await rm(dotenv);
+    expect(await list()).toEqual({ targets: [], completeness: { complete: true },
+      dotenvDiscovery: { kind: 'checked', missingFiles: ['.env', '.env.development', '.env.local', '.env.development.local'] } });
+
+    await writeFile(dotenv, '# No declared launch bindings are set\n', { mode: 0o600 });
+    expect(await list()).toEqual({ targets: [], completeness: { complete: true }, dotenvFilesRead: ['.env.local'],
+      dotenvDiscovery: { kind: 'checked', missingFiles: ['.env', '.env.development', '.env.development.local'] } });
 
     await writeFile(dotenv, `${database}\n`);
     expect(await list()).toMatchObject({

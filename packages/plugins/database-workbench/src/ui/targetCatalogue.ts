@@ -29,7 +29,8 @@ export async function readTargetCatalogue(
                 ? { variable: source.variable, place: descriptor.origin.label } : null,
             endpointLabel: descriptor.endpointLabel ?? null };
     });
-    return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness, dotenvUnavailable: result.dotenvUnavailable };
+    return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness,
+        dotenvDiscovery: result.dotenvDiscovery, dotenvUnavailable: result.dotenvUnavailable };
 }
 
 function equalJsonStructure(left: unknown, right: unknown): boolean {
@@ -89,5 +90,6 @@ export function equivalentTargetCatalogue(previous: DatabaseTargets, next: Datab
         if (!equalWorkbenchTarget(previous.targets[index]!, next.targets[index]!)) return false;
     }
     return equalJsonStructure(previous.completeness, next.completeness)
+        && equalJsonStructure(previous.dotenvDiscovery, next.dotenvDiscovery)
         && equalJsonStructure(previous.dotenvUnavailable, next.dotenvUnavailable);
 }

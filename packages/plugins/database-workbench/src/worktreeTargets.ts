@@ -258,7 +258,8 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                     completeness: { complete: false as const, reason: 'transport_unproven' as const },
                     dotenvUnavailable: [...dotenvScan.unavailable],
                 } : { completeness: { complete: true as const } }),
-                ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}) };
+                ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}),
+                ...(dotenvScan?.discovery ? { dotenvDiscovery: dotenvScan.discovery } : {}) };
         },
         async admit(request) {
             const { access } = await admitOperation(request, false);
