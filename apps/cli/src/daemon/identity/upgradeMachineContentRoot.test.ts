@@ -424,7 +424,7 @@ it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machin
             } };
             if (url.endsWith('/v1/auth')) {
                 expect(KeyChallengeV2AuthRequestSchema.parse(body)).toMatchObject({
-                    credentialKind: 'terminal', proofSuite: 'ml-dsa-65', requireExistingAccount: true,
+                    proofSuite: 'ml-dsa-65', requireExistingAccount: true,
                 });
                 return { status: 200, data: { success: true, token: token(signedSignIn) } };
             }

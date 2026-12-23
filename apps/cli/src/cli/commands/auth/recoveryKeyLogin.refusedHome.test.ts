@@ -4,7 +4,6 @@ import axios from '@/api/client/credentialAxios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { MachineSignInRePairRequiredError, MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { configuration, reloadConfiguration } from '@/configuration';
 import * as persistence from '@/persistence';
@@ -51,7 +50,7 @@ afterEach(async () => {
   await removeTempDir(homeDir);
 });
 
-/** One plain Account on a Home that publishes `canonicalServerUrl` and this Iroh endpoint. */
+/** One Account on a Home that publishes `canonicalServerUrl` and this Iroh endpoint. */
 function serveHome(canonicalServerUrl: string, endpointId: string) {
   const origin = new URL(configuration.serverUrl).origin;
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => Response.json({
@@ -81,7 +80,8 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
       signInActive = true;
       return reply(200, { token });
     }
-    if (path === '/v1/account/encryption/currentness') return reply(200, createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+    // An older Home without this answer. A Home that answers "plain" makes a person confirm first, which --json can't.
+    if (path === '/v1/account/encryption/currentness') return reply(404, { error: 'Not found' });
     if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
       signInActive = false;
       return reply(200, { status: 'signed_out' });
