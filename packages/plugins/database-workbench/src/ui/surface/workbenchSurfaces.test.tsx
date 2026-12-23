@@ -6078,7 +6078,7 @@ describe('Database workbench surfaces', () => {
             result: {
               columns: [
                 { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
-                { name: 'description', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'description', nativeType: 'text', semanticType: 'text', nullable: scenario === 'too long for a field' },
                 { name: 'comments', nativeType: 'text', semanticType: 'text', nullable: false },
               ],
               rows: [{ identity: { key }, cells: [
@@ -6123,6 +6123,12 @@ describe('Database workbench surfaces', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Copy value' }));
         expect(copied).toHaveBeenCalledOnce();
         expect(copied.mock.calls[0]?.[0] === complete).toBe(true);
+        // Only typing in it is slow, so the row can still clear it.
+        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+        expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
+        expect(document.body.textContent).toContain('Edited');
+        expect(document.body.textContent).not.toContain('Too long to edit here');
+        return;
       } else if (editable) expect(editor()?.value === complete).toBe(true);
       else expect(hasDetailsText('Description end')).toBe(true);
       expect(readCell).not.toHaveBeenCalled();

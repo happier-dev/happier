@@ -421,8 +421,7 @@ function isTooLongToEdit(cell: DatabaseCellV1 | undefined): boolean {
 /** A whole text, number, true/false or time value edits in its row; JSON, binary and cut values are only read here. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
   return column !== undefined && column.kind !== 'json' && column.kind !== 'bytes'
-    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json'
-    && !isTooLongToEdit(cell);
+    && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary' && cell.type !== 'json';
 }
 
 const RowField = React.memo(function RowField(
@@ -453,14 +452,16 @@ const RowField = React.memo(function RowField(
   // field's NULL cue, empty text as an empty field, and each is staged by name, never inferred from a blank field.
   const current = state.kind === 'edited' && staged?.kind === 'value' ? staged.cell : props.cell;
   const isNull = current?.type === 'null';
+  // A long text is read in place of its field; setting it to NULL stays here, since only typing in it is slow.
+  const tooLong = editable && isTooLongToEdit(current);
   const display = editable ? current?.type === 'text' && !props.column.allowedValues ? current.value : '' : shown.text;
   const preview = display.length > RESTING_CELL_PREVIEW_CHARACTERS ? previewCellText(display) : undefined;
   const editorOpen = editorDisclosure?.request === props.editRequest ? editorDisclosure.open : props.editRequest !== null;
-  const editorHidden = editable && preview !== undefined && !editorOpen;
+  const editorHidden = editable && preview !== undefined && !editorOpen && !tooLong;
   const focusTarget = usePluginUiFocusTarget();
   React.useLayoutEffect(() => {
-    if (editable && !editorHidden && props.editRequest !== null) focusTarget.focus();
-  }, [focusTarget, props.editRequest, editable, editorHidden]);
+    if (editable && !editorHidden && !tooLong && props.editRequest !== null) focusTarget.focus();
+  }, [focusTarget, props.editRequest, editable, editorHidden, tooLong]);
   const stage = (next: DatabaseValueV1) =>
     props.onStage(props.column.name, sameValue(next, props.cell) ? null : next);
   // The name leads; its type (and whether it is the key, or where it points) is the quiet line under it, the value
@@ -470,9 +471,8 @@ const RowField = React.memo(function RowField(
     props.column.typeLabel,
     props.column.primaryKey ? props.translate('plugins.database.column.key', 'key') : null,
     // In a row that can be edited, a value that can't says so.
-    props.editable && !editable && !props.column.primaryKey ? isTooLongToEdit(props.cell)
-      ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
-      : props.translate('plugins.database.access.readOnly', 'Read only') : null,
+    tooLong ? props.translate('plugins.database.row.tooLongToEdit', 'Too long to edit here, use the Console')
+      : props.editable && !editable && !props.column.primaryKey ? props.translate('plugins.database.access.readOnly', 'Read only') : null,
   ].filter(Boolean).join(' · ') + (reference ? ` → ${reference.table}` : '');
   const text = shown.incomplete ? `${preview ?? shown.text}${preview === undefined ? '…' : ''}` : preview ?? shown.text;
   // One rule places a value: beside its name while it is short, otherwise beneath (and, when editable, a growing field).
@@ -537,11 +537,13 @@ const RowField = React.memo(function RowField(
       detail={state.kind === 'edited' ? <Text variant="meta" tone="attention"
         value={props.translate('plugins.database.cell.edited', 'Edited')} /> : null}>
       <Stack gap="small" grow>
-        {preview !== undefined ? <FullValueDisclosure column={props.column.name} translate={props.translate}
+        {preview !== undefined && !tooLong ? <FullValueDisclosure column={props.column.name} translate={props.translate}
           open={editorOpen} onPress={() => setEditorDisclosure({ request: props.editRequest, open: !editorOpen })} /> : null}
         {/* One field edits every value in place and stages on leaving it or on submit. Large text opens this
             same editor on intent, so the complete value and its spaces remain editable. */}
-        {editorHidden ? <Text value={preview} /> : props.column.kind === 'bool' ? (
+        {tooLong && current?.type === 'text' ? <InspectedValue key={props.rowKey} rowKey={props.rowKey} column={props.column.name}
+          loaded={current.value} {...(preview === undefined ? {} : { preview })} translate={props.translate} json={false} />
+          : editorHidden ? <Text value={preview} /> : props.column.kind === 'bool' ? (
           <Select
             presentation="segmented"
             label={props.column.name}
@@ -644,7 +646,7 @@ export function RelationData(
     if (!page.capabilities.edit) return false;
     const row = rowsByKey.get(rowKey);
     const index = columnKey === null ? 0 : (columnIndexByName.get(columnKey) ?? -1);
-    if (row?.identity === undefined || !isEditableCell(page.columns[index], row.cells[index])) return false;
+    if (row?.identity === undefined || !isEditableCell(page.columns[index], row.cells[index]) || isTooLongToEdit(row.cells[index])) return false;
     setEditCell({ rowKey, columnKey });
     setOpenKey(rowKey);
     return true;
