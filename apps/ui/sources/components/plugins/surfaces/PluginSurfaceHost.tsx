@@ -1307,10 +1307,13 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const chromePublisher = useNavigationTitleChromePublisher();
     const setDetailTitle = chromePublisher?.setDetailTitle;
     // Only the mount that is the page may name its tab: a plugin's own app page in a workspace tab, or its details tab.
-    // An Environment, Machine, rail, widget or file viewer stands in a page that has its own name.
+    // An Environment, Machine, rail, widget or file viewer stands in a page that has its own name. The Database page of
+    // an Environment replaces that page (the Environment never embeds it), so it names the tab as an app page does.
     const destinationContainer = canonicalIdentity.mount.kind === 'destination' ? canonicalIdentity.mount.container : null;
     const isAppPage = destinationContainer === 'appPage' && canonicalIdentity.target.kind === 'app';
-    const setPageTitle = isAppPage ? chromePublisher?.setPageTitle : undefined;
+    const isEnvironmentDatabasePage = destinationContainer === 'appPage' && canonicalIdentity.target.kind === 'deploymentEnvironment'
+        && canonicalIdentity.pluginId === DATABASE_PLUGIN_ID_V1;
+    const setPageTitle = isAppPage || isEnvironmentDatabasePage ? chromePublisher?.setPageTitle : undefined;
     const namesDetailsTab = destinationContainer === 'detailsTab';
     const titlePublishers = React.useMemo(() => {
         if (setDetailTitle === undefined) return { publishPageTitle: undefined, publishPageName: setPageTitle };

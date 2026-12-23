@@ -4156,6 +4156,34 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    // An Environment opens its Database page in place of its own, and embeds every other plugin's page as a section.
+    it.each([['happier.database', 'billing_dev'], ['acme.browser', undefined]] as const)(
+        'lets the page %s opens in an Environment name its tab %s', async (pluginId, title) => {
+            const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+            const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+            const placement = surfacePlacementFixture({
+                binding: { pluginId, destinationId: 'page', rendererId: 'native-panel', container: 'appPage', target: { kind: 'deploymentEnvironment' } },
+                renderer: { kind: 'reactNative', contributionId: 'native-panel' },
+            });
+            const target = primeExactTargetedContributions({ pluginId, occurrenceId: placement.occurrenceId! });
+            const model = withMountedTargetPackage(JSON.parse(JSON.stringify(generatedReactNativeProjection)
+                .replaceAll('acme.browser', pluginId)) as PluginUiProjectionModel, target, { displayName: 'Page', version: '3.2.1' });
+            const setPageTitle = vi.fn();
+            const publisher = { setPageTitle };
+            const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle={false} publisher={publisher}>
+                <PluginSurfacePlacementHost placement={placement} pluginUiProjection={model} machineId="machine_1" serverId="server-a" platform="web"
+                    deploymentEnvironment={{ kind: 'deploymentEnvironment', serverId: 'server-a', projectSourceId: 'billing',
+                        environmentId: 'production', controllerMachineId: 'machine_1', machineId: 'machine_1' }} />
+            </NavigationTitleChromeProvider>);
+            try {
+                await vi.waitFor(() => expect(reactNativeSurfaceProps.length, surfaceFixtureDiagnostics(screen, pluginId)).toBeGreaterThan(0));
+                const { privateHostBindings } = reactNativeSurfaceProps.at(-1) as { privateHostBindings: {
+                    presentationHost: { pageChrome: { publishPageName?: (name: string) => void } } } };
+                privateHostBindings.presentationHost.pageChrome.publishPageName?.('billing_dev');
+                expect(setPageTitle.mock.lastCall?.[0]).toBe(title);
+            } finally { await screen.unmount(); }
+        });
+
     it('hands the bound Machine to Connected Account setup and returns the selected reference', async () => {
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { Modal } = await import('@/modal');
