@@ -17,6 +17,7 @@ import {
 } from '../agentTransitionDivider.js';
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
+import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { WorkerUpdateV1Schema, SessionUpdatePostInputV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
@@ -687,6 +688,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       // Retain the presentation sidecar even when malformed or from a future writer.
       // Its canonical reader validates it without erasing the fallback message.
       [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: z.optional(z.unknown()),
+      [SESSION_EVENT_ACTION_SIDECAR_KEY]: z.optional(z.unknown()),
     }),
   z.looseObject({
       type: z.literal('context-compaction'),
