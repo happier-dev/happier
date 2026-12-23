@@ -199,6 +199,32 @@ test('a completed basis install reclaims obsolete installs while preserving read
   assert.deepEqual(await readdir(`${installed}.refs`), [], 'finite consumer pins are released');
 });
 
+test('an install that owns its capacity prepares UI outputs without asking the host for more',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { fixture, repoDir, env } = await createWorkspace(t, { uiPostinstall: true, dependencyBin: true });
+    const native = await installNativeAdmissionFixture({ root: fixture.path('native') });
+    const requests = [];
+    const refuse = request => {
+      requests.push(request.className);
+      return inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+        observeFilesystem: path => ({ device: path, availableBytes: 1, totalBytes: 60_000_000_000 }) });
+    };
+    const memoryKiB = 64 * 1024 * 1024;
+    const broker = createAdmissionBroker({ root: native.admissionRoot, oldLockPath: fixture.path('legacy.lock'),
+      sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
+      readCpuCapacity: () => 16, admitDisk: refuse, checkDisk: refuse });
+    await broker.start();
+    t.after(() => broker.close());
+    const { withBasisDependencyInstall } = await import('../utils/dev_targets/basis_dependency_install.mjs');
+    const output = await withBasisDependencyInstall({ repoDir, workspaceDirs, ownsCapacity: true, env: { ...env,
+      ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_DEV_TARGET_EXECUTION: '1',
+      HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: native.admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture' } },
+    dir => readFile(join(dir, 'node_modules/react-native-enriched-markdown/lib/module/web/streamingReveal.js'), 'utf8'));
+    assert.equal(output, 'ready');
+    assert.deepEqual(requests, [], 'a run that already holds its share of the host never queues for another');
+  });
+
 test('worker revision install publication retains only the two newest unreferenced generations', async t => {
   const { fixture, repoDir, env } = await createWorkspace(t);
   const treesRoot = fixture.path('worker-stack-state/source-revision-trees');

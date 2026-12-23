@@ -134,6 +134,7 @@ export async function inspectUiPostinstallOutputs(componentDir, installDir, opti
 export async function ensureUiPostinstallOutputs(componentDir, installDir, {
   quiet = false,
   force = false,
+  ownsCapacity = false,
   env = process.env,
   signal,
   runPostinstall,
@@ -191,6 +192,7 @@ export async function ensureUiPostinstallOutputs(componentDir, installDir, {
       await writeJsonAtomic(before.freshness.markerPath, { version: 1, tasks: before.freshness.fingerprints });
     }
   });
+  if (ownsCapacity) return await repairUnderWriter(env, signal);
   return await withDependencyInstallAdmission({
     installDir, env, signal,
     isRequired: force ? undefined : async () =>
