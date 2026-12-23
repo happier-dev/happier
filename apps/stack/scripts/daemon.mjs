@@ -2000,6 +2000,14 @@ export async function stopLocalDaemon({
   ).catch(() => {});
 }
 
+/** The Stack's selected source launch and daemon identity slot describe its
+ * default daemon. A named identity launches its own selection without
+ * replacing them, so it cannot break the default daemon's in-flight attestation. */
+export function stackDaemonSourceSelectionPatch({ cliIdentity, launch, identity }) {
+  if (cliIdentity !== 'default') return null;
+  return { sourceRuntimeLaunch: launch, sourceRuntimeIdentities: { daemon: { selected: identity, loaded: null } } };
+}
+
 export async function startLocalDaemonWithAuth({
   cliBin,
   cliEntrypoint = '',
@@ -2309,10 +2317,8 @@ export async function startLocalDaemonWithAuth({
         return { ok: true, started: false, reason: 'already_selected' };
       }
     }
-    await recordStackRuntimeUpdate(runtimeStatePath, {
-      sourceRuntimeLaunch: launch,
-      ...(recordsDefaultSourceIdentity ? { sourceRuntimeIdentities: { daemon: { selected: identity, loaded: null } } } : {}),
-    });
+    const selection = stackDaemonSourceSelectionPatch({ cliIdentity: resolvedCliIdentity, launch, identity });
+    if (selection) await recordStackRuntimeUpdate(runtimeStatePath, selection);
     const replacement = await restartDaemonViaControlServer({
       cliHomeDir, internalServerUrl, serverUrl: internalServerUrl,
       stackName: resolvedStackName, env: daemonEnv,
@@ -2826,10 +2832,8 @@ export async function startLocalDaemonWithAuth({
     // Retirement above still consumes the incumbent's retained launch. Only
     // then select the prepared successor; the existing launch attestation
     // below publishes its loaded identity after actual daemon readiness.
-    await recordStackRuntimeUpdate(runtimeStatePath, {
-      sourceRuntimeLaunch: sourceRuntimeLaunchUpdate.launch,
-      ...(recordsDefaultSourceIdentity ? { sourceRuntimeIdentities: { daemon: { selected: sourceRuntimeLaunchUpdate.identity, loaded: null } } } : {}),
-    });
+    const selection = stackDaemonSourceSelectionPatch({ cliIdentity: resolvedCliIdentity, ...sourceRuntimeLaunchUpdate });
+    if (selection) await recordStackRuntimeUpdate(runtimeStatePath, selection);
   }
 
   await recordStackRuntimeDaemonPid(runtimeStatePath, null, { daemonDistFingerprint: null }).catch(() => {});

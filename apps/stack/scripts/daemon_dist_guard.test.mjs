@@ -22,6 +22,7 @@ import {
   resolveDaemonDistRestartReason,
   resolveGuardedLocalCliDistSelection,
   resolveGuardedLocalCliDistEntrypoint,
+  stackDaemonSourceSelectionPatch,
   startLocalDaemonWithAuth,
   stopLocalDaemon,
 } from './daemon.mjs';
@@ -1826,6 +1827,15 @@ test('source daemon startup uses its immutable generation without invoking a fai
   assert.equal(await readFile(join(cliDir, 'dist', 'index.mjs'), 'utf-8'), priorDistSource);
   assert.equal(await readFile(join(cliDir, 'dist', '.build-manifest.json'), 'utf-8'), priorDistManifest);
   assert.equal(existsSync(buildFailurePath), false, 'immutable startup and adoption never invoke the shared-dist publisher');
+});
+
+// SYSTEMIC-1115 2026-12-23 14:09Z/14:35Z: identity daemon starts recorded their (stale) launch as the
+// Stack's, so the default daemon's in-flight replacement failed attestation and never published.
+test('only the default daemon selects the Stack source launch', () => {
+  const launch = { entrypoint: '/bundles/tree-daemon-new/apps/cli/src/index.mjs', cliDir: '/bundles/tree-daemon-new/apps/cli', env: {} };
+  assert.deepEqual(stackDaemonSourceSelectionPatch({ cliIdentity: 'default', launch, identity: 'new' }), {
+    sourceRuntimeLaunch: launch, sourceRuntimeIdentities: { daemon: { selected: 'new', loaded: null } } });
+  assert.equal(stackDaemonSourceSelectionPatch({ cliIdentity: 'qa-b', launch, identity: 'new' }), null);
 });
 
 test('CLI-root-only source dist admission consumes the current build result', async (t) => {
