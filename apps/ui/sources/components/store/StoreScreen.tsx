@@ -20,7 +20,7 @@ import {
 } from './discover/StoreDiscoverPages';
 import type { StoreDirectoryKind } from './StoreKindPage';
 import { StoreKindSurface } from './StoreKindSurface';
-import { STORE_KIND_ORDER } from './catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER } from './catalog/storeKinds';
 
 const LazyPluginSettingsHomeScreen = retryableLazy(() => import('@/components/settings/plugins/PluginSettingsHomeScreen'));
 const LazyStoreKindPage = retryableLazy(() => import('./StoreKindPage').then((m) => ({ default: m.StoreKindPage })));
@@ -30,7 +30,7 @@ const LazyInstalledPage = retryableLazy(() => import('./inventory/InstalledPage'
 const LazyStoreUpdatesScreen = retryableLazy(() => import('./updates/StoreUpdatesScreen').then((m) => ({ default: m.StoreUpdatesScreen })));
 const LazyStoreMyListingsScreen = retryableLazy(() => import('./community/StoreMyListingsScreen').then((m) => ({ default: m.StoreMyListingsScreen })));
 
-const DIRECTORY_KINDS = STORE_KIND_ORDER.filter(kind => kind !== 'software' && kind !== 'plugin');
+const DIRECTORY_KINDS = STORE_BROWSE_KIND_ORDER.filter(kind => kind !== 'software' && kind !== 'plugin');
 function isDirectoryKind(kind: unknown): kind is StoreDirectoryKind {
   return typeof kind === 'string' && DIRECTORY_KINDS.some(candidate => candidate === kind);
 }

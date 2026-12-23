@@ -200,6 +200,15 @@ const STORE_KIND_COPY = {
     icon: 'agent',
     desc: 'Reusable agent roles you can assign across sessions and workflows.',
   },
+  crew: {
+    label: 'Crews',
+    one: 'Crew',
+    hint: 'A lead and the agents it works with',
+    icon: 'agent',
+    desc: 'A lead and the agents it works with. You talk to the lead; it starts the others when it needs them.',
+    inApp:
+      'Happier ships ready-made Crews in Settings. Each one opens as a draft you can change before you save it.',
+  },
   launchProfile: {
     label: 'Launch profiles',
     one: 'Launch profile',

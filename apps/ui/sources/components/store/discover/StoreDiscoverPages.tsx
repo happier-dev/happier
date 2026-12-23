@@ -53,7 +53,7 @@ import { useStoreDirectoryState } from '@/components/settings/plugins/model/useP
 import { useStoreUpdatesCount } from '../updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
 import { StoreFollowingSection } from '../community/StoreFollowingSection';
-import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import { BOT_STORE_KIND } from '../catalog/storeKindContributions';
 import { STORE_KIND_GLYPHS, StoreItemMark, storeItemHasArtwork, storeMarkFactsOfReference } from '../catalog/StoreItemMark';
@@ -87,7 +87,7 @@ const JOB_GLYPHS: Readonly<Record<string, IconName>> = {
   fcAlert: 'bug',
   fcPlayO: 'play-circle',
 };
-const KINDS = [...STORE_KIND_ORDER, BOT_STORE_KIND.key];
+const KINDS = [...STORE_BROWSE_KIND_ORDER, BOT_STORE_KIND.key];
 type ComposedKind = typeof KINDS[number];
 
 function useStoreNavigation() {

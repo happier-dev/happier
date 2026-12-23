@@ -35,7 +35,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import type { StoreColumnField } from './catalog/storeColumnAdapter';
-import { STORE_KIND_ORDER, storeKinds } from './catalog/storeKinds';
+import { STORE_BROWSE_KIND_ORDER, storeKinds } from './catalog/storeKinds';
 import { useStoreFilterFields } from './catalog/useStoreFilterFields';
 import { StoreDirectoryUnavailable } from './StoreDirectoryUnavailable';
 import { ContributedStoreKindSections, useContributedStoreKinds, selectContributedStoreKinds } from './StoreKindSurface';
@@ -63,7 +63,7 @@ import { StoreRegistryIdentityProvider } from './catalog/StoreRegistryIdentity';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
 /** Search reads in this order: the kinds people add most first, Plugins last (lab `h:search`). */
-const KIND_ORDER = STORE_KIND_ORDER;
+const KIND_ORDER = STORE_BROWSE_KIND_ORDER;
 const ROW_MARK_PX = 26;
 const NO_CURATION: RegistryCuration['curation'] = [];
 const STATED_KIND: readonly StoreColumnField[] = ['kind'];

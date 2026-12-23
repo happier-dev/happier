@@ -303,7 +303,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 const adoption = await import('./community/adoptStoreItem');
                 const itemId = payload.kind === 'workflow'
                     ? await adoption.adoptStoreWorkflow(source, lifetime)
-                    : isWave2CommunityArtifactKindV1(payload.kind)
+                    : isWave2CommunityArtifactKindV1(payload.kind) && payload.kind !== 'crew'
                         ? await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
                         : payload.kind === 'designTemplate' || payload.kind === 'designSystem'
                             ? await adoption.adoptStoreDesign(payload.kind, source, lifetime)

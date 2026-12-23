@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, type View } from 'react-native';
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import type { EntityDragScopeV1, EntityDropAdmissionV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -45,7 +45,7 @@ const glyphs = { before: 'above', inside: 'nest', after: 'below' } as const;
 export function useCrewRowDrag(context: CrewRowDragContext, rowId: string, title: string, isLead: boolean, editable: boolean) {
     const runtime = useEntityDragDropRuntime();
     const { openMoveSheet } = useSessionListMoveSheet();
-    const hostRef = React.useRef<View | null>(null);
+    const hostRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const { getBounds, measure, onLayout } = useDragSessionWindowBounds(runtime, hostRef);
     const sourceId = JSON.stringify(['crew-row', context.editorId, rowId]);
     const scope = context.scope ?? INACTIVE_SCOPE;
@@ -57,7 +57,7 @@ export function useCrewRowDrag(context: CrewRowDragContext, rowId: string, title
         runtime, sourceId, enabled: canDrag, describe: () => title,
     });
     const dropRef = useEntityDropDomBinding(enabled ? runtime : undefined);
-    const setHostRef = React.useCallback((node: View | null) => {
+    const setHostRef = React.useCallback((node: React.ComponentRef<typeof View> | null) => {
         hostRef.current = node;
         dropRef(node);
     }, [dropRef]);

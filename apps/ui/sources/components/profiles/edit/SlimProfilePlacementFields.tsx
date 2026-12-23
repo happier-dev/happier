@@ -37,7 +37,7 @@ const ASK = 'ask';
 const FIXED = 'fixed';
 const MANAGED = 'managed';
 
-type FixedPlacement = Extract<PlacementPreference, { fixed: unknown }>;
+type FixedPlacement = Extract<Exclude<PlacementPreference, string | null | undefined>, { fixed: unknown }>;
 const fixedOf = (placement: PlacementPreference): FixedPlacement | null =>
     placement && typeof placement === 'object' && 'fixed' in placement ? placement : null;
 

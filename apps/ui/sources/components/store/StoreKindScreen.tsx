@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { storeKinds, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
 
-export type StoreKindList<Kind extends StoreKind> = ReturnType<(typeof storeKinds)[Kind]['useList']>;
+export type StoreKindList<Kind extends StoreKind> = ReturnType<NonNullable<(typeof storeKinds)[Kind]['useList']>>;
 type KindProps<Kind extends StoreKind> = Readonly<{
     input: StoreListInput;
     demand: StoreDemand;

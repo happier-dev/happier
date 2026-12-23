@@ -80,7 +80,7 @@ export async function prepareStoreCrewDraft(
   const artifactId = randomUUID();
   const prepared = materializeStoreItemCopyV1({ kind: 'crew', source }, item, artifactId, recipient.scope);
   if (!prepared) throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
-  const copy = readPortableCrewV1(typeof prepared.body === 'string' ? JSON.parse(prepared.body) : null);
+  const copy = readPortableCrewV1('body' in prepared ? JSON.parse(prepared.body) : null);
   if (!copy) throw new Error('invalid_payload');
   const draft = preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
     ...CrewStoreCopyV1Schema.parse(prepared.header.storeCopy), title: item.summary.title,

@@ -11,10 +11,10 @@ import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { StoreAppKind, StoreThemeKind, StorePetKind, StoreDesignTemplateKind, StoreDesignSystemKind, StoreWorkflowKind, StoreAssetKind, StoreStarterKind, StoreBrowserExtensionKind, StoreMcpKind, StoreSkillKind, StoreAgentKind, StoreProviderKind, StorePluginKind, StoreSoftwareKind,
     type StoreKindList } from './StoreKindScreen';
-import { storeKinds, STORE_KIND_ORDER, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
+import { storeKinds, STORE_BROWSE_KIND_ORDER, type StoreBrowseKind, type StoreDemand, type StoreKind, type StoreListInput } from './catalog/storeKinds';
 import { compileStoreDemandMatcher, storeColumnAdapter, storeDemandMatches, storeRowFacts, type StoreColumnField, type StoreSearchRow } from './catalog/storeColumnAdapter';
 
-export type StoreSearchLists = Readonly<{ [Kind in StoreKind]?: StoreKindList<Kind> }>;
+export type StoreSearchLists = Readonly<{ [Kind in StoreBrowseKind]?: StoreKindList<Kind> }>;
 type StoreFilter = ReturnType<typeof useSettingsColumnFilter<StoreColumnField>>;
 export type StoreSearchState = Readonly<{
     /** Collection items are the native producer rows, retaining their identity without reconciliation here. */
@@ -102,7 +102,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     const kinds = React.useMemo(() => {
         const matchesKind = compileStoreDemandMatcher(filters, ['kind']);
         const allowsNullSource = sourceIds === undefined && storeDemandMatches(filters, { source: null });
-        return STORE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
+        return STORE_BROWSE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
             && (kind !== 'provider' && kind !== 'software' || allowsNullSource));
     }, [props.kind, filters.kind, filters.source, sourceIds]);
     const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope, interactiveSearch: true }),

@@ -13,6 +13,9 @@ import type { CapabilityPreviewContext } from '@/sync/domains/capabilities/sessi
 
 import type { SessionAuthoringMcpContext } from './sessionAuthoringFieldControls';
 
+/** A setup that names no Machine still chooses its tools, from what any Machine can offer. */
+type SessionAuthoringCapabilitiesContext = Omit<SessionAuthoringMcpContext, 'machineId'> & Readonly<{ machineId: string | null }>;
+
 /**
  * The controlled "This session gets" selection for an authoring value (workflow default, step override,
  * trigger). The chip, its preview against the exact Machine and folder, and the sheet are the composer's
@@ -31,7 +34,7 @@ const AUTOMATIC_SELECTION: SessionCapabilitySelectionV1 = SessionCapabilitySelec
  */
 export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
     agentId: string;
-    context: SessionAuthoringMcpContext;
+    context: SessionAuthoringCapabilitiesContext;
 }> & (
     | Readonly<{ value: SessionCapabilitySelectionV1 | null | undefined; onChange: (value: SessionCapabilitySelectionV1) => void; itemEditing?: never }>
     | Readonly<{ value?: never; onChange?: never; itemEditing: Readonly<{
@@ -82,7 +85,7 @@ export function useSessionAuthoringCapabilitiesChip(props: Readonly<{
 
 export function SessionAuthoringCapabilitiesField(props: Readonly<{
     agentId: string;
-    context: SessionAuthoringMcpContext;
+    context: SessionAuthoringCapabilitiesContext;
     value: SessionCapabilitySelectionV1 | null | undefined;
     onChange: (value: SessionCapabilitySelectionV1) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
