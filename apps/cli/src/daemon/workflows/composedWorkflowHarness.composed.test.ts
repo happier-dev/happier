@@ -39,7 +39,7 @@ import {
   WorkflowStepSchema,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   openWorkflowCheckpointStoredEnvelopeV1,
-  openWorkflowProgressStoredEnvelopeV1,
+  openWorkflowProgressSnapshotV1,
   materializeWorkflowAcceptedSnapshotV1,
   parseWorkflowStoredContentEnvelopeV1,
   prepareWorkflowRunDataKeyV1,
@@ -654,7 +654,7 @@ function storageLosingFirstSettlement(kit: WorkflowRunStorageTestkit) {
 function openRowProgress(kit: WorkflowRunStorageTestkit, index: WorkflowRunInvocationIndexV1, runCrypto: WorkflowRunDataKeyV1 = { mode: 'plain' }) {
   const row = kit.rowById(index.id);
   if (!row) throw new Error('missing_row');
-  const opened = openWorkflowProgressStoredEnvelopeV1({
+  const opened = openWorkflowProgressSnapshotV1({
     ...runCrypto,
     binding: {
       v: 1, purpose: 'invocation_progress', accountId: kit.run().ownerAccountId, runId: index.runId,
@@ -662,6 +662,7 @@ function openRowProgress(kit: WorkflowRunStorageTestkit, index: WorkflowRunInvoc
       memberOrdinal: index.memberOrdinal, attempt: index.attempt,
     },
     envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+    destinationEnvelopes: row.destinationEnvelopes,
   });
   if (opened.kind !== 'available') throw new Error(opened.kind);
   return WorkflowProgressEnvelopeV1Schema.parse(opened.content);
@@ -1326,7 +1327,7 @@ it.skipIf(process.platform === 'win32')('locates Muse installed by its declared 
   expect(await deliverMuseToSshGuest('installed')).toMatch(/\/guest\/\.local\/bin\/muse$/u);
 });
 
-it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-claim-root', 'terminal-write-lost', 'terminal-expired', 'parent-write-lost', 'miswired', 'requester-home', 'requester-home-reconstructed', 'permanent-refusal', 'missing-requester-profile',
+it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-correspondence-reply', 'terminal-write-lost', 'terminal-expired', 'parent-write-lost', 'miswired', 'requester-home', 'requester-home-reconstructed', 'permanent-refusal', 'missing-requester-profile',
   ...(process.platform === 'win32' ? [] : ['ssh-missing-curl', 'ssh-missing-curl-recovered', 'ssh-wrong-location'] as const),
 ] as const)('settles a proven cold startup failure through its original operation (%s)', async mode => {
   const ssh = mode === 'ssh-missing-curl' || mode === 'ssh-missing-curl-recovered' || mode === 'ssh-wrong-location';
@@ -1404,34 +1405,35 @@ it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-claim-root', 'term
     return { status: 'opened', request: { kind: 'create', sessionId, cwd: directory } };
   } });
   const sessionStartup: WorkflowSessionStartup = async input => {
-    if (mode === 'retained' && !rejoined) {
-      rejoined = true;
-      await operations.observeExecution({ actionId: 'session.spawn_new', actionRequestId: input.creationKey,
-        input: {}, execute: async () => refuse() }).catch(() => undefined);
+    const host = {
+      serverId: 'server-1', machineId, observeExecution: async request => {
+        expect(request.actionRequestId?.startsWith(creationKey)).toBe(true);
+        if (mode === 'rejoined' && !rejoined) {
+          rejoined = true;
+          await operations.observeExecution({ ...request, execute: async () => refuse() }).catch(() => undefined);
+        }
+        return operations.observeExecution(request);
+      }, rpcContext: {},
+      transport: operation => ({ spawn: (request, options) => handler(request, { ...options, localActionContext: operation }),
+        resolveSpawnSessionByNonce: async () => { throw new Error('must_not_replace_startup'); } }),
+      observeOperation: async (target, options) => expired ? { kind: 'not_found' } : operations.handlers.getV2({
+        operationId: mode === 'miswired' ? 'foreign-operation' : target.operationId,
+        ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+      }, options.signal ? { signal: options.signal } : undefined),
+      cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+    } satisfies Parameters<typeof runObservedWorkflowSessionStartup>[1];
+    if (mode === 'retained') {
+      await expect(runObservedWorkflowSessionStartup({ ...input, onObservation: undefined }, host))
+        .rejects.toMatchObject({ code: expectedCode });
+      return runObservedWorkflowSessionStartup({ ...input,
+        retainedOperation: { key: 'startup', serverId: 'server-1', machineId, operationId: 'failed-start' },
+      }, host);
     }
-    return runObservedWorkflowSessionStartup({ ...input,
-    ...(mode === 'retained' ? { retainedOperation: { key: 'startup', serverId: 'server-1', machineId, operationId: 'failed-start' } } : {}),
-  }, {
-    serverId: 'server-1', machineId, observeExecution: async request => {
-      expect(request.actionRequestId?.startsWith(creationKey)).toBe(true);
-      if (mode === 'rejoined' && !rejoined) {
-        rejoined = true;
-        await operations.observeExecution({ ...request, execute: async () => refuse() }).catch(() => undefined);
-      }
-      return operations.observeExecution(request);
-    }, rpcContext: {},
-    transport: operation => ({ spawn: (request, options) => handler(request, { ...options, localActionContext: operation }),
-      resolveSpawnSessionByNonce: async () => { throw new Error('must_not_replace_startup'); } }),
-    observeOperation: async (target, options) => expired ? { kind: 'not_found' } : operations.handlers.getV2({
-      operationId: mode === 'miswired' ? 'foreign-operation' : target.operationId,
-      ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
-    }, options.signal ? { signal: options.signal } : undefined),
-    cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
-    });
+    return runObservedWorkflowSessionStartup(input, host);
   };
   const sessionInput = sessionInputBoundary();
   const interrupted = new AbortController();
-  let rejectCorrespondence = mode === 'lost-claim' || mode === 'lost-claim-root';
+  let rejectCorrespondence = mode === 'lost-claim' || mode === 'lost-correspondence-reply';
   let rejectTerminalWrite = mode === 'terminal-write-lost' || mode === 'terminal-expired' || mode === 'ssh-missing-curl-recovered';
   let rejectParentSettlement = mode === 'parent-write-lost' || mode === 'requester-home-reconstructed';
   const coordinate = workflowDaemonProcess({ storage: { ...kit, execute: async (operation, options) => {
@@ -1445,10 +1447,9 @@ it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-claim-root', 'term
       throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
     }
     if (rejectCorrespondence && operation.operation === 'invocations.fact' && operation.lifecycle === 'running'
-      && (mode === 'lost-claim'
-        ? operation.invocationId === rowFor(kit, 'launch')?.id
-        : operation.invocationId !== rowFor(kit, 'launch')?.id && rowFor(kit, 'launch')?.lifecycle === 'running')) {
+      && operation.invocationId === rowFor(kit, 'launch')?.id) {
       rejectCorrespondence = false;
+      if (mode === 'lost-correspondence-reply') await kit.execute(operation, options);
       interrupted.abort(new WorkflowRuntimeInterruption());
       return refuse();
     }
@@ -1466,14 +1467,14 @@ it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-claim-root', 'term
     expect(rowFor(kit, 'launch')?.lifecycle).toBe('running');
     expired = mode === 'terminal-expired';
   }
-  if (mode === 'lost-claim' || mode === 'lost-claim-root') {
+  if (mode === 'lost-claim' || mode === 'lost-correspondence-reply') {
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness,
       acceptedEnvelope, signal: interrupted.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
     expect(rowFor(kit, 'launch')?.lifecycle).toBe(mode === 'lost-claim' ? 'pending' : 'running');
     const execution = openRowProgress(kit, rowFor(kit, 'launch')!).execution;
     if (mode === 'lost-claim') expect(execution).toBeUndefined();
     else expect(execution).toMatchObject({ kind: 'action', actionId: 'session.spawn_new', output: { operation: { state: 'running' } } });
-    expect(await operations.handlers.getV2({ operationId: 'failed-start' })).toMatchObject({ kind: 'found', operation: {
+    expect(await operations.handlers.getV2({ operationId: 'failed-start', waitForTerminal: true })).toMatchObject({ kind: 'found', operation: {
       state: 'failed', error: { errorCode: 'ERR_BAD_REQUEST', error: refusalMessage },
     } });
   }
@@ -1616,7 +1617,7 @@ it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-claim-root', 'term
   else expect(sessionInput.enqueue).not.toHaveBeenCalled();
   expect(rowFor(kit, 'must-not-admit')).toBeUndefined();
   expect(launches).toBe(transientHome ? 2
-    : typedRefusal || mode === 'fresh' || mode === 'terminal-write-lost' || mode === 'terminal-expired' || mode === 'parent-write-lost' ? 1 : 0);
+    : typedRefusal || mode === 'fresh' || mode === 'retained' || mode === 'lost-correspondence-reply' || mode === 'terminal-write-lost' || mode === 'terminal-expired' || mode === 'parent-write-lost' ? 1 : 0);
 });
 
 it('retains the original cold Session setup operation in durable Workflow progress until native open', async () => {
@@ -2269,7 +2270,7 @@ it.each(['before-native-admission', 'active'] as const)('persists a delayed nati
   }
 });
 
-it('reclaims a pending Agent leaf after its input persisted but the root projection write rolled back', async () => {
+it('reclaims a pending Agent leaf after losing the reply to its persisted authored input', async () => {
   const directory = await projectDirectory();
   const runId = '41414141-4141-4141-8141-414141414141';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
@@ -2278,26 +2279,23 @@ it('reclaims a pending Agent leaf after its input persisted but the root project
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed',
     origin: { kind: 'direct' }, acceptedEnvelope });
   const sessionInput = sessionInputBoundary();
-  let rejectedProjection = false;
+  let lostAdmissionReply = false;
   // Storage HTTP is the system boundary. Match the R41 durable state: the
   // first leaf's authored input is committed, but no workspace/input effect is.
   const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation) => {
+    const response = await kit.execute(operation);
     const first = rowFor(kit, 'first');
-    const root = rowFor(kit, '$root');
-    if (!rejectedProjection && operation.operation === 'invocations.fact'
-      && operation.invocationId === root?.id && first
-      && openRowProgress(kit, first).input !== undefined) {
-      rejectedProjection = true;
-      throw Object.assign(new Error('database_transaction_conflict_exhausted'), {
-        response: { status: 500, data: { error: 'database_transaction_conflict_exhausted' } },
-      });
+    if (!lostAdmissionReply && operation.operation === 'invocations.admit' && first
+      && first.lifecycle === 'pending' && openRowProgress(kit, first).input !== undefined) {
+      lostAdmissionReply = true;
+      throw new WorkflowRuntimeInterruption();
     }
-    return await kit.execute(operation);
+    return response;
   } };
   const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope };
   await expect(workflowDaemonProcess({ storage, sessionInput, directory })(claim))
-    .rejects.toThrow('database_transaction_conflict_exhausted');
-  expect(rejectedProjection).toBe(true);
+    .rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+  expect(lostAdmissionReply).toBe(true);
   const pending = rowFor(kit, 'first')!;
   expect(pending.lifecycle).toBe('pending');
   expect(openRowProgress(kit, pending)).toMatchObject({ input: { document: { text: 'first' } } });
