@@ -469,13 +469,13 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
     }), [animationEnabled, disclosure, testID, theme, title]);
 }
 
-/** The shared disclosure owns its state; core exposes that same intent through the mounted command. */
+/** The shared disclosure owns its state: a press opens it directly, and agents reach the same toggle as a mounted command. */
 function SurfaceStateDetailsToggle(props: React.ComponentProps<typeof HappierDisclosureToggle> & Readonly<{ title: string }>) {
     const { title, ...toggleProps } = props;
     const modalId = useModalContentId();
-    const commands = useCurrentUiContextLocalCommands([{ key: 'toggle', title: `${title}: ${props.label}`, invoke: props.onPress }],
-        { foregroundOverlay: modalId !== null, unbound: 'local' });
-    return <HappierDisclosureToggle {...toggleProps} onPress={() => { void commands.invoke('toggle'); }} />;
+    useCurrentUiContextLocalCommands([{ key: 'toggle', title: `${title}: ${props.label}`, invoke: props.onPress }],
+        { foregroundOverlay: modalId !== null });
+    return <HappierDisclosureToggle {...toggleProps} />;
 }
 
 /**

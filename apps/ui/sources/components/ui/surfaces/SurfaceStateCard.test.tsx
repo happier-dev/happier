@@ -82,6 +82,9 @@ describe('SurfaceStateCard', () => {
             expect(command).toBeDefined();
             await screen.pressByTestIdAsync('workspace-details-details-toggle');
             expect(screen.findByTestId('workspace-details-details-code')).toBeNull();
+            // A person can click a visible card beside the current area; only agents are held to that area.
+            await screen.pressByTestIdAsync('underlay-details-details-toggle');
+            expect(screen.findByTestId('underlay-details-details-code')?.props.children).toBe('underlay_failure');
             await screen.update(<View />);
             expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
                 input: { commandId: command!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
