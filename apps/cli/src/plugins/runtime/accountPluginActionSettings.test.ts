@@ -51,9 +51,8 @@ it.each([
                         principal: { kind: 'host' as const }, admittedPermissionCeiling: 'read-only' as const,
                     } } } : {}),
             });
-            expect(result, result.ok ? 'ok' : result.errorCode).toMatchObject(retirement === 'rotate' || retirement === 'revoke'
-                ? { ok: false, errorCode: 'plugin_settings_account_context_changed' }
-                : { ok: true, result: {
+            // An admitted Action keeps the sign-in it started with; changing the stored one stops the next request.
+            expect(result, result.ok ? 'ok' : result.errorCode).toMatchObject({ ok: true, result: {
                 value: 'https://configured.example', readerMethods: ['describe', 'get', 'snapshot', 'watch'],
             } });
             expect(recordReads).toBe(1);
