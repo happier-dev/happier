@@ -7016,10 +7016,31 @@ describe('daemon contribution registry projection rpc handler', () => {
             agents: [],
             actions: [workflowAction],
             resources: [],
-            occurrenceIdsByPluginId: { [workflowPluginId]: 'occ-wf-1', [composerPluginId]: 'occ-comp-1' },
+            occurrenceIdsByPluginId: {
+                [workflowPluginId]: createPluginRuntimeOccurrenceId(workflowPluginId),
+                [composerPluginId]: createPluginRuntimeOccurrenceId(composerPluginId),
+            },
             activationTargets: [
-                { pluginId: workflowPluginId, manifest: workflowManifest, sourceSpec: { kind: 'localPath', path: '/tmp/acme-wf' } as never },
-                { pluginId: composerPluginId, manifest: composerManifest, sourceSpec: { kind: 'localPath', path: '/tmp/acme-comp' } as never },
+                {
+                    provenance: 'external',
+                    source: { kind: 'path' },
+                    pluginId: workflowPluginId,
+                    manifestPath: '/tmp/acme-wf/.happier-plugin/plugin.json',
+                    daemonEntryPath: '/tmp/acme-wf/daemon.mjs',
+                    sourceSpec: { kind: 'path', locator: '/tmp/acme-wf', trustPolicy: 'local_trusted', installPolicy: 'link' },
+                    activationEvents: ['startup'],
+                    manifest: workflowManifest,
+                },
+                {
+                    provenance: 'external',
+                    source: { kind: 'path' },
+                    pluginId: composerPluginId,
+                    manifestPath: '/tmp/acme-comp/.happier-plugin/plugin.json',
+                    daemonEntryPath: '/tmp/acme-comp/daemon.mjs',
+                    sourceSpec: { kind: 'path', locator: '/tmp/acme-comp', trustPolicy: 'local_trusted', installPolicy: 'link' },
+                    activationEvents: ['startup'],
+                    manifest: composerManifest,
+                },
             ],
             introspectionContributions: [
                 {

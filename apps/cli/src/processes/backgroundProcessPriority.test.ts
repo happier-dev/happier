@@ -48,7 +48,7 @@ describe('backgroundProcessPriority', () => {
     const setPriority = vi.fn();
     const unref = vi.fn();
     const on = vi.fn();
-    const spawnHelper = vi.fn(() => ({ on, unref } as unknown as ReturnType<typeof import('node:child_process').spawn>));
+    const spawnHelper = vi.fn(() => ({ on, unref } as unknown as ReturnType<typeof import('node:child_process').spawn>)) as unknown as typeof import('node:child_process').spawn;
 
     applyBackgroundChildPriority(1234, { platform: 'linux', setPriority, spawnHelper });
     expect(setPriority).toHaveBeenLastCalledWith(1234, osConstants.priority.PRIORITY_LOW);
