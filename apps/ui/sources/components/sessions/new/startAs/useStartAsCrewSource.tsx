@@ -11,6 +11,8 @@ import { CrewRosterList } from '@/components/settings/crews/CrewRosterList';
 import { crewRowSetupLabel } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewLeadProblem } from '@/components/settings/crews/useCrewLeadProblem';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListProps } from '@/components/ui/selectionList';
@@ -70,12 +72,12 @@ export function useStartAsCrewSource(
       sections: [{
         id: 'who',
         title: t('newSession.crewStart.who'),
-        content: <StartAsCrewRoster api={api} ready={ready} crewId={crew.crewId} roleNames={roleNames} markId={markId}
+        content: <StartAsCrewRoster serverId={serverId} api={api} ready={ready} crewId={crew.crewId} roleNames={roleNames} markId={markId}
           selection={selection?.value === crew.crewId ? selection : undefined} />,
       }],
     },
     };
-  }, [api, leadProblem, markId, ready, roleNames, selection]);
+  }, [api, leadProblem, markId, ready, roleNames, selection, serverId]);
 
   const { failure, items, pending, refresh } = crews;
   // One failure is one source object: the picker's Retry asks again only for a failure it has already shown.
@@ -137,7 +139,8 @@ export function useStartAsCrewSource(
 }
 
 /** Who is in a Crew: its lead, then the agents under it. Read when its details show; a chosen Crew is already read. */
-function StartAsCrewRoster({ api, ready, crewId, roleNames, markId, selection }: Readonly<{
+function StartAsCrewRoster({ serverId, api, ready, crewId, roleNames, markId, selection }: Readonly<{
+  serverId?: string | null;
   markId: ReturnType<typeof useCrewMarkIds>;
   api: CrewEditorActions;
   ready: boolean;
@@ -146,6 +149,7 @@ function StartAsCrewRoster({ api, ready, crewId, roleNames, markId, selection }:
   selection?: NewSessionCrewSelection;
 }>) {
   const styles = stylesheet;
+  const presentEngine = useRoleEnginePresentation(serverId);
   const detail = useCrewDetail(api, crewId, ready && selection === undefined);
   const crew = selection?.selectedCrew ?? (detail.result?.ok ? detail.result.value.crew : null);
   const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
@@ -161,7 +165,11 @@ function StartAsCrewRoster({ api, ready, crewId, roleNames, markId, selection }:
   }
   return <CrewRosterList crew={crew} density="compact" agentIdForRow={agentIdForRow}
     titleOf={(row) => row.label ?? (row.roleId ? roleNames.get(row.roleId) ?? t('roles.rail.unavailableRole') : t('crews.rowName'))}
-    metaOf={(row) => (row.setup ? crewRowSetupLabel(row.setup, '') : undefined)} />;
+    metaOf={({ setup }) => {
+      if (!setup) return undefined;
+      const engine = setup.kind === 'custom' ? readSetupEngine(setup.setup) : undefined;
+      return (engine && presentEngine(engine).label) ?? crewRowSetupLabel(setup, '');
+    }} />;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

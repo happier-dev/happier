@@ -160,9 +160,9 @@ export function CrewRosterRow(props: Readonly<{
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} title={title} subtitle={open ? undefined : row.job || undefined}
             titleQualifier={qualifier || undefined}
-            // On a phone the engine alone says what a Custom agent is.
+            // The engine alone says what a Custom agent is.
             titleMeta={joinHappierFacts(props.engineLabel,
-                row.setup && !(phone && row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
+                row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
             icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
             accessibilityState={{ expanded: open }}

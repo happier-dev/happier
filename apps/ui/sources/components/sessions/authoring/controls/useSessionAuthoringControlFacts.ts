@@ -68,10 +68,12 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     /** The project folder on that Machine; with the Machine it scopes the MCP preview. */
     directory?: string | null;
     requireWorkspaceWriteDenial?: boolean;
+    /** The saved Agent, which stays listed by name, not selectable, when `requireWorkspaceWriteDenial` leaves it out. */
+    savedAgentTargetKey?: string;
     catalogDemanded?: boolean;
     profilesDemanded?: boolean;
 }>): SessionAuthoringCatalogFacts {
-    const { machineId, requireWorkspaceWriteDenial, catalogDemanded = true, profilesDemanded = true } = params;
+    const { machineId, requireWorkspaceWriteDenial, savedAgentTargetKey, catalogDemanded = true, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
@@ -147,9 +149,14 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const machineAgents = useObservedMachineAgents({ serverId, machineId }).agents;
     const { agentTargets, retainedAgentTargets } = React.useMemo(() => {
         const agentTargets: SessionAuthoringAgentTargetOption[] = [];
+        const retainedEntries = [...backendEntries.retained];
         for (const entry of backendEntries.current) {
             const capabilities = projectionInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
-            if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
+            // Without a Machine the Agent's own declaration answers.
+            if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial((capabilities ?? entry.agentCatalogEntry.capabilities)?.sessions)) {
+                if (entry.backendTargetKey === savedAgentTargetKey) retainedEntries.push(entry);
+                continue;
+            }
             // A configured backend with no machine projection has no resolvable
             // Agent contribution. Offering it would author a target the ingress
             // normalizer rejects, so it is left out rather than guessed.
@@ -228,9 +235,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
             });
         }
         const retainedAgentTargets: SessionAuthoringAgentTargetOption[] = [];
-        for (const entry of backendEntries.retained) {
+        for (const entry of retainedEntries) {
             const capabilities = catalogInputs?.pluginProjectionV2?.agentsById[entry.agentId]?.capabilities;
-            if (requireWorkspaceWriteDenial && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
+            if (requireWorkspaceWriteDenial && entry.backendTargetKey !== savedAgentTargetKey && !supportsAgentWorkspaceWriteDenial(capabilities?.sessions)) continue;
             const target = resolveAgentExecutionTargetForBackendTarget({
                 backendTarget: stripBackendTargetSourceKind(entry.backendTarget),
                 daemonMergedProjectionInputs: catalogInputs,
@@ -242,7 +249,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
             });
         }
         return { agentTargets, retainedAgentTargets };
-    }, [backendEntries, catalogInputs, directTranscriptsEnabled, localizePluginText, machineAgents, machineId, projectionInputs, requireWorkspaceWriteDenial, settings]);
+    }, [backendEntries, catalogInputs, directTranscriptsEnabled, localizePluginText, machineAgents, machineId, projectionInputs, requireWorkspaceWriteDenial, savedAgentTargetKey, settings]);
 
     /**
      * Which Agent New Session would preselect here, resolved by that same owner

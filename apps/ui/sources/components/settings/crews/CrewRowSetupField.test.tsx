@@ -7,12 +7,15 @@ import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutat
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -36,7 +39,7 @@ const CREW: CrewArtifactV1 = {
 };
 
 /** One Home whose crews and presets are stored by its own HTTP routes; only what the app writes ever appears there. */
-async function openCrew({ background = false, saved = [], gonePreset, goneCrew }: { background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string; goneCrew?: string } = {}) {
+async function openCrew({ background = false, saved = [], gonePreset, goneCrew, childAgent }: { childAgent?: string; background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string; goneCrew?: string } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
@@ -48,21 +51,26 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew }
     const goneSetup: CrewRowV1['setup'] = gonePreset ? { kind: 'preset', presetId: 'gone', presetName: gonePreset }
         : goneCrew ? { kind: 'crew', crewId: 'gone', crewName: goneCrew } : undefined;
     store('delivery', goneSetup ? { ...CREW, members: CREW.members.map(row => row.rowId === 'build' ? { ...row, setup: goneSetup } : row) } : CREW);
+    if (childAgent) store('delivery', { ...CREW, members: CREW.members.map(row => row.rowId === 'child'
+        ? { ...row, setup: { kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, preferredAgentTargetKey: childAgent } } } : row) });
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
+    const promptLibrary = createPromptLibraryCatalogBoundary();
     const state = { refusePresets: false };
     const served = await serveActionHomes({
         homes: [
             { key: 'home', serverUrl: 'https://crew-setup.test', accountId: 'owner', currentAccount: true },
             ...(background ? [{ key: 'focused', serverUrl: 'https://crew-focused.test', accountId: 'other-owner', currentAccount: true }] : []),
         ],
-        route: request => {
+        route: async request => {
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             const addressed = request.home === 'home';
             const localPresets = addressed ? presets : [];
             const transferControl = { status: 'absent' } as const;
             if (request.path.endsWith('/profiles/reference-guard')) return Response.json({ status: 'ready', revision: 'absent' });
             if (request.path.endsWith('/profiles/transfer')) return Response.json(transferControl);
+            // Role overrides, without which no Role is known.
+            if (request.path.startsWith('/v1/account/entity-rows/prompt-library')) return await promptLibrary.handle(request.path) ?? undefined;
             if (request.path === '/v1/account/entity-rows/profiles') return Response.json({ status: 'listed', rows: localPresets,
                 nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 'absent', transferControl });
             if (request.path === PROFILE_RECORD_READ_ROUTE_V1 && request.method === 'POST') {
@@ -100,7 +108,8 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew }
     const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
     return {
-        presets, state, serverId: served.homes.home!.id, find, banner, press, row, setupLabel, stored,
+        presets, state, serverId: served.homes.home!.id, find, banner, press,
+        agentChoices: () => screen.findAllByType(AgentInputChipPickerPopover).flatMap(picker => picker.props.open ? picker.props.options.map(option => option.id) : []), row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
             .map(({ home, accountId }) => ({ home, accountId })),
@@ -130,14 +139,13 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     f.state.refusePresets = true;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.banner('crew.row.build.setup.custom.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
-    expect(f.row('build')).not.toHaveProperty('setup');
+    expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
 
     f.state.refusePresets = false;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.row('build')?.setup).toEqual({ kind: 'preset', presetId: f.presets[0]?.id, presetName: 'Careful builder' }));
     expect(f.presets).toHaveLength(1);
     expect(f.presets[0]?.content).toMatchObject({ v: { definition: { profile: { name: 'Careful builder', placement: { kind: 'managed' } } } } });
-    expect(f.crewWrites()).toBe(1);
 
     await f.press('crew.row.build.setup.trigger');
     await f.press('crew.row.build.setup:own');
@@ -174,14 +182,12 @@ it('saves the Custom agent on the Crew Home while another Account is focused', a
     expect(f.setupLabel('build')).toBe('Setup: Crew Home only');
 });
 
-it('keeps a Custom agent in the row only, and Cancel writes nothing', async () => {
+it('applies a Custom agent to the row as each choice is made, and writes nothing before one', async () => {
     const f = await openCrew();
     await f.openRow('build');
     await f.press('crew.row.build.setup.trigger');
     await f.press('crew.row.build.setup.custom.open');
-    await f.press('crew.row.build.setup.custom.placement');
-    await f.press('crew.row.build.setup.custom.placement.menu:automatic');
-    await f.press('crew.row.build.setup.custom.cancel');
+    await f.press('crew.row.build.setup.custom.done');
     expect(f.crewWrites()).toBe(0);
 
     await f.press('crew.row.build.setup.trigger');
@@ -190,13 +196,39 @@ it('keeps a Custom agent in the row only, and Cancel writes nothing', async () =
     await f.press('crew.row.build.setup.custom.placement.menu:automatic');
     // A menu applies its choice one frame after it closes; the chip says when it has.
     await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
-    await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: 'automatic' } }), { timeout: 10_000 });
+    await f.press('crew.row.build.setup.custom.done');
     expect(f.crewWrites()).toBe(1);
     expect(f.presets).toEqual([]);
     await f.reopen();
     await f.openRow('build');
     expect(f.setupLabel('build')).toMatch(/^Setup: Custom agent/);
+});
+
+it('offers a read-only Role only the Agents that can be kept from changing files', async () => {
+    const f = await openCrew();
+    const openChoices = async (rowId: string) => {
+        await f.openRow(rowId);
+        await f.press(`crew.row.${rowId}.setup.trigger`);
+        await f.press(`crew.row.${rowId}.setup.custom.open`);
+        await f.press(`crew.row.${rowId}.setup.custom-agentTarget`);
+        await vi.waitFor(() => expect(f.agentChoices()).toContain('agent:happier.agent.claude/claude'));
+    };
+    await openChoices('child');
+    // The Roles arrive from the Home after the row opens.
+    await vi.waitFor(() => expect(f.agentChoices()).not.toContain('agent:happier.agent.kilo/kilo'), { timeout: 10_000 });
+    expect(f.agentChoices()).toContain('agent:happier.agent.claude/claude');
+    await openChoices('build');
+    expect(f.agentChoices()).toContain('agent:happier.agent.kilo/kilo');
+});
+
+it('keeps naming a saved Agent that its Role no longer offers', async () => {
+    const f = await openCrew({ childAgent: 'agent:happier.agent.kilo/kilo' });
+    await f.openRow('child');
+    expect(f.setupLabel('child')).toContain('Kilo');
+    await f.press('crew.row.child.setup.trigger');
+    await f.press('crew.row.child.setup.custom.open');
+    await vi.waitFor(() => expect(f.find('crew.row.child.setup.custom-agentTarget')?.props.accessibilityLabel).toContain('Kilo'));
 });
 
 it('names the presets that start this crew, and opens one', async () => {

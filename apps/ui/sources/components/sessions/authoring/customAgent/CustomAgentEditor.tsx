@@ -21,6 +21,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -36,8 +37,8 @@ export type CustomAgentChoice =
     | Readonly<{ kind: 'preset'; presetId: string; presetName: string }>;
 
 /**
- * A Custom agent: the composer's own chips over one Setup, framed where they are asked for. Nothing is written until
- * Use; "Save as a preset" also keeps it for elsewhere, and then the choice is that preset.
+ * A Custom agent: the composer's own chips over one Setup, framed where they are asked for. Each choice applies as it
+ * is made; "Save as a preset" also keeps it for elsewhere, and then the choice is that preset.
  */
 export function CustomAgentEditor(props: Readonly<{
     initialSetup: SessionSetupBodyV1;
@@ -47,13 +48,23 @@ export function CustomAgentEditor(props: Readonly<{
     inheritedEngine: Readonly<{ label: string; icon?: React.ReactNode }>;
     /** What an unset place follows; omitted where the host fixes the place (a Subagent runs beside its parent). */
     inheritedPlacementLabel?: string;
+    /** The row's Role may not change files, so only Agents that can be kept from it are offered. */
+    requireWorkspaceWriteDenial?: boolean;
     scope: ServerAccountScope | null;
-    onUse: (choice: CustomAgentChoice) => void;
-    onCancel: () => void;
+    onChange: (choice: CustomAgentChoice) => void;
+    /** Closes the editor; the choices already apply. */
+    onDone: () => void;
     testID: string;
 }>) {
     const { scope, testID } = props;
     const [setup, setSetup] = React.useState(props.initialSetup);
+    // One pick may change several fields in turn, each on top of the last.
+    const latestSetup = React.useRef(setup);
+    const changeSetup = useEventCallback((change: (current: SessionSetupBodyV1) => SessionSetupBodyV1) => {
+        latestSetup.current = change(latestSetup.current);
+        setSetup(latestSetup.current);
+        props.onChange({ kind: 'custom', setup: latestSetup.current });
+    });
     const [keep, setKeep] = React.useState(false);
     const [name, setName] = React.useState('');
     const [saving, setSaving] = React.useState(false);
@@ -63,7 +74,8 @@ export function CustomAgentEditor(props: Readonly<{
     const serverId = scope?.serverId ?? null;
     const fixed = typeof setup.placement === 'object' && setup.placement !== null && 'fixed' in setup.placement ? setup.placement.fixed : null;
     const place = usePreferredAuthoringPlacement({ scope, ...(fixed ? { machineId: fixed.machineId } : {}) });
-    const facts = useSessionAuthoringControlFacts({ machineId: place.machineId, serverId, directory: place.directory, profilesDemanded: false });
+    const facts = useSessionAuthoringControlFacts({ machineId: place.machineId, serverId, directory: place.directory, profilesDemanded: false,
+        requireWorkspaceWriteDenial: props.requireWorkspaceWriteDenial, savedAgentTargetKey: setup.preferredAgentTargetKey });
     const values = React.useMemo(() => readSetupAuthoringSelection(setup), [setup]);
     const agent = serverId === null ? undefined : findSessionAuthoringAgentTargetOption(facts.agentTargets, values.agentTarget);
     const catalogEntry = agent?.pickerEntry?.agentCatalogEntry;
@@ -72,7 +84,7 @@ export function CustomAgentEditor(props: Readonly<{
     const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
 
     const changeFields = React.useCallback((fields: Partial<WorkflowStepExecutionSelection>) =>
-        setSetup(current => applySetupAuthoringSelection(current, fields, Date.now())), []);
+        changeSetup(current => applySetupAuthoringSelection(current, fields, Date.now())), [changeSetup]);
     const changeField = React.useCallback<SessionAuthoringControlsProps['onChangeField']>((field, value) =>
         changeFields({ [field]: value }), [changeFields]);
     const { label: inheritedLabel, icon: inheritedIcon } = props.inheritedEngine;
@@ -87,13 +99,14 @@ export function CustomAgentEditor(props: Readonly<{
     }], [changeFields, inheritedIcon, inheritedLabel, inheritsEngine]);
 
     const trimmed = name.trim();
-    const use = async () => {
-        if (!keep) return props.onUse({ kind: 'custom', setup });
+    const saveAsPreset = async () => {
         setFailure(null);
         setSaving(true);
         try {
             const saved = await savePreset({ ...createEmptyCustomProfile(), ...setup, name: trimmed });
-            if (saved) props.onUse({ kind: 'preset', presetId: saved.profile.id, presetName: saved.profile.name });
+            if (!saved) return;
+            props.onChange({ kind: 'preset', presetId: saved.profile.id, presetName: saved.profile.name });
+            props.onDone();
         } finally {
             setSaving(false);
         }
@@ -116,7 +129,7 @@ export function CustomAgentEditor(props: Readonly<{
                     context={facts.connectedServices}
                     setupAccounts={{
                         value: setup.connectedAccounts,
-                        onChange: connectedAccounts => setSetup(current => ({ ...current, connectedAccounts })),
+                        onChange: connectedAccounts => changeSetup(current => ({ ...current, connectedAccounts })),
                         agentTargetKey: authoredAgentTargetKey,
                     }}
                     chipRenderContext={chipRenderContext}
@@ -128,11 +141,11 @@ export function CustomAgentEditor(props: Readonly<{
             {agent && serverId !== null ? <SessionAuthoringCapabilitiesField agentId={agent.agentId}
                 context={{ serverId, machineId: fixed?.machineId ?? null, machineName: null, directory: '' }} portableOnly={fixed === null}
                 value={setup.capabilitySelection}
-                onChange={capabilitySelection => setSetup(current => ({ ...current, capabilitySelection }))}
+                onChange={capabilitySelection => changeSetup(current => ({ ...current, capabilitySelection }))}
                 chipRenderContext={chipRenderContext} testID={`${testID}.tools`} /> : null}
             {props.inheritedPlacementLabel === undefined ? null : <PlacementChip
                 placement={setup.placement} inheritedLabel={props.inheritedPlacementLabel} serverId={serverId} disabled={saving}
-                onChange={placement => setSetup(current => ({ ...current, placement }))} testID={`${testID}.placement`} />}
+                onChange={placement => changeSetup(current => ({ ...current, placement }))} testID={`${testID}.placement`} />}
         </View>
         <View style={styles.foot}>
             <CorePluginUiPresentationScope>
@@ -145,11 +158,9 @@ export function CustomAgentEditor(props: Readonly<{
                     accessibilityLabel={t('crews.presetName')} placeholder={t('crews.presetName')} />
             </View> : null}
             <View style={styles.actions}>
-                <RoundButton testID={`${testID}.cancel`} size="small" display="secondary" title={t('common.cancel')}
-                    disabled={saving} onPress={props.onCancel} />
-                <RoundButton testID={`${testID}.use`} size="small" loading={saving} disabled={keep && trimmed.length === 0}
-                    title={failure ? t('common.retry') : t(keep ? 'crews.saveAndUse' : 'crews.use')}
-                    action={use} />
+                {keep ? <RoundButton testID={`${testID}.use`} size="small" loading={saving} disabled={trimmed.length === 0}
+                    title={failure ? t('common.retry') : t('crews.saveAndUse')} action={saveAsPreset} />
+                    : <RoundButton testID={`${testID}.done`} size="small" display="secondary" title={t('common.done')} onPress={props.onDone} />}
             </View>
         </View>
         {failure ? <LaunchProfileSaveNotice testID={`${testID}.failure`} refusal={failure} /> : null}

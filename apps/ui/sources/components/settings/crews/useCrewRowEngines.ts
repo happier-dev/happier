@@ -55,7 +55,10 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) => {
             const engine = startEngineForRow(row, starters);
             if (engine === undefined && startedBySession) return t('agentInput.agent.sameAsSession');
-            return engine === null ? null : presentEngine(engine).choiceLabel;
+            if (engine === null) return null;
+            const presented = presentEngine(engine);
+            // A preset or Role stands beside its engine; a Custom agent has only its Agent's own name.
+            return row.setup?.kind === 'custom' ? presented.label : presented.choiceLabel;
         }, [presentEngine, startEngineForRow]),
     };
 }

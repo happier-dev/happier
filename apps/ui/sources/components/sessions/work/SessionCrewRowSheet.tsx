@@ -100,7 +100,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
                 </View> : null}
                 <RoundButton size="small" display="secondary" title={t('common.cancel')} disabled={saving} onPress={props.onClose} />
                 <RoundButton testID="session-crew-row.save" size="small" title={existing ? t('common.save') : title}
-                    disabled={saving || customAgent || (needsName && !row.label)} onPress={() => { void save(); }} />
+                    disabled={saving || (needsName && !row.label)} onPress={() => { void save(); }} />
             </View>
         </ScrollView>
     );
