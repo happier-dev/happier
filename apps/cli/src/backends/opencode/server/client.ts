@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger';
 import { normalizeOpenCodeCliGeneration } from '@happier-dev/agents';
-import { normalizeOpenCodeAppSkills } from '@happier-dev/protocol';
+import { normalizeOpenCodeAppSkills, readNonBlankOpaqueIdentifier } from '@happier-dev/protocol';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   OPEN_CODE_BROKER_LOAD_NONCE_ENV,
@@ -316,7 +316,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionMessagesListRaw?: (opts: { sessionId: string }) => Promise<unknown>;
   sessionTodo: (opts: { sessionId: string }) => Promise<unknown[]>;
   sessionDiff: (opts: { sessionId: string; messageId?: string }) => Promise<unknown[]>;
-  sessionStatusList: () => Promise<Record<string, { type?: string }>>;
+  sessionStatusList: (input?: { signal: AbortSignal }) => Promise<Record<string, { type?: string }>>;
   globalConfigGet: () => Promise<{ model?: string }>;
   agentsList: () => Promise<ReadonlyArray<{ id?: string; name: string; description?: string }>>;
   appCommands: () => Promise<unknown[]>;
@@ -333,7 +333,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     variant?: string;
     config?: Record<string, unknown>;
     delivery?: 'steer' | 'queue';
-  }) => Promise<void>;
+  }) => Promise<string | void>;
   sessionCommand: (opts: {
     sessionId: string;
     command: string;
@@ -882,6 +882,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
     diagnostic: Readonly<{
       operation: ManagedServerRetryOperation;
       method: 'GET' | 'PATCH';
+      signal?: AbortSignal;
     }>,
     request: (currentBaseUrl: string) => Promise<T>,
   ): Promise<T> => {
@@ -889,7 +890,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       return await request(baseUrl);
     } catch (error) {
       const failureKind = classifyRetryableManagedServerTransportError(error);
-      if (!usingManagedServer || !failureKind) {
+      if (diagnostic.signal?.aborted || !usingManagedServer || !failureKind) {
         throw error;
       }
       logger.debug('[OpenCodeServer] Retrying managed HTTP request after transient transport failure', {
@@ -900,7 +901,9 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         failureKind,
       });
       await refreshBaseUrlIfManagedBestEffort({ allowEnsure: true, reason: 'http_retry_ensure' });
+      diagnostic.signal?.throwIfAborted();
       await waitForManagedServerHealthAfterRefreshBestEffort();
+      diagnostic.signal?.throwIfAborted();
       return await request(baseUrl);
     }
   };
@@ -1209,12 +1212,13 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       const data = api.kind === 'v2' ? readWrappedOpenCodeV2Data(raw) : raw;
       return Array.isArray(data) ? data : [];
     },
-    sessionStatusList: async () => {
-      const { api, raw } = await fetchJsonWithManagedServerRetry({ operation: 'session_status_list', method: 'GET' }, async (currentBaseUrl) => {
+    sessionStatusList: async (input) => {
+      const signal = input?.signal;
+      const { api, raw } = await fetchJsonWithManagedServerRetry({ operation: 'session_status_list', method: 'GET', signal }, async (currentBaseUrl) => {
         const api = await ensureApiGeneration();
         const raw = await fetchJson<unknown>({
           url: buildUrl(currentBaseUrl, api.kind === 'v2' ? '/api/session/active' : '/session/status', api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
-          method: 'GET', headers, timeoutMs: httpTimeoutMs,
+          method: 'GET', headers, timeoutMs: httpTimeoutMs, signal,
         });
         return { api, raw };
       });
@@ -1441,7 +1445,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       }
       // prompt_async is effectful. Once its POST is attempted, transport loss is ambiguous and
       // must surface to the canonical Pending owner; replaying it can duplicate provider work.
-      await fetchJson<void>({
+      const response = await fetchJson<unknown>({
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/${api.kind === 'v2' ? 'prompt' : 'prompt_async'}`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
         method: 'POST',
         headers,
@@ -1459,6 +1463,12 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         },
         timeoutMs: httpTimeoutMs,
       });
+      if (api.kind !== 'v2') return;
+      const data = readWrappedOpenCodeV2Data(response);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      const receipt = data as Record<string, unknown>;
+      if (receipt.type !== 'user' || receipt.sessionID !== sessionId) return;
+      return readNonBlankOpaqueIdentifier(receipt.id) ?? undefined;
     },
     sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery }) => {
       const api = await ensureApiGeneration();

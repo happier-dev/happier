@@ -180,7 +180,7 @@ function createFakeClient(opts: Readonly<{
     sessionAbort: vi.fn(async (_input?: unknown) => {}),
     sessionFork: vi.fn(async () => ({ id: 'ses_fork' })),
     sessionTodo: vi.fn(async () => ([] as unknown[])),
-    sessionStatusList: vi.fn(async () => ({ ses_1: { type: statusType } })),
+    sessionStatusList: vi.fn(async (_input?: { signal: AbortSignal }) => ({ ses_1: { type: statusType } })),
     setDirectoryOverride: vi.fn((next: string) => {
       const changed = directoryOverride !== null && directoryOverride !== next;
       directoryOverride = next;
@@ -4329,6 +4329,93 @@ describe('createOpenCodeServerRuntime', () => {
     expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.[persistedLocalIds[0] ?? '']).toBe('msg_vendor_user_1');
   });
 
+  it.each(['idle', 'failure-before-receipt'] as const)(
+    'uses the V2 admission identity for resumed history after the pre-prompt read fails (%s)',
+    async (outcome) => {
+      const client = createFakeClient();
+      const session = createFakeSession();
+      session.__getMetadata().opencodeSessionId = 'ses_remote';
+      const runtime = createOpenCodeServerRuntime({
+        directory: '/tmp',
+        env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+        session,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+        onThinkingChange: vi.fn(),
+      }, { createClient: async () => client as unknown as OpenCodeServerRuntimeClient });
+
+      await runtime.startOrLoad({ resumeId: 'ses_remote' });
+      client.sessionMessagesList.mockRejectedValueOnce(new Error('Pre-prompt inventory unavailable'));
+      const admission = createDeferred<string>();
+      client.sessionPromptAsync.mockReturnValueOnce(admission.promise);
+      if (outcome === 'idle') admission.resolve('msg_acknowledged_user');
+      runtime.beginTurn();
+      if (!runtime.sendPromptWithMeta) throw new Error('See OpenCode prompt runtime contract');
+      const prompt = runtime.sendPromptWithMeta({ text: 'first after resume', localId: 'resumed' });
+      void prompt.catch(() => undefined);
+      try {
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const readsBeforeIdle = client.sessionMessagesList.mock.calls.length;
+        client.sessionMessagesList.mockResolvedValue([
+          {
+            info: { id: 'msg_other_user', role: 'user', sessionID: 'ses_remote' },
+            parts: [{ type: 'text', text: 'first after resume' }],
+          },
+          {
+            info: { id: 'msg_other_idle', role: 'idle', sessionID: 'ses_remote', outcome: 'succeeded' },
+            parts: [],
+          },
+          {
+            info: { id: 'msg_acknowledged_user', role: 'user', sessionID: 'ses_remote' },
+            parts: [{ type: 'text', text: 'first after resume' }],
+          },
+          {
+            info: {
+              id: 'msg_recovered_assistant', role: 'assistant', parentID: 'msg_acknowledged_user',
+              sessionID: 'ses_remote', finish: 'stop', time: { created: 3, completed: 4 },
+            },
+            parts: [{ type: 'text', text: 'recovered response' }],
+          },
+          {
+            info: {
+              id: 'msg_owned_idle', role: 'idle', sessionID: 'ses_remote',
+              ...(outcome === 'idle' ? { outcome: 'succeeded' } : {
+                outcome: 'failed', error: { type: 'output-limit', message: 'Output still truncated' },
+              }),
+            },
+            parts: [],
+          },
+        ]);
+        if (outcome === 'idle') {
+          await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_remote' } } });
+          await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+          expect(client.sessionDiff).toHaveBeenCalledWith({ sessionId: 'ses_remote', messageId: 'msg_acknowledged_user' });
+          await expect(prompt).resolves.toBeUndefined();
+        } else {
+          const failed = normalizeOpenCodeV2Event('session.execution.failed', {
+            sessionID: 'ses_remote',
+            error: { type: 'output-limit', message: 'Output still truncated' },
+          });
+          await client.__emit({ directory: '/tmp', payload: { type: failed.type, properties: failed.properties } });
+          await flushTranscriptCommitMicrotasks();
+          admission.resolve('msg_acknowledged_user');
+          const result = observePromiseSettlement(prompt);
+          await expect.poll(() => result.status).toBe('rejected');
+          await expect(prompt).rejects.toThrow('Output still truncated');
+          expect(client.sessionDiff).not.toHaveBeenCalled();
+        }
+        expect(client.sessionMessagesList.mock.calls.length - readsBeforeIdle).toBe(1);
+        expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.resumed).toBe('msg_acknowledged_user');
+      } finally {
+        admission.resolve('msg_acknowledged_user');
+        await runtime.cancel();
+        await prompt.catch(() => undefined);
+        await runtime.reset();
+      }
+    },
+  );
+
   it('keeps non-resume sendPrompt calls without synthetic local identity', async () => {
     const client = createFakeClient() as any;
     const session = createFakeSession();
@@ -7314,6 +7401,43 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime?.cancel().catch(() => {});
       await promptPromise?.catch(() => undefined);
       await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not arm idle failure for an uncorrelated V2 execution failure', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let started: Awaited<ReturnType<typeof beginOpenCodePromptForTest>> | undefined;
+    try {
+      const client = createFakeClient();
+      started = await beginOpenCodePromptForTest({
+        client,
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      const outcome = observePromiseSettlement(started.promptPromise);
+      const oldFailure = normalizeOpenCodeV2Event('session.execution.failed', {
+        sessionID: 'ses_1',
+        error: { type: 'output-limit', message: 'Previous execution failed' },
+      });
+      await client.__emit({ directory: '/tmp', payload: { type: oldFailure.type, properties: oldFailure.properties } });
+      await advanceTimersAndFlush(100);
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
+
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      await advanceTimersAndFlush(5);
+      await expect(started.promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await started?.runtime.cancel();
+      await started?.promptPromise.catch(() => undefined);
+      await started?.runtime.reset();
       vi.useRealTimers();
     }
   });
@@ -10746,6 +10870,7 @@ describe('createOpenCodeServerRuntime', () => {
         await runtime.cancel();
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(probeOutcome.status).toBe('resolved');
+        expect((await probe).active).toBe(false);
         pausedHistory.resolve(history);
       } else if (outcome === 'resumes') {
         await historyReadStarted.promise;
@@ -10757,7 +10882,7 @@ describe('createOpenCodeServerRuntime', () => {
         expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
         await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
       } else {
-        await probe;
+        expect((await probe).active).toBe(false);
         expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
       }
       expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
@@ -10768,6 +10893,75 @@ describe('createOpenCodeServerRuntime', () => {
     } finally {
       pausedHistory.resolve([]);
       olderStatus.resolve({ ses_1: { type: 'idle' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('settles a cancelled submission and aborts its pending control-plane status read', async () => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockImplementationOnce(input => {
+      input?.signal.addEventListener('abort', () => status.reject(input.signal.reason), { once: true });
+      return status.promise;
+    });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcome.status).toBe('rejected');
+      expect(client.sessionStatusList.mock.calls[0]?.[0]?.signal.aborted).toBe(true);
+      await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+    } finally {
+      status.resolve({ ses_1: { type: 'idle' } });
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('releases a watchdog status read when the turn ends during shared transport recovery', async () => {
+    const client = createFakeClient();
+    const recovery = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockReturnValueOnce(recovery.promise);
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const probe = runtime.probeTurnLiveness();
+      const outcome = observePromiseSettlement(probe);
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcome.status).toBe('resolved');
+      expect((await probe).active).toBe(false);
+      expect((await runtime.probeTurnLiveness()).active).toBe(false);
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(1);
+    } finally {
+      recovery.resolve({ ses_1: { type: 'busy' } });
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('reports an inactive watchdog after a terminal usage-limit retry', async () => {
+    const client = createFakeClient();
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const status = { type: 'retry', attempt: 10, message: 'The usage limit has been reached', next: Date.now() + 60_000 };
+      client.sessionStatusList.mockResolvedValueOnce({ ses_1: status });
+      expect((await runtime.probeTurnLiveness()).active).toBe(false);
+      await expect(promptPromise).rejects.toThrow('The usage limit has been reached');
+    } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
       await runtime.reset();

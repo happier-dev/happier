@@ -242,13 +242,13 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
             cursor: { next: 'next' },
           });
       }
-      if (call.path === '/api/session/ses_1/prompt') return Response.json({ data: { id: 'msg_u2', type: 'user' } });
+      if (call.path === '/api/session/ses_1/prompt') return Response.json({ data: { id: 'msg_u2', type: 'user', sessionID: 'ses_1' } });
       return undefined;
     });
 
     const client = await makeReleasedV2Client();
 
-    await client.sessionPromptAsync({
+    await expect(client.sessionPromptAsync({
       sessionId: 'ses_1',
       messageId: 'msg_u2',
       parts: [
@@ -260,7 +260,7 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
       variant: 'high',
       agent: 'build',
       delivery: 'steer',
-    });
+    })).resolves.toBe('msg_u2');
 
     // `PromptInput` is flat: nesting it under `prompt` is rejected by the released schema.
     expect(calls.find((c) => c.path === '/api/session/ses_1/prompt')?.body).toEqual({
