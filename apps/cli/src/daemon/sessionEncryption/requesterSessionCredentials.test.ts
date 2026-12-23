@@ -2203,8 +2203,8 @@ describe('requester Session lifecycle custody', () => {
       serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }, resumeContext));
     const resumed = await resume();
     if (custodyKind === 'missing') {
-      // The caller-side guard refuses first, with the typed target_unavailable and before any Machine call.
-      expect(resumed).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      // A caller whose local custody is missing receives the same typed refusal as the receiving Machine.
+      expect(resumed).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
       // A caller that skips the guard still meets the receiving Machine's own refusal.
       await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, options)).resolves.toMatchObject({
         type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,

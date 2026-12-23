@@ -317,7 +317,8 @@ it.each(['native_refusal', 'raw_rpc', 'raw_rpc_text', 'requester_home', 'request
         actionsSettingsProvider: createActionSettingsProvider({ accountSettings: settings, allowEnvironmentOverride: false }),
         // Artifact HTTP and native RPC are the substituted external boundaries.
         accountServerActionDeps: {
-    accountApiTokensRevokeAction: async () => {
+    homeDomainAction: async ({ actionId }) => {
+      expect(actionId).toBe('account.apiTokens.revoke');
       if (requesterHome) {
         rethrowRequesterHomeReadFailure({ code: 'ETIMEDOUT' });
       }
