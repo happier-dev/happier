@@ -814,7 +814,7 @@ describe('agentPreflight probeModels lazy preparation & coalescing cost contract
             definition: {
                 kind: 'inline',
                 profile: {
-                    v: 2,
+                    v: 3,
                     id: 'work',
                     name: 'Work',
                     createdAt: 1,

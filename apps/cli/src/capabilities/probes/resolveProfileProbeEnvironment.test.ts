@@ -199,7 +199,8 @@ describe('resolveProfileProbeEnvironment', () => {
           if (probe === 'cancel') { await started; cancellation.abort(); }
           const result = await pending;
           if (probe === 'cancel') {
-            expect(result).toMatchObject({ ok: false, error: { code: 'profile-preflight-failed' } });
+            // The caller left; that is no failure of the Preset.
+            expect(result).toMatchObject({ ok: true, result: { source: 'unavailable', configOptions: [] } });
             expect(acquisitionSignal?.aborted).toBe(true);
             expect(acquisitions).toBe(1);
             expect(observed).toEqual([]);

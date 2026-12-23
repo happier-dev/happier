@@ -1,7 +1,9 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -20,7 +22,7 @@ import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/pro
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { SessionHostBridge } from './SessionHostBridge';
 
-afterEach(() => { vi.unstubAllGlobals(); reloadConfiguration(); });
+afterEach(() => { reloadConfiguration(); });
 
 it('claims replacement foreground authority at deferred native preparation while retaining the initial Agent bootstrap', async () => {
   const home = await mkdtemp(join(tmpdir(), 'happier-foreground-source-authority-'));
@@ -34,12 +36,25 @@ it('claims replacement foreground authority at deferred native preparation while
       id: 'fixture', title: 'Foreground source fixture', runtime: { kind: 'custom' }, primary: 'sessions',
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
     }] } }), files: {
-      'runtime.mjs': 'export function createRuntime() { throw new Error("Daemon refusal must precede Agent effects"); }',
+      'runtime.mjs': 'export function createRuntime() { return { sessions: { async open() { throw new Error("Daemon refusal must precede Agent effects"); } } }; }',
       'daemon.mjs': 'import { createRuntime } from "./runtime.mjs"; export function activate(api) { api.agents.register("fixture", createRuntime, { sessionRunnerFactory: { module: "./runtime.mjs", export: "createRuntime", runtimeApiVersion: 1 } }); }',
     },
   }] });
   const bootstrap = await prepareForegroundAgentRuntimeBootstrapForLease({ target: { kind: 'backend', backendId: agentId }, lease: fixture.lease });
   if (!bootstrap) throw new Error('Physical Agent bootstrap unavailable');
+  const daemonRequests: ReturnType<typeof AgentRuntimeDaemonServiceRequestV1Schema.parse>[] = [];
+  // Refuse at the daemon HTTP boundary after the real deferred source has
+  // claimed authority. No native Agent effect is needed for this path proof.
+  const daemon = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    daemonRequests.push(AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(body)));
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ ok: false, error: {
+      code: 'foreground_source_fixture_stop', message: 'foreground_source_fixture_stop',
+    } }));
+  });
+  await new Promise<void>(resolve => daemon.listen(0, '127.0.0.1', resolve));
   try {
     let activeAuthorityPath = bootstrap.authorization.authorityFilePath;
     const plan = await new SessionHostBridge().createSessionRuntime(agentId, {
@@ -58,17 +73,8 @@ it('claims replacement foreground authority at deferred native preparation while
       publicReleaseRing: configuration.publicReleaseRing, path: replacementPath, sessionId, retainedAgent: binding,
       runner: { pid: process.pid, processStartTimeMs: identity.processStartTimeMs,
         processCommandHash: hashProcessCommand(identity.command), snapshotIdentity: entrypoint.comparableId },
-      httpPort: 44124, capability: 'B'.repeat(43) });
+      httpPort: (daemon.address() as AddressInfo).port, capability: 'B'.repeat(43) });
     activeAuthorityPath = replacementPath;
-    const daemonRequests: ReturnType<typeof AgentRuntimeDaemonServiceRequestV1Schema.parse>[] = [];
-    // Refuse at the daemon HTTP boundary after the real deferred source has
-    // claimed authority. No native Agent effect is needed for this path proof.
-    vi.stubGlobal('fetch', async (_input: unknown, init: RequestInit) => {
-      daemonRequests.push(AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init.body))));
-      return new Response(JSON.stringify({ ok: false, error: {
-        code: 'foreground_source_fixture_stop', message: 'foreground_source_fixture_stop',
-      } }), { status: 200 });
-    });
     const metadata = createTestMetadata({ path: home, machineId: 'foreground-source-machine' });
     const session = createMutableApiSessionClientFixture({ sessionId, metadata });
     const presentationLifetime = new AbortController();
@@ -91,6 +97,7 @@ it('claims replacement foreground authority at deferred native preparation while
       } })]));
     } finally { presentationLifetime.abort(); presentation.retire(); }
   } finally {
+    daemon.closeAllConnections(); await new Promise(resolve => daemon.close(resolve));
     await bootstrap.cleanupBootstrapFiles(); await fixture.dispose(); process.title = oldTitle;
     env.restore(); reloadConfiguration(); await rm(home, { recursive: true, force: true });
   }

@@ -59,7 +59,9 @@ it.each(['stable', 'v2'] as const)('replaces the same native auth scope cache af
     expect(api.availableModels.map(model => model.id)).toContain('openai/gpt-5.4-mini');
     baseURL = chatGptBaseURL;
     const partial = await probeAgentModelsBestEffort({ ...params, bypassCache: true });
-    expect(partial).toMatchObject({ source: 'dynamic', refreshError: true, cacheable: false });
+    // The other Provider's models stay usable, so this is a complete list and no failed refresh.
+    expect(partial).toMatchObject({ source: 'dynamic' });
+    expect(partial).not.toHaveProperty('refreshError');
     expect(partial).not.toHaveProperty('catalogObserved');
     expect(partial.availableModels.map(model => model.id)).toEqual(['default', 'other/other-model']);
     expect(await probeAgentModelsBestEffort(params)).toEqual(partial);

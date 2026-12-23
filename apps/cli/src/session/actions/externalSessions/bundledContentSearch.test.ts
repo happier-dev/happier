@@ -160,7 +160,7 @@ describe('bundled conversation content search', () => {
         const { executeExternalSessionCandidatesListAction } = await import('./discoveryLinkActions');
 
         const root = await mkdtemp(join(tmpdir(), 'bundled-content-action-'));
-        const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+        const previousConfigDir = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
         let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
         let registration: ReturnType<typeof registerMachineExternalSessionsRpcHandlers> | null = null;
         try {
@@ -180,7 +180,7 @@ describe('bundled conversation content search', () => {
                 { type: 'assistant', uuid: 'body', parentUuid: 'title', message: { role: 'assistant', content: [{ type: 'text', text: 'bundled body-only needle' }] } },
             ].map((row) => JSON.stringify(row)).join('\n') + '\n');
             await utimes(join(configDir, 'projects', 'zz-recent', 'session.jsonl'), new Date('2026-10-01'), new Date('2026-10-01'));
-            process.env.CLAUDE_CONFIG_DIR = configDir;
+            process.env.HAPPIER_CLAUDE_CONFIG_DIR = configDir;
             runtime = await createAdmittedPluginRuntimeFixture({
                 happyHomeDir: join(root, 'happier'), controller: pluginReloadController,
                 runtimeOptions: { contributes, pluginIds: ['happier.agent.claude'] },
@@ -342,7 +342,7 @@ describe('bundled conversation content search', () => {
                 JSON.stringify({ type: 'user', uuid: 'scale-user', parentUuid: null,
                     message: { role: 'user', content: 'synthetic scale needle' } }) + '\n',
             )));
-            process.env.CLAUDE_CONFIG_DIR = scaleConfigDir;
+            process.env.HAPPIER_CLAUDE_CONFIG_DIR = scaleConfigDir;
             const opened = new Map<string, number>();
             // Shape-equivalent 84-project/661-file live corpus. Every selected
             // file appends bookkeeping between its snapshot anchor and decoder
@@ -388,8 +388,8 @@ describe('bundled conversation content search', () => {
             vi.restoreAllMocks();
             await registration?.dispose();
             await runtime?.dispose();
-            if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-            else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+            if (previousConfigDir === undefined) delete process.env.HAPPIER_CLAUDE_CONFIG_DIR;
+            else process.env.HAPPIER_CLAUDE_CONFIG_DIR = previousConfigDir;
             await rm(root, { recursive: true, force: true });
         }
     });

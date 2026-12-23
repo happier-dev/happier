@@ -130,7 +130,7 @@ afterEach(async () => {
 
 async function createCandidateHome(schedule: Readonly<{ ingressMs: number; returnMs: number; finalizationMs: number }>) {
     const root = await mkdtemp(join(tmpdir(), 'candidate-page-lifetime-'));
-    const previousConfig = process.env.CLAUDE_CONFIG_DIR;
+    const previousConfig = process.env.HAPPIER_CLAUDE_CONFIG_DIR;
     const configDir = join(root, 'claude');
     boundary.activeServerDir = join(root, 'server');
     boundary.finalizationMs = schedule.finalizationMs;
@@ -150,7 +150,7 @@ async function createCandidateHome(schedule: Readonly<{ ingressMs: number; retur
         message: { role: 'user', content: index === 1499 ? 'lifetime needle' : 'ordinary \\text '.repeat(40) },
     })).join('\n') + '\n');
     await utimes(boundary.slowPath, new Date('2026-01-01'), new Date('2026-01-01'));
-    process.env.CLAUDE_CONFIG_DIR = configDir;
+    process.env.HAPPIER_CLAUDE_CONFIG_DIR = configDir;
     const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
     const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
     const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: join(root, 'happier'), controller: pluginReloadController,
@@ -223,8 +223,8 @@ async function createCandidateHome(schedule: Readonly<{ ingressMs: number; retur
         await new Promise<void>(resolve => relay.close(() => resolve()));
         await registration.dispose();
         await runtime.lease.release();
-        if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-        else process.env.CLAUDE_CONFIG_DIR = previousConfig;
+        if (previousConfig === undefined) delete process.env.HAPPIER_CLAUDE_CONFIG_DIR;
+        else process.env.HAPPIER_CLAUDE_CONFIG_DIR = previousConfig;
         await rm(root, { recursive: true, force: true });
     };
     // Warm the real caller's HTTP, socket and native-source setup with an
