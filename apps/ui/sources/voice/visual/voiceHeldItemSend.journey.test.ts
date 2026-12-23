@@ -61,6 +61,7 @@ const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 const { t } = await import('@/text');
+const { Modal } = await import('@/modal');
 const { Platform } = await import('react-native');
 const initial = storage.getState();
 const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(process.cwd(), 'packages/voice-visual')].some(existsSync);
@@ -234,6 +235,12 @@ async function startCall({ recordingAsks = false } = {}) {
     writeExistingSessionDraft({ scope, sessionId: DRAFTED, patch: { text: 'Unsent words' } });
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
+    const reviews = new Map<string, string>(); // The approvals open on the person's screen.
+    const modals = [vi.spyOn(Modal, 'show').mockImplementation(({ props }) => {
+        const id = `modal-${reviews.size}`;
+        reviews.set(id, (props as { artifactId: string }).artifactId);
+        return id;
+    }), vi.spyOn(Modal, 'hide').mockImplementation(id => { reviews.delete(id); })];
     const spoken: string[] = []; // What the host says aloud, outside the model's reply.
     const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => OPEN, currentServerId: serverId,
         currentSessionAddress: { serverId, sessionId: OPEN }, decisionLedger: ledger });
@@ -244,7 +251,7 @@ async function startCall({ recordingAsks = false } = {}) {
         const action = decoded.actions[0];
         if (!action) throw new Error(`The tool call was not admitted: ${JSON.stringify(decoded.failure)}`);
         return JSON.parse(await handlers[action.t]!(action.args,
-            { serverId, personTurnSeq: turn, turnOrigin: 'person', effectId: `effect-${++effect}` }));
+            { personTurnSeq: turn, turnOrigin: 'person', effectId: `effect-${++effect}` }));
     };
     /** The same tool call inside a running reply: the call's own controller takes the person's words and their Stop. */
     const inReply = async (name: string, args: Record<string, unknown>) => {
@@ -282,15 +289,19 @@ async function startCall({ recordingAsks = false } = {}) {
     const presses = (actionId: typeof recordingIds.stop | typeof recordingIds.list, recordingId?: string) => recorder.dispatch(actionId,
         { machineId: SOURCE_MACHINE, sourceId: source.sourceId, ...(recordingId ? { recordingId } : {}) } as Parameters<typeof recorder.dispatch>[1],
         source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
+    /** Voice works with this Session from now on, as its own "use this Session" leaves the call. */
+    const worksWith = (sessionId: string) => setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'speaking' }, {
+        adapterId: snapshot.adapterId, controlSessionId: snapshot.sessionId, conversationSessionId: OPEN, conversationSessionAddress: { serverId: scope.serverId, sessionId: OPEN },
+        transcriptMode: 'native_session', targetSessionAddress: { serverId: scope.serverId, sessionId }, updatedAt: 1 });
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
-        inReply, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
+        inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, share, received, spoken, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
+        scope, serverId, share, received, spoken, reviews, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
         async record(): Promise<string> {
             const started = await startsRecording();
             const recordingId = (started.recording ?? started.result?.recording)?.recordingId;
@@ -306,6 +317,8 @@ async function startCall({ recordingAsks = false } = {}) {
                 .find(({ request }) => request.status === 'open' && request.actionId === 'session.message.send');
             await vi.waitFor(() => expect(open()).toBeTruthy());
             const card = open()!;
+            // It stands in front of the person until it is settled; the Inbox alone would leave Voice silently waiting.
+            await vi.waitFor(() => expect([...reviews.values()]).toEqual([card.artifactId]));
             return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
                 { surface: 'ui', authority: 'present_user', serverId }) };
         },
@@ -318,6 +331,7 @@ async function startCall({ recordingAsks = false } = {}) {
         async end() {
             await Promise.all(replies.map(stop => stop()));
             hangUp();
+            for (const modal of modals) modal.mockRestore();
             unregister();
             viewer.abort();
             account.dispose();
@@ -364,6 +378,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const answer = await sending;
         expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, status: 'replied',
             outcome: { text: 'It is the Save button.', messageRef: { session: { sessionId: TARGET } } } });
+        expect(held.reviews.size).toBe(0);
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
@@ -394,7 +409,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
     it('offers Voice the held item and no attachment field that every Voice send refuses', async () => {
         const described = JSON.stringify(await held.call('getActionSpec', { id: 'session.message.send' }));
         expect(described).toContain('heldItem');
-        expect(described).not.toContain('"attachments"');
+        for (const field of ['attachments', 'structuredInput', 'forgeEvidence']) expect(described).not.toContain(`"${field}"`);
     });
 
     it('takes the card back on Stop, so a later tap sends nothing', async () => {
@@ -538,6 +553,20 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(idOf(await held.startsRecording({ durationMs: 300 }))).toBeTruthy();
         expect(held.shown()?.status).toBe('recording');
         await expectFinishedAndShown();
+    });
+
+    it('keeps the window shared when Voice turns to a Session', async () => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', onStop() {} }));
+        try {
+            await vi.waitFor(() => expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull());
+            await act(async () => { held.worksWith(TARGET); });
+            expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull();
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('refuses to stop when Voice records nothing', async () => {

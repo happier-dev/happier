@@ -574,7 +574,10 @@ export function createVoiceToolHandlers(
       ?? (useBoundMemoryProject ? currentAddress?.serverId : null)
       ?? ctx?.serverId ?? capturedTargetServerId ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
-    ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null);
+    ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
+      // A send that asks first asks on one Home: the named Session's own, as the send itself resolves it.
+      ?? (actionId === 'session.message.send' && typeof input?.sessionId === 'string'
+        ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
       : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
     if (useBoundMemoryProject) {
@@ -600,6 +603,7 @@ export function createVoiceToolHandlers(
     }
     let sendExecute = invocationExecute;
     let invocationSignal = ctx?.signal;
+    let closeReview: (() => void) | undefined;
     const heldItem = actionId === 'session.message.send' && input?.heldItem !== undefined
       ? VoiceHeldItemV1Schema.safeParse(input.heldItem) : null;
     if (heldItem) {
@@ -611,13 +615,14 @@ export function createVoiceToolHandlers(
         : actionInputIssueFailure({ code: 'custom', path: ['heldItem'] });
       if (!held.ok) return serializeVoiceActionExecuteResult(actionId, held, { canonicalResult });
       actionInput = message;
-      const { withdrawVoiceApproval } = await import('@/voice/visual/voiceApprovalTap');
+      const { showVoiceApproval, withdrawVoiceApproval } = await import('@/voice/visual/voiceApprovalTap');
       sendExecute = createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
         onBlockingApprovalPending: ({ artifactId, scope, signal }) => {
           const withdraw = () => withdrawVoiceApproval(artifactId, scope);
           if (ctx?.stopSignal?.aborted) return withdraw();
           ctx?.stopSignal?.addEventListener('abort', withdraw, { once: true });
           // This card is answered by tap; a spoken reply would start a new turn.
+          closeReview = showVoiceApproval(artifactId, scope);
           announceVoiceApprovalTap('tap_required', deps.playHostText, mergeAbortSignals([signal, ctx?.stopSignal]).signal);
         } });
     }
@@ -657,6 +662,8 @@ export function createVoiceToolHandlers(
       // propagate to their owner.
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
+    } finally {
+      closeReview?.();
     }
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
       const error = classifyVoiceMachineError(Object.assign(new Error(res.errorCode), { code: res.errorCode }));

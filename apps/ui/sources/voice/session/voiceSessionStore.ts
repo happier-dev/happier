@@ -427,11 +427,10 @@ export function getVoiceSessionAttemptId(): string | null {
   return activeAttemptId;
 }
 
+/** The call this Account can show something to. What it shares belongs to the call, whichever Session Voice works with. */
 export function getGlobalVoiceVisualAttemptId(scope: ServerAccountScope | null): string | null {
-  if (!scope || lastAttemptSnapshot.status !== 'connected' || activeAttemptLifetime?.signal.aborted
-    || !areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, scope)) return null;
-  const target = activeAttemptBinding ? activeAttemptBinding.targetSessionAddress : activeAttemptConversationContext?.targetSessionAddress;
-  return target ? null : activeAttemptId;
+  return !scope || lastAttemptSnapshot.status !== 'connected' || activeAttemptLifetime?.signal.aborted
+    || !areServerAccountScopesEqual(activeAttemptConversationContext?.accountScope, scope) ? null : activeAttemptId;
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */

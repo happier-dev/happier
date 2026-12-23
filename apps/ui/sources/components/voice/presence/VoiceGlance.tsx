@@ -289,7 +289,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />
       ) : null}
-      {voice.live && !voice.targetSessionAddress ? <>
+      {voice.live ? <>
         <VoiceBrowserWorkCard onStop={model.onCancelTurn} />
         <VoiceVisualControls
           canUseBrowserTools={voice.canUseBrowserTools === true}

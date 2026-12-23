@@ -1,11 +1,9 @@
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
-import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-import { settleAfterVoiceApprovalTap } from './voiceApprovalTap';
+import { settleAfterVoiceApprovalTap, showVoiceApproval } from './voiceApprovalTap';
 
 /**
  * Starts the recording Voice asked for and answers with what was recorded, after the person's tap when it asks first.
@@ -25,9 +23,9 @@ export async function startVoiceRecording(input: Readonly<{
     const result = await settleAfterVoiceApprovalTap({
         result: await input.start(), actionId: recordingIds.start, requestId, scope, signal,
         onPending({ artifactId }) {
-            const reviewId = showApprovalReview({ artifactId, serverId: scope.serverId, onDismissed: () => {} });
+            const close = showVoiceApproval(artifactId, scope);
             input.onApprovalPending();
-            return () => { if (reviewId) Modal.hide(reviewId); };
+            return close;
         },
     });
     if (result.ok) input.onStarted(result.result);

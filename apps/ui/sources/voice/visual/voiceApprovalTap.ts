@@ -1,12 +1,23 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
+import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+
+/**
+ * Puts a request Voice made in front of the person, wherever they are in the App, and returns what closes it again.
+ * Closed without an answer, it stays waiting in the Inbox.
+ */
+export function showVoiceApproval(artifactId: string, scope: ServerAccountScope): () => void {
+    const reviewId = showApprovalReview({ artifactId, serverId: scope.serverId, onDismissed: () => {} });
+    return () => { if (reviewId) Modal.hide(reviewId); };
+}
 
 /** Takes back a request Voice made: its card can no longer be approved. One that was already approved goes on. */
 export function withdrawVoiceApproval(artifactId: string, scope: ServerAccountScope): void {
