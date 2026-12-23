@@ -51,11 +51,11 @@ vi.mock('@/utils/platform/platform', async (importOriginal) => ({
 
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
-function indexScreenOptions(screen: Awaited<ReturnType<typeof renderScreen>>): Record<string, unknown> {
+function screenOptions(screen: Awaited<ReturnType<typeof renderScreen>>, name: string): Record<string, unknown> {
     const node = screen.tree.root
         .findAllByType('StackScreen')
-        .find((candidate) => candidate.props.name === 'index');
-    if (!node) throw new Error('Missing settings index Stack.Screen');
+        .find((candidate) => candidate.props.name === name);
+    if (!node) throw new Error(`Missing settings ${name} Stack.Screen`);
     return node.props.options as Record<string, unknown>;
 }
 
@@ -73,13 +73,15 @@ describe('settings layout modal presentation', () => {
     it('removes the navigator header on tablet/desktop (modal) layouts', async () => {
         const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
         const screen = await renderScreen(<SettingsLayoutRoute />);
-        expect(indexScreenOptions(screen).headerShown).toBe(false);
+        expect(screenOptions(screen, 'index').headerShown).toBe(false);
+        expect(screenOptions(screen, 'appearance').headerShown).toBe(false);
     });
 
-    it('keeps the navigator header on phones (full-screen tab)', async () => {
+    it('keeps the navigator header on a phone\'s Settings pages, below the hub that carries its own title row', async () => {
         deviceTypeState.value = 'phone';
         const { default: SettingsLayoutRoute } = await import('@/app/(app)/settings/_layout');
         const screen = await renderScreen(<SettingsLayoutRoute />);
-        expect(indexScreenOptions(screen).headerShown).not.toBe(false);
+        expect(screenOptions(screen, 'appearance').headerShown).not.toBe(false);
+        expect(screenOptions(screen, 'index').headerShown).toBe(false);
     });
 });
