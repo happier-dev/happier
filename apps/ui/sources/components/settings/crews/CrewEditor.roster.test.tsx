@@ -137,6 +137,15 @@ it('shows the crew description in the header, editable only with edit access', a
     expect(shared.props.description).toBe('Cuts the branch, fixes what blocks it and publishes the notes.');
 });
 
+it('lets a reader who may only view read a row, with no fields to type in', async () => {
+    const view = await renderSaved('view');
+    await view.pressByTestIdAsync('crew.row.planner');
+    expect(view.getTextContent()).toContain('Split the release');
+    expect(view.findHostByTestId('crew.row.planner.job')).not.toBeNull();
+    expect(view.findHostByTestId('crew.row.planner.instructions')).toBeNull();
+    expect(view.findAll(node => typeof node.props.onChangeText === 'function')).toEqual([]);
+});
+
 it('offers Share beside Start session to the owner, and not in the ⋯ menu', async () => {
     const onShare = vi.fn();
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };

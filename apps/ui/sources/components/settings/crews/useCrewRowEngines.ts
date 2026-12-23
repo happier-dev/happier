@@ -23,7 +23,7 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
     /** The presets a copied crew brings, until they are saved with it. */
     unsavedPresets?: readonly AiLaunchProfile[];
 }>) {
-    const { profiles } = useHomeAiLaunchProfileCatalog(scope);
+    const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
     const presetTargets = React.useMemo(() => new Map(presets.flatMap(preset => isLaunchProfileV2(preset) && preset.preferredAgentTargetKey
@@ -47,6 +47,9 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) =>
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]),
         startEngineForRow,
+        /** The row names a preset this person can't open, so it can't start. Said only once their presets are read. */
+        setupProblemForRow: React.useCallback((row: CrewRowV1): string | null => hasCompleteData && row.setup?.kind === 'preset'
+            && !findCrewRowPreset(row, presets) ? row.setup.presetName : null, [hasCompleteData, presets]),
         engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) => {
             const engine = startEngineForRow(row, starters);
             return engine === null ? null : presentEngine(engine).choiceLabel;

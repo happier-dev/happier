@@ -35,7 +35,7 @@ const CREW: CrewArtifactV1 = {
 };
 
 /** One Home whose crews and presets are stored by its own HTTP routes; only what the app writes ever appears there. */
-async function openCrew({ background = false, saved = [] }: { background?: boolean; saved?: readonly ProfileRowV1[] } = {}) {
+async function openCrew({ background = false, saved = [], gonePreset }: { background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
@@ -44,7 +44,8 @@ async function openCrew({ background = false, saved = [] }: { background?: boole
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
     });
-    store('delivery', CREW);
+    store('delivery', gonePreset ? { ...CREW, members: CREW.members.map(row => row.rowId === 'build'
+        ? { ...row, setup: { kind: 'preset', presetId: 'gone', presetName: gonePreset } } : row) } : CREW);
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
     const state = { refusePresets: false };
@@ -204,6 +205,16 @@ it('names the presets that start this crew, and opens one', async () => {
     await f.press('crew.usedBy.release-prep');
     expect(navigation.push).toHaveBeenCalledWith('/settings/profiles/release-prep');
     expect(f.find('crew.usedBy.site-prep')).toBeFalsy();
+});
+
+it('says on the closed row that its preset is gone, and opens the row to choose another', async () => {
+    const f = await openCrew({ gonePreset: 'Quick fix' });
+    await vi.waitFor(() => expect(f.find('crew.row.build.setupProblem')).toBeTruthy());
+    await f.press('crew.row.build.setupProblem.action');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup:own');
+    await vi.waitFor(() => expect(f.row('build')).not.toHaveProperty('setup'));
+    expect(f.find('crew.row.build.setupProblem')).toBeFalsy();
 });
 
 it('offers a crew only where the row can lead it', async () => {

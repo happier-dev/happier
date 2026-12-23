@@ -72,6 +72,7 @@ type CrewEditorProps = Readonly<{
     agentIdForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
     engineLabelForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
     startEngineForRow?: ReturnType<typeof useCrewRowEngines>['startEngineForRow'];
+    setupProblemForRow?: ReturnType<typeof useCrewRowEngines>['setupProblemForRow'];
     onCreated: (crewId: string) => void;
     onClose: () => void;
     onOpenRole?: (roleId: string) => void;
@@ -172,7 +173,7 @@ export function CrewEditor(props: CrewEditorProps) {
         const last = closes && index === entries.length - 1;
         return <React.Fragment key={row.rowId}>
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
-                row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} model={model} roleEntries={props.roleEntries}
+                row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={props.setupProblemForRow?.(row)} model={model} roleEntries={props.roleEntries}
                 agentId={agentIdForRow?.(row, starters)} engineLabel={props.engineLabelForRow?.(row, starters)}
                 inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} editable={editable} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
@@ -253,8 +254,8 @@ export function CrewEditor(props: CrewEditorProps) {
     const iconLabel = t('crews.chooseIcon');
     const start = !creating && crew.lead && props.onStart
         ? {
-            // Only the lead's own missing Role stops Start (owner Q8, 12 Dec); a member's is said on its row.
-            disabled: offline || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
+            // Only the lead's own missing Role or preset stops Start (owner Q8, 12 Dec); a member's is said on its row.
+            disabled: offline || Boolean(props.setupProblemForRow?.(crew.lead)) || crewRoleProblem(crew.lead, crew.lead.roleId ? roles.get(crew.lead.roleId) : undefined, props.rolesStatus) !== null,
             onPress: () => props.onStart?.(saved.crewId) }
         : undefined;
     const ownership = saved && readCrewOwnership(saved);

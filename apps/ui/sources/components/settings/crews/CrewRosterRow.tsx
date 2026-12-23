@@ -15,7 +15,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EntityDragGripTrigger, type EntityDragGripKeyEvent } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { Item } from '@/components/ui/lists/Item';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { Text } from '@/components/ui/text/Text';
 import { crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
@@ -61,6 +60,8 @@ export function CrewRosterRow(props: Readonly<{
     role?: RoleCatalogEntry;
     rolesStatus: RoleCatalogState['status'];
     roleProblem: 'gone' | 'off' | null;
+    /** The name of its preset, when this person can't open it. */
+    setupProblem?: string | null;
     agentId?: string | null;
     /** Its model and effort, beside the Agent's mark. */
     engineLabel?: string | null;
@@ -116,6 +117,12 @@ export function CrewRosterRow(props: Readonly<{
         void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }));
     };
 
+    const problem = props.roleProblem ? { testID: `${id}.roleProblem`, fix: t('crews.chooseRole'),
+        text: props.roleProblem === 'off' && role
+            ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
+            : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone') }
+        : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
+            text: t(lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: props.setupProblem }) } : null;
     const roleField = open ? <View>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
@@ -154,6 +161,8 @@ export function CrewRosterRow(props: Readonly<{
             icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
             accessibilityState={{ expanded: open }}
             onPress={props.onOpen}
+            bottomElement={problem ? <CrewRowProblem testID={problem.testID} text={problem.text} action={editable && !open ? { label: problem.fix, onPress: props.onOpen } : undefined} /> : undefined}
+            bottomElementInset="text" bottomElementOutsidePressable
             rightElementOutsidePressable
             rightElement={editable ? <RowActionRevealSlot revealed={phone || hovered || open || menu || active} style={styles.rowActions}>
                 {!lead ? <EntityDragGripTrigger testID={`${id}.grip`} accessibilityLabel={move}
@@ -187,11 +196,6 @@ export function CrewRosterRow(props: Readonly<{
         />
         {place ? <View pointerEvents="none" style={[styles.dropPreview, styles[place]]} /> : null}
         </View>
-        {props.roleProblem ? <AttentionBanner testID={`${id}.roleProblem`} tone="warning" placement="inline"
-            title={props.roleProblem === 'off' && role
-                ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
-                : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone')}
-            action={editable && !open ? { label: t('crews.chooseRole'), onPress: props.onOpen } : undefined} /> : null}
         <CrewSaveNotice model={model} location={row.rowId} testID={`${id}.failure`} />
         {open ? <View style={[styles.fields, { paddingInlineStart: titleStart }]}>
             <CrewEditField key={`label:${row.label}`} testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
@@ -222,6 +226,16 @@ export function CrewRosterRow(props: Readonly<{
     </View>;
 }
 
+/** Why a row can't start, in one quiet line under its job (lab crewPage:missing), with the way out. */
+function CrewRowProblem({ text, action, testID }: Readonly<{ text: string; action?: Readonly<{ label: string; onPress: () => void }>; testID: string }>) {
+    const { theme } = useUnistyles();
+    return <View testID={testID} role="alert" style={styles.problem}>
+        <Icon name="warning-circle" size={16} color={theme.colors.state.attention.foreground} />
+        <Text variant="meta" style={styles.problemText}>{text}</Text>
+        {action ? <TextLinkButton testID={`${testID}.action`} label={action.label} onPress={action.onPress} /> : null}
+    </View>;
+}
+
 const styles = StyleSheet.create(theme => ({
     dropPreview: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 },
     before: { borderTopWidth: 2, borderColor: theme.colors.border.default },
@@ -230,6 +244,8 @@ const styles = StyleSheet.create(theme => ({
     openCard: { backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.md },
     gripRoom: { width: HAPPIER_DRAG_GRIP_METRICS.pointer.box },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+    problem: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6 },
+    problemText: { flexShrink: 1, color: theme.colors.text.secondary },
     fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineEnd: theme.space.s16 },
     instructions: { gap: theme.space.s4 },
     quote: { gap: theme.space.s4, borderInlineStartWidth: 1, borderColor: theme.colors.border.default, paddingInlineStart: theme.space.s12 },

@@ -1783,7 +1783,9 @@ function ItemRow(props: ItemProps & Readonly<{
         ? MENU_ROW_METRICS.iconMarginRightPx
         : catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap
         : ITEM_ICON_MARGIN_RIGHT[resolvedIconDensity];
-    const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * (resolvedIconBoxSize + resolvedIconMarginRight) : treeIndentPx ?? 0;
+    const treeStep = resolvedIconBoxSize + resolvedIconMarginRight;
+    const treeConnector = resolveHappierTreeConnector(theme.colors.border.default);
+    const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * treeStep : treeIndentPx ?? 0;
     // A page navigation row's glyph is a landmark, not a status: one family, one size and the
     // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
     // status glyphs on non-navigation rows keep their own colour.
@@ -2512,7 +2514,11 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottomPaddingLeft = menuBottomText
         ? MENU_ROW_SHAPE.paddingHorizontal + MENU_ROW_METRICS.iconBoxSizePx + MENU_ROW_METRICS.iconMarginRightPx
         : listBottomTextStart ?? PAGE_LIST_METRICS.rowPaddingHorizontalPx + bottomTextInset;
-    const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{bottomElement}</View> : null;
+    const treeBelow = !bottomElement || (!treeGuide && !treeHasChildren) ? null : <View style={[TREE_LINES_STYLE, { left: PAGE_LIST_METRICS.rowPaddingHorizontalPx }]} pointerEvents="none">
+        {[...(treeGuide ? [...treeGuide.continues, !treeGuide.last] : []), treeHasChildren === true].map((runs, index) => runs
+            ? <View key={index} style={[treeConnector.line, { top: 0, bottom: 0, width: treeConnector.stroke, left: index * treeStep + resolvedIconBoxSize / 2 }]} /> : null)}
+    </View>;
+    const bottom = bottomElement ? <View style={[{ paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
     const treeIndentNode = React.useMemo(() => {

@@ -1,12 +1,15 @@
 import { expect, it } from 'vitest';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
+import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { renderHook } from '@/dev/testkit';
 
 import { crewRowStarters, projectCrewRows } from './crewRows';
 import { useCrewRowEngines } from './useCrewRowEngines';
 
-const codex: CrewRowV1['setup'] = { kind: 'custom', setup: { preferredAgentTargetKey: 'agent:happier.agent.codex/codex' } };
+const runsOn = (preferredAgentTargetKey: string): CrewRowV1['setup'] =>
+    ({ kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, preferredAgentTargetKey } });
+const codex = runsOn('agent:happier.agent.codex/codex');
 const row = (rowId: string, more: Partial<CrewRowV1> = {}): CrewRowV1 => ({ rowId, as: 'session', label: rowId, job: '', ...more });
 
 /** A row without a Setup starts on the Agent of whoever starts it (`openCrewRunStartV1`), never on the Account's own. */
@@ -20,7 +23,7 @@ it('names the Agent a row will really start on', async () => {
     };
     expect(engines({ name: 'Crew', lead: row('lead', { setup: codex }), members: [
         row('member'), row('subagent', { as: 'subagent' }),
-        row('parent', { setup: { kind: 'custom', setup: { preferredAgentTargetKey: 'agent:happier.agent.claude/claude' } } }),
+        row('parent', { setup: runsOn('agent:happier.agent.claude/claude') }),
         row('child', { parentRowId: 'parent' }),
         row('own-crew', { setup: { kind: 'crew', crewId: 'other', crewName: 'Other' } }),
     ] })).toEqual({
