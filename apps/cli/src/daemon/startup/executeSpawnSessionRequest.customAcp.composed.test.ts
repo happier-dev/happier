@@ -101,6 +101,7 @@ import * as processTermination from '@/processes/terminate/terminateProcessTree'
 import { createDaemonSessionHost } from '../sessionHost/daemonSessionHost';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
+import { applyConnectedServiceProjectionCredentialUpdate } from '../connectedServices/refresh/applyConnectedServiceProjectionCredentialUpdate';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -280,6 +281,8 @@ vi.mock('node:fs/promises', async importOriginal => {
     if (String(args[0]).endsWith('cpr536restart0000000000001.host.json')) {
       await storage.beforeTerminalAttachmentRead?.();
     }
+    // A fleet job runs these tests in the jobs slice, where a real Session start needs the host's user manager.
+    if (String(args[0]) === '/proc/self/cgroup') return '0::/user.slice\n';
     return actual.readFile(...args);
   }, open: async (...args: Parameters<typeof actual.open>) => {
     const path = String(args[0]);
@@ -5246,7 +5249,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
   const teamKey = 'sk-ant-team-shared-work';
   async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' | 'withheld';
-    pick?: 'account' | 'team direct' | 'team brokered' }>) {
+    pick?: 'account' | 'team direct' | 'team brokered'; runs?: true }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -5369,13 +5372,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
       storage.runnerSpawn = (_args, env) => {
         launched = env;
-        throw new Error('Observed picked-account launch boundary');
+        if (!input.runs) throw new Error('Observed picked-account launch boundary');
+        runner = new ChildProcess();
+        Object.defineProperty(runner, 'pid', { value: storage.runnerWrapperPid });
+        runner.kill = () => true;
+        return runner;
       };
       return true;
     });
+    let runner: ChildProcess | undefined;
+    const accountTargets = new ConnectedServiceRuntimeRegistry();
     const unusedHost = async (): Promise<never> => { throw new Error('This Session must not join the shared host'); };
     try {
-      const result = await executeSpawnSessionRequest({ ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
+      if (input.runs) storage.runnerWrapperPid = process.pid;
+      const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
+      const request = executeSpawnSessionRequest({ ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
+        connectedServiceRuntimeRegistry: accountTargets, deviceLocalSecretStorage,
         sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
@@ -5387,8 +5399,25 @@ describe('Custom ACP fresh daemon launch composition', () => {
             resourceId: team.resourceId, expectedResourceRevision: team.resourceRevision, deliveryMode, teamId: team.teamId }] } : {}),
           spawnActionContext: { externalActionExecutionAuthorization: authorization } },
       });
-      return { result, launched, homeCalls, ownerReads };
+      if (input.runs) {
+        const tracked = await Promise.race([vi.waitFor(() => {
+          const [current] = prepared.trackedSessionsByKey.values();
+          if (!current) throw new Error('Runner not tracked yet');
+          return current;
+        }, { timeout: 15_000 }), request.then((settled): never => {
+          throw new Error(`The start settled before its runner was registered: ${JSON.stringify(settled)}`);
+        })]);
+        if (tracked.acceptedSpawnMarkerGate) await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
+        const report = createOnHappySessionWebhook({ trackedSessionsByKey: prepared.trackedSessionsByKey,
+          spawnAwaiterByKey: prepared.spawnAwaiterByKey, deviceLocalSecretStorage, readCredentialsFn: async () => null });
+        await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
+          undefined, undefined, tracked.trackingKey);
+      }
+      return { result: await request, launched, homeCalls, ownerReads, accountTargets };
     } finally {
+      runner?.emit('exit', 0, null);
+      storage.runnerWrapperPid = 0;
+      storage.runnerCommand = '';
       homeWrites.mockImplementation(writeHome);
       reads.mockImplementation(readHome);
       storage.runnerSpawn = null;
@@ -5402,6 +5431,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach'], ownerReads: [] });
+  });
+
+  it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
+    const { result, accountTargets } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', runs: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    const stopped: string[] = [];
+    // The daemon compares its owner's connected accounts with the Sessions that use them after every start.
+    await applyConnectedServiceProjectionCredentialUpdate({
+      input: { serviceId: 'happier.agent.claude/anthropic', profileId: 'member-work',
+        credentialPresence: { status: 'absent' }, executionAuthority: 'passive_projection' },
+      listRuntimeTargets: () => accountTargets.listRefreshTargets(),
+      stopSession: async id => { stopped.push(id); return { status: 'stopped' }; },
+      getRefreshCoordinator: () => null,
+    });
+    expect(stopped).toEqual([]);
   });
 
   it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {

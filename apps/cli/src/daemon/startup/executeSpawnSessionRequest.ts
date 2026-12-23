@@ -2211,8 +2211,9 @@ export async function executeSpawnSessionRequest(
                 ...(connectedServiceMaterializationIdentity
                     ? { connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity }
                     : {}),
+                // Accounts lent to another person's Session aren't this Machine owner's to refresh, switch or withdraw.
                 hasConnectedServiceAuth:
-                    connectedServiceAuth !== null,
+                    connectedServiceAuth !== null && !sessionGrantConnectedAccounts,
                 ...(activateConnectedAccountSessionBindingOnCanonicalSession
                     ? {
                         activateConnectedAccountSessionBindingOnCanonicalSession,

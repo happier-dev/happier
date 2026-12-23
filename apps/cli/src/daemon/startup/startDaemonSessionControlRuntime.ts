@@ -2062,6 +2062,8 @@ export async function startDaemonSessionControlRuntime(
   const resolveBootstrapConnectedServiceRuntimeCandidate = (
     tracked: TrackedSession,
   ) => {
+    // The accounts in another person's Session were lent for that start; this Account's updates never reach them.
+    if (tracked.scopedSessionRequester) return null;
     const agentId = resolveTrackedSessionCatalogAgentId(tracked);
     const materializationIdentity =
       resolveConnectedServiceMaterializationIdentityFromTrackedSession(tracked);

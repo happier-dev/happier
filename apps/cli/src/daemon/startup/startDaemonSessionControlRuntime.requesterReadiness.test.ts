@@ -15,6 +15,7 @@ import {
   createRequesterSessionRuntimeContextResolver,
   type RequesterSessionRuntimeContext,
 } from '../sessionEncryption/requesterSessionCredentials';
+import type { ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { legacyPidSessionTrackingKey, type TrackedSessionMap } from '../sessions/sessionTrackingKey';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import type { TrackedSession } from '../types';
@@ -170,6 +171,7 @@ function createReattachedSessionFixture(input: Readonly<{
   includeSelectionsEnv?: boolean;
   withRunnerIdentity?: boolean;
   attribution?: Readonly<{ accountId: string; serverId: string; machineId: string }>;
+  scopedSessionRequester?: ScopedSessionRequester;
 }>): TrackedSession {
   const trackingKey = legacyPidSessionTrackingKey(input.pid);
   return {
@@ -179,6 +181,7 @@ function createReattachedSessionFixture(input: Readonly<{
     happySessionId: input.sessionId,
     reattachedFromDiskMarker: true,
     ...(input.attribution ? { requesterWorkAttributionV1: input.attribution } : {}),
+    ...(input.scopedSessionRequester ? { scopedSessionRequester: input.scopedSessionRequester } : {}),
     ...(input.withRunnerIdentity
       ? {
           processStartTimeMs: 1_700_000_000_000 + input.pid,
@@ -329,6 +332,33 @@ describe('reattached session startup parallel recovery cost contract', () => {
         'session-2',
         'session-3',
       ]);
+    } finally {
+      await fixture.dispose();
+      await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves another person's restarted Session out of the Machine owner's account updates, even under the same account name", async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-reattach-scoped-'));
+    const server = await startProfileLoopbackServer((_req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.end(buildConnectedProfileJson('custodian-owner', 'primary'));
+    });
+    const own = createReattachedSessionFixture({ pid: 8251, sessionId: 'owner-session', directory, profileId: 'primary', materializationId: 'csm_owner' });
+    const guest = createReattachedSessionFixture({ pid: 8252, sessionId: 'guest-session', directory, profileId: 'primary', materializationId: 'csm_guest',
+      scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: { accountId: 'guest', serverId: 'home-identity', machineId: 'machine', installationId: 'installation' } } });
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const fixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: join(directory, 'home'), activeServerDir: join(directory, 'home', 'servers', 'home'),
+      serverId: 'home', serverHttpBaseUrl: server.baseUrl, machineId: 'machine', custodianAccountId: 'custodian-owner',
+      credentials: { token: 'tok-custodian', encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
+      registry, trackedSessions: new Map([own, guest].map((tracked) => [tracked.trackingKey, tracked])), getRequester: () => null,
+      resolveRequesterSessionRuntimeContext: async () => null, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    });
+    try {
+      await fixture.runtime.initializeReattachedSessions();
+      expect(registry.listTargets().map((target) => target.sessionId)).toEqual(['owner-session']);
     } finally {
       await fixture.dispose();
       await server.close();
