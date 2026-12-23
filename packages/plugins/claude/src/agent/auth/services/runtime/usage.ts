@@ -263,7 +263,7 @@ function containsRateLimitEvidence(value: unknown): boolean {
 }
 
 function containsUsageLimitEvidence(value: unknown): boolean {
-  return containsClaudeFailureText(value, /usage\s+limit|limit\s+reached|\b(?:weekly|daily)\s+limit\b|\byou(?:'ve| have)?\s+(?:hit|reached)\s+your\s+limit\b/iu);
+  return containsClaudeFailureText(value, /usage\s+limit|limit\s+reached|\b(?:weekly|daily)\s+limit\b|\byou(?:'ve| have)?\s+(?:hit|reached)\s+your\s+(?:session\s+)?limit\b/iu);
 }
 
 function containsTransientThrottleEvidence(value: unknown): boolean {
