@@ -13,9 +13,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 type DisplayPage = Omit<RegistryListPageV1, 'items'> & Readonly<{ items: RegistryCatalogItemSummary[] }>;
 type CurationPage = Readonly<{ sourceId: string; discovery: NonNullable<DisplayPage['discovery']> }>;
 type ListResult = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)['registries.items.list']['parse']>;
-const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], previousCuration: readonly CurationPage[] = []) => {
+const project = (parsed: ListResult, previous: readonly DisplayPage[] = [], previousCuration: readonly CurationPage[] = [],
+    known: readonly DisplayPage[] = previous) => {
     const priorPages = new Map(previous.map(page => [page.sourceId, page]));
-    const sources = new Map(previous.map(page => [page.sourceId, new Map(page.items.map(item => [item.itemId, item]))]));
+    const sources = new Map(known.map(page => [page.sourceId, new Map(page.items.map(item => [item.itemId, item]))]));
     const pages = parsed.pages.map(page => ({ ...page,
         ...(page.status.state !== 'ok' && page.status.state !== 'invalid_source' && priorPages.get(page.sourceId)?.discovery
             ? { discovery: priorPages.get(page.sourceId)!.discovery } : {}),
@@ -56,9 +57,11 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
     const revision = selection.revision;
     const [more, setMore] = React.useState<{ first: ReturnType<typeof project> | null; pages: readonly DisplayPage[] } | null>(null);
     const pagesFor = (value: ReturnType<typeof project> | null) => value && more?.first === value ? more.pages : value?.pages;
+    // A new search retires the shown pages. An equal item its answer brings back keeps its object, so its row is not rebuilt.
+    const lastShown = React.useRef<readonly DisplayPage[]>(EMPTY_PAGES);
     const read = useRegistryActionRead('registries.items.list', input, (value, previous: ReturnType<typeof project> | null, refreshedSourceIds) => {
         const previousPages = pagesFor(previous);
-        const projected = project(value, previousPages, previous?.curation);
+        const projected = project(value, previousPages, previous?.curation, previousPages ?? lastShown.current);
         const replacements = new Map(projected.pages.map(page => [page.sourceId, page]));
         // Confirmed-empty catalogs may be omitted by the host. Retain only
         // untouched siblings when a refreshed source has no replacement page.
@@ -105,6 +108,7 @@ export function useRegistryItems(request: { kind: RegistryKindV1; sourceIds?: re
         },
     });
     const pages = pagesFor(read.value) ?? EMPTY_PAGES;
+    if (pages.length > 0) lastShown.current = pages;
     // Loading/error publications do not change catalog content. Keep this
     // producer's array stable while the same admitted pages remain displayed.
     const items = React.useMemo(() => pages.flatMap(page => page.items), [pages]);

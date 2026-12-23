@@ -645,6 +645,13 @@ function CreatePetEntry(): React.ReactNode {
     onPress={() => fireAndForget(createPet(), { tag: 'StoreKindPage.createPet' })} />;
 }
 
+/** A Community listing's card names its creator and the index's counts, as its listing header does. */
+function communityRowFacts(item: RegistryCatalogItemSummary): Pick<DirectoryRow, 'facts'> {
+  const { creator, counts } = storeCommunityFacts(item);
+  const extra = [...creator, ...counts];
+  return extra.length > 0 ? { facts: { extra } } : {};
+}
+
 /** Happier picks lead, then native App catalogs; within each tier, curated categories precede other catalogs. */
 export function useRegistryRows(
   list: Readonly<{ items: readonly RegistryCatalogItemSummary[]; curation: RegistryList['curation'];
@@ -716,9 +723,6 @@ export function useRegistryRows(
       // Curation owns the visible words as well as their positions; hydration supplies native facts and artwork.
       const presentation = curatedByIdentity.get(identity) ?? item;
       const description = presentation.description?.trim() || null;
-      // A Community listing's card names its creator and the index's counts, as its listing header does.
-      const community = storeCommunityFacts(item);
-      const communityFacts = [...community.creator, ...community.counts];
       const previous = held.current.get(key);
       const row: DirectoryRow = previous && previous.item === item && previous.group === group.key
         && previous.added === added && previous.addable === addable
@@ -730,7 +734,7 @@ export function useRegistryRows(
         item,
         open: () => latest.current.open(item),
         ...(addable ? { add: () => latest.current.add?.(item) } : {}),
-        ...(communityFacts.length > 0 ? { facts: { extra: communityFacts } } : {}),
+        ...communityRowFacts(item),
         added,
         // The item's one mark (its listing's artwork, else its kind glyph), as Discover and Search draw it.
         // Curation carries no artwork: a curated row reads it the way Discover does, until its catalog page arrives.
@@ -743,7 +747,8 @@ export function useRegistryRows(
       next.set(key, { item, group: group.key, added, addable, row });
       return row;
     });
-    held.current = next;
+    // A new query empties the list until its own results arrive. The rows built before still serve the items that return.
+    if (next.size > 0) held.current = next;
     // Happier picks lead (lab siaCatalog m1, DR4 D10); then native App catalogs precede imported tools. Editorial order
     // within each tier is independent of arrival order.
     const editorialOrder = new Map(['picks', ...[...categories.keys()].map(key => `category:${key}`)]
