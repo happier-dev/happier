@@ -92,7 +92,7 @@ describe('DiffViewer (web renderer selection)', () => {
             mode: 'unified', unifiedDiff, filePath: 'a.ts', findActive: true, virtualized: false, precomputedLines: lines,
             contextBaseText: baseText, scrollToLineId: target.id,
             findRangesByLineId: new Map([[target.id, [{ start: 0, end: 6, current: true }]]]),
-            registerFindRefold: (next: () => string) => { refold = next; return () => { refold = undefined; }; },
+            registerFindRefold: (next: () => string) => { refold = next; return () => { if (refold === next) refold = undefined; }; },
         } as const;
         const screen = await renderScreen(<DiffViewer {...props} />);
 
@@ -120,7 +120,7 @@ describe('DiffViewer (web renderer selection)', () => {
         const screen = await renderScreen(<DiffViewer mode="unified" unifiedDiff={unifiedDiff} filePath="a.ts" findActive virtualized={false}
             precomputedLines={lines} contextBaseText={baseText} scrollToLineId={target.id}
             findRangesByLineId={new Map([[target.id, [{ start: 0, end: 7, current: true }]]])}
-            registerFindRefold={(next) => { refold = next; return () => { refold = undefined; }; }} />);
+            registerFindRefold={(next) => { refold = next; return () => { if (refold === next) refold = undefined; }; }} />);
         const diff = () => screen.findAllByType('pierre-file-diff')[0]!.props;
         expect(diff().fileDiff.isPartial).toBe(false);
         // The band sits after the last patch row before the opened region (new line 3), not on the match.

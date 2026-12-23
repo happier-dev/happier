@@ -46,7 +46,7 @@ describe('Happier diff viewers horizontal overflow', () => {
                     const textNodes = screen.tree.root.findAll((node) => typeof node.type === 'string' && String(node.type) === 'Text' && node.props.children === text);
                     expect(textNodes.length).toBeGreaterThan(0);
                     // Native code text is not natively selectable: selection is captured by the shared web reading owner (CodeLineRow textSelectable).
-                    expect(textNodes.map((node) => node.props.selectable)).toEqual(textNodes.map(() => false));
+                    expect(textNodes.some((node) => node.props.selectable)).toBe(false);
                 }
             }
         },
