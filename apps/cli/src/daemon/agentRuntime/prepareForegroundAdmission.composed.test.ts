@@ -5,7 +5,7 @@ import { lstatSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
-import { createProviderErrorV1, redactBugReportSensitiveText, ProviderBoundModelRefSchema, projectAgentSessionProviderBindingV1,
+import { AIBackendProfileSchema, createProviderErrorV1, redactBugReportSensitiveText, ProviderBoundModelRefSchema, projectAgentSessionProviderBindingV1,
   QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
@@ -725,6 +725,43 @@ describe('foreground admission composed real Provider authorization seam', () =>
         foregroundSatisfiedProfileSecretRequirementNames: [],
       })).resolves.toMatchObject({ ok: true, environment: { PROFILE_SECRET: 'shared-profile-plaintext' } });
       await admitted.prepared.cleanup();
+    });
+  });
+
+  it.each([
+    { start: 'a Preset fills its token', agentId: 'copilot', key: 'COPILOT_GITHUB_TOKEN', written: null, typed: false,
+      withheld: ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY'] },
+    { start: 'its Preset token is typed in the terminal', agentId: 'copilot', key: 'COPILOT_GITHUB_TOKEN', written: null, typed: true,
+      withheld: ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY'] },
+    { start: 'an older Preset writes its key', agentId: 'claude', key: 'ANTHROPIC_AUTH_TOKEN', written: '${DEEPSEEK_AUTH_TOKEN}', typed: false,
+      withheld: ['ANTHROPIC_API_KEY'] },
+    { start: 'nothing is picked', agentId: 'copilot', key: null, written: null, typed: false, withheld: [] },
+    { start: 'an older Preset fills its key', agentId: 'pi', key: 'ANTHROPIC_API_KEY', written: null, typed: false, withheld: ['OPENAI_API_KEY'] },
+  ] as const)('withholds the sign-ins $agentId reads beside the picked one: $start', async ({ agentId, key, written, typed, withheld }) => {
+    await withForegroundProviderFixture({ agentId }, async (fixture) => {
+      if (key) {
+        fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id: 'profile-1', enabled: true,
+          definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'profile-1', name: 'Profile',
+            ...(written ? { environmentVariables: [{ name: key, value: written }] }
+              : { envVarRequirements: [{ name: key, kind: 'secret', required: true }] }) }) },
+          promptStack: [], secretBindings: written ? {} : { [key]: 'profile-secret' },
+        }), 1);
+        const credentials = await readStoredCredentials();
+        if (!credentials) throw new Error('Physical foreground credentials unavailable');
+        expect(await refreshActiveProfileCatalog({ credentials })).toMatchObject({ status: 'ready', source: 'destination' });
+      }
+      const admitted = await fixture.prepare({ selection: undefined, ...(key ? { profileRecordRevision: 1 } : { profileId: undefined }) });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const claimed = await admitted.prepared.claim({ canonicalSessionId: 'canonical-session-sign-in', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: key && typed ? [key] : [],
+      });
+      if (!claimed.ok) throw new Error(JSON.stringify(claimed.error));
+      expect(claimed.unsetEnvironmentVariableNames.filter(name =>
+        ['COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_API_KEY', 'OPENAI_API_KEY', ...withheld].includes(name)).sort()).toEqual([...withheld].sort());
+      if (key) {
+        expect(claimed.unsetEnvironmentVariableNames).not.toContain(key);
+        expect(claimed.environment[key]).toBe(typed || written ? undefined : 'profile-plaintext');
+      }
     });
   });
 

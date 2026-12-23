@@ -132,8 +132,6 @@ export const GEMINI_PLUGIN = definePlugin({
                 'GEMINI_API_KEY',
                 'GOOGLE_API_KEY',
                 'GOOGLE_GENAI_USE_VERTEXAI',
-                'GOOGLE_CLOUD_PROJECT',
-                'GOOGLE_CLOUD_LOCATION',
             ],
             loginLaunches: [],
           },

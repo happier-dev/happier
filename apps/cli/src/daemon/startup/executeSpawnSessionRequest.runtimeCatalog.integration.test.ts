@@ -37,6 +37,7 @@ import {
   type ConnectedAccountPurposeBindingOwnerDependencies,
 } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AIBackendProfileSchema } from '@happier-dev/protocol';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -143,6 +144,8 @@ vi.mock('@/agent/catalog/registry', async (importOriginal) => {
 vi.mock('@/configuration', async (importOriginal) => ({
   configuration: {
     happyHomeDir: '/tmp/happier-home',
+    settingsFile: '/tmp/happier-home/settings.json',
+    organizationPolicy: { status: 'absent' },
     get activeServerDir() { return hoisted.activeServerDir ?? '/tmp/happier-home/servers/active'; },
     activeServerId: 'dev-local',
     serverUrl: 'http://dev-public.example.test',
@@ -352,6 +355,22 @@ function homeResponse<T>(data: T): AxiosResponse<T> {
   return { data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
 }
 
+async function serveSpawnFixtureSecret() {
+  const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
+  const { SavedSecretResourceMaterialsResponseV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+  const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+    resourceId: 'spawn-fixture', encryptionMode: 'plain', recipientEnvelope: null,
+    entry: { ref: 'happier:shared-secret:v1:spawn-fixture', source: 'shared_resource', relationship: 'owner',
+      ownerAccountId: 'owner', name: 'Spawn fixture', kind: 'token', revision: 1, materialStatus: 'ready',
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'spawn-fixture', mode: 'plain',
+      content: { v: 1, name: 'Spawn fixture', kind: 'token', value: 'synthetic-spawn-material' } }),
+  }] });
+  const ordinaryGet = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
+    ? homeResponse(materials) : ordinaryGet(url, config));
+}
+
 function configuredAcpCatalog(): AcpCatalogSnapshotV1 {
   return { status: 'ready', revision: 4, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
     id: 'review-bot', name: 'review-bot', title: 'Review Bot',
@@ -510,6 +529,59 @@ function createSpawnPurposeBindingOwner() {
     projectTargetAccounts: unexpected,
     assertTargetAccountMaterializable: unexpected,
   });
+}
+
+/** A fresh own start of an admitted built-in Agent, with the real child environment decision. */
+async function prepareAdmittedAgentStart(agentId: string, sessionId: string) {
+  const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
+  hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
+  admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+    pluginIds: [`happier.agent.${agentId}`], accountStorageDependencies: { readCredentials: async () => null },
+  } });
+  const { registry, happyHomeDir } = admittedAgentFixture;
+  hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
+  hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValue({
+    registry, source: 'active', release: async () => {},
+  });
+  hoisted.requireCatalogEntry.mockReturnValue(registry.contributes.catalogEntriesById[agentId]);
+  const backendTarget = { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const;
+  hoisted.resolveSpawnBackendIdentity.mockResolvedValue({ ok: true, normalizedExistingSessionId: '',
+    effectiveResume: '', effectiveBackendTargetV2: backendTarget, sessionAttachPayload: null, catalogAgentId: agentId });
+  hoisted.ensureSessionDirectory.mockResolvedValue({ ok: true, directoryCreated: false });
+  const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
+    id: sessionId, metadata: input.metadata,
+    sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+    launchWitness: {
+      accountEncryptionMode: 'plain' as const,
+      rawSession: {
+        id: sessionId, seq: 0, encryptionMode: 'plain', metadataVersion: 1,
+        metadata: JSON.stringify(input.metadata), agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+      },
+    },
+  }));
+  committedSessionNetwork.fetchSessionByIdCompat.mockImplementation(async () => ({
+    id: sessionId, seq: 0, encryptionMode: 'plain', metadataVersion: 1,
+    metadata: JSON.stringify(getOrCreateSession.mock.calls[0]?.[0].metadata ?? {}),
+    agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+  }));
+  committedSessionNetwork.fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+  const { createSessionAttachFile } = await import('../sessionAttachFile');
+  vi.mocked(createSessionAttachFile).mockResolvedValue({ filePath: join(happyHomeDir, 'attach.json'), cleanup: async () => {} });
+  const childEnvironment = await import('../spawn/resolveSpawnChildEnvironment');
+  const actualChild = await vi.importActual<typeof childEnvironment>('../spawn/resolveSpawnChildEnvironment');
+  vi.mocked(childEnvironment.resolveSpawnChildEnvironment).mockImplementation(actualChild.resolveSpawnChildEnvironment);
+  const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+  vi.mocked(routeSpawnModeAndWaitForWebhook).mockResolvedValue({ type: 'success', sessionId });
+  const input = {
+    ...createParams(), api: { getOrCreateSession } as never,
+    organizationPolicy: { status: 'absent' },
+    activateSessionPurposeBindings: createSpawnPurposeBindingOwner().activateSessionPurposeBindings,
+    processEnv: { PATH: '', HOME: happyHomeDir, USERPROFILE: happyHomeDir },
+    options: { directory: happyHomeDir, backendTarget,
+      agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
+      connectedServices: { v: 2, bindingsByServiceId: {} } },
+  } as const;
+  return { input, getOrCreateSession, routeSpawnModeAndWaitForWebhook };
 }
 
 async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
@@ -1467,19 +1539,7 @@ describe('executeSpawnSessionRequest', () => {
       // OS credential-store boundary supplies the same synthetic Account as admission.
       const persistence = await import('@/persistence');
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(createParams().credentials);
-      const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
-      const { SavedSecretResourceMaterialsResponseV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
-      const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
-        resourceId: 'spawn-fixture', encryptionMode: 'plain', recipientEnvelope: null,
-        entry: { ref: 'happier:shared-secret:v1:spawn-fixture', source: 'shared_resource', relationship: 'owner',
-          ownerAccountId: 'owner', name: 'Spawn fixture', kind: 'token', revision: 1, materialStatus: 'ready',
-          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'spawn-fixture', mode: 'plain',
-          content: { v: 1, name: 'Spawn fixture', kind: 'token', value: 'synthetic-spawn-material' } }),
-      }] });
-      const ordinaryGet = vi.mocked(axios.get).getMockImplementation()!;
-      vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials'
-        ? homeResponse(materials) : ordinaryGet(url, config));
+      await serveSpawnFixtureSecret();
     }
     const release = vi.fn(async () => { events.push('release'); });
     const contributes = createRegistryWithBackendOwners({ codex: 'happier.agent.codex' });
@@ -3977,58 +4037,42 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
-  it('starts fresh Devin Cloud without its native CLI and refuses the same local selection', async () => {
-    const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
-    hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
-    admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
-      pluginIds: ['happier.agent.devin'], accountStorageDependencies: { readCredentials: async () => null },
-    } });
-    const { registry, happyHomeDir } = admittedAgentFixture;
-    hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
-    hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValue({
-      registry, source: 'active', release: async () => {},
-    });
-    hoisted.requireCatalogEntry.mockReturnValue(registry.contributes.catalogEntriesById.devin);
-    const backendTarget = { kind: 'backend', sourceKind: 'built_in', backendId: 'devin' } as const;
-    hoisted.resolveSpawnBackendIdentity.mockResolvedValue({ ok: true, normalizedExistingSessionId: '',
-      effectiveResume: '', effectiveBackendTargetV2: backendTarget, sessionAttachPayload: null, catalogAgentId: 'devin' });
-    hoisted.ensureSessionDirectory.mockResolvedValue({ ok: true, directoryCreated: false });
-    const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
-      id: 'devin-cloud-session', metadata: input.metadata,
-      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
-      launchWitness: {
-        accountEncryptionMode: 'plain' as const,
-        rawSession: {
-          id: 'devin-cloud-session', seq: 0, encryptionMode: 'plain', metadataVersion: 1,
-          metadata: JSON.stringify(input.metadata), agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-        },
-      },
-    }));
-    committedSessionNetwork.fetchSessionByIdCompat.mockImplementation(async () => ({
-      id: 'devin-cloud-session', seq: 0, encryptionMode: 'plain', metadataVersion: 1,
-      metadata: JSON.stringify(getOrCreateSession.mock.calls[0]?.[0].metadata ?? {}),
-      agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-    }));
-    committedSessionNetwork.fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
-    const { createSessionAttachFile } = await import('../sessionAttachFile');
-    vi.mocked(createSessionAttachFile).mockResolvedValue({ filePath: join(happyHomeDir, 'attach.json'), cleanup: async () => {} });
-    const childEnvironment = await import('../spawn/resolveSpawnChildEnvironment');
-    const actualChild = await vi.importActual<typeof childEnvironment>('../spawn/resolveSpawnChildEnvironment');
-    vi.mocked(childEnvironment.resolveSpawnChildEnvironment).mockImplementation(actualChild.resolveSpawnChildEnvironment);
+  it('keeps the Agent\'s exported key out of a Session whose Preset takes that key from a Saved Secret', async () => {
+    await setAccountSnapshot({ settings: {} });
+    profileRows = [{ id: 'saved-key', revision: 1, content: { t: 'plain', v: { v: 1, id: 'saved-key', enabled: true,
+      promptStack: [], skillSeeds: [], secretBindings: { KIMI_API_KEY: 'happier:shared-secret:v1:spawn-fixture' },
+      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({ id: 'saved-key', name: 'Saved key',
+        envVarRequirements: [{ name: 'KIMI_API_KEY', kind: 'secret', required: true }] }) } } } }];
+    await serveSpawnFixtureSecret();
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('kimi', 'kimi-session');
+    const cli = await writeExecutableShim({ dir: input.options.directory, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
     const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
     const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
-    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
-    vi.mocked(routeSpawnModeAndWaitForWebhook).mockResolvedValue({ type: 'success', sessionId: 'devin-cloud-session' });
+
+    await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => {
+        const result = await executeSpawnSessionRequest({ ...input,
+          processEnv: { ...input.processEnv, HAPPIER_KIMI_PATH: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
+            MOONSHOT_API_KEY: 'synthetic-exported-key' },
+          options: { ...input.options, profileId: 'saved-key', spawnActionContext: { admittedPresetSecretBindingsV1: {
+            requirements: [{ name: 'KIMI_API_KEY', required: true }],
+            bindings: { KIMI_API_KEY: { ref: 'happier:shared-secret:v1:spawn-fixture' } } } } } });
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+      },
+    );
+    const launch = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0];
+    expect(launch?.extraEnvForChildWithMessage.KIMI_API_KEY === 'synthetic-spawn-material').toBe(true);
+    expect(launch?.unsetEnvKeys).toContain('MOONSHOT_API_KEY');
+  });
+
+  it('starts fresh Devin Cloud without its native CLI and refuses the same local selection', async () => {
+    const { input, getOrCreateSession, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('devin', 'devin-cloud-session');
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
-    const input = {
-      ...createParams(), api: { getOrCreateSession } as never,
-      organizationPolicy: { status: 'absent' },
-      activateSessionPurposeBindings: createSpawnPurposeBindingOwner().activateSessionPurposeBindings,
-      processEnv: { PATH: '', HOME: happyHomeDir, USERPROFILE: happyHomeDir },
-      options: { directory: happyHomeDir, backendTarget,
-        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.devin', localId: 'devin' } },
-        connectedServices: { v: 2, bindingsByServiceId: {} } },
-    } as const;
 
     const local = await executeSpawnSessionRequest(input);
     expect(local, JSON.stringify(local)).toMatchObject({ type: 'error', errorCode: 'agent_cli_missing' });

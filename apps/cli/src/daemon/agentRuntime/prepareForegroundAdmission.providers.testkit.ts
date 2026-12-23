@@ -88,7 +88,7 @@ type FixtureOptions = Readonly<{
   projectManifest?: ProjectManifestV1;
   providersFeatureEnabled?: boolean;
   configFileAgent?: boolean;
-  agentId?: 'codex' | 'claude';
+  agentId?: 'codex' | 'claude' | 'copilot' | 'pi';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
   sharedSecretRevision?: number;

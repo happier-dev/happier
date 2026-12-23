@@ -1,3 +1,4 @@
+import { GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1, KIMI_CODE_API_BASE_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES } from './auth/services/qualifiedPurposes.js';
 import { PI_NATIVE_PROVIDER_AUTH_ENV_KEYS } from './auth/nativeProviderAuthEnv.generated.js';
 import { PI_THINKING_LEVEL_ENV } from '../protocol/thinking.js';
@@ -16,6 +17,11 @@ export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([...new Set([
   ...PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.flatMap((row) => 'serviceAccount' in row.native ? [row.native.serviceAccount.environmentKey] : []),
   ...PI_NATIVE_PROVIDER_AUTH_ENV_KEYS,
 ])]);
+
+// A project, place or address belongs to a sign-in but signs nobody in alone.
+const PI_SIGN_IN_SETTING_ENV_KEYS: readonly string[] = [KIMI_CODE_API_BASE_ENV,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey];
+export const PI_CREDENTIAL_ENV_KEYS = Object.freeze(PI_DIRECT_AUTH_ENV_KEYS.filter(name => !PI_SIGN_IN_SETTING_ENV_KEYS.includes(name)));
 
 const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
   PI_PROVIDER_SECRET_ENV_KEY,

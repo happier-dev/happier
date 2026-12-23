@@ -128,6 +128,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     options = profile.options;
     if (profile.admittedEnvironment) redaction.add(profile.admittedEnvironment.literalSecretValues);
     let profileEnvironment = profile.environment ?? options.environmentVariables ?? {};
+    let savedSecretEnvironmentNames: readonly string[] = [];
     if (profile.admittedPreset) {
       const secrets = await resolveLaunchProfileSavedSecretEnvironment({ admitted: profile.admittedPreset,
         expectedScopeKey: snapshot?.scopeKey ?? '', operationContext: admission.savedSecretOperationContext, signal,
@@ -137,6 +138,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       snapshot = admission.readAccountSettingsSnapshot();
       redaction.add(Object.values(secrets));
       profileEnvironment = { ...profileEnvironment, ...secrets };
+      savedSecretEnvironmentNames = Object.keys(secrets);
     }
     const catalogEntry = await registry.acquireAgentCatalogEntry?.(agentId);
     if (!catalogEntry) unavailable();
@@ -218,7 +220,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       savedSecretOperationContext: admission.savedSecretOperationContext,
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
-      profileEnvironmentVariables: profileEnvironment, daemonSpawnHooks, pluginRuntimeRegistry: registry,
+      profileEnvironmentVariables: profileEnvironment, savedSecretEnvironmentNames, daemonSpawnHooks, pluginRuntimeRegistry: registry,
       processEnv: admission.processEnv, allowNativeAccountCredentials,
       // This scope owns cleanup from materialization onward, including a
       // refusal before child-environment preparation. Avoid double custody.

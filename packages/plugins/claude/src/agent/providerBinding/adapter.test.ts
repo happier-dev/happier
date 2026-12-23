@@ -353,6 +353,8 @@ describe('Claude provider-binding adapter V1', () => {
       CLAUDE_CODE_USE_VERTEX: '1',
       CLAUDE_CODE_USE_BEDROCK: '1',
       CLAUDE_CODE_USE_FOUNDRY: '1',
+      CLAUDE_CODE_USE_GATEWAY: '1',
+      ANTHROPIC_UNIX_SOCKET: '/machine/launcher.sock',
       ANTHROPIC_FOUNDRY_API_KEY: 'machine-foundry-key',
       CLAUDE_CODE_USE_MANTLE: '1',
       CLAUDE_CODE_USE_ANTHROPIC_AWS: '1',

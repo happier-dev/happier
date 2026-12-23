@@ -1240,6 +1240,50 @@ describe('runBackendSessionCliCommand', () => {
     }
   });
 
+  it('withholds only the names the admitted launch withholds, not every name the Agent signs in with', async () => {
+    vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({
+      token: 'x', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+    });
+    await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
+    vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
+    vi.spyOn(accountSettingsModule, 'bootstrapAccountSettingsContext').mockResolvedValue({
+      source: 'none', settings: {}, settingsVersion: 0, scopeKey: 'scope-test', loadedAtMs: Date.now(), whenRefreshed: null,
+    } as any);
+    foregroundAdmissionMocks.admit.mockResolvedValueOnce({
+      ok: true,
+      sessionCreation: foregroundSessionCreation,
+      capability: {
+        attemptId: 'attempt-test',
+        admissionFilePath: '/private/foreground-admission.json',
+        bootstrapFilePath: '/private/foreground-bootstrap.json',
+        authorityFilePath: '/private/foreground-authority.json',
+        descriptor: {
+          v: 1, pluginId: 'codex-plugin', pluginVersion: '1.0.0', agentId: 'codex', backendId: 'codex',
+          ...managedDescriptorIdentity('codex-plugin', 'generation-1'),
+        },
+      },
+      launchPolicy: {
+        reservedEnvironmentVariableNames: ['OPENAI_API_KEY', 'OPENAI_BASE_URL'],
+        profileSecretRequirementNamesMissingBinding: [],
+      },
+    });
+    foregroundAdmissionMocks.claim.mockResolvedValueOnce({
+      ok: true, environment: {}, unsetEnvironmentVariableNames: ['OPENAI_BASE_URL'], sensitiveEnvironmentVariableNames: [],
+    });
+    let launched: any;
+    runSessionCommandSpy.mockImplementation(async (_backendId: string, options: any) => {
+      launched = await resolveLateSessionCommandOptions(options);
+    });
+
+    await runBackendSessionCliCommand({
+      context: { args: ['codex', '--auth', 'native'], terminalRuntime: null } as any,
+      backendIdForSessionRuntime: 'codex',
+      agentIdForAccountSettings: 'codex' as any,
+    });
+
+    expect(launched.unsetEnvironmentVariables).toEqual(['OPENAI_BASE_URL']);
+  });
+
   it('passes --profile env through the session child options without mutating process.env', async () => {
     const priorProfileId = process.env.HAPPIER_SESSION_PROFILE_ID;
     const priorFoo = process.env.FOO;
@@ -1308,7 +1352,8 @@ describe('runBackendSessionCliCommand', () => {
       });
       expect(process.env.HAPPIER_SESSION_PROFILE_ID).toBe('ambient-profile');
       expect(process.env.FOO).toBe('ambient-foo');
-      expect(options.unsetEnvironmentVariables).toContain(
+      // Nothing is picked, so the Agent keeps the key exported in this terminal.
+      expect(options.unsetEnvironmentVariables).not.toContain(
         'OPENAI_API_KEY',
       );
       expect(foregroundAdmissionMocks.admit).toHaveBeenCalledWith(

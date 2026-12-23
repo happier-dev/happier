@@ -238,6 +238,29 @@ describe('daemon Agent preconditions', () => {
     });
   });
 
+  it('counts a name of the Agent\'s sign-in as picked when a Saved Secret fills it, not when a plain variable does', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.kimi'] } });
+    onTestFinished(async () => await fixture.dispose());
+    const cli = writeExecutableShimSync({ dir: fixture.happyHomeDir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+      contents: process.platform === 'win32' ? '@echo off\r\necho 1.0.0\r\n' : "#!/bin/sh\necho '1.0.0'\n" });
+    const readUnset = async (savedSecretEnvironmentNames: readonly string[]) => {
+      const resolved = await resolveSpawnChildEnvironment({
+        happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry, resolvedAgentId: 'kimi',
+        options: { directory: fixture.happyHomeDir, backendTarget: { kind: 'backend', backendId: 'kimi', sourceKind: 'built_in' } },
+        profileEnvironmentVariables: { KIMI_API_KEY: 'synthetic-preset-key' }, savedSecretEnvironmentNames,
+        daemonSpawnHooks: null, nativeAccountSettings: {},
+        processEnv: { HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir, HAPPIER_KIMI_PATH: cli,
+          HAPPIER_JS_RUNTIME_PATH: process.execPath, MOONSHOT_API_KEY: 'synthetic-exported-key' },
+        logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+      });
+      if (!resolved.ok) throw new Error(`${resolved.errorCode}: ${resolved.errorMessage}`);
+      expect(resolved.extraEnvForChild.KIMI_API_KEY).toBe('synthetic-preset-key');
+      return resolved.unsetEnvKeys ?? [];
+    };
+    expect(await readUnset(['KIMI_API_KEY'])).toContain('MOONSHOT_API_KEY');
+    expect(await readUnset([])).not.toContain('MOONSHOT_API_KEY');
+  });
+
   it('starts Pi with the DeepSeek Saved Secret selected by its launch profile', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
     onTestFinished(async () => await fixture.dispose());

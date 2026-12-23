@@ -202,7 +202,7 @@ In unreleased 0.3 SDK-driven Sessions and detached Runs, Happier keeps permissio
 
 ## Environment variables
 
-In 0.3 development, your own Sessions and runs on your machine get the variables exported in the environment that started the Happier daemon, plus those set for the Session or through its Preset. If you pick an account, key or Provider, Claude uses only that one: exported Anthropic keys, base URLs and cloud switches such as `CLAUDE_CODE_USE_BEDROCK` don't reach it. Sessions and runs that other people start on your machine never get your exported variables. Someone you let steer one of your own Sessions directs an Agent that has them.
+In 0.3 development, your own Sessions and runs on your machine get the variables exported in the environment that started the Happier daemon, plus those set for the Session or through its Preset. If you pick an account, key or Provider, Claude uses only that one: exported Anthropic keys, base URLs and cloud switches such as `CLAUDE_CODE_USE_BEDROCK` don't reach it. Exported `AWS_*` and `GOOGLE_*` sign-in variables stay out as well, so tools that Claude runs there, such as `aws` or `terraform`, can't use them. Sessions and runs that other people start on your machine never get your exported variables. Someone you let steer one of your own Sessions directs an Agent that has them.
 
 For local Claude sessions, export the variables in your shell before running `happier`. For daemon-launched sessions in released 0.2, or to use a value for one session only, set custom variables in the session’s Preset or pass them explicitly when creating the session from the [CLI](/apps/cli-sessions):
 

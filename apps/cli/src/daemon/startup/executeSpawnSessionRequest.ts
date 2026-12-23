@@ -843,6 +843,7 @@ export async function executeSpawnSessionRequest(
             const transientProfileEnvironmentNames = (profileResolution.admittedEnvironment?.extraEnvironmentVariables ?? [])
                 .filter(({ name }) => !Object.hasOwn(environmentVariablesValidation.env, name))
                 .map(({ name }) => name);
+            let savedSecretEnvironmentNames: readonly string[] = [];
             const admittedPresetSecrets = profileResolution.admittedPreset;
             if (scopedSession) {
                 const refusal = await resolveScopedSessionCredentialRefusal({ agentId: catalogAgentId,
@@ -867,7 +868,8 @@ export async function executeSpawnSessionRequest(
                     });
                     activeAccountSettingsSnapshot = readLaunchSettings();
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...savedSecretEnvironment });
-                    transientProfileEnvironmentNames.push(...Object.keys(savedSecretEnvironment));
+                    savedSecretEnvironmentNames = Object.keys(savedSecretEnvironment);
+                    transientProfileEnvironmentNames.push(...savedSecretEnvironmentNames);
                     providerDiagnosticRedactionLease.add(Object.values(savedSecretEnvironment));
                 } catch (error) {
                     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
@@ -1824,6 +1826,7 @@ export async function executeSpawnSessionRequest(
                 admittedTerminalRequest: selectedTerminalRequest,
                 profileEnvironmentVariables: { ...profileLaunchEnvironment, ...terminalPresentation.environmentOverlay },
                 transientProfileEnvironmentNames,
+                savedSecretEnvironmentNames,
                 daemonSpawnHooks,
                 pluginRuntimeRegistry: appliedPluginRuntimeLease.registry,
                 processEnv: params.processEnv ?? process.env,

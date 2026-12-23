@@ -62,6 +62,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     admittedTerminalRequest?: ResolvedTerminalRequest;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
     transientProfileEnvironmentNames?: readonly string[];
+    savedSecretEnvironmentNames?: readonly string[];
     daemonSpawnHooks: DaemonSpawnHooks | null;
     pluginRuntimeRegistry: ResolvedExecutablePluginRuntimeRegistry;
     processEnv: NodeJS.ProcessEnv;
@@ -129,6 +130,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
         profileEnvironmentVariables: input.profileEnvironmentVariables,
+        savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
         daemonSpawnHooks: input.daemonSpawnHooks,
         processEnv: input.processEnv,
         // The guest launch owner delivers its own environment and materialized paths.

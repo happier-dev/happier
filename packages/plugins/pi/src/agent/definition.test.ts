@@ -16,8 +16,13 @@ describe('Pi AGENT_DEFINITION', () => {
     expect(AGENT_DEFINITION.core.tools).toEqual({ delivery: 'native_extension', support: 'experimental',
       mcpToolControl: { off: 'hidden', approval: 'host' } });
   });
-  it('probes every direct Pi provider credential admitted by the launch environment', () => {
-    expect(PLUGIN_MANIFEST.contributes.agents[0]?.cli?.auth.environmentVariables).toEqual(PI_DIRECT_AUTH_ENV_KEYS);
+  it('probes every direct Pi provider credential, but no project, place or address that signs nobody in', () => {
+    const agent = PLUGIN_MANIFEST.contributes.agents[0];
+    const probed: readonly string[] = agent?.cli?.auth.environmentVariables ?? [];
+    expect(PI_DIRECT_AUTH_ENV_KEYS.filter(name => !probed.includes(name)))
+      .toEqual(['KIMI_CODE_BASE_URL', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION']);
+    // A picked sign-in still removes the exported ones.
+    expect(agent?.providerRequirements?.authIsolation.optionalOwnedEnvKeys).toEqual(PI_DIRECT_AUTH_ENV_KEYS);
     expect(AGENT_DEFINITION).not.toHaveProperty('authProbeConfig');
   });
 

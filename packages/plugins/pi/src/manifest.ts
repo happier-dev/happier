@@ -21,6 +21,7 @@ import { piExternalSessionsContribution } from './agent/externalSessions/contrib
 import { piExternalSessionObservationContribution } from './agent/externalSessions/observation.js';
 import { piExternalSessionTakeoverContribution } from './agent/externalSessions/takeover.js';
 import {
+  PI_CREDENTIAL_ENV_KEYS,
   PI_DIRECT_AUTH_ENV_KEYS,
   PI_LAUNCH_ENV_KEYS,
   resolvePiSessionRuntimePreferences,
@@ -91,7 +92,7 @@ export const PI_PLUGIN = definePlugin({
           },
           auth: {
             support: 'status_only',
-            environmentVariables: [...PI_DIRECT_AUTH_ENV_KEYS],
+            environmentVariables: [...PI_CREDENTIAL_ENV_KEYS],
             loginLaunches: [],
           },
         },

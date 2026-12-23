@@ -836,7 +836,6 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           ...baseMergedEnvironmentVariables,
           ...admissionEnvironment,
         };
-        const reservedEnvironmentVariablesToUnset: string[] = [];
         for (const reservedName of foregroundReservedEnvironmentVariableNames) {
           const identity = reservedName.toLowerCase();
           const trustedEntry =
@@ -853,15 +852,12 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           }
           if (trustedEntry) {
             mergedEnvironmentVariables[trustedEntry[0]] = trustedEntry[1];
-          } else {
-            reservedEnvironmentVariablesToUnset.push(reservedName);
           }
         }
         const unsetEnvironmentVariables =
           stripSessionControlUnsetEnvKeys(normalizeUnsetEnvKeys([
             ...baseUnsetEnvironmentVariables,
             ...admissionUnsetEnvironmentVariableNames,
-            ...reservedEnvironmentVariablesToUnset,
           ]));
         return Object.freeze({
           environmentVariables: stripUnsetEnvironmentVariables(

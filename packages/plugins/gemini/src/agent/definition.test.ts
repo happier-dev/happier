@@ -34,9 +34,10 @@ describe('Gemini agent definition', () => {
       'GEMINI_API_KEY',
       'GOOGLE_API_KEY',
       'GOOGLE_GENAI_USE_VERTEXAI',
-      'GOOGLE_CLOUD_PROJECT',
-      'GOOGLE_CLOUD_LOCATION',
     ]);
+    // A project or place alone signs nobody in, but a picked sign-in still removes the exported ones.
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements?.authIsolation.ownedEnvKeys)
+      .toEqual(expect.arrayContaining(['GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION']));
     expect(cli?.auth.credentialPaths ?? []).toEqual([]);
     expect(cli?.auth).toEqual(expect.objectContaining({
       support: 'unsupported',

@@ -294,6 +294,8 @@ export async function resolveSpawnChildEnvironment(params: {
   /** Registry-resolved routing id for a canonical `agentTarget`. */
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  /** The names above whose value a Saved Secret filled. */
+  savedSecretEnvironmentNames?: readonly string[];
   daemonSpawnHooks: DaemonSpawnHooks | null;
   processEnv: NodeJS.ProcessEnv;
   logDebug: (message: string) => void;
@@ -344,6 +346,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  /** The names above whose value a Saved Secret filled. */
+  savedSecretEnvironmentNames?: readonly string[];
   daemonSpawnHooks: DaemonSpawnHooks | null;
   processEnv: NodeJS.ProcessEnv;
   logDebug: (message: string) => void;
@@ -849,7 +853,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       || (acceptedTeamBinding.deliveryMode === 'vendor-native' && acceptedTeamBinding.nativeDelivery)));
   // The start's own sign-in for this Agent: an account, a Provider, a Team credential or a key.
   const signInPicked = params.providerBindingContext || parsedProviderOverlay.length > 0 || hasConnectedAccountAuth
-    || hasAcceptedTeamPinnedInference || selectedAgentCredentialEnvironmentVariables.some(name => expandedProfileEnv[name]?.trim());
+    || hasAcceptedTeamPinnedInference || selectedAgentCredentialEnvironmentVariables.some(name => expandedProfileEnv[name]?.trim())
+    || params.savedSecretEnvironmentNames?.some(name => readProviderNamesOfPickedLaunch([selectedAgent], {}).includes(name));
   if (requesterNativeHome || signInPicked) {
     for (const name of readProviderNamesOfPickedLaunch([selectedAgent],
       { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv })) {

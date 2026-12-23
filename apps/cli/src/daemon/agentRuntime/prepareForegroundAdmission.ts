@@ -57,6 +57,7 @@ import { loadAccountLaunchProfileArtifacts, ProfileCatalogUnavailableError, read
 import { resolveCanonicalSpawnProfile } from '@/settings/profiles/validateSpawnProfile';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { AdmittedPresetSecretBindingsV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { resolveProfilePermissionModeSeed } from '@/settings/profiles/buildProfileEnvOverlay';
 import {
   ForegroundProfileSecretRecoveryRequiredError,
@@ -78,6 +79,7 @@ import {
   attachExactRunnerRetainedPluginGenerations,
 } from '@/plugins/store/registry/generationCustodyRetirement';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
+import { readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveAdmittedConfiguredAcpLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import {
@@ -1811,6 +1813,13 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 connectedServiceUnsetEnvironmentVariableNames,
               providerUnset: providerUnsetEnvironmentVariableNames,
             });
+            // The terminal keeps what the person exported there, except beside a sign-in this launch picked.
+            const presetFilledNames = profile ? [...sensitiveEnvironmentVariableNames,
+              ...(isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables).map(({ name }) => name)] : [];
+            const signInNames = readProviderNamesOfPickedLaunch([selectedAgent], {});
+            const signInPicked = signInNames.some(name =>
+              presetFilledNames.includes(name) || Object.hasOwn(mergedEnvironment.environment, name));
+            const presetNames = [...presetFilledNames, ...(profile?.envVarRequirements ?? []).map(({ name }) => name)];
             const memberAgentCliLaunch = createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
               managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
                 agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
@@ -2057,8 +2066,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
               ...(sessionConnectedAccounts.length > 0
                 ? { sessionConnectedAccounts: Object.freeze(sessionConnectedAccounts) }
                 : {}),
-              unsetEnvironmentVariableNames:
-                mergedEnvironment.unsetEnvironmentVariableNames,
+              unsetEnvironmentVariableNames: signInPicked
+                ? [...new Set([...mergedEnvironment.unsetEnvironmentVariableNames, ...signInNames.filter(name =>
+                    !presetNames.includes(name) && !Object.hasOwn(mergedEnvironment.environment, name))])]
+                : mergedEnvironment.unsetEnvironmentVariableNames,
               sensitiveEnvironmentVariableNames,
               ...(transcriptSecretValues.length > 0 ? { transcriptSecretValues } : {}),
               ...(materializedStateObservationBinding ? { materializedStateObservationBinding } : {}),
