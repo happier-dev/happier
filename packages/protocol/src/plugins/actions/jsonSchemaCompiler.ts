@@ -12,20 +12,38 @@ function separateOptionalPropertySchemas(schema: PluginJsonSchemaV2): PluginJson
   if (schema.type !== 'object' || schema.additionalProperties !== false || !schema.properties) return schema;
   const required = new Set(schema.required);
   const definitions: Record<string, PluginJsonSchemaV2> = {};
+  const definitionByProperty = new Map<string, string>();
   const properties = Object.fromEntries(Object.entries(schema.properties).map(([key, property], index) => {
     if (required.has(key)) return [key, property];
     let hasChild = false;
     forEachJsonSchemaChild(property, child => { if (typeof child === 'object' && child !== null) hasChild = true; });
     if (!hasChild) return [key, property];
-    definitions[index] = property;
-    return [key, { $ref: `#/definitions/${index}` }];
+    const definition = `property:${index}`;
+    definitions[definition] = property;
+    definitionByProperty.set(key, definition);
+    return [key, { $ref: `#/definitions/${definition}` }];
   }));
-  // Existing pointers can depend on the original location of these properties.
-  // For a pointer-free document, the isolated optional schemas compile as
-  // separate functions. The initial Action compiles no unused recovery code
-  // into the function it runs, even when the optional branch is very large.
-  if (Object.keys(definitions).length === 0 || jsonSchemaContainsReference(schema)) return schema;
-  return { ...schema, properties, definitions };
+  if (definitionByProperty.size === 0) return schema;
+  // The isolated optional schemas compile as separate functions. The initial
+  // Action compiles no unused recovery code into the function it runs: a large
+  // enough body exceeds the call stack and refuses every input.
+  const separated = { ...schema, properties, definitions: { ...schema.definitions, ...definitions } };
+  if (!jsonSchemaContainsReference(schema)) return separated;
+  // Pointers into a moved property follow it to its definition.
+  const moved = structuredClone(separated);
+  const followMovedProperty = (node: unknown): void => {
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) return;
+    const child = node as { $ref?: string };
+    if (typeof child.$ref === 'string') {
+      const [root, keyword, property, ...rest] = child.$ref.split('/');
+      const definition = root === '#' && keyword === 'properties' && property !== undefined
+        ? definitionByProperty.get(decodeURIComponent(property).replace(/~1/g, '/').replace(/~0/g, '~')) : undefined;
+      if (definition !== undefined) child.$ref = ['#', 'definitions', definition, ...rest].join('/');
+    }
+    forEachJsonSchemaChild(child, followMovedProperty);
+  };
+  followMovedProperty(moved);
+  return moved;
 }
 
 // Reuse validators for admitted immutable schema identities. Each new identity

@@ -172,6 +172,33 @@ describe('plugin JSON Schema validation policy', () => {
     expect(large.validate({ task: 'review', extra: true })).toBe(false);
   });
 
+  it('separates optional shapes that point inside the schema', () => {
+    const build = (choices: number) => preparePluginJsonSchema({
+      type: 'object',
+      required: ['value'],
+      additionalProperties: false,
+      properties: {
+        value: { definitions: { json: { anyOf: [{ type: 'string' },
+          { type: 'array', items: { $ref: '#/properties/value/definitions/json' } }] } },
+          $ref: '#/properties/value/definitions/json' },
+        recovery: { definitions: { node: { type: 'object', additionalProperties: false, properties: {
+          value: { $ref: '#/properties/value/definitions/json' },
+          next: { $ref: '#/properties/recovery/definitions/node' } } } },
+          anyOf: [{ $ref: '#/properties/recovery/definitions/node' },
+            ...Array.from({ length: choices }, (_, attempt) => ({ const: attempt }))] },
+      },
+    });
+    const large = build(64);
+    // An unused shape of any size stays out of the function every call runs.
+    expect(large.validate.toString().length).toBe(build(2).validate.toString().length);
+    expect(large.validate({ value: ['a', ['b']] })).toBe(true);
+    expect(large.validate({ value: ['a', [1]] })).toBe(false);
+    expect(large.validate({ value: 'a', recovery: 63 })).toBe(true);
+    expect(large.validate({ value: 'a', recovery: 64 })).toBe(false);
+    expect(large.validate({ value: 'a', recovery: { next: { next: { value: ['c'] } } } })).toBe(true);
+    expect(large.validate({ value: 'a', recovery: { next: { next: { value: 1 } } } })).toBe(false);
+  });
+
   it('preserves a valid authority union arm instead of projecting it into a narrower arm', () => {
     const epoch = { type: 'integer' as const, minimum: 1 };
     const authorityArms = [
