@@ -11232,7 +11232,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 
   voiceSurface: {
     sessionCreated: 'Sesión creada.',
-    approvalTapRequired: 'Esta solicitud requiere un toque en Happier. Ábrela para aprobarla o rechazarla.',
+    approvalTapRequired: 'Todavía no ha pasado nada. Esta solicitud requiere un toque en Happier. Ábrela para aprobarla o rechazarla.',
+    approvalAnswerRequired: 'Todavía no ha pasado nada. Di sí para continuar o no para dejarlo.',
+    browserFormSent: 'Enviado. La página lo recibió.',
     actionCanceled: 'La operación se canceló.',
     approvalResultHeld: 'La acción aprobada se ejecutó. La persona que la aprobó tiene el resultado.',
     sessionMemoryOff: 'La memoria está desactivada en esta sesión. Puedes activarla en los ajustes de memoria de la sesión.',

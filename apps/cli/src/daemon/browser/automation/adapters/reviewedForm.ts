@@ -14,8 +14,9 @@ const PAGE = `
   const attribute = (element, name) => Element.prototype.getAttribute.call(element, name);
   const shown = element => element.isConnected && element.getClientRects().length > 0;
   const isSensitive = ${browserContextSensitiveElementPredicate};
-  const isSubmit = control => (control instanceof HTMLButtonElement || control instanceof HTMLInputElement)
-    && control.type === 'submit' && control.isConnected && !control.matches(':disabled') && shown(control) && !!control.form;
+  const sendsForm = control => (control instanceof HTMLButtonElement || control instanceof HTMLInputElement)
+    && control.type === 'submit' && !!control.form;
+  const isSubmit = control => sendsForm(control) && control.isConnected && !control.matches(':disabled') && shown(control);
   // A field may be named "elements"; the form's own tree lists the controls instead of the form.
   const controlsOf = form => Array.from(Node.prototype.getRootNode.call(form).querySelectorAll('input,select,textarea')).filter(field => field.form === form
     && !field.matches(':disabled') && !['hidden', 'submit', 'button', 'reset', 'image'].includes(field.type));
@@ -63,7 +64,7 @@ export function readReviewedFormExpression(locator: ParsedLocator): string {
     ${PAGE}
     const controls = ${locate(locator)};
     if (controls.length !== 1) return 'selector_not_found';
-    return isSubmit(controls[0]) ? readForm(controls[0]) : 'policy_denied';
+    return isSubmit(controls[0]) ? readForm(controls[0]) : sendsForm(controls[0]) ? 'policy_denied' : 'unsupported_action';
   })()`;
 }
 

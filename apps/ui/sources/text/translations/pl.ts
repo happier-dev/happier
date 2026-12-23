@@ -11069,7 +11069,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
   voiceSurface: {
     sessionCreated: 'Utworzono sesję.',
-    approvalTapRequired: 'Ta prośba wymaga dotknięcia w Happier. Otwórz ją, aby zatwierdzić lub odrzucić.',
+    approvalTapRequired: 'Nic się jeszcze nie stało. Ta prośba wymaga dotknięcia w Happier. Otwórz ją, aby zatwierdzić lub odrzucić.',
+    approvalAnswerRequired: 'Nic się jeszcze nie stało. Powiedz „tak”, aby kontynuować, lub „nie”, aby zrezygnować.',
+    browserFormSent: 'Wysłano. Strona to otrzymała.',
     actionCanceled: 'Operacja została anulowana.',
     approvalResultHeld: 'Zatwierdzona operacja została wykonana. Wynik ma osoba, która ją zatwierdziła.',
     sessionMemoryOff: 'Pamięć jest wyłączona w tej sesji. Możesz ją włączyć w ustawieniach pamięci tej sesji.',

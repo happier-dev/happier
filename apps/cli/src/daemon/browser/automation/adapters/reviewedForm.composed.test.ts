@@ -61,6 +61,14 @@ describe('reviewed submit on a managed page', () => {
     expect(JSON.stringify(page.timeline)).not.toContain('nora@example.test');
   });
 
+  it('says that a link sends no form, and refuses a send button that is off', async () => {
+    const { execute } = await draftPage(() => {});
+    document.body.insertAdjacentHTML('beforeend', '<a id="new" href="https://mail.example.test/new">New request</a>');
+    await expect(execute('queryElements', { locator: '#new', form: true })).resolves.toMatchObject({ status: 'failed', errorCode: 'unsupported_action' });
+    document.querySelector<HTMLButtonElement>('#send')!.disabled = true;
+    await expect(execute('queryElements', { locator: '#send', form: true })).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+  });
+
   it('refuses a changed draft or destination, then reports a form error, a corrected send and silence for what they are', async () => {
     const sent: string[] = [];
     let respond: () => void = () => {};

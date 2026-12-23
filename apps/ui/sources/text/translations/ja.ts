@@ -11534,7 +11534,9 @@ localTailscale: {
 
   voiceSurface: {
     sessionCreated: 'セッションを作成しました。',
-    approvalTapRequired: 'このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
+    approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
+    approvalAnswerRequired: 'まだ何も実行されていません。続けるには「はい」、やめるには「いいえ」と言ってください。',
+    browserFormSent: '送信しました。ページが受け取りました。',
     actionCanceled: '操作がキャンセルされました。',
     approvalResultHeld: '承認された操作は実行されました。結果は承認した人が受け取りました。',
     sessionMemoryOff: 'このセッションのメモリはオフです。セッションのメモリ設定でオンにできます。',

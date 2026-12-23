@@ -11464,7 +11464,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 
   voiceSurface: {
     sessionCreated: 'Sessione creata.',
-    approvalTapRequired: 'Questa richiesta richiede un tocco in Happier. Aprila per approvarla o rifiutarla.',
+    approvalTapRequired: 'Non è ancora successo nulla. Questa richiesta richiede un tocco in Happier. Aprila per approvarla o rifiutarla.',
+    approvalAnswerRequired: 'Non è ancora successo nulla. Di’ sì per continuare o no per lasciar perdere.',
+    browserFormSent: 'Inviato. La pagina l’ha ricevuto.',
     actionCanceled: 'L’operazione è stata annullata.',
     approvalResultHeld: 'L’azione approvata è stata eseguita. Il risultato è disponibile a chi l’ha approvata.',
     sessionMemoryOff: 'La memoria è disattivata per questa sessione. Puoi attivarla nelle impostazioni della memoria della sessione.',

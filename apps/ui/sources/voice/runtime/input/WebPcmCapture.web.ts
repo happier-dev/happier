@@ -42,6 +42,7 @@ type MediaStreamAudioSourceNodeLike = Readonly<{
 type AudioContextLike = Readonly<{
   destination: unknown;
   sampleRate: number;
+  currentTime?: number;
   state?: AudioContextState | string;
   resume?(): Promise<void>;
   audioWorklet?: Readonly<{ addModule(moduleUrl: string): Promise<void> }>;
@@ -106,6 +107,8 @@ export type WebPcmCaptureOptions = Readonly<{
   signal?: AbortSignal | null;
   processorBufferSize?: number;
   maxQueuedChunks?: number;
+  /** Live listeners only: leave out audio that a stalled page could not take for longer than this. */
+  maxChunkAgeMs?: number;
 }>;
 
 export type WebPcmCapture = Readonly<{
@@ -352,7 +355,7 @@ class HappierWebPcmCaptureProcessor extends AudioWorkletProcessor {
       }
       if (this.written === this.chunkSize) {
         const buffer = this.pendingSamples ? this.pendingSamples.buffer : this.pending.buffer;
-        this.port.postMessage({ type: 'pcm16le', bytes: buffer, level }, [buffer]);
+        this.port.postMessage({ type: 'pcm16le', bytes: buffer, level, capturedAt: currentTime }, [buffer]);
         // Transferred storage belongs to the receiver; only the next output chunk allocates.
         if (this.pendingSamples) {
           this.pendingSamples = new Int16Array(this.chunkSize);
@@ -614,6 +617,9 @@ export function createWebPcmCapture(options: WebPcmCaptureOptions): WebPcmCaptur
       });
       workletNode.port.onmessage = (event) => {
         if (!active || options.mic.isMuted?.() === true) return;
+        const capturedAt = (event.data as Readonly<{ capturedAt?: unknown }> | null)?.capturedAt;
+        if (options.maxChunkAgeMs !== undefined && typeof capturedAt === 'number' && context.currentTime !== undefined
+          && (context.currentTime - capturedAt) * 1_000 > options.maxChunkAgeMs) return;
         const chunk = readWorkletChunk(event.data, targetSamplesPerChunk * 2);
         if (!chunk) {
           fail('pcm_capture_invalid_chunk');

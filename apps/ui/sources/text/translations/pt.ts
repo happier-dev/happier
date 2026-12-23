@@ -11331,7 +11331,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 
   voiceSurface: {
     sessionCreated: 'Sessão criada.',
-    approvalTapRequired: 'Este pedido requer um toque no Happier. Abra-o para aprovar ou rejeitar.',
+    approvalTapRequired: 'Ainda não aconteceu nada. Este pedido requer um toque no Happier. Abra-o para aprovar ou rejeitar.',
+    approvalAnswerRequired: 'Ainda não aconteceu nada. Diga sim para continuar ou não para deixar como está.',
+    browserFormSent: 'Enviado. A página recebeu.',
     actionCanceled: 'A operação foi cancelada.',
     approvalResultHeld: 'A ação aprovada foi executada. O resultado está com quem a aprovou.',
     sessionMemoryOff: 'A memória está desativada nesta sessão. Você pode ativá-la nas configurações de memória da sessão.',

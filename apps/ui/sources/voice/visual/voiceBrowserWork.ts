@@ -67,6 +67,9 @@ const NOT_CLICKED: ReadonlySet<string> = new Set([
     'policy_denied', 'selector_not_found', 'stale_navigation', 'permission_denied', 'access_denied', 'target_unavailable',
     'invalid_parameters', 'unsupported_action', 'action_disabled', 'view_closed',
 ]);
+/** Voice asked to send with something that sends no form, such as a link. The words are for Voice; the card has no draft to describe. */
+const NOT_A_FORM = { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action', details: {
+    reason: 'Nothing was clicked, because this control does not send a form. For a link or any other button, use browser.automation.tap.' } } as const;
 const PAGE_CHANGED: ReadonlySet<string> = new Set(['policy_denied', 'selector_not_found']);
 
 function readInteraction(result: ActionExecuteResult): BrowserInteractionResultV1 | undefined {
@@ -188,7 +191,10 @@ export function createVoiceBrowserWork(host: Readonly<{
         if (!state || !current || state.phase === 'cancelled') return cancelled;
         if (interaction?.kind === 'form') return ask(next, interaction.form, changed, spoken);
         const failure = read.ok ? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const : read;
-        patch({ phase: 'refused', review: null, messages: describeFailure(failure) });
+        // Only a form that was read before has a draft that was not sent.
+        if (submit) patch({ phase: 'refused', review: null, messages: describeFailure(failure) });
+        else if (failure.errorCode === 'unsupported_action') return NOT_A_FORM;
+        else patch({ messages: describeFailure(failure) });
         return failure;
     }
 

@@ -10583,7 +10583,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
       voiceSurface: {
         sessionCreated: 'Sessió creada.',
-        approvalTapRequired: 'Aquesta sol·licitud requereix un toc a Happier. Obre-la per aprovar-la o rebutjar-la.',
+        approvalTapRequired: 'Encara no ha passat res. Aquesta sol·licitud requereix un toc a Happier. Obre-la per aprovar-la o rebutjar-la.',
+        approvalAnswerRequired: 'Encara no ha passat res. Digues sí per continuar o no per deixar-ho.',
+        browserFormSent: 'Enviat. La pàgina ho ha rebut.',
         actionCanceled: 'L’operació s’ha cancel·lat.',
         approvalResultHeld: 'L’acció aprovada s’ha executat. El resultat el té la persona que l’ha aprovada.',
         sessionMemoryOff: 'La memòria està desactivada per a aquesta sessió. La pots activar a la configuració de memòria de la sessió.',

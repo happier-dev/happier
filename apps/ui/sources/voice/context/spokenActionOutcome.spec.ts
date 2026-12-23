@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '@/text';
 import { resolveSpokenActionOutcome } from './spokenActionOutcome';
+import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
 import { buildToolResultsFollowUpPrompt } from './buildVoiceToolResultsFollowUp';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -14,7 +15,32 @@ describe('spoken Action owner outcomes', () => {
     expect(resolveSpokenActionOutcome({ ...tool, result: { ok: true, result: { ...result, voiceApprovalGuidance: 'tap_required' } } }))
       .toBe(t('voiceSurface.approvalTapRequired'));
     expect(resolveSpokenActionOutcome({ ...tool, result: { ok: true, result: { ...result, voiceApprovalGuidance: 'spoken_decision' } } }))
-      .toBe(t('approvals.status.open'));
+      .toBe(t('voiceSurface.approvalAnswerRequired'));
+  });
+  it.each([
+    { guidance: 'spoken_decision', says: /nothing has happened yet.*say yes/i },
+    { guidance: 'tap_required', says: /nothing has happened yet.*tap/i },
+  ])('tells the model that no Action has run while its request is open: $guidance', ({ guidance, says }) => {
+    const receipt = { kind: 'approval_request_created', actionId: 'browser.automation.click', artifactId: 'request-1' };
+    const input = { actionId: 'browser.automation.click', input: {} };
+    for (const toolResult of [{ ok: true, result: { ...receipt, voiceApprovalGuidance: guidance } },
+      { ok: true, result: receipt, voiceApprovalGuidance: guidance }]) {
+      const params = { toolName: 'action_execute', toolInput: input, toolResult, shareFilePaths: false, shareSessionSummary: false };
+      expect(resolveVoiceToolResultHumanSummary(params)).toMatch(says);
+      // Local speech still leaves the read-out of the request to the model.
+      expect(resolveVoiceToolResultHumanSummary({ ...params, outcomeOnly: true })).toBeNull();
+    }
+  });
+  it.each([
+    { result: { ok: true, result: { status: 'sent', pageMessages: ['Message sent'] } }, says: 'voiceSurface.browserFormSent' },
+    { result: { ok: true, result: { status: 'not_sent' } }, says: 'voicePresence.browserWork.notSent' },
+    { result: { ok: false, errorCode: 'invalid_input', error: 'invalid_input', details: { status: 'not_sent', pageMessages: ['To: Unknown'] } },
+      says: 'voicePresence.browserWork.notSent' },
+    { result: { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', details: { status: 'unconfirmed', pageMessages: [] } },
+      says: 'errors.scmOutcomeUnknown' },
+  ] as const)('says what the page did with an approved form: $says', ({ result, says }) => {
+    expect(resolveSpokenActionOutcome({ t: 'action_execute', result,
+      args: { actionId: 'approval.request.decide', input: { artifactId: 'browser_review:1', decision: 'approve' } } })).toBe(t(says));
   });
   it('speaks the disabled Memory write separately from a pending approval', () => {
     const entry = { t: 'action_execute', args: { actionId: 'memory.remember', input: {} } };
@@ -182,7 +208,7 @@ describe('spoken Action owner outcomes', () => {
   it('reports a decision that still needs a spoken answer as open instead of asking for a tap', () => {
     expect(resolveSpokenActionOutcome({ t: 'approval_request_decide', args: { artifactId: 'request-1', decision: 'approve' },
       result: { ok: false, errorCode: 'spoken_decision_required', error: 'spoken_decision_required' },
-    })).toBe(t('approvals.status.open'));
+    })).toBe(t('voiceSurface.approvalAnswerRequired'));
   });
   it('waits on a request asked from a directly named tool as on one asked through action_execute', () => {
     const asked = { ok: true, result: { kind: 'approval_request_created', actionId: 'browser.automation.click', artifactId: 'request-1' },

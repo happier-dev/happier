@@ -224,6 +224,12 @@ function createDefaultOutputScheduler(input: Parameters<CreateOutputScheduler>[0
   return scheduler;
 }
 
+/**
+ * After a stall the page gets everything the audio thread recorded at once. The Voice service ends a call that sends
+ * more than about four seconds of audio in one burst, so half of that is sent and older speech is left out.
+ */
+const MAX_INPUT_AGE_MS = 2_000;
+
 export function createWebSocketPcmMedia(input: Readonly<{
   mic: CanonicalMicPort;
   input: Readonly<{ sampleRate: number; chunkMs: number }>;
@@ -319,6 +325,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
         },
         format: { sampleRate: input.input.sampleRate, channels: 1, encoding: 'pcm16le' },
         chunkMs: input.input.chunkMs,
+        maxChunkAgeMs: MAX_INPUT_AGE_MS,
         fallback: 'allow_script_processor',
         signal,
         onError(error) {

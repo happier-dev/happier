@@ -110,6 +110,33 @@ describe('WebSocketPcmMedia', () => {
     },
   );
 
+  it('sends only the recent audio of a stalled page, then goes on live', async () => {
+    const context = Object.assign(new TestVoiceAudioContext(), { audioWorklet: { addModule: async () => {} } });
+    const port = { close: vi.fn(), onmessage: null as ((event: { data: unknown }) => void) | null };
+    vi.stubGlobal('AudioWorkletNode', vi.fn(function AudioWorkletNode() { return { connect: vi.fn(), disconnect: vi.fn(), port }; }));
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:web-pcm', revokeObjectURL: vi.fn() });
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+    const heard: number[] = [];
+    const onInputError = vi.fn();
+    const media = createWebSocketPcmMedia({ mic: browser.micSession, input: { sampleRate: 24_000, chunkMs: 100 }, output: { sampleRate: 24_000 },
+      onInputChunk: chunk => { heard.push(decodePcm16LeBase64(chunk)[0]!); }, onInputError });
+    cleanups.push(async () => { await media.pcm.stop(); await browser.micSession.teardown(); browser.restore(); vi.unstubAllGlobals(); });
+    await browser.micSession.ensureActive();
+    await media.pcm.start(new AbortController().signal);
+    // The audio thread recorded one chunk per 100 ms while the page could take none of them.
+    const deliver = async (chunk: number) => {
+      port.onmessage?.({ data: { type: 'pcm16le', bytes: new Int16Array(2_400).fill(chunk).buffer, level: 0.4, capturedAt: chunk / 10 } });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    context.currentTime = 10;
+    for (let chunk = 1; chunk <= 100; chunk += 1) await deliver(chunk);
+    context.currentTime = 10.1;
+    await deliver(101);
+    expect(heard).toEqual(Array.from({ length: 22 }, (_, index) => 80 + index));
+    expect(onInputError).not.toHaveBeenCalled();
+  });
+
   it('accepts faster-than-realtime output beyond five seconds in order and drains only after the complete burst', async () => {
     const harness = await createBrowserPlaybackHarness();
     await harness.media.pcm.start(new AbortController().signal);

@@ -10,7 +10,7 @@ import {
     SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1,
     SESSION_TARGET_TRACKED_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
-import { resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
+import { resolveOpenRequestOutcome, resolveSpokenActionOutcome, type SpokenActionOutcome } from './spokenActionOutcome';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
@@ -197,6 +197,9 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
     });
     if (outcome) return typeof outcome === 'string' ? maybeRedact(outcome, shareFilePaths)
         : params.outcomeOnly ? outcome : null;
+    // Local speech leaves an open request to the model, which reads it out.
+    const openRequest = params.outcomeOnly ? null : resolveOpenRequestOutcome(params.toolResult);
+    if (openRequest) return openRequest;
 
     if (params.outcomeOnly && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 && actionId !== SESSION_OPEN_ACTION_ID_V1
         && actionId !== SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 && actionId !== SESSION_TARGET_TRACKED_SET_ACTION_ID_V1) return null;

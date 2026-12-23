@@ -11268,7 +11268,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
     voiceSurface: {
       sessionCreated: 'Session erstellt.',
-      approvalTapRequired: 'Diese Anfrage erfordert ein Tippen in Happier. Öffne sie, um sie zu genehmigen oder abzulehnen.',
+      approvalTapRequired: 'Bisher ist nichts passiert. Diese Anfrage erfordert ein Tippen in Happier. Öffne sie, um sie zu genehmigen oder abzulehnen.',
+      approvalAnswerRequired: 'Bisher ist nichts passiert. Sag Ja, um fortzufahren, oder Nein, um es zu lassen.',
+      browserFormSent: 'Gesendet. Die Seite hat es erhalten.',
       actionCanceled: 'Der Vorgang wurde abgebrochen.',
       approvalResultHeld: 'Die genehmigte Aktion wurde ausgeführt. Das Ergebnis liegt bei der Person, die sie genehmigt hat.',
       sessionMemoryOff: 'Das Gedächtnis ist für diese Session ausgeschaltet. Du kannst es in den Gedächtniseinstellungen der Session einschalten.',

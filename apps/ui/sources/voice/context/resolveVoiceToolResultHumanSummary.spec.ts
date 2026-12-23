@@ -60,7 +60,7 @@ describe('resolveVoiceToolResultHumanSummary', () => {
         expect(summarize({ type: 'error', code: 'machine_offline', retryable: true }))
             .toBe(t('newSession.daemonRpcUnavailableBody'));
         expect(summarize({ kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.spawn_new' }))
-            .toBe(t('approvals.status.open'));
+            .toBe(t('voiceSurface.approvalAnswerRequired'));
     });
     it.each([false, true])('keeps canceled approval operations distinct from request cancellation (envelope=%s)', envelope => {
         const input = { artifactId: 'request-1', decision: 'approve' };
@@ -80,7 +80,7 @@ describe('resolveVoiceToolResultHumanSummary', () => {
             toolInput: envelope ? { actionId: 'settings.set', input } : input,
             toolResult: envelope ? { ok: true, result } : { ok: true, ...result },
             shareFilePaths: true, shareSessionSummary: true,
-        })).toBe(t('approvals.status.open'));
+        })).toBe(t('voiceSurface.approvalAnswerRequired'));
     });
 
     it('mentions when more sessions are available after the current page', () => {

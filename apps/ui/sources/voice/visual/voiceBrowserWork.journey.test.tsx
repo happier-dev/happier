@@ -339,13 +339,33 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(asked).toMatchObject({ status: 'success', output: { result: { browserForm: {
             fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: 'Kickoff notes' }],
         } } } });
+        // The answer itself says that nothing was sent and what the person has to do.
+        expect(asked.summary).toMatch(/nothing has happened yet.*say yes/i);
         site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
         draft.readOut();
         await draft.personSpeaks();
-        expect(await perform('approval.request.decide', { artifactId: asked.output.result.artifactId, decision: 'approve' }))
-            .toMatchObject({ status: 'success', output: { result: { status: 'sent' } } });
+        const settled = await perform('approval.request.decide', { artifactId: asked.output.result.artifactId, decision: 'approve' });
+        expect(settled).toMatchObject({ status: 'success', output: { result: { status: 'sent' } } });
+        expect(settled.summary).toMatch(/the page received it/i);
         expect(sent).toEqual(['nora@example.test']);
         await card.unmount();
+    });
+
+    it('tells Voice how to follow a link it asked to send, without claiming a draft on the card', async () => {
+        const { work, tool } = draft;
+        document.body.innerHTML = '<a id="new" href="https://mail.example.test/new">New request</a>';
+        const answer = await tool('action_execute', { actionId: 'browser.automation.click', input: {
+            payload: { reviewedClick: { locator: '#new', field: { locator: '#new', value: '' } } } } });
+        expect(answer).toMatchObject({ status: 'error', errorCode: 'unsupported_action' });
+        expect(JSON.stringify(answer)).toContain('browser.automation.tap');
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            expect(card.getTextContent()).not.toContain(t('voicePresence.browserWork.notSent'));
+            expect(card.getTextContent()).not.toContain(t('voicePresence.browserWork.draftKept'));
+            expect(work.read()).toMatchObject({ phase: 'working', review: null });
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('needs one tap when Voice may not approve requests, and never sends twice', async () => {

@@ -50,6 +50,22 @@ export function readSpokenActionOutcomeOwner(toolName: string, input: unknown) {
   return owner;
 }
 
+/** Direct tools flatten the envelope; action_execute retains it. Transport metadata and a previous presentation are not owner output. */
+function readOwnerOutput(envelope: Record<string, unknown>) {
+  const { ok: _ok, summary: _summary, voiceApprovalGuidance = envelope.voiceApprovalGuidance, ...body } = record(envelope.result) ?? envelope;
+  return { body, voiceApprovalGuidance };
+}
+
+/** While its request is open, no Action has done anything: say so, and what the person has to do. */
+export function resolveOpenRequestOutcome(result: unknown): string | null {
+  const envelope = record(result);
+  if (envelope?.ok !== true) return null;
+  const { body, voiceApprovalGuidance } = readOwnerOutput(envelope);
+  if (!ActionApprovalRequestCreatedResultSchema.safeParse(body).success) return null;
+  return readVoiceApprovalGuidance(voiceApprovalGuidance) === 'tap_required'
+    ? t('voiceSurface.approvalTapRequired') : t('voiceSurface.approvalAnswerRequired');
+}
+
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
 export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry, options?: Readonly<{
   resolveSentToLabel?: (input: Readonly<Record<string, unknown>> | null) => string | null;
@@ -62,7 +78,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return t('voiceSurface.approvalTapRequired');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'spoken_decision_required') {
-    return t('approvals.status.open');
+    return t('voiceSurface.approvalAnswerRequired');
   }
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
   if (!owner) return null;
@@ -82,15 +98,14 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     }
     if (owner === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof envelope?.errorMessage === 'string'
       && envelope.errorMessage.trim()) return envelope.errorMessage.trim();
+    if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
+      return t('voicePresence.browserWork.notSent');
+    }
     return resolveActionExecutionFailureMessage(entry.result, unknown) ?? unknown;
   }
-  // Direct tools flatten the envelope; action_execute retains it. Neither
-  // transport metadata nor a previous presentation belongs to owner output.
-  const { ok: _ok, summary: _summary, voiceApprovalGuidance, ...body } = record(envelope.result) ?? envelope;
-  if (ActionApprovalRequestCreatedResultSchema.safeParse(body).success) {
-    return readVoiceApprovalGuidance(voiceApprovalGuidance) === 'tap_required'
-      ? t('voiceSurface.approvalTapRequired') : t('approvals.status.open');
-  }
+  const openRequest = resolveOpenRequestOutcome(envelope);
+  if (openRequest) return openRequest;
+  const { body } = readOwnerOutput(envelope);
   if (owner === VOICE_BRIEF_REQUEST_ACTION_ID_V1) {
     // Home may still be mounting Inbox. Its admitted delivery owns the answer;
     // a model tool-result follow-up would race that answer and speak twice.
@@ -140,6 +155,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return SettingsDeclarationActionOutputSchemasV1['settings.set'].safeParse(body).success
       ? t('common.done') : unknown;
   }
+  // A decision on a reviewed browser form settles with what the page did, not with a request's status.
+  if (body.status === 'sent') return t('voiceSurface.browserFormSent');
+  if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   return t(`approvals.status.${status.data}`);

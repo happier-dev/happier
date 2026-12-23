@@ -111,13 +111,15 @@ describe('WebPcmCapture', () => {
     let moduleBlob: Blob | undefined;
     let processorClass: (new (options: AudioWorkletNodeOptions) => { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean }) | undefined;
     const transferred: Uint8Array[] = [];
+    const capturedAt: unknown[] = [];
     installWorklet();
     vi.mocked(URL.createObjectURL).mockImplementation(blob => { moduleBlob = blob as Blob; return 'blob:worklet'; });
     const addModule = vi.fn(async () => {
       const source = await moduleBlob!.text();
-      const Base = class { port = { postMessage: (data: { bytes: ArrayBuffer }) => { transferred.push(new Uint8Array(data.bytes)); } }; };
-      new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(Base,
-        (_name: string, ctor: typeof processorClass) => { processorClass = ctor; }, 48_000);
+      const Base = class { port = { postMessage: (data: { bytes: ArrayBuffer; capturedAt: number }) => {
+        transferred.push(new Uint8Array(data.bytes)); capturedAt.push(data.capturedAt); } }; };
+      new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', 'currentTime', source)(Base,
+        (_name: string, ctor: typeof processorClass) => { processorClass = ctor; }, 48_000, 12.5);
     });
     const { context } = createContext({ worklet: true, addModule });
     const capture = createWebPcmCapture({ mic: createMic(context).mic,
@@ -129,6 +131,7 @@ describe('WebPcmCapture', () => {
     const processor = new processorClass!({ processorOptions: { targetSampleRate: 16_000, targetSamplesPerChunk: 320 } });
     for (let block = 0; block < 8; block++) processor.process([[new Float32Array(128).fill(0.5)]], [[new Float32Array(128)]]);
     expect(transferred).toHaveLength(1);
+    expect(capturedAt).toEqual([12.5]);
     const view = new DataView(transferred[0]!.buffer);
     expect(Array.from({ length: 320 }, (_, i) => view.getInt16(i * 2, true))).toEqual(Array(320).fill(16384));
     await capture.stop();

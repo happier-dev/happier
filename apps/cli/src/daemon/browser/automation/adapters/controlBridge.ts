@@ -643,7 +643,8 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
               : evaluateValue(await evaluate(handle, readReviewedFormExpression(selector), query, contextId));
             const parsed = BrowserReviewedFormV1Schema.safeParse(form);
             if (parsed.success) return { ok: true, interactionResult: { kind: 'form', form: parsed.data } };
-            return { ok: false, errorCode: form === 'selector_not_found' || form === 'policy_denied' ? form : 'runtime_unavailable' };
+            return { ok: false, errorCode: form === 'selector_not_found' || form === 'policy_denied' || form === 'unsupported_action'
+              ? form : 'runtime_unavailable' };
           }
           const result = evaluateValue(await evaluate(handle, queryLocatorExpression(selector), query));
           const r = record(result);

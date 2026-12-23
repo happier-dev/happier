@@ -11076,7 +11076,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
   voiceSurface: {
     sessionCreated: 'Session créée.',
-    approvalTapRequired: 'Cette demande nécessite un appui dans Happier. Ouvrez-la pour l’approuver ou la refuser.',
+    approvalTapRequired: 'Rien n’a encore été fait. Cette demande nécessite un appui dans Happier. Ouvrez-la pour l’approuver ou la refuser.',
+    approvalAnswerRequired: 'Rien n’a encore été fait. Dites oui pour continuer, ou non pour en rester là.',
+    browserFormSent: 'Envoyé. La page l’a reçu.',
     actionCanceled: 'L’opération a été annulée.',
     approvalResultHeld: 'L’action approuvée a été exécutée. La personne qui l’a approuvée dispose du résultat.',
     sessionMemoryOff: 'La mémoire est désactivée pour cette session. Tu peux l’activer dans les paramètres de mémoire de la session.',

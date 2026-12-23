@@ -12082,7 +12082,9 @@ const enVoiceAssistant = {
 
 const enVoiceSurface = {
   sessionCreated: 'Session created.',
-  approvalTapRequired: 'This request needs a tap in Happier. Open it to approve or reject.',
+  approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
+  approvalAnswerRequired: 'Nothing has happened yet. Say yes to go ahead, or no to leave it.',
+  browserFormSent: 'Sent. The page received it.',
   actionCanceled: 'The operation was canceled.',
   approvalResultHeld: 'The approved action ran. The person who approved it has the result.',
   sessionMemoryOff: 'Memory is off for this session. You can turn it on in the session’s Memory settings.',

@@ -3346,7 +3346,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
     voiceSurface: {
       sessionCreated: '工作階段已建立。',
-      approvalTapRequired: '此請求需要在 Happier 中點選確認。開啟請求以批准或拒絕。',
+      approvalTapRequired: '尚未執行任何操作。此請求需要在 Happier 中點選確認。開啟請求以批准或拒絕。',
+      approvalAnswerRequired: '尚未執行任何操作。說「是」繼續，說「否」放棄。',
+      browserFormSent: '已傳送。頁面已收到。',
       actionCanceled: '操作已取消。',
       approvalResultHeld: '已執行獲准的操作。結果由核准人保留。',
       sessionMemoryOff: '此工作階段的記憶已關閉。你可以在這個工作階段的記憶設定中開啟。',
