@@ -297,12 +297,13 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
             enabled={props.enabled !== false && props.isCurrent?.() !== false} /> : null}
         <WidgetMachineNoticeBoundary
             testID={props.testID}
+            onIntrinsicHeightChange={props.onIntrinsicHeightChange}
             missingMachineReason={installed?.pluginId === 'happier.triage' && installed.localId === 'latest'
                 ? t('widgetGlances.triageNeedsMachineReason')
                 : undefined}
         >
-            {publicProfile ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
-                size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} />}
+            {reportBodyHeight => publicProfile ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
+                size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} onIntrinsicHeightChange={reportBodyHeight} />}
         </WidgetMachineNoticeBoundary>
     </View>;
     return inherited ? body : <WidgetPresentationProvider value={value}>{body}</WidgetPresentationProvider>;

@@ -62,6 +62,29 @@ describe('WidgetMachineNoticeBoundary', () => {
         expect(screen.findByTestId('widget-machine-notice')).toBeNull();
     });
 
+    it('asks for room for its line on top of the height its body reports, and gives it back', async () => {
+        const heights: number[] = [];
+        let reportBody: ((height: number) => void) | undefined;
+        const render = (notice: WidgetFrameBodyNoticeSource | null) => (
+            <WidgetMachineNoticeBoundary testID="widget" onIntrinsicHeightChange={height => { heights.push(height); }}>
+                {report => { reportBody = report; return <Lending notice={notice} />; }}
+            </WidgetMachineNoticeBoundary>
+        );
+        const screen = await renderScreen(render(() => ({ sentence: 'Studio Mac is offline.' })));
+        try {
+            await flushHookEffects({ cycles: 2 });
+            await act(async () => { reportBody?.(500); });
+            const line = screen.tree.root.findAll(node => node.props.testID === 'widget-machine-notice-room' && typeof node.props.onLayout === 'function')[0];
+            await act(async () => { line?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 48 } } }); });
+            expect(heights.at(-1)).toBe(548);
+            await act(async () => { reportBody?.(520); });
+            expect(heights.at(-1)).toBe(568);
+            await screen.update(render(null));
+            await flushHookEffects({ cycles: 2 });
+            expect(heights.at(-1)).toBe(520);
+        } finally { await screen.unmount(); }
+    });
+
     it('updates the lent notice on Machine changes and removes it when the Machine becomes available', async () => {
         const previousMachines = storage.getState().machines;
         const machine = createMachineFixture({ id: 'notice-machine', active: false });
