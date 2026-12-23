@@ -23,7 +23,10 @@ function asRecordArray(value: unknown): MetadataRecord[] {
     return Array.isArray(value) ? value.map(asRecord).filter((entry): entry is MetadataRecord => Boolean(entry)) : [];
 }
 
-/** Verify managed uploads and resolve images delivered as pixels before the native codec. */
+/**
+ * Verify managed uploads and resolve images the host handed over before the native codec.
+ * An image given by address belongs to the sender and passes through.
+ */
 export async function resolveCodexBrowserImageStructuredInput(
     value: unknown,
     inputFiles?: AgentSessionInputFilesService,
@@ -34,26 +37,29 @@ export async function resolveCodexBrowserImageStructuredInput(
     if (listedImages.length === 0 && asRecordArray(envelope?.attachments).length === 0) return value;
 
     // Use the codec's normalization for managed uploads, including the legacy attachments alias.
-    const localImages = readStructuredInput(envelope)?.imageInputs?.filter((image) => image.kind === 'localImage') ?? [];
-    // Browser captures and the images of a Workflow step reach the App Server as pixels.
-    const isPixelImage = (image: unknown) => asRecord(image)?.kind === 'image'
-        || asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
-    const references = listedImages.some(isPixelImage) ? readAgentInputImageReferences(envelope) : [];
-    const pixelImages = references?.filter(isPixelImage);
+    const normalizedImages = readStructuredInput(envelope)?.imageInputs ?? [];
+    const localImages = normalizedImages.filter((image) => image.kind === 'localImage');
+    const isBrowserImage = (image: unknown) =>
+        asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
+    const references = listedImages.some(isBrowserImage) ? readAgentInputImageReferences(envelope) : normalizedImages;
+    const browserImages = references?.filter(isBrowserImage);
     const verifiedImages = await resolveVerifiedAgentInputImages(
-        pixelImages ? [...pixelImages, ...localImages] : null, inputFiles, { signal },
+        browserImages ? [...browserImages, ...localImages] : null, inputFiles, { signal },
     );
-    if (!pixelImages?.length) return value;
 
-    let pixelIndex = 0;
-    const imageInputs = references?.map((image) => {
-        if (!isPixelImage(image)) return image;
-        const verified = verifiedImages[pixelIndex++]!;
+    let browserIndex = 0;
+    let resolved = false;
+    const imageInputs = [];
+    for (const image of references ?? []) {
+        // The host recognizes only the images a Workflow step handed over.
+        const verified = isBrowserImage(image) ? verifiedImages[browserIndex++]!
+            : image.kind === 'image' ? await inputFiles?.readVerifiedImage(image, { signal }) : null;
+        if (verified) resolved = true;
         // The App Server's URL input carries the pixels. Upload references
         // retain their local-image transport.
-        return { id: image.id, kind: 'image' as const, url: verified.url, mimeType: verified.mimeType };
-    });
-    return { ...envelope, imageInputs };
+        imageInputs.push(verified ? { id: image.id, kind: 'image' as const, url: verified.url, mimeType: verified.mimeType } : image);
+    }
+    return resolved ? { ...envelope, imageInputs } : value;
 }
 
 function readString(value: unknown): string | null {

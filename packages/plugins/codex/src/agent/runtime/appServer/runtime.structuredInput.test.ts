@@ -261,6 +261,16 @@ describe('Codex app-server structured input dispatch', () => {
     });
   });
 
+  it('sends an image given by its address on to Codex as it is', async () => {
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(createAgentInputFilesService({
+      signal: new AbortController().signal, directory: '/workspace', sessionId: 'session-1',
+    })), 'session-1');
+    await expect(runtime.send({ inputIds: ['remote-image'], input: { text: 'look', structuredInput: {
+      v: 1, imageInputs: [{ id: 'remote', kind: 'image', url: 'https://example.test/image.png' }],
+    } }, delivery: { kind: 'newTurn', turnId: 'turn-remote-image' } })).resolves.toEqual({ status: 'admitted' });
+    expect(clientState.readTurnInput('turn/start')).toContainEqual({ type: 'image', url: 'https://example.test/image.png' });
+  });
+
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
     const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
