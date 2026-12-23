@@ -11,6 +11,14 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from '../sessionAuthSwitch/resolveTrackedConnectedServiceSwitchContinuityContext';
 import { canResumeFromMaterializedState } from './canResumeFromMaterializedState';
 
+// Keep the OS listing boundary observable even when a plugin loads the SDK first.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual,
+    readdir: (...args: Parameters<typeof actual.readdir>) => actual.readdir(...args),
+  };
+});
+
 describe('canResumeFromMaterializedState', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
@@ -26,8 +34,9 @@ describe('canResumeFromMaterializedState', () => {
       try {
         const target = join(root, 'target');
         const store = evidence === 'archived rollout' ? join(target, 'archived_sessions') : join(root, 'old', 'sessions');
-        await mkdir(target, { recursive: true });
-        await mkdir(store, { recursive: true });
+        for (const directory of [join(target, 'sessions'), join(target, 'archived_sessions'), store]) {
+          await mkdir(directory, { recursive: true });
+        }
         const rollout = join(store, `rollout-2026-10-11T12-00-00-${vendorResumeId}.jsonl`);
         await writeFile(rollout, '{}\n');
         await expect(canResumeFromMaterializedState({
@@ -57,18 +66,21 @@ describe('canResumeFromMaterializedState', () => {
       await writeFile(join(native, 'a-unrelated.jsonl'), '{}\n');
       await writeFile(rollout, '{}\n');
       await symlink(native, join(target, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
-      // Genuine OS read observation proves the hinted fast path is consumed through the real catalog.
-      const opens = vi.spyOn(fileSystem, 'open');
+      const resume = (hint: string | null) => canResumeFromMaterializedState({
+        agentId: 'codex', serviceId: 'openai-codex', targetMaterializedRoot: target,
+        requestedStateMode: 'shared', effectiveStateMode: 'shared',
+        materializationIdentity: { v: 1, id: 'csm_target' }, vendorResumeId, cwd: '/tmp/project',
+        candidatePersistedSessionFile: hint,
+      });
+      // Genuine OS observation proves the hinted fast path is consumed through the real catalog.
+      const listings = vi.spyOn(fileSystem, 'readdir');
       syncBuiltinESMExports();
       try {
-        await expect(canResumeFromMaterializedState({
-          agentId: 'codex', serviceId: 'openai-codex', targetMaterializedRoot: target,
-          requestedStateMode: 'shared', effectiveStateMode: 'shared',
-          materializationIdentity: { v: 1, id: 'csm_target' }, vendorResumeId, cwd: '/tmp/project',
-          candidatePersistedSessionFile: rollout,
-        })).resolves.toMatchObject({ ok: true, resolvedPath: rollout });
-        expect(opens.mock.calls.map(([path]) => path)).toEqual([rollout]);
-      } finally { opens.mockRestore(); syncBuiltinESMExports(); }
+        await expect(resume(rollout)).resolves.toMatchObject({ ok: true, resolvedPath: rollout });
+        expect(listings.mock.calls.filter(([path]) => path === native)).toEqual([]);
+        await expect(resume(null)).resolves.toMatchObject({ ok: true, resolvedPath: rollout });
+        expect(listings.mock.calls.filter(([path]) => path === native)).toHaveLength(1);
+      } finally { listings.mockRestore(); syncBuiltinESMExports(); }
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -106,6 +118,7 @@ describe('canResumeFromMaterializedState', () => {
       const staleCandidate = join(root, 'pi-agent-dir', 'sessions', '--tmp-project--', '2026-05-27T00-00-00-000Z_pi-session-B.jsonl');
       await mkdir(join(root, 'pi-agent-dir', 'sessions', '--tmp-project--'), { recursive: true });
       await writeFile(staleCandidate, '{}\n');
+      await mkdir(join(root, 'sessions'));
 
       const resume = resolveTrackedConnectedServiceSwitchContinuityContext({
         agentId: 'pi',
@@ -183,7 +196,7 @@ describe('canResumeFromMaterializedState', () => {
     }
   });
 
-  it('fails closed with provider-specific reason when session state is unsupported', async () => {
+  it('fails closed with the reason the Agent gives when its native conversation cannot be inspected', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-can-resume-not-implemented-'));
     try {
       await expect(canResumeFromMaterializedState({
@@ -197,7 +210,7 @@ describe('canResumeFromMaterializedState', () => {
         cwd: '/tmp/project',
       })).resolves.toMatchObject({
         ok: false,
-        reason: 'reachability_check_not_implemented',
+        reason: 'opencode_resume_inspection_unavailable',
       });
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -208,6 +221,7 @@ describe('canResumeFromMaterializedState', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-can-resume-diagnostics-'));
     try {
       const candidate = join(root, 'native-source', 'missing-session.jsonl');
+      await mkdir(join(root, 'sessions'));
 
       await expect(canResumeFromMaterializedState({
         agentId: 'pi',

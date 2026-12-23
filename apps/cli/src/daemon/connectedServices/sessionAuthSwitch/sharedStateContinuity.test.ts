@@ -19,7 +19,7 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
   beforeAll(async () => {
     runtime = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.pi', 'happier.agent.opencode'] },
+      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.claude', 'happier.agent.pi', 'happier.agent.kilo'] },
     });
   });
 
@@ -134,11 +134,16 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       },
     });
 
+    const targetMaterializedRoot = await mkdtemp(join(tmpdir(), 'happier-shared-state-miss-'));
+    tempDirs.push(targetMaterializedRoot);
+    await mkdir(join(targetMaterializedRoot, 'sessions'));
+    await mkdir(join(targetMaterializedRoot, 'archived_sessions'));
+
     await expect(resolveSharedStateRequiredSwitchContinuity({
       agentId: 'codex',
       accountSettings,
       serviceId: 'happier.agent.codex/openai-codex',
-      targetMaterializedRoot: '/tmp/materialized',
+      targetMaterializedRoot,
       targetMaterializedEnv: {},
       materializationIdentity: { v: 1, id: 'csm_1' },
       vendorResumeId: 'resume-id',
@@ -150,7 +155,7 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       warnings: ['codex_shared_state_required', 'codex_session_file_not_found'],
       diagnostics: {
         materializationIdentityId: 'csm_1',
-        targetMaterializedRoot: '/tmp/materialized',
+        targetMaterializedRoot,
         vendorResumeId: 'resume-id',
         cwd: '/tmp/project',
         candidatePersistedSessionFile: null,
@@ -216,14 +221,18 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       },
     });
 
+    const targetMaterializedRoot = await mkdtemp(join(tmpdir(), 'happier-shared-state-miss-'));
+    tempDirs.push(targetMaterializedRoot);
+    await mkdir(join(targetMaterializedRoot, 'sessions'));
+
     await expect(resolveSharedStateRequiredSwitchContinuity({
       agentId: 'pi',
       accountSettings,
       warnings: ['pi_session_state_sharing_required'],
       serviceId: 'happier.agent.codex/openai-codex',
-      targetMaterializedRoot: '/tmp/materialized',
+      targetMaterializedRoot,
       targetMaterializedEnv: {
-        PI_CODING_AGENT_DIR: '/tmp/materialized/pi-agent-dir',
+        PI_CODING_AGENT_DIR: targetMaterializedRoot,
       },
       materializationIdentity: { v: 1, id: 'csm_1' },
       vendorResumeId: 'pi-session-1',
@@ -234,7 +243,7 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       warnings: ['pi_session_state_sharing_required', 'pi_session_file_not_found'],
       diagnostics: {
         materializationIdentityId: 'csm_1',
-        targetMaterializedRoot: '/tmp/materialized',
+        targetMaterializedRoot,
         vendorResumeId: 'pi-session-1',
         cwd: '/tmp/project',
         candidatePersistedSessionFile: null,
@@ -304,7 +313,7 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
     });
 
     await expect(resolveSharedStateRequiredSwitchContinuity({
-      agentId: 'opencode',
+      agentId: 'kilo',
       accountSettings,
       serviceId: 'openai',
       targetMaterializedRoot: '/tmp/materialized',
@@ -312,11 +321,11 @@ describe('resolveSharedStateRequiredSwitchContinuity', () => {
       materializationIdentity: { v: 1, id: 'csm_1' },
       vendorResumeId: 'resume-id',
       cwd: '/tmp/project',
-      warnings: ['opencode_shared_state_required'],
+      warnings: ['kilo_shared_state_required'],
     })).resolves.toEqual({
       mode: 'unsupported',
       errorCode: 'provider_state_sharing_unavailable',
-      warnings: ['opencode_shared_state_required'],
+      warnings: ['kilo_shared_state_required'],
     });
   });
 });
