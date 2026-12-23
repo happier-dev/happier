@@ -3930,7 +3930,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
     }
     const retainedRun = this.runs.get(runId);
-    if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE };
+    if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) {
+      // This Run can't resume here, so its waiting input shows as blocked instead of waiting forever.
+      return { ok: false, ...SIDE_QUESTION_RUNNER_UNAVAILABLE, resumeFailureKind: 'permanent' };
+    }
     this.ensurePermissionResponseTargetHandlerRegistered();
     const accountSnapshotResolver = Object.hasOwn(params, 'resolveAccountSettingsSnapshot')
       ? params.resolveAccountSettingsSnapshot

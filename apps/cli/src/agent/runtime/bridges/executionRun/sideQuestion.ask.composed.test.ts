@@ -229,10 +229,11 @@ it.each(['start', 'resume'] as const)('refuses to %s a side question for another
     // A record saved before the start was refused.
     const record = bridge.get(runId)!;
     Object.assign(record, { requesterWorkAttributionV1, admittedAccountId: undefined });
-    for (const attempt of [bridge.ensure(runId, { resume: true, admittedRun: record }),
-      bridge.send(runId, { message: 'More?', localInputId: 'follow-up', resume: true, admittedRun: record })]) {
-      expect(await attempt).toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE' });
-    }
+    // Recovery marks waiting input as blocked only for a permanent refusal; otherwise it waits forever.
+    expect(await bridge.ensure(runId, { resume: true, admittedRun: record }))
+      .toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', resumeFailureKind: 'permanent' });
+    expect(await bridge.send(runId, { message: 'More?', localInputId: 'follow-up', resume: true, admittedRun: record }))
+      .toMatchObject({ ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE' });
     expect(native.opens).toHaveLength(1);
   } });
 });
