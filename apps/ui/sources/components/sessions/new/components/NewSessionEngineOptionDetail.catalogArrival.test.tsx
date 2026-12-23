@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,7 +84,7 @@ describe('NewSessionEngineOptionDetail Codex catalog arrival', () => {
         const backendTarget = { kind: 'backend' as const, backendId: 'codex' };
         const agentTargetKey = resolveBackendTargetKeyV2(backendTarget);
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-            id: 'resource-1', teamId: 'team-1', displayName: 'Team Codex', resourceRevision: 3,
+            id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Team Codex'), resourceRevision: 3,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
             providerModels: [{

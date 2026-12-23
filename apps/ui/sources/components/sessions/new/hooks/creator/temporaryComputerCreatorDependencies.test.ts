@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import {
     TeamCredentialProviderModelSelectionV1Schema,
     TeamCredentialResourceCatalogEntryV1Schema,
@@ -60,7 +61,7 @@ function catalogEntry(overrides: Readonly<{
     return TeamCredentialResourceCatalogEntryV1Schema.parse({
         id,
         teamId: 'team-1',
-        displayName: 'Shared Codex',
+        displayName: teamCredentialDisplayNameFixture('Shared Codex'),
         resourceRevision: overrides.resourceRevision ?? 7,
         readiness: { kind: 'available' },
         recoveryAction: null,
