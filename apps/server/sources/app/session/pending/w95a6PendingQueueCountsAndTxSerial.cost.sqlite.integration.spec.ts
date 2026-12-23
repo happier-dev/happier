@@ -180,6 +180,44 @@ describe('W95A-6 Pending Queue Counts & Tx Serialization Contract (SQLite)', () 
         return { owner, outsider, homeId, machine, session, publisherAuthority };
     }
 
+    it('reads only a FIFO head and its body as the ordinary Pending backlog grows', async () => {
+        async function claimFromQueue(count: number) {
+            const { owner, session, publisherAuthority } = await createBoundSessionFixture();
+            const head = await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id,
+                localId: 'fifo-head', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'head' } } },
+                requestedAction: { v: 1, kind: 'enqueue' },
+                authentication });
+            expect(head).toMatchObject({ ok: true });
+            if (count > 1) {
+                await db.sessionPendingMessage.createMany({ data: Array.from({ length: count - 1 }, (_, index) => ({
+                    sessionId: session.id, localId: `queued-${index}`, position: index + 10,
+                    status: 'queued' as const, messageRole: 'user', authorAccountId: owner.id,
+                    content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'queued' } } },
+                    requestedAction: { v: 1, kind: 'enqueue' },
+                })) });
+                await db.session.update({ where: { id: session.id }, data: { pendingCount: count } });
+            }
+            const reads: { rows: number; bodies: number }[] = [];
+            const stop = observeSqliteRequests({ after(request, result) {
+                if (request.model !== 'SessionPendingMessage' || !request.action.startsWith('find')) return;
+                const rows = Array.isArray(result) ? result : result ? [result] : [];
+                reads.push({ rows: rows.length, bodies: rows.filter(row => row && 'content' in row).length });
+            } });
+            try {
+                await expect(materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id, publisherAuthority,
+                    deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).resolves
+                    .toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'fifo-head', providerAction: 'send' } });
+                return reads;
+            } finally { stop(); }
+        }
+
+        const small = await claimFromQueue(1);
+        const large = await claimFromQueue(1_001);
+        expect(large).toEqual(small);
+        expect(large.reduce((total, read) => total + read.bodies, 0)).toBe(1);
+        expect(large.every(read => read.rows <= 1)).toBe(true);
+    });
+
     it('drops both redundant COUNT(*) queries in execution-run listPendingMessages, serializes tx ops, and enforces cross-account refusal', async () => {
         const { owner, outsider, session } = await createBoundSessionFixture();
         const runId = `run-list-${randomUUID()}`;
