@@ -3524,6 +3524,9 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   const target = input.context?.externalActionTarget
     ?? (input.effectActionId === binding.actionId && input.method.toUpperCase() === 'GET' && input.body === undefined
       ? readRetainedVerifiedExternalActionRequester(authorization)?.authorization.binding.target
+        // A token root's host-private HTTP projection is minted only after Home admitted the root; its
+        // Session-placed children read Home as that root, so the admitted target is the retained proof's twin.
+        ?? ('credentialId' in binding && authorization.requesterHttpProjection ? binding.target : undefined)
       : undefined);
   if (!target) return refuse('target_missing');
   if (binding.actionId === 'approval.request.create' && binding.actionId !== input.effectActionId
