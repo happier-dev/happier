@@ -2,7 +2,7 @@ import * as React from 'react';
 import { shallow } from 'zustand/shallow';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { getPreferredLanguage, usePreferredLanguage } from '@/text';
+import { getPreferredLanguage, getTranslationValue, usePreferredLanguage } from '@/text';
 
 import type { PluginUiProjectionModel } from './projection';
 
@@ -329,7 +329,14 @@ export function resolvePluginUiTranslationText(params: TranslationBinding & Read
         : readInlineTranslationText(params.projection, params.pluginId, key, locale);
 }
 
-/** Author literals remain literal; unavailable copy uses the author's fallback. */
+/** A bundled plugin may point at the App's own words. Equal English proves the key is meant, not a collision. */
+function resolveSharedAppText(key: string | null, fallback: string | null): string | null {
+    if (!key || !fallback || getTranslationValue(key, 'en') !== fallback) return null;
+    const text = getTranslationValue(key);
+    return typeof text === 'string' ? text : null;
+}
+
+/** Author literals remain literal; unavailable copy uses the App's shared words, then the author's fallback. */
 export function resolvePluginLocalizedText(params: TranslationBinding & Readonly<{
     pluginId: string;
     value: unknown;
@@ -338,7 +345,8 @@ export function resolvePluginLocalizedText(params: TranslationBinding & Readonly
     const candidate = readRecord(params.value);
     const key = typeof candidate?.key === 'string' ? candidate.key : null;
     const fallback = typeof candidate?.fallback === 'string' ? candidate.fallback : null;
-    const text = resolvePluginUiText({ ...params, key, fallback });
+    const text = resolvePluginUiTranslationText({ ...params, key }) ?? resolveSharedAppText(key, fallback)
+        ?? resolvePluginUiText({ projection: null, pluginId: params.pluginId, key, fallback });
     return resolvePluginLocalizedStringV2Text(params.value, text);
 }
 

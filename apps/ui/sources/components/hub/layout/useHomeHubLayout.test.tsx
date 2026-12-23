@@ -11,6 +11,8 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { t } from '@/text';
+import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
+import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 installDisconnectedServerSocketBoundary();
@@ -28,6 +30,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let restoreActionLoader: (() => void) | undefined;
 afterEach(async () => {
     standardCleanup();
+    pluginUiProjection = EMPTY_PLUGIN_UI_PROJECTION;
     retirePresentationNotice();
     await connection?.dispose();
     connection = undefined;
@@ -35,9 +38,10 @@ afterEach(async () => {
     restoreActionLoader = undefined;
 });
 
+let pluginUiProjection: PluginUiProjectionModel = EMPTY_PLUGIN_UI_PROJECTION;
 function AccountShell({ children }: React.PropsWithChildren) {
     return <InjectedAuthProvider credentials={connection!.credentials}>
-        <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+        <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection, pluginBrowserProjection: null,
             phase: 'current', interactionEnabled: true, machineId: null, serverId: connection!.home.id, platform: 'web',
             accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' },
             reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
@@ -45,6 +49,37 @@ function AccountShell({ children }: React.PropsWithChildren) {
         </AppShellPluginUiProjectionValueProvider>
     </InjectedAuthProvider>;
 }
+
+describe('Home widget words', () => {
+    it("shows a placed plugin widget's choices in the plugin's own words, also under a given name", async () => {
+        const surface = { pluginId: 'acme.review', localId: 'triage' };
+        const model = widgetProjectionOf([{ ...surface, target: 'app', headerInputPath: 'view',
+            inputs: { fields: [{ path: 'view', title: 'View', contextMode: 'own', widget: 'select',
+                options: [{ value: 'needsYou', label: 'Needs you', labelKey: 'view.needsYou' }] }] },
+            inputSchema: { type: 'object', properties: { view: { enum: ['needsYou'] } }, additionalProperties: false },
+        }], { 'acme.review': widgetInstalledPackage('acme.review', 'Review') });
+        pluginUiProjection = { ...model, translationsByPluginId: { 'acme.review': { resourceIdsByLocale: { en: 'words' } } } } as unknown as PluginUiProjectionModel;
+        const { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } = await import('@/sync/domains/plugins/ui/i18n');
+        const runtime = createPluginUiTranslationRuntime({ projection: pluginUiProjection,
+            readResourceBytes: async () => new TextEncoder().encode(JSON.stringify({ 'view.needsYou': 'Waiting for you' })) });
+        const copy = (id: string, displayName?: string) => ({ kind: 'widget' as const, instance: { v: 1 as const, id, ...(displayName ? { displayName } : {}),
+            definition: { kind: 'installed' as const, surface }, bindings: {} } });
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        artifact.seed({ v: 1, items: [copy('plain'), copy('named', 'My reviews')], order: ['start', 'plain', 'named'], hidden: [] });
+        connection = await restoreServerAccountForTest({ serverUrl: 'https://home-widget-words.test', accountId: 'account-a', request: artifact.request });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+        const hook = await renderHook(useHomeHubLayout, { wrapper: ({ children }: React.PropsWithChildren) =>
+            <AccountShell><PluginUiTranslationRuntimeProvider runtime={runtime}>{children}</PluginUiTranslationRuntimeProvider></AccountShell> });
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+        await vi.waitFor(() => expect(hook.getCurrent().sections.flatMap(section => section.kind === 'widget'
+            ? [section.widget?.inputs?.fields[0]?.options?.[0]?.label] : [])).toEqual(['Waiting for you', 'Waiting for you']));
+        const shown = hook.getCurrent().sections;
+        await hook.rerender();
+        expect(hook.getCurrent().sections).toBe(shown);
+        runtime.dispose();
+    });
+});
 
 describe('Home layout write feedback without Sections', () => {
     it('keeps saved Get set up dismissals stable without a render-time JSON round trip', async () => {

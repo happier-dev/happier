@@ -361,7 +361,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const pluginUi = useAppShellPluginUiProjectionModel();
     const localizeWidgetText = usePluginLocalizedTextResolver({ projection: pluginUi });
     const installedCandidates = React.useMemo(() => widgetInstances.flatMap(instance => {
-        const descriptor = readWidgetDescriptor(pluginUi, instance.definition, instance.displayName ? undefined : localizeWidgetText);
+        const descriptor = readWidgetDescriptor(pluginUi, instance.definition, localizeWidgetText);
         return descriptor ? [descriptor] : [];
     }), [pluginUi, widgetInstances, localizeWidgetText]);
     const widgetDescriptors = useWidgetInstanceDescriptors(widgetSurface, widgetInstances, installedCandidates);

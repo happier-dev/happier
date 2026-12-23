@@ -112,8 +112,8 @@ function InstanceItemFrame(props: SessionCompanionItemFrameProps & Readonly<{ co
     const { instance, scope, context, setInputs, rename } = props.controls;
     const projection = useAppShellPluginUiProjectionModel();
     const localize = usePluginLocalizedTextResolver({ projection });
-    const installed = React.useMemo(() => readWidgetDescriptor(projection, instance.definition, instance.displayName ? undefined : localize),
-        [instance.definition, instance.displayName, projection, localize]);
+    const installed = React.useMemo(() => readWidgetDescriptor(projection, instance.definition, localize),
+        [instance.definition, projection, localize]);
     const candidate = useWidgetInstanceDescriptor(scope, instance, installed);
     const inputs = useWidgetInputsEditor({ instance, candidate, scope, context, audience: 'personal', setInputs, testID: props.testID });
     const title = resolveWidgetInstanceTitle(instance, candidate, { fallbackTitle: props.label });

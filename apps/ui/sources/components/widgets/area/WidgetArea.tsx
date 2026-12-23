@@ -558,7 +558,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
     const instances = React.useMemo(() => widgets.map(entry => entry.instance), [widgets]);
     const localize = usePluginLocalizedTextResolver({ projection: runtime.pluginUiProjection });
     const installed = React.useMemo(() => instances.flatMap(instance => {
-        const candidate = readWidgetDescriptor(runtime.pluginUiProjection, instance.definition, instance.displayName ? undefined : localize);
+        const candidate = readWidgetDescriptor(runtime.pluginUiProjection, instance.definition, localize);
         return candidate ? [candidate] : [];
     }), [instances, runtime.pluginUiProjection, localize]);
     const descriptors = useWidgetInstanceDescriptors(props.surface, instances, installed);

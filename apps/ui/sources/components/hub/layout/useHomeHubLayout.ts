@@ -2,8 +2,11 @@ import * as React from 'react';
 import type { HomeHubLayoutIntent } from '@happier-dev/protocol/home';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, flattenWidgetLayoutWidgetsV1, type WidgetLayoutItemV1, type WidgetLayoutGroupV1, type WidgetInstanceV1, type WidgetInputBindingsV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
-import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import { applyHomeHubLayoutIntent, resolveHomeHubLayout, listHiddenHomeSetupSteps, HOME_HUB_BUILTIN_DEFINITIONS, type HomeHubSection } from './homeHubLayout';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { applyHomeHubLayoutIntent, resolveHomeHubLayout, listHiddenHomeSetupSteps, HOME_HUB_BUILTIN_DEFINITIONS, type HomeHubSection, type HomeHubWidgetSection, type ResolvedHomeHubLayout } from './homeHubLayout';
 import { useHomeWidgetCandidates } from './useHomeWidgetCandidates';
 import { useHomeHubArtifactLayout } from './useHomeHubArtifactLayout';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -51,6 +54,33 @@ export type HomeHubLayout = Readonly<{
     setGroupInputs: (instanceId: string, bindings: WidgetInputBindingsV1) => Promise<void>;
     moveItem: (instanceId: string, toIndex: number, groupId?: string | null) => Promise<void>;
 }>;
+/** Placed plugin widgets say their title and choices in the plugin's translation; only those plugins' words are read. */
+function useSectionsInPluginWords(resolved: ResolvedHomeHubLayout<WidgetCandidate>, enabled: boolean): ResolvedHomeHubLayout<WidgetCandidate> {
+    const projection = useAppShellPluginUiProjection(value => value.pluginUiProjection, enabled);
+    const localize = usePluginLocalizedTextResolver({ projection, enabled });
+    const previous = React.useRef<readonly WidgetCandidate[] | null>(null);
+    const localized = React.useMemo(() => {
+        const placed = new Map<string, WidgetCandidate>();
+        for (const section of resolved.sections) {
+            for (const { widget } of section.kind === 'widget' ? [section] : section.kind === 'group' ? section.children : []) {
+                if (widget?.surface && !placed.has(widget.key)) placed.set(widget.key, readWidgetDescriptor(projection, widget.surface, localize) ?? widget);
+            }
+        }
+        previous.current = retainKeyedRows(previous.current, [...placed.values()], widget => widget.key);
+        return previous.current;
+    }, [resolved, projection, localize]);
+    return React.useMemo(() => {
+        if (localized.length === 0) return resolved;
+        const byKey = new Map(localized.map(widget => [widget.key, widget]));
+        const inWords = (section: HomeHubWidgetSection<WidgetCandidate>): HomeHubWidgetSection<WidgetCandidate> => {
+            const widget = section.widget && byKey.get(section.widget.key);
+            return widget ? { ...section, widget } : section;
+        };
+        return { ...resolved, sections: resolved.sections.map(section => section.kind === 'widget' ? inWords(section)
+            : section.kind === 'group' ? { ...section, children: section.children.map(inWords) } : section) };
+    }, [resolved, localized]);
+}
+
 /** One read-only projection for Home and references to its saved items. */
 function useHomeHubLayoutProjection(enabled = true, prepaint = false) {
     const state = useHomeHubArtifactLayout(enabled, prepaint);
@@ -65,7 +95,8 @@ function useHomeHubLayoutProjection(enabled = true, prepaint = false) {
             isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(widget), widgetCandidateDefinitionV1(descriptor)))) next.push(descriptor);
         return next;
     }, [widgets, descriptors]);
-    const resolved = React.useMemo(() => resolveHomeHubLayout(layout, HOME_HUB_BUILTIN_DEFINITIONS, layoutWidgets), [layout, layoutWidgets]);
+    const projected = React.useMemo(() => resolveHomeHubLayout(layout, HOME_HUB_BUILTIN_DEFINITIONS, layoutWidgets), [layout, layoutWidgets]);
+    const resolved = useSectionsInPluginWords(projected, enabled);
     return { state, layout, scope, layoutWidgets, resolved };
 }
 

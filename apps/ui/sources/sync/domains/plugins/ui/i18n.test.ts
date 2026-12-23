@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it } from 'vitest';
+import { getTranslationValue, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import { act, flushHookEffects, renderHook } from '@/dev/testkit';
 
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from './projection';
@@ -23,6 +24,23 @@ function createProjection(ids: readonly string[] = [pluginId]): PluginUiProjecti
 }
 
 describe('plugin translation Resource demand', () => {
+    it('says the App’s own words where a plugin points at them, and never for a key that only collides', async () => {
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const resolve = createPluginLocalizedTextResolver({ projection: null });
+            const key = 'connectedServicesSettings.catalogOpenAi';
+            const fallback = getTranslationValue(key, 'en') as string;
+            expect(resolve(pluginId, { key, fallback })).toBe(getTranslationValue(key, 'de'));
+            expect(resolve(pluginId, { key, fallback })).not.toBe(fallback);
+            expect(resolve(pluginId, { key, fallback: 'Another service' })).toBe('Another service');
+            const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: {
+                [pluginId]: { id: `translations:${pluginId}`, pluginId, contributionKind: 'translations', locales: ['de'], bundles: { de: { [key]: 'Eigene Worte' } } },
+            } };
+            expect(createPluginLocalizedTextResolver({ projection })(pluginId, { key, fallback })).toBe('Eigene Worte');
+        } finally { setPreferredLanguageFromSettings('en'); }
+    });
+
     it('interpolates admitted label parameters after locale selection and in the author fallback without acquiring copy', () => {
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: {
             [pluginId]: { id: `translations:${pluginId}`, pluginId, contributionKind: 'translations', locales: ['en', 'fr'],

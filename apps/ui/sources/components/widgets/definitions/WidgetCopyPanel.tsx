@@ -52,7 +52,7 @@ export type WidgetCopyAttempt = {
 export function useWidgetCopyTarget(instance: WidgetInstanceV1 | null, current: WidgetSurfaceRefV1) {
     const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
     const localize = usePluginLocalizedTextResolver({ projection: pluginUiProjection });
-    const installed = React.useMemo(() => instance ? readWidgetDescriptor(pluginUiProjection, instance.definition, instance.displayName ? undefined : localize) : null,
+    const installed = React.useMemo(() => instance ? readWidgetDescriptor(pluginUiProjection, instance.definition, localize) : null,
         [pluginUiProjection, instance, localize]);
     const candidate = useWidgetInstanceDescriptor(current, instance, installed);
     const refs = useWorkspaceRefs();
