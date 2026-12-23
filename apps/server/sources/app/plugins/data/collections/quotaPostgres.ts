@@ -25,6 +25,7 @@ export async function readPluginCollectionPostgresQuotaAggregateInTx(input: Read
     tx: Pick<Tx, "$queryRawUnsafe">;
     accountId: string;
     includeStages: boolean;
+    prospectiveSourceRowIds?: readonly string[];
 }>): Promise<readonly PluginCollectionPostgresQuotaAggregate[]> {
     return await input.tx.$queryRawUnsafe<PluginCollectionPostgresQuotaAggregate[]>(`
         WITH "quotaRows" AS (
@@ -40,6 +41,15 @@ export async function readPluginCollectionPostgresQuotaAggregateInTx(input: Read
                 ) AS "payload", '[]'::jsonb AS "numericProjections"
             FROM "PluginCollectionRow" AS "row"
             WHERE "row"."accountId" = $1 AND "row"."deletedAt" IS NULL
+                AND ($3::jsonb IS NULL OR (
+                    NOT ($3::jsonb ? "row"."id") AND NOT EXISTS (
+                        SELECT 1 FROM "PluginCollectionCandidatePreparationStage" AS "replacement"
+                        WHERE "replacement"."accountId" = "row"."accountId"
+                            AND "replacement"."sourceRowDbId" = "row"."id"
+                            AND "replacement"."sourceRevision" = "row"."revision"
+                            AND "replacement"."sourceContractId" = "row"."contractId"
+                    )
+                ))
             UNION ALL
             SELECT "stage"."pluginId", "stage"."collectionId", "stage"."targetContractId", true,
                 jsonb_build_object(
@@ -95,5 +105,5 @@ export async function readPluginCollectionPostgresQuotaAggregateInTx(input: Read
             ) AS "number"
         ) AS "measured"
         GROUP BY "quotaRows"."pluginId", "quotaRows"."collectionId", "quotaRows"."contractId", "quotaRows"."staged"
-    `, input.accountId, input.includeStages);
+    `, input.accountId, input.includeStages, input.prospectiveSourceRowIds ? JSON.stringify(input.prospectiveSourceRowIds) : null);
 }

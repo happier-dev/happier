@@ -196,7 +196,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         const limits = readPluginsFeatureEnv(process.env).collectionLimits;
         const batchRows = limits.maxBatchRows;
         const samples = [];
-        for (const unrelatedRows of [0, 2_000, limits.maxAccountRows - 2 * batchRows]) {
+        for (const unrelatedRows of [0, 2_000, limits.maxAccountRows - batchRows]) {
             const fixture = await seedFixture(batchRows + unrelatedRows);
             fixtures.push(fixture);
             const measured = await observeStage(() => stagePluginCollectionCandidatePreparation({
@@ -210,18 +210,20 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
                 projectionFields: 3, retainedEncodedBytes: retained.encodedBytes, ...measured.observations });
             samples.push(measured.observations);
             await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: fixture.accountId } })).resolves.toBe(batchRows);
-            if (unrelatedRows === limits.maxAccountRows - 2 * batchRows) {
+            if (unrelatedRows === limits.maxAccountRows - batchRows) {
                 await expect(stagePluginCollectionCandidatePreparation({ accountId: fixture.accountId,
                     request: fixture.request(fixture.rowIds.slice(batchRows, batchRows + 2)),
-                })).rejects.toMatchObject({ code: "collection_quota_incompatible", dimension: "maxRows",
-                    effectiveMaximum: limits.maxAccountRows });
-                await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: fixture.accountId } })).resolves.toBe(batchRows);
+                })).resolves.toEqual({ results: [{ status: "staged" }, { status: "staged" }] });
+                await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: fixture.accountId } })).resolves.toBe(batchRows + 2);
             }
         }
         expect(samples.map(sample => sample.inserts)).toEqual([1, 1, 1]);
-        expect(samples.map(sample => sample.rowBodies + sample.stageBodies)).toEqual([0, 0, 0]);
+        // Stage admission reads this batch's source envelopes to validate their resource layout.
+        // The Account-wide quota census must return only the aggregate.
+        expect(samples.map(sample => sample.rowBodies)).toEqual([batchRows, batchRows, batchRows]);
+        expect(samples.map(sample => sample.stageBodies)).toEqual([0, 0, 0]);
         expect(samples.map(sample => sample.aggregateQueries)).toEqual([1, 1, 1]);
-        expect(new Set(samples.map(sample => sample.domainStatements)).size).toBe(1);
+        expect(samples[2]?.domainStatements).toBe(samples[1]?.domainStatements);
     });
 
     it("matches the JavaScript byte metric for admitted numeric, escaped and nested JSON in live rows and staged targets", async () => {

@@ -787,12 +787,22 @@ async function assertCandidateStageBatchQuotaInTx(input: Readonly<{
 }>): Promise<void> {
     try {
         const postgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres";
+        const stages = postgres ? [] : await readCandidateStageQuotaSnapshotInTx(input);
+        const prospectiveSourceRowIds = input.prospective.map(stage => stage.sourceRowDbId);
+        const prospectiveSources = new Set(prospectiveSourceRowIds);
+        const stagedSources = new Set(stages.map(stage =>
+            `${stage.sourceRowDbId}\u0000${stage.sourceContractId}\u0000${stage.sourceRevision}`));
+        // A live row being replaced contributes once. Every prepared target
+        // still counts, including alternatives for the same source revision.
         const usage = postgres
-            ? await readPluginCollectionAccountCandidateStageUsageInTx(input)
+            ? await readPluginCollectionAccountCandidateStageUsageInTx({
+                tx: input.tx, accountId: input.accountId, prospectiveSourceRowIds,
+            })
             : await readPluginCollectionAccountActivationUsageInTx({
                 tx: input.tx, accountId: input.accountId, deployment: input.deployment,
+                isReplaced: row => prospectiveSources.has(row.id)
+                    || stagedSources.has(`${row.id}\u0000${row.contractId}\u0000${row.revision}`),
             });
-        const stages = postgres ? [] : await readCandidateStageQuotaSnapshotInTx(input);
         const policies = new Map<string, PluginCollectionQuotaPolicy>();
         for (const persisted of usage.contracts.values()) {
             addCandidateQuotaPolicy(policies, readMaterializedPluginCollectionContract(

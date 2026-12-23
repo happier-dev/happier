@@ -106,6 +106,7 @@ export type PluginCollectionPersistedContractForQuota = Readonly<{
 
 type PluginCollectionQuotaCensusRow = Readonly<{
     id: string;
+    revision: number;
     pluginId: string;
     collectionId: string;
     rowId: string;
@@ -340,6 +341,7 @@ async function forEachLivePluginCollectionQuotaCensusRowInTx(input: Readonly<{
             take,
             select: {
                 id: true,
+                revision: true,
                 pluginId: true,
                 collectionId: true,
                 rowId: true,
@@ -454,6 +456,7 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
     tx: Tx;
     accountId: string;
     deployment: PluginDataCollectionsCapabilities;
+    isReplaced?: (row: Pick<PluginCollectionQuotaCensusRow, 'id' | 'contractId' | 'revision'>) => boolean;
 }>): Promise<PluginCollectionAccountActivationUsage> {
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         return await readPostgresActivationUsageInTx({ ...input, includeStages: false });
@@ -470,6 +473,7 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
         ...input,
         contracts,
         visit: ({ row, encodedBytes }) => {
+            if (input.isReplaced?.(row)) return;
             const key = collectionKey(row.pluginId, row.collectionId);
             let collection = mutableCollections.get(key);
             if (!collection) {
@@ -498,6 +502,7 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
 export async function readPluginCollectionAccountCandidateStageUsageInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
+    prospectiveSourceRowIds?: readonly string[];
 }>): Promise<PluginCollectionAccountActivationUsage> {
     return await readPostgresActivationUsageInTx({ ...input, includeStages: true });
 }
@@ -506,6 +511,7 @@ async function readPostgresActivationUsageInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     includeStages: boolean;
+    prospectiveSourceRowIds?: readonly string[];
 }>): Promise<PluginCollectionAccountActivationUsage> {
     const aggregates = await readPluginCollectionPostgresQuotaAggregateInTx(input);
     const contracts = new Map<string, PluginCollectionPersistedContractForQuota>();

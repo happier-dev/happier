@@ -1456,12 +1456,12 @@ describe("plugin Collection candidate preparation", () => {
             .resolves.toMatchObject({ revision: 2, contentEnvelope: current });
     });
 
-    it("counts the canonical source plus prospective target through the existing quota owner before staging", async () => {
+    it("counts the resulting layout when staged targets replace live rows at the Account quota", async () => {
         const [source] = await materialize(SOURCE_MANIFEST);
         const [target] = await materialize(TARGET_MANIFEST);
         if (!source || !target) throw new Error("Expected source and target contracts.");
         harness.resetEnv({
-            HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS: "1",
+            HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS: "2",
             HAPPIER_COLLECTION_MAX_BATCH_ROWS: "1",
         });
         await db.account.create({ data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" } });
@@ -1469,30 +1469,37 @@ describe("plugin Collection candidate preparation", () => {
         await seedRelease({ accountId: ACCOUNT_ID, version: SOURCE_VERSION, manifest: SOURCE_MANIFEST, contracts: [source] });
         await seedRelease({ accountId: ACCOUNT_ID, version: TARGET_VERSION, manifest: TARGET_MANIFEST, contracts: [target] });
         await seedLiveSourceRow({ accountId: ACCOUNT_ID, contract: { ...sourceContract, ...source }, rowId: "task-1" });
+        await seedLiveSourceRow({ accountId: ACCOUNT_ID, contract: { ...sourceContract, ...source }, rowId: "task-2" });
         const binding = {
             source,
             target,
             candidate: { releaseVersion: TARGET_VERSION, artifactDigest: `sha256:${"c".repeat(64)}` },
         } as const;
 
-        await expect(stagePluginCollectionCandidatePreparation({
+        const stage = (rowId: string) => stagePluginCollectionCandidatePreparation({
             accountId: ACCOUNT_ID,
             request: {
                 binding,
                 items: [{
-                    source: { rowId: "task-1", revision: 1 },
+                    source: { rowId, revision: 1 },
                     target: {
                         content: { t: "plain", v: {} },
-                        projection: { id: "task-1", status: "open", title: "Target" },
+                        projection: { id: rowId, status: "open", title: "Target" },
                     },
                 }],
             },
-        })).rejects.toMatchObject({
+        });
+        harness.resetEnv({ HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS: "1", HAPPIER_COLLECTION_MAX_BATCH_ROWS: "1" });
+        await expect(stage("task-1")).rejects.toMatchObject({
             code: "collection_quota_incompatible",
             dimension: "maxRows",
             effectiveMaximum: 1,
         });
         await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
+        harness.resetEnv({ HAPPIER_COLLECTION_MAX_ACCOUNT_ROWS: "2", HAPPIER_COLLECTION_MAX_BATCH_ROWS: "1" });
+        await expect(stage("task-1")).resolves.toEqual({ results: [{ status: "staged" }] });
+        await expect(stage("task-2")).resolves.toEqual({ results: [{ status: "staged" }] });
+        await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(2);
     });
 
     it("scans every live quota row through bounded compact activation pages", async () => {
