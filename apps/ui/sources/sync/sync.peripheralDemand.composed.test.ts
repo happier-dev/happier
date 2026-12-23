@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -32,6 +32,10 @@ let disposeHome: (() => Promise<void>) | undefined;
 afterEach(async () => { await disposeHome?.(); disposeHome = undefined; });
 
 it('does no unseen peripheral reads on cold restore or resume and refreshes the demanded Friends list', async () => {
+    const { default: Constants } = await import('expo-constants');
+    const previousConfig = Constants.expoConfig;
+    Constants.expoConfig = { ...previousConfig, name: 'test', slug: 'test', version: '1.0.0', ios: { bundleIdentifier: 'test.app' } };
+    onTestFinished(() => { Constants.expoConfig = previousConfig; });
     const accountId = 'peripheral-demand';
     const requests: string[] = [];
     let friendName = 'First';
@@ -54,6 +58,7 @@ it('does no unseen peripheral reads on cold restore or resume and refreshes the 
                 id: 'friend-1', name: friendName, firstName: friendName, lastName: null,
                 username: 'friend-1', avatar: null, bio: null, publicKey: null, status: 'friend',
             })] });
+            if (path === '/v1/version') return Response.json({ update_required: true, update_url: 'https://store.test/update' });
             if (path === '/v1/artifacts') return Response.json([]);
             return createEmptyAccountBootstrapHttpResponse(path, init);
         },
@@ -66,7 +71,7 @@ it('does no unseen peripheral reads on cold restore or resume and refreshes the 
     const settle = () => act(async () => { await Promise.all(queues.map(queue => queue.awaitQueue())); });
     await sync.awaitBootstrapForegroundAcquisition();
     await settle();
-    const peripheralPaths = ['/v1/friends', '/v1/feed', '/v1/kv', '/v1/account/pets', '/v1/account/plan'];
+    const peripheralPaths = ['/v1/friends', '/v1/feed', '/v1/kv', '/v1/account/pets', '/v1/account/plan', '/v1/version'];
     expect(requests.filter(path => peripheralPaths.includes(path))).toEqual([]);
     await sync.resumeSync('app-foreground');
     await settle();
@@ -75,6 +80,14 @@ it('does no unseen peripheral reads on cold restore or resume and refreshes the 
     expect(purchaseSdk.customerInfo).not.toHaveBeenCalled();
 
     expect(purchaseSdk.offerings).not.toHaveBeenCalled();
+
+    const { useNativeUpdate } = await import('@/hooks/ui/useNativeUpdate');
+    const updateNotice = await renderHook(useNativeUpdate);
+    try {
+        await settle();
+        expect(requests.filter(path => path === '/v1/version')).toHaveLength(1);
+        expect(updateNotice.getCurrent()).toBe('https://store.test/update');
+    } finally { await updateNotice.unmount(); }
 
     // A visible badge/list is real demand. Concurrent readers share one acquisition.
     const { useFriends } = await import('./store/hooks');

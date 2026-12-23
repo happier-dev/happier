@@ -1,10 +1,9 @@
+import { Platform } from 'react-native';
+
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { useShallow } from 'zustand/react/shallow';
+import { usePeripheralFeedDemand } from '@/sync/store/hooks';
 
 export function useNativeUpdate(): string | null {
-    // Get native update status from global storage
-    const nativeUpdateStatus = useStorage(useShallow((state) => state.nativeUpdateStatus));
-    
-    // Return the update URL if available, otherwise null
-    return nativeUpdateStatus?.updateUrl || null;
+    usePeripheralFeedDemand('nativeUpdate', Platform.OS === 'ios' || Platform.OS === 'android');
+    return useStorage((state) => state.nativeUpdateStatus?.updateUrl ?? null);
 }
