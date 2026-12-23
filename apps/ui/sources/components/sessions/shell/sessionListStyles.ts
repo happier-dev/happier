@@ -220,11 +220,15 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
         paddingTop: theme.space.s2,
         paddingBottom: theme.space.s4,
     },
+    // What a search says under the column's field stands on the rows' text edge, its glyph over theirs.
+    searchChromeColumnRows: {
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+    },
     searchChromeScopeRow: {
         minHeight: 24,
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
-        gap: theme.space.s6,
+        gap: theme.space.s8,
     },
     searchChromeScopeText: {
         flex: 1,
@@ -263,7 +267,7 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     searchChromeEscalationRow: {
         flexDirection: 'row' as const,
         alignItems: 'center' as const,
-        gap: theme.space.s6,
+        gap: theme.space.s8,
         paddingVertical: theme.space.s8,
     },
     searchChromeEscalationText: {
