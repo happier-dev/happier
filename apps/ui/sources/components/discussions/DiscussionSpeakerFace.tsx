@@ -99,6 +99,7 @@ export const DiscussionSpeakerFace = React.memo(function DiscussionSpeakerFace(
       <Avatar
         id={avatar.id}
         imageUrl={avatar.imageUrl ?? null}
+        supporter={'supporter' in avatar && avatar.supporter}
         size={props.size}
       />
     </View>

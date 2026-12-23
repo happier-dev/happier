@@ -230,6 +230,27 @@ describe('Session presence surfaces', () => {
         expect(shown?.focusReturnRef?.current).toBe(nodes.get('session-presence-summary-anchor'));
     });
 
+    it('shows the Supporter ring of a person in the Session, in the header faces and in the viewer list', async () => {
+        home = sessionHumanPresenceStore.attachHome(target.serverId, 'self');
+        home.beginDeclaration([target.sessionId]);
+        const { SessionPresenceViewerList } = await import('./SessionPresenceViewerList');
+        const screen = await renderScreen(<>
+            <FacepileFromCanonicalState onPress={vi.fn()} />
+            <SessionPresenceViewerList target={target} onClose={vi.fn()} />
+        </>);
+        await act(async () => home!.receiveSnapshot({
+            v: 1,
+            sessionId: target.sessionId,
+            observedAt: 9,
+            viewers: [
+                { account: { ...account('Alice'), supporter: true }, typing: false },
+                { account: account('Bob'), typing: false },
+            ],
+        }));
+
+        expect(screen.findAllByTestId('account-avatar-supporter-ring')).toHaveLength(2);
+    });
+
     it('presents the complete viewer list as read-only identities, not activation targets', async () => {
         home = sessionHumanPresenceStore.attachHome(target.serverId, 'self');
         home.beginDeclaration([target.sessionId]);

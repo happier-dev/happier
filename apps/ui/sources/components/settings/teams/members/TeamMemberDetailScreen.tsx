@@ -608,6 +608,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         size={MEMBER_HEADER_AVATAR_SIZE}
                         imageUrl={membership.account.avatarUrl}
                         monogram={person.named ? person.name : null}
+                        supporter={membership.account.supporter === true}
                     />
                 )}
                 meta={[

@@ -37,6 +37,7 @@ export function SessionMessageAccountByline(
         <Avatar
           id={avatar.id}
           imageUrl={avatar.imageUrl}
+          supporter={avatar.supporter}
           monochrome
           size={20}
         />

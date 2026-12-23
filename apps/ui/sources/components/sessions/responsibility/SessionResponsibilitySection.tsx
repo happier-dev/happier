@@ -165,7 +165,7 @@ export function SessionResponsibilitySection(props: Readonly<{
                 <View style={styles.grow} />
                 <View style={styles.value}>
                     {assigned === null ? null : (
-                        <Avatar id={assigned} size={20} imageUrl={controller.responsibleAccount?.avatarUrl ?? null} />
+                        <Avatar id={assigned} size={20} imageUrl={controller.responsibleAccount?.avatarUrl ?? null} supporter={controller.responsibleAccount?.supporter === true} />
                     )}
                     <Text
                         testID="session-responsibility-value"

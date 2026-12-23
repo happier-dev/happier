@@ -103,7 +103,7 @@ export function SessionPresenceSection(target: SessionAddress) {
         <AvatarStack size={AVATAR_PX} entries={viewers.slice(0, 3).map((viewer) => ({
             key: viewer.account.accountId,
             content: <View>
-                    <Avatar id={viewer.account.accountId} size={AVATAR_PX} imageUrl={viewer.account.avatarUrl} />
+                    <Avatar id={viewer.account.accountId} size={AVATAR_PX} imageUrl={viewer.account.avatarUrl} supporter={viewer.account.supporter === true} />
                     {live ? (
                         <View style={styles.presenceDot}>
                             <StatusDot color={theme.colors.state.success.foreground} size={8} />

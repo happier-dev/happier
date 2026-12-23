@@ -54,7 +54,7 @@ export function SessionPresenceViewerList({ target }: Readonly<{ target: Session
                                 testID={`session-presence-viewer:${viewer.account.accountId}`}
                                 title={formatAccountDisplayName(viewer.account) ?? t('session.collaboration.unnamed')}
                                 subtitle={presence.status === 'live' && viewer.typing ? t('session.collaboration.typing') : undefined}
-                                icon={<Avatar id={viewer.account.accountId} imageUrl={viewer.account.avatarUrl} size={28} />}
+                                icon={<Avatar id={viewer.account.accountId} imageUrl={viewer.account.avatarUrl} size={28} supporter={viewer.account.supporter === true} />}
                                 webRole="listitem"
                                 showChevron={false}
                             />

@@ -40,6 +40,14 @@ describe('SessionMessageAccountByline', () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(actor.accountId);
     });
 
+    it('shows the Supporter ring of the author, never on a former member', async () => {
+        const supporter = { ...actor, profile: { ...actor.profile, supporter: true as const } };
+        const current = await renderScreen(<SessionMessageAccountByline {...defaults} actor={supporter} />);
+        expect(current.findAllByTestId('account-avatar-supporter-ring')).toHaveLength(1);
+        const former = await renderScreen(<SessionMessageAccountByline {...defaults} actor={{ ...supporter, accessibility: 'former' }} />);
+        expect(former.findAllByTestId('account-avatar-supporter-ring')).toHaveLength(0);
+    });
+
     it('hides solo self bylines, then shows You only for the exact Home Account in a collaborative session', async () => {
         const solo = await renderScreen(<SessionMessageAccountByline {...defaults} viewerScope={actor} />);
         expect(solo.findHostByTestId('transcript-account-attribution:message-1')).toBeNull();

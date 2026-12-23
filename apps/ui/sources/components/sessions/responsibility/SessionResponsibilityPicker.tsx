@@ -130,6 +130,7 @@ function SessionResponsibilityPickerContent(
                             id={candidate.accountId}
                             size={28}
                             imageUrl={candidate.profile.avatarUrl}
+                            supporter={candidate.profile.supporter === true}
                         />
                     ),
                     ...(hint ? { rightAccessory: () => (

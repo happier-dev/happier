@@ -751,4 +751,22 @@ describe('TeamMembersScreen return', () => {
         expect(commits[0]).toEqual(expect.arrayContaining(['team-members-row:membership-1', 'team-members-add']));
         expect(commits.filter((ids) => ids.includes('team-members-loading'))).toEqual([]);
     });
+
+    it.each(['page', 'rail'] as const)('shows the Supporter ring only on the person the Home sends one for (%s)', async surface => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true }) }));
+        const wearer = teamMembershipFixture({ id: 'wearer', accountId: 'account-ada' });
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: {
+            items: [{ ...wearer, account: { ...wearer.account, supporter: true } }, teamMembershipFixture({ id: 'guest', accountId: 'account-eva' })],
+            nextCursor: null,
+        } });
+        const screen = surface === 'page' ? await renderMembers(serverId)
+            : await renderScreen(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-1' }} selectedMembershipId={null} />);
+        const prefix = surface === 'page' ? 'team-members-row:' : 'team-members-rail-row:';
+        await waitForTestId(screen, `${prefix}wearer`);
+        const rings = (id: string) => screen.root.findAll(node => node.props.testID === `${prefix}${id}`)
+            .flatMap(row => row.findAll(node => node.props.testID === 'account-avatar-supporter-ring' && typeof node.type === 'string'));
+        expect(rings('wearer').length).toBeGreaterThan(0);
+        expect(rings('guest')).toHaveLength(0);
+        await screen.unmount();
+    });
 });

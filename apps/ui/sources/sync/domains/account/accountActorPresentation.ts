@@ -37,6 +37,7 @@ export function resolveAccountActorPresentation(actor: TranscriptAccountActor, v
         avatar: {
             id: isFormer ? 'former-member' : serverAccountScopeKeySuffix(actor),
             imageUrl: isFormer ? null : actor.profile?.avatarUrl,
+            ...(!isFormer && actor.profile?.supporter ? { supporter: true as const } : {}),
         },
     };
 }

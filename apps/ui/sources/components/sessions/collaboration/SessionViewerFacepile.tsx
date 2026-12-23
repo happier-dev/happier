@@ -41,7 +41,7 @@ function ViewerAvatar({ viewer }: Readonly<{ viewer: SessionHumanPresenceViewer 
         return () => animation.stop();
     }, [opacity, reducedMotion]);
     return <Animated.View testID="session-viewer-avatar" accessible={false} style={opacityStyle}>
-        <Avatar id={viewer.account.accountId} size={AVATAR_SIZE} imageUrl={viewer.account.avatarUrl} />
+        <Avatar id={viewer.account.accountId} size={AVATAR_SIZE} imageUrl={viewer.account.avatarUrl} supporter={viewer.account.supporter === true} />
     </Animated.View>;
 }
 
