@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, X509Certificate } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -275,7 +276,7 @@ it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machin
         if (!enrollment) throw new Error('Expected the Home fixture to be PQ-enrolled');
         const { binding } = enrollment;
         const features = FeaturesResponseSchema.parse({
-            features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+            features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } },
         });
         vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
             if (url === `${serverUrl}/v1/features` || url === `${serverUrl}/v1/features/authenticated`) {

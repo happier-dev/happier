@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { Readable } from 'node:stream';
@@ -53,7 +54,7 @@ describe('buffered normal auth request/wait', () => {
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
         if (String(url).endsWith('/v1/features')) publicFeatureReads += 1;
         return new Response(JSON.stringify({ features: {},
-          capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+          capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
           ...(String(url).endsWith('/v1/features/authenticated') ? { homeConnectionDescriptor: descriptor } : {}),
         }), { status: 200 });
       }));

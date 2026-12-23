@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -55,7 +56,7 @@ function serveHome(canonicalServerUrl: string, endpointId: string) {
   const origin = new URL(configuration.serverUrl).origin;
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => Response.json({
     features: {},
-    capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } },
     ...(new URL(String(url)).pathname === '/v1/features/authenticated' ? { homeConnectionDescriptor: { v: 1,
       homeServerIdentityId: homeId, canonicalServerUrl, revision: 2,
       endpoints: [{ kind: 'https', url: canonicalServerUrl }, { kind: 'iroh', endpointId }] } } : {}),

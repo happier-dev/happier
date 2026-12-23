@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import {
@@ -94,7 +95,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
           publicFeatureReads += 1;
           return new Response(JSON.stringify({
             features: { signInService: { mode: 'self' } },
-            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
             homeConnectionDescriptor: descriptor,
           }), { status: 200, headers: { 'content-type': 'application/json' } });
         }
@@ -162,7 +163,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
                   },
                 },
                 server: { canonicalServerUrl: accountService.canonicalServerUrl },
-                serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+                ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
                 auth: {
                   ...defaultAuth,
                   methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }],
@@ -212,7 +213,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
             homePublicFeatureReads += 1;
             return Response.json({
               features: {},
-              capabilities: { serverIdentity: { serverIdentityId: directoryHome.homeServerIdentityId } },
+              capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: directoryHome.homeServerIdentityId } },
               homeConnectionDescriptor: directoryHome.connectionDescriptor,
             });
           }
@@ -220,7 +221,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
             homeAuthenticatedFeatureBearers.push(new Headers(init?.headers).get('authorization'));
             return Response.json({
               features: {},
-              capabilities: { serverIdentity: { serverIdentityId: directoryHome.homeServerIdentityId } },
+              capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: directoryHome.homeServerIdentityId } },
               homeConnectionDescriptor: directoryHome.connectionDescriptor,
             });
           }

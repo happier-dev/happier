@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 
@@ -59,7 +60,7 @@ function readyFeatures(params: Readonly<{
       ...FeaturesResponseSchema.parse({
         features: {},
         capabilities: {
-        serverIdentity: { serverIdentityId: params.identity ?? DESCRIPTOR.homeServerIdentityId },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: params.identity ?? DESCRIPTOR.homeServerIdentityId },
         },
       }),
       ...(descriptor ? { homeConnectionDescriptor: descriptor } : {}),
@@ -240,7 +241,7 @@ describe('terminal auth enrollment client', () => {
       fetchImpl: async () => new Response(JSON.stringify({
         features: {},
         capabilities: {
-          serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
           machines: { liveStream: { serverRouted: { caps: {} } } },
         },
       })),

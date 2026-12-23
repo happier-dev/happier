@@ -42,6 +42,18 @@ export function readMissingHomeIdentityCause(serverUrl: string, snapshot: CliSer
   return snapshot.status === 'error' ? 'home_unreachable' : 'unsupported';
 }
 
+export const OLDER_HOME_CODE = 'home_too_old';
+export const OLDER_HOME_MESSAGE = 'This Home is older than this Happier. Update the Home first, then try again.';
+
+/**
+ * Every Home since 0.3 declares which stored Account content it accepts. One that names itself and declares nothing
+ * is older and unsupported. An unreachable Home, an error or an unreadable answer says nothing about its age.
+ */
+export function isOlderHome(snapshot: CliServerFeaturesSnapshot): boolean {
+  return snapshot.status === 'ready' && Boolean(readServerIdentityIdFromFeaturesSnapshot(snapshot))
+    && snapshot.features.capabilities.accountStoredContentCompatibility === undefined;
+}
+
 /** Portable Home identity from an existing observation of the exact bound origin.
  * Undefined preserves retryable context custody; null is a ready older Home
  * without this capability, not permission to substitute a local profile id.

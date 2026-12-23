@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -77,7 +78,7 @@ it('waits for a manual choice during forced reauthentication even when the Home 
     const instruction = { methodId: 'mtls', action: 'login', mode: 'keyless' };
     if (request.url === '/v1/features') {
       response.setHeader('content-type', 'application/json').end(JSON.stringify({
-        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_certificate_force' }, server: { canonicalServerUrl: gateway } },
+        features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_certificate_force' }, server: { canonicalServerUrl: gateway } },
       }));
     } else if (request.url === '/v1/auth/entry') {
       response.setHeader('content-type', 'application/json').end(JSON.stringify({
@@ -200,7 +201,7 @@ it.each([
       requests.push(url.pathname);
       if (url.pathname === '/v1/features') return Response.json({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: fakeOrigin } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: fakeOrigin } },
       });
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,

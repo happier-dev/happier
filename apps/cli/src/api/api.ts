@@ -113,6 +113,10 @@ import {
   readServerIdentityIdFromFeaturesSnapshot,
   refreshServerFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
+  observeServerFeaturesSnapshot,
+  isOlderHome,
+  OLDER_HOME_CODE,
+  OLDER_HOME_MESSAGE,
 } from '@/features/serverFeaturesClient';
 import { decodeBase64, encodeBase64, encrypt, decrypt, getRandomBytes } from './encryption';
 import { PushNotificationClient } from './pushNotifications';
@@ -1962,9 +1966,9 @@ export class ApiClient {
           // Do not retry: this indicates a credentials/key mismatch, not a transient network failure.
           throw new MachineContentPublicKeyMismatchError(opts.machineId, reason);
         }
-        // An older Home cannot store what this version registers.
-        if (body?.error === 'invalid-params' && reason === 'machine_storage_mode_mismatch') {
-          throw createHttpStatusError(400, 'This Home does not support this operation. Update it and try again.', reason);
+        // An older Home refuses what this version registers with one of several codes, so its own declaration decides.
+        if (isOlderHome(await observeServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl(), timeoutMs }))) {
+          throw createHttpStatusError(400, OLDER_HOME_MESSAGE, OLDER_HOME_CODE);
         }
       }
 

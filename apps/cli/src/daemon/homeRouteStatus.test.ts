@@ -1,10 +1,13 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { formatPublishedDaemonHomeRoute } from './homeRouteStatus';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { formatPublishedDaemonHomeRoute, formatUnregisteredMachine } from './homeRouteStatus';
 
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
   'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -29,4 +32,28 @@ it.each([
     const text = await formatPublishedDaemonHomeRoute({ carrier: null, waitingReason: 'home_identity_mismatch' });
     expect([...text.matchAll(/"(happier [^"]+)"/gu)].map(match => match[1])).toEqual(commands);
   });
+});
+
+const declared = { accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 4, minimumProtocolVersion: 2, declarationTransport: 'http-header-and-socket-auth-v1' } };
+it.each([
+  { home: 'an older Home', status: 200, capabilities: {}, older: true },
+  { home: 'a current Home', status: 200, capabilities: declared, older: false },
+  { home: 'a Home that answers with an error', status: 500, capabilities: {}, older: false },
+  { home: 'nothing', status: null, capabilities: {}, older: false },
+])('names $home when this computer is not registered', async ({ status, capabilities, older }) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(status ?? 500, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_status' }, ...capabilities } }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const close = () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+  const serverUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  if (status === null) await close();
+  try {
+    const text = await runWithServerHttpBaseUrl(serverUrl, () => formatUnregisteredMachine({ carrier: 'standard' }));
+    expect(text).toBe(older ? 'This Home is older than this Happier. Update the Home first, then try again.'
+      : 'not registered — this daemon cannot serve machine RPCs');
+  } finally {
+    if (status !== null) await close();
+  }
 });

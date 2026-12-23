@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -109,7 +110,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     app.get('/v1/account/encryption', async () => ({ mode: homeBoundary.accountMode, updatedAt: 1 }));
     const readFeatures = async () => ({
       features: {},
-      capabilities: homeBoundary.descriptor ? { serverIdentity: { serverIdentityId: homeBoundary.descriptor.homeServerIdentityId } } : {},
+      capabilities: homeBoundary.descriptor ? { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeBoundary.descriptor.homeServerIdentityId } } : {},
       ...(homeBoundary.descriptor ? { homeConnectionDescriptor: homeBoundary.descriptor } : {}),
     });
     app.get('/v1/features', readFeatures);

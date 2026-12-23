@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,7 +82,8 @@ const settingsReadFault = vi.hoisted(() => ({
   afterNextActiveServerChange: null as (() => void) | null,
 }));
 
-vi.mock('@/features/serverFeaturesClient', () => ({
+vi.mock('@/features/serverFeaturesClient', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/serverFeaturesClient')>(),
   fetchServerFeaturesSnapshot: (...args: unknown[]) => fetchServerFeaturesSnapshotMock(...args),
 }));
 vi.mock('./cliAuthEntryClient', () => ({
@@ -296,7 +298,7 @@ function readyAccountServiceFeatures(
           },
         },
         server: { canonicalServerUrl: service.canonicalServerUrl },
-        serverIdentity: { serverIdentityId },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId },
         auth: { methods: [{ id: 'key_challenge', actions: [{ id: keyAction, enabled: true, mode: 'keyed' }] }], keyChallenge: { v2: true } },
         oauth: { providers: {} },
       },
@@ -395,7 +397,7 @@ async function configureProductionJourney(options: Readonly<{
               },
             },
             server: { canonicalServerUrl: accountService.canonicalServerUrl },
-            serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
             auth: { methods: [{ id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }], keyChallenge: { v2: true } },
             oauth: { providers: {} },
           },
@@ -408,7 +410,7 @@ async function configureProductionJourney(options: Readonly<{
       serverIdentityId: home.homeServerIdentityId,
       features: {
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
         homeConnectionDescriptor: home.connectionDescriptor,
       },
     };
@@ -1141,7 +1143,7 @@ describe('production CLI Account Service approval continuation', () => {
           serverIdentityId: home.homeServerIdentityId,
           features: {
             features: {},
-            capabilities: { serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home.homeServerIdentityId } },
             homeConnectionDescriptor: home.connectionDescriptor,
             signInService: { v: 1, mode: 'external', endpoint: serviceEndpoint },
           },
@@ -1841,7 +1843,7 @@ describe('production CLI Account Service approval continuation', () => {
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },
-          serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
           auth: {
             methods: [{ id: 'github', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }],
             keyChallenge: { v2: false },
@@ -1885,7 +1887,7 @@ describe('production CLI Account Service approval continuation', () => {
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },
-          serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
           auth: {
             methods: [
               {

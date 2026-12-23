@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { Readable } from 'node:stream';
@@ -63,7 +64,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: {},
-      capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } },
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
     reloadConfiguration();
   });

@@ -36,3 +36,11 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
   if (observation.carrier === 'standard') return 'Standard';
   return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';
 }
+
+/** Why the Home hasn't registered this computer. Only a Home that is answering can be asked whether it is too old. */
+export async function formatUnregisteredMachine(homeRoute: DaemonHomeRouteObservation | undefined): Promise<string> {
+  const [{ fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE }, { resolveServerHttpBaseUrl }] = await Promise.all([
+    import('@/features/serverFeaturesClient'), import('@/api/client/serverHttpBaseUrl')]);
+  const older = homeRoute?.carrier !== null && isOlderHome(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() }));
+  return older ? OLDER_HOME_MESSAGE : 'not registered — this daemon cannot serve machine RPCs';
+}

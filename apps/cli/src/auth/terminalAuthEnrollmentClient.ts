@@ -8,6 +8,7 @@ import { matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } fro
 import { formatHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 
 export type TerminalAuthEnrollmentRuntime = Readonly<{
   /** Explicit acquired runtime origin. A daemon-global publication is never consulted. */
@@ -30,6 +31,7 @@ export type TerminalAuthEnrollmentVerificationErrorCode =
   | 'HOME_FEATURES_HTTP_ERROR'
   | 'HOME_FEATURES_ENDPOINT_MISSING'
   | 'HOME_IDENTITY_MISSING'
+  | 'HOME_TOO_OLD'
   | 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED'
   | 'HOME_AUTHORITY_MISMATCH'
   | 'HOME_LEGACY_ORIGIN_MISMATCH'
@@ -188,6 +190,10 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
     throw new TerminalAuthEnrollmentVerificationError(
       'HOME_IDENTITY_MISSING', 'Unable to verify the selected Home identity: the features response has no Home identity',
     );
+  }
+  // Pairing with an older Home fails after the approval, so it is refused before anyone is asked to approve.
+  if (params.phase === 'first_contact' && isOlderHome(params.snapshot)) {
+    throw new TerminalAuthEnrollmentVerificationError('HOME_TOO_OLD', OLDER_HOME_MESSAGE);
   }
   const selectedDestination = params.runtime.authenticatedCredentialDestination;
   if (!selectedDestination) {

@@ -253,10 +253,11 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       if (runningState.httpPort) {
         console.log(`  HTTP Port: ${runningState.httpPort}`);
       }
+      const { formatUnregisteredMachine, readPublishedDaemonHomeRoute } = await import('@/daemon/homeRouteStatus');
       console.log(`  Machine RPCs: ${inspection.machineControlReady === true
         ? chalk.green('registered')
         : inspection.machineControlReady === false
-          ? chalk.red('not registered — this daemon cannot serve machine RPCs')
+          ? chalk.red(await formatUnregisteredMachine(readPublishedDaemonHomeRoute(runningState.homeRoute)))
           : chalk.gray('(unknown — readiness unconfirmed)')}`);
     } else if (inspection.status === 'starting') {
       console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));

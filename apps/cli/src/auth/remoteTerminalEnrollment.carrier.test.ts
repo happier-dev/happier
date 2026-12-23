@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
 import { existsSync, readFileSync } from 'node:fs';
@@ -72,7 +73,7 @@ describe('remote enrollment carrier composition', () => {
       } : {}) };
       nativeBoundary.addon = addon;
       const fetchBoundary = vi.fn<typeof fetch>(async () => Response.json({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: identityMatches ? descriptor.homeServerIdentityId : 'srv_other_home' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identityMatches ? descriptor.homeServerIdentityId : 'srv_other_home' } },
         ...(publicDescriptor ? { homeConnectionDescriptor: descriptor } : {}) }));
       vi.stubGlobal('fetch', fetchBoundary);
       const { default: axios, AxiosHeaders } = await import('axios');

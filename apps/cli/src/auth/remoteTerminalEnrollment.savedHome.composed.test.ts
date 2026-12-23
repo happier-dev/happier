@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -37,7 +38,7 @@ it('keeps a saved Home on its own routes when enrollment at another address does
       if (path.endsWith('/claim')) claims += 1;
       reply.setHeader('content-type', 'application/json');
       reply.end(JSON.stringify(path.startsWith('/v1/features') ? { features: {},
-        capabilities: { serverIdentity: { serverIdentityId: identity } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } },
         homeConnectionDescriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: origin, revision: 9,
           endpoints: [{ kind: 'https', url: origin }] } }
         : path.endsWith('/claim') ? { state: 'authorized', serverIdentityId: identity, token: madeUpToken, response }
@@ -100,7 +101,7 @@ it.each(['auth wait', 'remote enrollment'] as const)('%s signs in to a plain htt
         if (path === '/v1/machines') return void reply.end(JSON.stringify({ machine: registered = { ...JSON.parse(body), metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, storageMode: 'plain' } }));
         if (path.startsWith('/v1/machines/')) return void reply.writeHead(registered ? 200 : 404).end(JSON.stringify(registered ? { machine: registered } : {}));
-        reply.end(JSON.stringify(path.startsWith('/v1/features') ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_current' } } }
+        reply.end(JSON.stringify(path.startsWith('/v1/features') ? { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_current' } } }
           : path.endsWith('/claim') ? { state: 'authorized', serverIdentityId: 'srv_current', token, response }
             : request.method === 'POST' ? { state: 'requested', expiresAt: Date.now() + 240_000 } : { status: 'authorized' }));
       });

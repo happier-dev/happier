@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { Readable } from 'node:stream';
@@ -120,7 +121,7 @@ describe('managed remote terminal enrollment', () => {
         return httpResult({ machine: { id: payload.machineId } });
       });
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
       const { readManagedEnrollmentInputFromStdin } = await import('@/cli/commands/auth/enrollRemote');
       const restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
@@ -260,7 +261,7 @@ describe('managed remote terminal enrollment', () => {
         return httpResult({ machine: registeredRow });
       });
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => new Response(JSON.stringify({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
         ...(postClaimDescriptor && String(url).endsWith('/v1/features/authenticated') ? { homeConnectionDescriptor: observedDescriptor } : {}),
       }), { status: 200 })));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
@@ -367,7 +368,7 @@ describe('managed remote terminal enrollment', () => {
           if (authenticatedObservations === 1) return new Response('{}', { status: 503 });
           controller.abort();
         }
-        return new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } }, homeConnectionDescriptor: descriptor }), { status: 200 });
+        return new Response(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } }, homeConnectionDescriptor: descriptor }), { status: 200 });
       }));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
       await expect(runRemoteTerminalEnrollment({ target, managedEnrollment: correlation, timeoutMs: 5_000, signal: controller.signal,

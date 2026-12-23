@@ -23,7 +23,7 @@ import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
 
-import { createHttpStatusError, isAuthenticationStatus, readHomeRefusalCode, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
@@ -31,7 +31,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
 import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
@@ -61,6 +61,7 @@ class NativeEmailCommandError extends Error {
   ) {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
+      [OLDER_HOME_CODE]: OLDER_HOME_MESSAGE,
       home_not_selected: 'No Home is selected. Run happier server set --server-url <address> first.',
       home_unreachable: 'Can\u2019t reach the selected Home. Check its address and your connection, then try again.',
       not_authenticated: 'Run happier auth login for the selected Home first.',
@@ -210,6 +211,7 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
   const serverIdentityId =
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
   if (!serverIdentityId) throw new NativeEmailCommandError(readMissingHomeIdentityCause(serverUrl, snapshot));
+  if (isOlderHome(snapshot)) throw new NativeEmailCommandError(OLDER_HOME_CODE);
   acceptSignInHome(serverApiUrl);
   const invitationToken = readFlagValue(args, '--invitation-token');
   return {
@@ -377,8 +379,6 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
     serverApiUrl: input.captured.serverApiUrl,
     ...(input.signal ? { signal: input.signal } : {}),
   });
-  // A Home released before this route answers 404 without a typed refusal.
-  if (issued.status === 404 && !readServerRefusalCode(issued.data)) throw new NativeEmailCommandError('unsupported');
   if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable', issued.status);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
   assertStillCaptured(input.captured);
@@ -1316,7 +1316,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof CliAccountModeDowngradeUnverifiedError || error instanceof ServerProfileIdentityMismatchError
-      || isMachineSignInRefusedError(error) || readHomeRefusalCode(error) === 'machine_storage_mode_mismatch'
+      || isMachineSignInRefusedError(error)
       ? error.message
       : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand

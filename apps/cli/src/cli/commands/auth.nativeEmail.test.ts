@@ -1,3 +1,5 @@
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -58,15 +60,15 @@ const terminalBearer = `header.${Buffer.from(JSON.stringify({ sub: 'account-1', 
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
 
-function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false): () => void {
+function installNativeAuthTransport(app: ReturnType<typeof fastify>, mode: 'plain' | 'e2ee' = 'plain', failRegistration = false, older = false): () => void {
   // Only the Home HTTP boundary is substituted; both transports see the same routes.
   const origin = 'http://account.test';
   const features = {
     features: {},
     capabilities: {
       serverIdentity: { serverIdentityId: 'srv_home' },
-      accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-        minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
+      ...(older ? {} : { accountStoredContentCompatibility: { v: 1, currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+        minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' } }),
     },
   };
   app.get('/v1/features', async () => features);
@@ -657,14 +659,16 @@ describe('native email and recovery CLI commands', () => {
   });
 
   it.each([
-    { answer: 'a Home without the route', status: 404, body: { error: 'Not found', path: '/v1/auth/challenge', method: 'POST' }, code: 'unsupported', update: true },
+    { answer: 'a Home that names itself and declares nothing newer', older: true, status: 404, body: { error: 'Not found' }, code: 'home_too_old', update: true },
+    { answer: 'a current Home behind something that answers 404', status: 404, body: { error: 'Not found', path: '/v1/auth/challenge', method: 'POST' }, code: 'challenge_unavailable', update: false },
     { answer: 'a typed refusal', status: 503, body: { error: 'key_challenge_unavailable' }, code: 'key_challenge_unavailable', update: false },
     { answer: 'a typed 404', status: 404, body: { error: 'account_not_found' }, code: 'account_not_found', update: false },
     { answer: 'an unreachable Home', status: null, body: null, code: 'ECONNREFUSED', update: false },
     { answer: 'a Home that cannot store this registration', registration: { error: 'invalid-params', reason: 'machine_storage_mode_mismatch' },
-      code: 'machine_storage_mode_mismatch', update: true },
+      code: 'ERR_BAD_REQUEST', update: false },
     { answer: 'another refused registration', registration: { error: 'invalid-params', reason: 'something_else' }, code: 'ERR_BAD_REQUEST', update: false },
-  ])('advises updating the Home only when it is too old: $answer', async ({ status, body, registration, code, update }) => {
+  ])('advises updating the Home only when it is too old: $answer', async ({ older, status, body, registration, code, update }) => {
+    resetServerFeaturesClientForTests();
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     app.addHook('onRequest', async (request, reply) => {
@@ -678,7 +682,7 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth', async () => ({ success: true, token: terminalBearer }));
     app.get('/v1/account/encryption/currentness', async () => createAccountSealCurrentnessFixture(
       { token: terminalBearer, encryption: { type: 'legacy', secret } }, 'srv_home'));
-    const restore = installNativeAuthTransport(app, 'e2ee');
+    const restore = installNativeAuthTransport(app, 'e2ee', false, older);
     const interceptor = axios.interceptors.request.use(config => {
       if (status === null && config.url?.endsWith('/v1/auth/challenge')) throw new axios.AxiosError('connect ECONNREFUSED', 'ECONNREFUSED', config);
       return config;
@@ -688,7 +692,7 @@ describe('native email and recovery CLI commands', () => {
       await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
       const { error } = output.json();
       expect(error.code).toBe(code);
-      if (update) expect(error.message).toMatch(/Update it/u);
+      if (update) expect(error.message).toBe('This Home is older than this Happier. Update the Home first, then try again.');
       else expect(error.message).not.toMatch(/[Uu]pdate/u);
       expect(await readStoredCredentials()).toBeNull();
     } finally {
@@ -729,7 +733,7 @@ describe('native email and recovery CLI commands', () => {
     const app = fastify();
     app.get('/v1/features', async () => ({
       features: {},
-      capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } },
     }));
     app.post(path, async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, responseDelayMs));

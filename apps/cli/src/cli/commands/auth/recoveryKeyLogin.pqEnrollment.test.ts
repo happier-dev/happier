@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,13 +63,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
       const authorization = new Headers(init?.headers).get('authorization');
       if (path === '/v1/features') {
         expect(authorization).toBeNull();
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } });
       }
       expect(path).toBe('/v1/features/authenticated');
       expect(authorization).toBe(`Bearer ${token}`);
       return Response.json({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: homeId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } },
         homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: origin,
           revision: 1, endpoints: [{ kind: 'https', url: origin }] },
       });
@@ -227,7 +228,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => new URL(String(url)).pathname === '/v1/features'
-      ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })
+      ? Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } })
       : new Response(null, { status: 404 })));
     vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: `machine-${mode}` } as never);
     if (custody !== 'absent') {

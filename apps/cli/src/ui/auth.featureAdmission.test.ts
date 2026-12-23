@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { inspect } from 'node:util';
@@ -43,7 +44,7 @@ it.each(['interactive', 'json'] as const)('includes the verified public Home in 
   const publicUrl = 'https://qa-providers.example.test:9444';
   const identity = 'srv_qa_providers';
   const features = vi.fn<typeof fetch>(async () => Response.json({
-    features: {}, capabilities: { serverIdentity: { serverIdentityId: identity } },
+    features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } },
   }));
   vi.stubGlobal('fetch', features);
   const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: {} });
@@ -93,7 +94,7 @@ it.each([true, false])('uses the selected descriptor before pairing when public 
     revision: 1, endpoints: [{ kind: 'https' as const, url: origin }] };
   const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Pairing request reached'));
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {
-    serverIdentity: { serverIdentityId: identityMatches ? descriptor.homeServerIdentityId : 'srv_other_home' },
+    ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identityMatches ? descriptor.homeServerIdentityId : 'srv_other_home' },
   } })));
   try {
     env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
@@ -213,7 +214,7 @@ it('keeps HTTP credentials out of interactive authentication DEBUG errors', asyn
   const token = 'debug-private-bearer';
   const password = 'debug-private-password';
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-    features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_debug_auth' } },
+    features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_debug_auth' } },
   })));
   const post = vi.spyOn(axios, 'post').mockRejectedValue(Object.assign(new Error(`Authorization: Bearer ${token}`), {
     code: 'ERR_BAD_RESPONSE', response: { status: 500, data: { token } },

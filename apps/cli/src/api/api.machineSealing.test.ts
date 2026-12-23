@@ -50,6 +50,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
   let registrationBody: unknown;
   let registrationRefusal: { error: string; reason: string; status: number } | undefined;
   let afterMachine = () => {};
+  let features: { status: number; body: unknown } = { status: 404, body: {} };
+  app.get('/v1/features', async (_request, reply) => reply.code(features.status).send(features.body));
   const metadata = { host: 'private-host', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' };
   const row = { id: 'machine', storageMode: initialMode,
     metadata: initialMode === 'plain' ? encodePlainMachineStoredContent(metadata) : encodeBase64(encrypt(secret, 'legacy', metadata)),
@@ -126,11 +128,31 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     markUnregistered() { registered = false; },
     registration: () => registrationBody,
     publish(value: Record<string, unknown>) { Object.assign(row, value); },
+    answerFeatures(status: number, capabilities: Record<string, unknown> = {}) {
+      features = { status, body: { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId }, ...capabilities } } };
+    },
     refuseRegistration(reason: string, status = 400, error = 'invalid-params') { registrationRefusal = { error, reason, status }; },
     change(change: 'mode' | 'epoch') { if (change === 'mode') mode = initialMode === 'plain' ? 'e2ee' : 'plain'; else revoked = true; },
     counts: () => ({ modeReads, identityReads, writes }),
   };
 }
+
+it.each([
+  { home: 'names itself and declares nothing newer', status: 200, capabilities: {}, older: true },
+  { home: 'is current', status: 200, older: false,
+    capabilities: { accountStoredContentCompatibility: { v: 1, currentProtocolVersion: 4, minimumProtocolVersion: 2, declarationTransport: 'http-header-and-socket-auth-v1' } } },
+  { home: 'answers with an error', status: 503, capabilities: {}, older: false },
+])('says that the Home is older only when the Home that refused the registration $home', async ({ status, capabilities, older }) => {
+  const f = await fixture();
+  f.markUnregistered();
+  // What Home 0.2.29 answers to a 0.3 installation proof.
+  f.refuseRegistration('installation_proof_invalid');
+  f.answerFeatures(status, capabilities);
+  const refusal = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata })).catch((error: unknown) => error);
+  expect(readHttpStatus(refusal)).toBe(400);
+  if (older) expect(refusal).toMatchObject({ code: 'home_too_old', message: 'This Home is older than this Happier. Update the Home first, then try again.' });
+  else expect(refusal).not.toMatchObject({ code: 'home_too_old' });
+});
 
 it('publishes the registered installation key in the first encrypted Machine row', async () => {
   const f = await fixture();

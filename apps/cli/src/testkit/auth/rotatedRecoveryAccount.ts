@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -149,7 +150,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   let origin = '';
   const features = (authenticated: boolean) => ({
     features: state.features,
-    capabilities: { serverIdentity: { serverIdentityId: state.servedHome } },
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: state.servedHome } },
     ...(!authenticated || state.authenticatedDescriptor !== 'missing' ? {
       homeConnectionDescriptor: {
         v: 1, homeServerIdentityId: state.servedHome, canonicalServerUrl: state.canonicalOrigin ?? origin,

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -45,7 +46,7 @@ it.each([true, false])('stops a running daemon before saving the new routes and 
         daemonState: null, daemonStateVersion: 0, storageMode: 'plain' } }));
       if (path.startsWith('/v1/machines/')) return void reply.writeHead(registered ? 200 : 404).end(JSON.stringify(registered ? { machine: registered } : {}));
       reply.end(JSON.stringify(path.startsWith('/v1/features') ? { features: {},
-        capabilities: { serverIdentity: { serverIdentityId: identity } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } },
         homeConnectionDescriptor: { v: 1, homeServerIdentityId: identity, canonicalServerUrl: origin, revision: 9,
           endpoints: [{ kind: 'https', url: origin }] } }
         : path.endsWith('/claim') ? { state: 'authorized', serverIdentityId: identity, token: newToken, response }

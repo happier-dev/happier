@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { Writable } from 'node:stream';
@@ -83,7 +84,7 @@ function createNativeBoundary() {
         if (request.url !== '/v1/features') { response.writeHead(404).end(); return; }
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ features: {}, capabilities: {
-          serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
         } }));
       });
       await new Promise<void>((resolve, reject) => {
@@ -276,7 +277,7 @@ describe('runWithRunnerHomeTransport', () => {
       const server = createServer((request, response) => {
         observations.push(`${label} ${request.url}`);
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+        response.end(JSON.stringify({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
       });
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
@@ -334,7 +335,7 @@ describe('runWithRunnerHomeTransport', () => {
           return;
         }
         response.end(JSON.stringify({ features: {}, homeConnectionDescriptor: descriptor,
-          capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+          capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
       });
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);

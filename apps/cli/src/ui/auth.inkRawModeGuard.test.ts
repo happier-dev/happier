@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -99,7 +100,7 @@ describe('doAuth (Ink raw mode guard)', () => {
       if (url.pathname !== '/v1/features') return new Response(null, { status: 404 });
       return Response.json({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_ink_cancel_test' }, server: { canonicalServerUrl: homeUrl } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_ink_cancel_test' }, server: { canonicalServerUrl: homeUrl } },
       });
     }));
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: string | number | null) => {

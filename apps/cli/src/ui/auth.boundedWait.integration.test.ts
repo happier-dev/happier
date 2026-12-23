@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +14,7 @@ function pendingRelay({
     const app = fastify({ logger: false });
     app.get('/v1/features', async (_req, reply) => reply.send({
         features: {},
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
     }));
     app.post('/v1/auth/request', async (_req, reply) => reply.send({
         state: 'requested',

@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { createHappierJsonExecutorFromTextRunner, runRemoteHomeEnrollmentFlow } from '@happier-dev/cli-common/systemTasks';
@@ -35,7 +36,7 @@ describe('guest auth failure through CLI and enrollment settlement', () => {
             cause: Object.assign(new Error('private-certificate-details'), { code: failure === 'tls' ? 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' : 'ECONNREFUSED' }),
           });
           return failure === 'features-http' ? new Response('private-response-body', { status: 503 })
-            : Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } });
+            : Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } });
         }));
         vi.spyOn(axios, 'post').mockRejectedValue(new AxiosError('private-request-body',
           failure === 'request-tls' ? 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' : failure === 'request-network' ? 'ECONNREFUSED' : 'ERR_BAD_RESPONSE', undefined, undefined,
