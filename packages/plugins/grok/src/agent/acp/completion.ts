@@ -52,15 +52,13 @@ function projectGrokLimit(
   const limitCategory = category === 'usage_limit' || category === 'rate_limit' ? category
     : category === 'unknown' && rateLimited ? 'rate_limit' : null;
   if (!limitCategory) return null;
-  const diagnostic = buildAgentProviderLimitDiagnostic({
+  return buildAgentProviderLimitDiagnostic({
     message,
     limitCategory,
     quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' } : {}),
     ...parseProviderResetAt({ body: payload, headers: asRecord(payload)?.headers, nowMs: Date.now() }),
   });
-  return provenance.kind === 'stableProviderMessage'
-    ? { ...diagnostic, details: { ...(asRecord(diagnostic.details) ?? {}), usageLimitEvidence: 'terminal_text' } }
-    : diagnostic;
 }
 
 export function projectGrokPromptError(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
