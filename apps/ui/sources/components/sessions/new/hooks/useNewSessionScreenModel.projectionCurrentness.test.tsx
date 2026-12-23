@@ -15,6 +15,7 @@ import {
 } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -615,6 +616,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
             id, active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, displayName: id, host: id, homeDir: `/home/${id}` },
         }));
+        publishMachineActivityForTest(machineState.value);
         getStorage().getState().applyMachines(machineState.value);
         getStorage().setState({ machineListByServerId: { [serverState.id]: machineState.value } });
         const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
@@ -709,11 +711,11 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
             const renderContent = wizard(hook.getCurrent()).footer.machinePopover?.renderContent;
             if (typeof renderContent !== 'function') throw new Error('Expected the Machine popover');
             const content = renderContent({ maxHeight: 420, requestClose: vi.fn() });
-            if (!React.isValidElement<{ onToggleFavorite?: (machine: Machine) => void }>(content)) {
+            if (!React.isValidElement<{ store: { current: { toggleFavoriteMachine?: (machine: Machine) => void } } }>(content)) {
                 throw new Error('Expected the Machine picker content');
             }
             const machine = machineState.value[0];
-            await invokeHookAction(() => content.props.onToggleFavorite?.(machine));
+            await invokeHookAction(() => content.props.store.current.toggleFavoriteMachine?.(machine));
             expect(onToggle).toHaveBeenCalledExactlyOnceWith(machine.id);
         } finally {
             owner.mockRestore();
@@ -804,7 +806,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         await invokeHookAction(() => wizard(model).footer.handleCreateSession?.());
 
         expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
-        expect(modalAlertMock).toHaveBeenCalledWith('common.error', 'newSession.failedToStart');
+        expect(modalAlertMock).toHaveBeenCalledExactlyOnceWith('common.error', 'errors.errorWithCode', undefined);
 
         await hook.unmount();
     });
@@ -947,7 +949,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         // Setup rows deliberately never apply an unready Agent to the draft.
         expect(acmeOption?.closeOnSelectImmediate).toBe(false);
         expect(acmeOption?.renderDetailContent).toBeTypeOf('function');
-        expect(wizard(model).agent.selectedBackendEntry?.backendTargetKey).toBe(CLAUDE_TARGET_KEY);
+        expect(wizard(model).agent.agentPickerSelectedOptionId).toBe(CLAUDE_TARGET_KEY);
         expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
 
         // While the projection is not current, the remediable-but-stale entry
@@ -957,7 +959,7 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
         await flushModel();
         model = hook.getCurrent();
         expect(pickerOptionIds(model)).not.toContain(ACME_TARGET_KEY);
-        expect(wizard(model).agent.selectedBackendEntry?.backendTargetKey).toBe(CLAUDE_TARGET_KEY);
+        expect(wizard(model).agent.agentPickerSelectedOptionId).toBe(CLAUDE_TARGET_KEY);
 
         await hook.unmount();
     });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture as createMachineRowFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { getMachineCapabilitiesCacheState, prefetchMachineCapabilitiesIfStale } from '@/hooks/server/useMachineCapabilitiesCache';
 import { resolveDaemonCapabilitiesCacheKeySalt } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
@@ -8,6 +9,11 @@ import { useNewSessionCapabilitiesPrefetch } from './useNewSessionCapabilitiesPr
 import { act } from 'react-test-renderer';
 
 // The hook's reachability predicate is answered presence: an unanswered presence (null) is not online.
+const createMachineFixture = (...args: Parameters<typeof createMachineRowFixture>) => {
+    const machine = createMachineRowFixture(...args);
+    publishMachineActivityForTest([machine]);
+    return machine;
+};
 const isMachineOnline = (machine: Parameters<typeof readMachinePresenceOnline>[0]) => readMachinePresenceOnline(machine) === true;
 
 // Exercise real scheduling/cache logic beneath the machine RPC transport boundary.

@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 
@@ -174,6 +175,7 @@ describe('ServerScopedMachineSelector', () => {
             active: true,
             metadata: { host: 'host-1', displayName: 'Machine 1', homeDir: '/home/me' },
         } as ServerScopedMachine;
+        publishMachineActivityForTest([machine]);
 
         capturedItemProps.length = 0;
 
