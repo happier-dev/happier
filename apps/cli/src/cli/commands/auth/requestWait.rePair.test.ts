@@ -39,6 +39,7 @@ function createPairingHome(app: FastifyInstance) {
     retiredSignIns: new Set<string>(),
     rePairRequests: 0,
     refuseRePair: false,
+    onRePaired: null as null | (() => void),
   };
   const signInOf = (authorization: unknown) => {
     const payload = JSON.parse(Buffer.from(String(authorization).split('.')[1]!, 'base64url').toString()) as
@@ -66,6 +67,7 @@ function createPairingHome(app: FastifyInstance) {
       }
       state.retiredSignIns.add(incumbent.signInId);
       incumbent.signInId = signInId;
+      state.onRePaired?.();
       return { machine: publicRow(incumbent), machineSignInRePair: true };
     }
     if (incumbent?.revoked) return reply.code(410).send({ error: 'machine_revoked' });
@@ -174,6 +176,24 @@ describe('pairing a computer that is already paired', () => {
       expect(home.machines.get(first.machineId)?.signInId).toBe('sign-in-2');
       expect(home.retiredSignIns).toEqual(new Set(['sign-in-1']));
       expect(await storedToken()).toBe(bearer('account-a', 'sign-in-2'));
+      expect(await readiness()).toMatchObject({ machineRegistered: true, machineId: first.machineId });
+    });
+  });
+
+  it('saves the new sign-in when the pairing is cancelled just after the Home moved the Machine to it', async () => {
+    await onComputer(async home => {
+      const first = await pair(home, bearer('account-a', 'sign-in-1'));
+      const cancelled = new AbortController();
+      home.onRePaired = () => cancelled.abort(new Error('test_cancelled'));
+
+      const publicKey = await approvePairing(home, bearer('account-a', 'sign-in-2'));
+      await expect(handleAuthWait(['--public-key', publicKey, '--json'], cancelled.signal)).rejects.toThrow('test_cancelled');
+
+      expect(await storedToken()).toBe(bearer('account-a', 'sign-in-2'));
+      // The next daemon start registers with what was stored, and the Home accepts it for the same Machine.
+      await expect(registerMachineWithAuthenticatedHomeRuntime({ runtimeOrigin: HOME, credentials: (await readStoredCredentials())! }))
+        .resolves.toBeDefined();
+      expect(home.machines.get(first.machineId)?.signInId).toBe('sign-in-2');
       expect(await readiness()).toMatchObject({ machineRegistered: true, machineId: first.machineId });
     });
   });

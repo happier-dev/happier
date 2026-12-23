@@ -107,6 +107,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     exactSessionReads: [] as string[],
     disconnectHistory: false,
     onHistoryRead: undefined as (() => void) | undefined,
+    onRePaired: undefined as (() => void) | undefined,
     currentnessStatus: 200,
     currentnessReads: 0,
     signIns: 0,
@@ -225,6 +226,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
       contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
     state.machines.set(body.id, row);
+    if (body.rePairSignIn) state.onRePaired?.();
     return { machine: row, ...(body.rePairSignIn ? { machineSignInRePair: true } : {}) };
   });
   app.get('/v1/machines/:machineId', async (request, reply) => {

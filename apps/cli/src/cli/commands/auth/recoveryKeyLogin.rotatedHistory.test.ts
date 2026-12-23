@@ -54,7 +54,7 @@ async function recoveryHome() {
     vi.resetModules();
   };
 
-  const login = async (dir: string, key: string, flags: readonly string[], selection?: HomeSelectionEnv) => {
+  const login = async (dir: string, key: string, flags: readonly string[], selection?: HomeSelectionEnv, signal?: AbortSignal) => {
     startProcess(dir, selection);
     const { handleAuthEmailNativeCommand } = await import('./nativeEmail');
     const chunks: string[] = [];
@@ -66,7 +66,7 @@ async function recoveryHome() {
     }) as typeof process.stdout.write);
     const reads = home.state.historyReads;
     try {
-      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', key, ...flags, '--json']);
+      await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', key, ...flags, '--json'], signal);
     } finally {
       stdout.mockRestore();
     }
@@ -150,7 +150,7 @@ async function recoveryHome() {
    * The kept Machine registered under the original key, then `auth login --force --keep-machine-id` approved by an App
    * holding the current root: it opens the rotated custody, re-pairs the same Machine with it, then saves it.
    */
-  const keptMachineApprovedAgainFromApp = async (dir: string) => {
+  const keptMachineApprovedAgainFromApp = async (dir: string, cancelled = new AbortController()) => {
     home.state.phase = 'original';
     expect(await login(dir, formatRecoveryKey(account.original), ['--server-url', home.origin, '--persist']))
       .toEqual({ exitCode: 0, error: null, historyReads: 0 });
@@ -165,7 +165,7 @@ async function recoveryHome() {
       body: JSON.stringify({ credentialKind: 'terminal' }) })).json() as { token: string };
     const rePair = await resolveMachineSignInRePairTarget();
     const { credentials, persist } = await prepareTerminalEnrollmentCredential({ token: signIn.token, runtimeOrigin: home.origin,
-      opened: { type: 'rotatedContent', authenticated: true, contentRoot: account.contentRoot.slice(), recoveryLocator: account.locator.slice() } });
+      signal: cancelled.signal, opened: { type: 'rotatedContent', authenticated: true, contentRoot: account.contentRoot.slice(), recoveryLocator: account.locator.slice() } });
     await keepApproverBinding(machineId, signIn.token, account.current);
     expect(await registerMachineWithAuthenticatedHomeRuntime({ credentials, rePair, runtimeOrigin: home.origin })).toEqual({ machineId });
     await persist();
@@ -255,6 +255,32 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       const again = await f.countReads(() => f.registerSavedMachine(dir));
       expect(again).toMatchObject({ value: { registered: { machineId, rotated: false, host: expect.any(String) } }, historyReads: 0 });
       expect([...f.home.state.machines.keys()]).toEqual([machineId]);
+    });
+  }, caseTimeoutMs);
+
+  it.each(['its recovery key', 'the App'])('saves the new sign-in when a re-pair with %s is cancelled just after the Home moved the Machine', async source => {
+    await withTempDir('rotated-cancelled-re-pair-', async dir => {
+      const f = await recoveryHome();
+      const cancelled = new AbortController();
+      f.home.state.onRePaired = () => cancelled.abort(new Error('test_cancelled'));
+      let machineId: string;
+      let previousToken: string | undefined;
+      if (source === 'the App') {
+        ({ machineId } = await f.keptMachineApprovedAgainFromApp(dir, cancelled));
+      } else {
+        f.home.state.phase = 'original';
+        await f.login(dir, f.originalKey, f.selectHome);
+        machineId = await f.retainClassicalRegistration(dir);
+        previousToken = (await f.reopen(dir)).credentials.token;
+        await f.keepApproverBinding(machineId, previousToken, f.account.original);
+        f.home.state.phase = 'replaced';
+        expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'], undefined, cancelled.signal)).toMatchObject({ exitCode: 1 });
+      }
+      expect(cancelled.signal.aborted).toBe(true);
+
+      const again = await f.registerSavedMachine(dir);
+      expect(again.credentials.token).not.toBe(previousToken);
+      expect(again.registered).toMatchObject({ machineId, rotated: false });
     });
   }, caseTimeoutMs);
 

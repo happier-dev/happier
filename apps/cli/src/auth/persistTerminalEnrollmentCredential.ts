@@ -70,8 +70,9 @@ export async function prepareTerminalEnrollmentCredential(
       throw new PairingContentRelinkRequiredError();
     }
   }
+  params.signal?.throwIfAborted();
+  // Saving itself never stops for a cancel: a caller may already have moved the Machine to this sign-in at the Home.
   return { ...prepared, persist: async () => {
-    params.signal?.throwIfAborted();
     if (serverId !== configuration.activeServerId) throw new Error('Terminal enrollment Home selection changed');
     if (encryption?.type === 'dataKey') {
       await writeCredentialsDataKey({ ...encryption, token: params.token });
@@ -161,8 +162,11 @@ export async function registerAndPersistTerminalEnrollmentCredential(params: Rea
     params.homeRetry, { machineDisplayName: params.machineDisplayName, deploymentAppBinding: params.deploymentAppBinding,
       enrollmentMetadata: params.initialMachineMetadata, pairingMachineId: params.pairingMachineId,
       initialAdminAccess: params.initialAdminAccess, approvedRePairInstallation: params.approvedRePairInstallation });
-  params.assertCurrent();
+  // Once the Home has moved a re-paired Machine its previous sign-in is over, so the new one is saved before stopping.
+  const replacesWorkingSignIn = params.approvedRePairInstallation !== undefined;
+  if (!replacesWorkingSignIn) params.assertCurrent();
   await prepared.persist();
+  if (replacesWorkingSignIn) params.assertCurrent();
   return { machineId, encryptionType: prepared.encryptionType };
 }
 

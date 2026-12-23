@@ -1258,7 +1258,8 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           if (isMachineSignInRefusedError(error)) retireUnadmittedSignIn = signOut;
           throw error;
         });
-        signal?.throwIfAborted();
+        // A re-paired Machine answers only this sign-in now, so a cancel waits until it is saved.
+        if (!rePair) signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
         if (encryption) {
