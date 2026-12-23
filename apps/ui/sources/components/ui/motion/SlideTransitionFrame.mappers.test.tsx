@@ -102,11 +102,11 @@ describe('mounted slide mapper inputs', () => {
         );
         const standard = contextChild('standard');
         const open = contextChild('open');
-        function Harness() {
+        function Harness({ form }: { form: 'standard' | 'open' }) {
             return (
                 <NotchShape
                     dock="top"
-                    form="standard"
+                    form={form}
                     growth={{ x: null, y: 'down' }}
                     anchorOffset={{ x: 0, y: 0 }}
                     camera={null}
@@ -118,7 +118,10 @@ describe('mounted slide mapper inputs', () => {
                 />
             );
         }
-        const screen = await renderScreen(<Harness />);
+        const screen = await renderScreen(<Harness form="standard" />);
+        expect(screen.findByTestId('standard')).not.toBeNull();
+        expect(screen.findByTestId('open')).toBeNull();
+        await screen.update(<Harness form="open" />);
         expect(screen.findByTestId('standard')).not.toBeNull();
         expect(screen.findByTestId('open')).not.toBeNull();
         await screen.unmount();
