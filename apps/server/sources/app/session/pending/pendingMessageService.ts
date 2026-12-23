@@ -2469,11 +2469,13 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
             where: { id: sourceSession.sourceSessionId }, select: { accountId: true },
         });
         if (!source) return { ok: false };
+        let sourceTurnInitiator: string | undefined;
         if (params.targetExecutionRunId === null && source.accountId === params.accountId) {
             const sourceTurn = await params.tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
                 sessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
-            } }, select: { id: true } });
+            } }, select: { initiator: true } });
             if (!sourceTurn) return { ok: false };
+            sourceTurnInitiator = sourceTurn.initiator;
         }
         // Foreign causes use only the receiving side's existing facts. In
         // particular a private source Run need not manufacture a SessionTurn.
@@ -2494,7 +2496,13 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                         acceptedTurnId: sourceSession.sourceTurnId },
                     select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
                 });
-            const resolved = await readAutonomousExchangeSourceRoot({
+            // A turn the host started, for a finished Run's update, never gets an accepted input.
+            // It continues the exchange of its Session's latest input.
+            const hostTurnRoot = sourceTurnInitiator === 'host' && sourceInputs.length === 0
+                ? await readReceiverAutonomousExchangeRootInTx(params.tx, {
+                    accountId: params.accountId, sessionId: sourceSession.sourceSessionId,
+                }) : null;
+            const resolved = hostTurnRoot ? { status: 'found' as const, root: hostTurnRoot } : await readAutonomousExchangeSourceRoot({
                 tx: params.tx,
                 sourceSessionId: sourceSession.sourceSessionId,
                 actorAccountId: params.accountId,

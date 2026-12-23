@@ -4811,7 +4811,8 @@ adds no local trim. Prior sends containing the same text do not suppress a
 distinct source outcome. Fitted output retains its source pointer and settles
 only the exact admitted original after native acceptance.
 It is host context, never a fabricated user message. A Session worker's pending
-turn-end review postpones settled delivery. Follow policy selects quiet context
+turn-end review postpones settled delivery to its lead: Home alone decides this when it
+admits the finished turn, and the end of the review Run offers that turn again. Follow policy selects quiet context
 or a wake from the source outcome. The receiving machine's daemon can request
 Resume for an eligible inactive lead through the existing input/resume owner;
 an explicit Stop holds automatic delivery, archive drops new delivery, and an

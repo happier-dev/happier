@@ -657,9 +657,11 @@ export async function observeSessionFollowSourceRoutes(
     });
 }
 
+/** A lead hears "finished" once the turn and every Run it started are over; each Run's end offers the turn again. */
 async function isSettledManagedSessionTurnInTx(tx: Tx, sourceSessionId: string, turnId: string) {
     const session = await tx.session.findUnique({ where: { id: sourceSessionId }, select: SESSION_FINISHED_TURN_SELECT });
-    return session?.latestTurnId === turnId && await readSessionFinishedTurnInTx(tx, session, Date.now()) === turnId;
+    return session?.latestTurnId === turnId && await readSessionFinishedTurnInTx(tx, session, Date.now()) === turnId
+        && !(await readSessionPendingReviewRunCountsInTx(tx, [sourceSessionId])).get(sourceSessionId);
 }
 
 /**

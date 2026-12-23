@@ -509,7 +509,6 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
       if (awareness.sessionId !== observation.sourceSessionId) {
         return null;
       }
-      const pendingReviewRuns = rawSession.pendingReviewRuns;
       // Follow's numeric frontier also advances for diagnostics and Agent-state
       // writes. Only a new terminal turn is another worker outcome; the existing
       // edge ACK already records the exact turn accepted by the lead.
@@ -634,7 +633,6 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           }
         }
         const turn = observation.delivery.original.sourceTurn;
-        if (turn.status === 'completed' && pendingReviewRuns !== 0) return null;
         const ownerState = turn.status === 'completed' ? 'settled' : turn.status;
         const wake = resolveWorkerUpdateWakeV1(classifyWorkerUpdateEventV1({ workerKind: 'session', ownerState })!);
         const issue = turn.status === 'failed' && projection.source.latestTurnId === turn.id

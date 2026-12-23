@@ -24,19 +24,24 @@ export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: st
         && row.providerAction === null;
 }
 
-/** Unavailable originals with independent custody stay visible without fencing later input. */
+/**
+ * Blocked input no person wrote (a Follow notice, or input an agent caused) keeps its reason without
+ * fencing later input. A person's own blocked message holds the queue until they resend or dismiss it;
+ * a check-in hold has its own release in `selectFifoCandidate`.
+ */
 export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: string | null, row: Readonly<{
     deliveryState: string | null;
     deliveryBlockedReason: string | null;
     providerAction: string | null;
     inputAdmissionReceipt: unknown;
+    autonomousExchangeCause: string | null;
 }>): boolean {
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row);
     if (row.deliveryState !== 'blocked') return false;
     if (row.deliveryBlockedReason === 'author_must_resend') return true;
-    if (row.deliveryBlockedReason !== 'session_input_target_unavailable') return false;
-    const follow = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1;
-    return follow?.delivery === 'wake' && 'sourceSessionId' in follow.original;
+    if (row.deliveryBlockedReason === 'autonomous_check_in') return false;
+    return row.autonomousExchangeCause !== null
+        || readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1 !== undefined;
 }
 
 type PendingInvocationCandidate = Readonly<{

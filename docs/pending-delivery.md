@@ -687,9 +687,13 @@ original solely because its author belongs to another Account. Pending still
 enforces the receiver's check-in before the effect. This changes autonomous
 start accounting, not the separate cross-Account late-return contract above.
 
-Pending retains a Session Follow wake held with
-`session_input_target_unavailable` and continues admitting later originals
-against their own source facts.
+Blocked input no person wrote, such as a Follow notice or a message an agent
+caused, keeps its row and block reason whatever that reason is, and later input
+continues. A check-in hold keeps its own release rules.
+
+A Follow wake for a turn the host started for a finished Run's update has no
+accepted source input. It continues the exchange of the source Session's latest
+input, so it is delivered and counted there.
 
 Run-caused Session wakes use the receiving side's exchange: the most recent
 protected person-written input in that Session is their root, not an inherited
@@ -1180,7 +1184,7 @@ it adds no recovery poll or runtime supervisor.
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit
 duplicate-risk Send as new through the Actions described above. It cannot be
 blindly retried, edited, or removed as though nothing was sent. These ordinary
-blocked predecessors retain FIFO for later `enqueue` input, including addressed
+blocked predecessors, when a person wrote them, retain FIFO for later `enqueue` input, including addressed
 Discussion asks; addressing grants neither a queue-priority override nor proof
 of native acceptance. Later rows remain Queued, with the predecessor defer
 reason, while the earlier blocked row owns its explanation and repair controls.

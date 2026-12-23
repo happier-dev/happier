@@ -552,7 +552,9 @@ describe('consumed ACP input → host turn → Pending', () => {
             return;
         }
         if (scenario === 'successor') {
-            expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).toEqual({ type: 'no_pending' });
+            // The lost notice keeps its reason; it never holds what the person writes next.
+            expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+                .toMatchObject({ type: 'materialized', localId: humanId });
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
                 sessionId: session.id, localId: quietId } } })).toMatchObject({
                 status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain' });

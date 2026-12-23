@@ -3655,6 +3655,16 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(sent.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
             await accept(second, sent.localId, 'newTurn');
         }
+        // A finished Run starts the source's next turn without an accepted input. That turn stays in
+        // the exchange of the source's latest input, so its update is delivered and counted there.
+        const beforeRun = await person(first);
+        const runStartedTurnId = randomUUID();
+        await db.sessionTurn.create({ data: { sessionId: first.sessionId, turnId: runStartedTurnId, initiator: 'host',
+            status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+        const runStarted = await delivery(first, second, runStartedTurnId);
+        expect(runStarted.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        await accept(second, runStarted.localId, 'newTurn');
+        expect(await count(first, beforeRun.localId)).toMatchObject({ ok: true, state: { observedStarts: 1 } });
         await follow(second, first);
         const prior = await person(first);
         const priorFollow = await delivery(first, second, prior.turnId);

@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto';
+import { decodeBase64 } from 'privacy-kit';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { setSessionManager } from '@/app/session/follow/sessionManagerService';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { materializeNextPendingMessage } from './materializeNextPendingMessage';
+import { blockPendingDelivery, enqueuePendingMessage, resolveAcceptedPendingDelivery } from './pendingMessageService';
+
+const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+
+describe('a blocked Pending input and the messages behind it', () => {
+    let harness: LightSqliteHarness;
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-blocked-notice-', initAuth: true, initEncrypt: true,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } });
+    }, 120_000);
+    afterAll(async () => { await harness?.close(); });
+
+    async function fixture(encryptionMode: 'plain' | 'e2ee') {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode } });
+        const createSession = () => db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode } });
+        const member = await createSession();
+        const lead = await createSession();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(),
+            ...(encryptionMode === 'plain' ? { metadata: encodePlainMachineStoredContent({}),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : { metadata: '{}' }),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: lead.id,
+            data: encryptionMode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER : 'encrypted' } });
+        await db.session.update({ where: { id: lead.id }, data: { runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(),
+            accountId: account.id, sessionId: lead.id, machineId: machine.id, installationId: machine.installationId! } } });
+        expect(await setSessionManager({ accountId: account.id, sessionId: member.id, managerSessionId: lead.id,
+            expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+        const binding = { accountId: account.id, machineId: machine.id, sessionId: lead.id };
+        const open = async () => {
+            const publisher = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (publisher.status !== 'registered') throw new Error(`Fixture publisher: ${publisher.reason}`);
+            return { ...binding, committedFence: publisher.committedFence };
+        };
+        let publisherAuthority = await open();
+        const actor = { actorUserId: account.id, sessionId: lead.id };
+        const content = (text: string) => encryptionMode === 'plain'
+            ? { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } } : { t: 'encrypted' as const, c: text };
+        return {
+            reopen: async () => { publisherAuthority = await open(); },
+            claimNext: () => materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
+            block: async (localId: string) => expect(await blockPendingDelivery({ ...actor, publisherAuthority, localId,
+                reason: 'provider_unavailable_before_acceptance' })).toMatchObject({ ok: true }),
+            answer: async (localId: string) => {
+                const turnId = randomUUID();
+                await db.sessionTurn.create({ data: { sessionId: lead.id, turnId, status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+                expect(await resolveAcceptedPendingDelivery({ ...actor, publisherAuthority, localId,
+                    acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
+            },
+            write: async (text: string) => {
+                const localId = randomUUID();
+                expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content(text),
+                    requestedAction: { v: 1, kind: 'enqueue' } })).toMatchObject({ ok: true });
+                return localId;
+            },
+            memberEnds: async () => {
+                const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: member.id } });
+                const terminalAt = BigInt(Date.now());
+                const sourceTurn = { id: randomUUID(), status: 'failed' as const };
+                await db.sessionTurn.create({ data: { sessionId: member.id, turnId: sourceTurn.id, status: sourceTurn.status,
+                    startedAt: terminalAt, updatedAt: terminalAt, terminalAt } });
+                const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+                    original: { sourceSessionId: member.id, sourceTurn }, event: { kind: 'failed_or_stopped' } });
+                const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: lead.id, original: followDeliveryV1.original });
+                expect(await enqueuePendingMessage({ ...actor, authentication, targetMachineId: machine.id, localId, content: content('Followed source changed.'),
+                    requestedAction: { v: 1, kind: 'enqueue' }, followDeliveryV1,
+                    followRelations: [{ relation: 'manager', attachedAt: manager.attachedAt.getTime() }] })).toMatchObject({ ok: true });
+                return localId;
+            },
+            row: (localId: string) => db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: lead.id, localId } } }),
+        };
+    }
+
+    it.each([
+        { encryptionMode: 'plain', reopened: false }, { encryptionMode: 'plain', reopened: true },
+        { encryptionMode: 'e2ee', reopened: true },
+    ] as const)('answers what the person writes after a failed Follow notice ($encryptionMode, reopened: $reopened)', async ({ encryptionMode, reopened }) => {
+        const f = await fixture(encryptionMode);
+        const notice = await f.memberEnds();
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: notice } });
+        await f.block(notice);
+        const first = await f.write('first');
+        const second = await f.write('second');
+        if (reopened) await f.reopen();
+        for (const localId of [first, second]) {
+            expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            await f.answer(localId);
+        }
+        // The failed notice keeps its reason and isn't offered again.
+        expect(await f.row(notice)).toMatchObject({ status: 'queued', deliveryState: 'blocked',
+            deliveryBlockedReason: 'provider_unavailable_before_acceptance' });
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false });
+    });
+
+    it("keeps the order of the person's own messages when one of them is blocked", async () => {
+        const f = await fixture('plain');
+        const first = await f.write('first');
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: first } });
+        await f.block(first);
+        await f.write('second');
+        expect(await f.claimNext()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+    });
+});

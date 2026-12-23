@@ -19,6 +19,8 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readSessionPendingReviewRunCountsInTx } from '@/app/session/awareness/sessionManagerProjection';
+import { observeSessionFollowSourceRoutes } from '@/app/session/follow/sessionFollowEdgeService';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { getWorkflowPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { createSessionMessageFromPending } from "@/app/session/pending/pendingMessageTranscriptCommit";
@@ -367,6 +369,17 @@ describe("automationRunService (integration)", () => {
         // The real Automation admission writes causeSourceSessionId, not originSessionId.
         expect(run.originSessionId).toBeNull();
         expect(await inTx(async (tx) => readSessionPendingReviewRunCountsInTx(tx, [source.id]))).toEqual(new Map([[source.id, 1]]));
+        // The lead hears that its member finished once the member's turn-end Run has ended.
+        const finishedAt = BigInt(occurredAt.getTime());
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId: source.id, turnId: sourceTurnId } }, data: { terminalAt: finishedAt } });
+        await db.session.update({ where: { id: source.id }, data: { latestTurnId: sourceTurnId, latestTurnStatus: 'completed',
+            latestTurnStatusObservedAt: finishedAt, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
+            runtimeActivityRevision: 1n, runtimeActivityObservedAt: finishedAt } });
+        await db.session.update({ where: { id: lead.id }, data: { active: true } });
+        const readLeadRoutes = () => observeSessionFollowSourceRoutes({ accountId: seeded.accountId, sourceSessionId: source.id,
+            authentication: createPresentUserSessionAccessAuthentication({ env: {} }),
+            request: { v: 1, destinationSessionId: lead.id, sourceTurn: { id: sourceTurnId, status: 'completed' } } });
+        expect(await readLeadRoutes()).toMatchObject({ ok: false });
         const unrelated = await db.session.create({ data: { accountId: seeded.accountId,
             tag: 'other-review-source', encryptionMode: 'plain', metadata: '{}' } });
         await db.sessionTurn.create({ data: { sessionId: unrelated.id, turnId: sourceTurnId,
@@ -421,6 +434,7 @@ describe("automationRunService (integration)", () => {
             .toEqual(new Map([[unrelated.id, 1]]));
         const sessionChanges = await db.accountChange.findMany({ where: { accountId: seeded.accountId, kind: 'session' }, select: { entityId: true } });
         expect(sessionChanges.map(({ entityId }) => entityId).sort()).toEqual([source.id, lead.id].sort());
+        expect(await readLeadRoutes()).toMatchObject({ ok: true, routes: [{ relation: 'manager', destinationSessionId: lead.id }] });
     });
 
 

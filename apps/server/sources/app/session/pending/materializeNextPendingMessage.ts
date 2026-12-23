@@ -93,7 +93,7 @@ const pendingMessageEligibleForMaterializationWhere = {
 };
 const pendingClaimCandidateSelect = {
     localId: true, messageRole: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true,
-    deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true,
+    autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true,
 } as const;
 export type PendingMaterializationDeliveryStateMode = "provider";
 export type PendingMaterializationDeliveryTiming = "after_foreground_ready" | "after_runtime_idle";
@@ -704,7 +704,7 @@ async function materializePendingTargetInTx(
                 // C7-held Discussion originals already have protected Pending
                 // custody. They stay visible there without blocking independent
                 // later questions. The provider predecessor policy handles
-                // unavailable Follow wakes and unclaimed exact Run refusals.
+                // blocked input no person wrote and unclaimed exact Run refusals.
                 if (ignoredProviderPredecessors.has(row.localId)) return false;
                 if (isUnavailablePendingProviderPredecessor(params.targetExecutionRunId, row)) return false;
                 if (row.deliveryState !== 'blocked' || row.deliveryBlockedReason !== 'session_input_target_unavailable') return true;

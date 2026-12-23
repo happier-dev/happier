@@ -401,10 +401,9 @@ describe('session WorkerUpdate producer through Follow', () => {
     expect(stale?.workerUpdates?.[0]).toMatchObject({ ownerState: 'failed', result: 'Actual final result' });
     expect(stale?.workerUpdates?.[0]).not.toHaveProperty('runtimeIssueV1');
   });
-  it('waits for the server pending-review count under the lead own read grant', async () => {
+  it('opens an admitted finished turn while a Run of a later turn is open', async () => {
+    // Home admits the notice once the turn's own Runs have ended; the runner doesn't decide it again.
     const f = await fixture('completed', 1);
-    expect(await f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' })).toBeNull();
-    f.row.pendingReviewRuns = 0;
     expect((await f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' }))?.workerUpdates?.[0]?.ownerState).toBe('settled');
   });
   it('hydrates a restricted Runner manager through its incremental source projection transport', async () => {
