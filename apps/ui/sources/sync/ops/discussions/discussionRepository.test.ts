@@ -394,6 +394,44 @@ it('receives a new message through HTTP change catch-up and the mounted reposito
     } finally { unsubscribe(); leave(); repository.clear(); }
 });
 
+it('shows a new message that arrives while the thread is still reading an earlier change', async () => {
+    let head = 1;
+    const earlierRead = createDeferred<void>();
+    const earlierReadStarted = createDeferred<void>();
+    let held = false;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+        const url = new URL(path, 'https://home.invalid');
+        const messageSeq = head;
+        if (url.pathname === '/v1/discussions/discussion-a') return response({ discussion: {
+            ...storedSummary('discussion-a'), messageSeq } });
+        const after = Number(url.searchParams.get('afterSeq') ?? 0);
+        const page = { messages: Array.from({ length: messageSeq }, (_, index) => storedMessage('discussion-a', index + 1))
+            .filter(row => row.seq > after), hasMoreOlder: false, messageSeq };
+        if (after === 1 && !held) {
+            held = true;
+            earlierReadStarted.resolve();
+            await earlierRead.promise;
+        }
+        return response(page);
+    }) });
+    await repository.refreshDiscussion('discussion-a');
+    const leave = repository.mount({ discussionId: 'discussion-a' });
+    const push = (cursor: number) => publishMountedDiscussionChanges({ ...scope, afterCursor: cursor - 1, changes: [{
+        kind: 'discussion', entityId: 'discussion-a', cursor, changedAt: cursor,
+        hint: { v: 1, discussions: true, changes: { resource: true } },
+    }] });
+    try {
+        push(2);
+        await earlierReadStarted.promise;
+        head = 2;
+        push(3);
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['discussion-a']?.summary?.messageSeq).toBe(2));
+        await flushHookEffects();
+        earlierRead.resolve();
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['discussion-a']?.messages.map(row => row.seq)).toEqual([1, 2]));
+    } finally { leave(); repository.clear(); }
+});
+
 it('retains newly received history when an older summary read fails and then recovers', async () => {
     const pendingSummary = createDeferred<Response>();
     const summaryStarted = createDeferred<void>();

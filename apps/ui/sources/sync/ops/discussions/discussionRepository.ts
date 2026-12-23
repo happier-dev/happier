@@ -947,6 +947,7 @@ export function createDiscussionRepository(options: Readonly<{
         let oldestHistorySeq = retained.oldestHistorySeq;
         let newestHistorySeq = retained.newestHistorySeq;
         const received: DiscussionOpenedMessageV1[] = [];
+        let rereadOlderPage = false;
         // Locked content and open proposal dispositions can change without a new
         // message sequence. Revisit their earliest retained row, even when it is
         // older than the server's default tail page.
@@ -957,8 +958,16 @@ export function createDiscussionRepository(options: Readonly<{
             ? messages[firstMutableIndex]!.seq - 1
             : newestHistorySeq;
         for (;;) {
+            const announcedSeq = snapshot.threads[discussionId]?.summary?.messageSeq ?? 0;
             const outcome = await client.read(discussionId, afterSeq === undefined ? {} : { afterSeq }, signal);
             if (!isCurrentOperation(operationEpoch)) return null;
+            // Equal reads share one request. An empty page older than the summary
+            // answered an earlier change, so ask again for this one.
+            if (outcome.kind === 'succeeded' && outcome.value.messages.length === 0
+                && outcome.value.messageSeq < announcedSeq && !rereadOlderPage) {
+                rereadOlderPage = true;
+                continue;
+            }
             if (outcome.kind !== 'succeeded') {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
                 if (isExplicitAccessLoss(code)) {
