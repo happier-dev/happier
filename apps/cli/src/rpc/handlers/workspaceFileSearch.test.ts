@@ -266,14 +266,51 @@ describe('workspace file content search through the registered daemon owner', ()
         expect(options).toMatchObject({ scheduling: 'background' });
     });
 
-    it.skipIf(process.platform === 'win32')('supersedes an in-flight real rg child for the same person and root without cancelling another person or root', async () => {
-        const rootA = join(root, 'root-a');
-        const rootB = join(root, 'root-b');
-        await mkdir(rootA, { recursive: true });
-        await mkdir(rootB, { recursive: true });
-        await writeFile(join(rootA, 'fast.txt'), 'fresh-needle\n');
-        await writeFile(join(rootB, 'other.txt'), 'other-needle\n');
-        const fifo = join(rootA, 'stall.fifo');
+    it('lets two Sessions (or App and Agent) of one person search the same project together and both get full answers', async () => {
+        const project = join(root, 'shared-project');
+        await mkdir(project, { recursive: true });
+        await writeFile(join(project, 'alpha.txt'), 'alpha-needle\n');
+        await writeFile(join(project, 'beta.txt'), 'beta-needle\n');
+
+        const admission = (sessionActionOrigin?: {
+            v: 1;
+            caller: { kind: 'session'; sessionId: string };
+            sourceTurnId?: string;
+            callerPermissionMode: null;
+            requestId: string;
+        }) => ({
+            signal: new AbortController().signal,
+            machineAdmission: {
+                actorAccountId: 'person-a',
+                custodianAccountId: 'owner',
+                machineId: 'machine-1',
+                installationId: 'install-1',
+                role: 'use' as const,
+                encryptionMode: 'plain' as const,
+            },
+            ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
+        });
+
+        const [sessionOne, sessionTwo, appSearch] = await Promise.all([
+            handler({ rootPath: project, query: 'alpha-needle' }, admission({
+                v: 1, caller: { kind: 'session', sessionId: 'session-1' }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-1',
+            })),
+            handler({ rootPath: project, query: 'beta-needle' }, admission({
+                v: 1, caller: { kind: 'session', sessionId: 'session-2' }, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'req-2',
+            })),
+            handler({ rootPath: project, query: 'alpha-needle' }, admission()),
+        ]);
+
+        expect(sessionOne).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'alpha.txt' }] });
+        expect(sessionTwo).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'beta.txt' }] });
+        expect(appSearch).toMatchObject({ ok: true, coverage: 'complete', files: [{ path: 'alpha.txt' }] });
+    }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('supersedes an in-flight real rg child only for a repeated call from the same Agent turn on the same root', async () => {
+        const project = join(root, 'turn-project');
+        await mkdir(project, { recursive: true });
+        await writeFile(join(project, 'fast.txt'), 'fresh-needle\n');
+        const fifo = join(project, 'stall.fifo');
         execFileSync('mkfifo', [fifo]);
 
         const spawnedPids: number[] = [];
@@ -282,8 +319,7 @@ describe('workspace file content search through the registered daemon owner', ()
             ...localWorkspaceSource,
             toolLaunch: async (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
                 if (request.tool === 'ripgrep' && stallNextLaunch) {
-                    const replaced = request.args.slice(0, -1).concat(fifo);
-                    return localWorkspaceSource.toolLaunch({ ...request, args: replaced });
+                    return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
                 }
                 return localWorkspaceSource.toolLaunch(request);
             },
@@ -293,63 +329,65 @@ describe('workspace file content search through the registered daemon owner', ()
                 return child;
             },
         };
-
         const isPidAlive = (pid: number): boolean => {
             try { process.kill(pid, 0); return true; } catch { return false; }
         };
-        const admission = (actorAccountId: string, signal = new AbortController().signal) => ({
+        const turnContext = (sessionId: string, sourceTurnId: string, signal = new AbortController().signal) => ({
             signal,
             machineAdmission: {
-                actorAccountId,
+                actorAccountId: 'person-a',
                 custodianAccountId: 'owner',
                 machineId: 'machine-1',
                 installationId: 'install-1',
                 role: 'use' as const,
                 encryptionMode: 'plain' as const,
             },
+            sessionActionOrigin: {
+                v: 1 as const,
+                caller: { kind: 'session' as const, sessionId },
+                sourceTurnId,
+                callerPermissionMode: null,
+                requestId: `req-${sessionId}-${sourceTurnId}`,
+            },
         });
 
-        const personBController = new AbortController();
+        const otherSessionController = new AbortController();
         let firstOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
-        let otherPersonOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+        let otherSessionOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
         try {
             const first = runWithWorkspaceSource(observedSource, () =>
-                handler({ rootPath: rootA, query: 'never-matches' }, admission('person-a')));
+                handler({ rootPath: project, query: 'never-matches' }, turnContext('session-1', 'turn-1')));
             firstOutcome = first.then(value => ({ value }), error => ({ error }));
             await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(1); }, { timeout: 5_000 });
             const firstPid = spawnedPids[0]!;
             expect(isPidAlive(firstPid)).toBe(true);
 
-            const otherPerson = runWithWorkspaceSource(observedSource, () =>
-                handler({ rootPath: rootA, query: 'never-matches' }, admission('person-b', personBController.signal)));
-            otherPersonOutcome = otherPerson.then(value => ({ value }), error => ({ error }));
+            // Second Session of the same person on the same project is NOT cancelled by session-1.
+            const otherSession = runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: project, query: 'never-matches' }, turnContext('session-2', 'turn-1', otherSessionController.signal)));
+            otherSessionOutcome = otherSession.then(value => ({ value }), error => ({ error }));
             await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(2); }, { timeout: 5_000 });
-            const otherPersonPid = spawnedPids[1]!;
-
-            // Different root for person-a runs normally without superseding rootA.
-            stallNextLaunch = false;
-            const otherRoot = await runWithWorkspaceSource(observedSource, () =>
-                handler({ rootPath: rootB, query: 'other-needle' }, admission('person-a')));
-            expect(otherRoot).toMatchObject({ ok: true, files: [{ path: 'other.txt' }] });
+            const otherSessionPid = spawnedPids[1]!;
             expect(isPidAlive(firstPid)).toBe(true);
-            expect(isPidAlive(otherPersonPid)).toBe(true);
+            expect(isPidAlive(otherSessionPid)).toBe(true);
 
-            // Newer search for same person-a + rootA ends first real rg child and completes cleanly.
+            // Repeated call from the exact same Agent turn (session-1 + turn-1) ends first real rg child.
+            stallNextLaunch = false;
             const second = await runWithWorkspaceSource(observedSource, () =>
-                handler({ rootPath: rootA, query: 'fresh-needle' }, admission('person-a')));
+                handler({ rootPath: project, query: 'fresh-needle' }, turnContext('session-1', 'turn-1')));
             expect(second).toMatchObject({ ok: true, files: [{ path: 'fast.txt' }] });
             expect(await firstOutcome).toMatchObject({ error: { name: 'AbortError' } });
             await vi.waitFor(() => { expect(isPidAlive(firstPid)).toBe(false); }, { timeout: 2_000 });
-            // person-b's search on rootA was NOT superseded by person-a.
-            expect(isPidAlive(otherPersonPid)).toBe(true);
+            // session-2 of the same person is still alive until its own caller cancels it.
+            expect(isPidAlive(otherSessionPid)).toBe(true);
 
-            personBController.abort();
-            expect(await otherPersonOutcome).toMatchObject({ error: { name: 'AbortError' } });
-            await vi.waitFor(() => { expect(isPidAlive(otherPersonPid)).toBe(false); }, { timeout: 2_000 });
+            otherSessionController.abort();
+            expect(await otherSessionOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            await vi.waitFor(() => { expect(isPidAlive(otherSessionPid)).toBe(false); }, { timeout: 2_000 });
         } finally {
-            personBController.abort();
+            otherSessionController.abort();
             await firstOutcome;
-            await otherPersonOutcome;
+            await otherSessionOutcome;
             for (const pid of spawnedPids) {
                 try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
             }

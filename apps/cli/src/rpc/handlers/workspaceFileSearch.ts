@@ -29,7 +29,7 @@ function textValue(value: z.infer<typeof TextField>): string | null {
 function responseBytes(value: unknown): number { return Buffer.byteLength(JSON.stringify(value), 'utf8'); }
 
 const MAX_NATIVE_TIMER_DELAY_MS = 2_147_483_647;
-const activeSearchesByCallerAndRoot = new Map<string, AbortController>();
+const activeSearchesByAskerAndRoot = new Map<string, AbortController>();
 
 function createSearchAbortError(message: string, code: string): Error {
     return Object.assign(new Error(message), { name: 'AbortError', code });
@@ -45,6 +45,35 @@ function resolveWorkspaceSearchCallerKey(context: RpcHandlerContext | undefined)
         return `member:${context.directWorkspaceRequester.accountId}`;
     }
     return 'installed';
+}
+
+/**
+ * Only the exact same asker may supersede its own in-flight search (for example
+ * a repeated call from the same Agent turn). Two Sessions, two Agents, or the
+ * App and an Agent of the same person searching the same project simultaneously
+ * must both receive complete results. When no same-asker identity is present,
+ * return null and do not replace anything.
+ */
+function resolveWorkspaceSearchReplacementKey(
+    context: RpcHandlerContext | undefined,
+    resolvedRootPath: string,
+): string | null {
+    const origin = context?.sessionActionOrigin;
+    if (
+        origin
+        && origin.caller.kind === 'session'
+        && typeof origin.sourceTurnId === 'string'
+        && origin.sourceTurnId.trim().length > 0
+    ) {
+        return JSON.stringify([
+            resolveWorkspaceSearchCallerKey(context),
+            'agent_turn',
+            origin.caller.sessionId,
+            origin.sourceTurnId.trim(),
+            filesystemPathComparisonKey(resolvedRootPath),
+        ]);
+    }
+    return null;
 }
 
 function armSearchDeadline(controller: AbortController, deadlineAtMs: number | undefined): () => void {
@@ -185,17 +214,13 @@ export function registerWorkspaceFileSearchHandler(
             else context?.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
             const clearDeadline = armSearchDeadline(searchController, context?.deadlineAtMs);
-            const searchKey = JSON.stringify([
-                resolveWorkspaceSearchCallerKey(context),
-                filesystemPathComparisonKey(authorization.resolvedPath),
-            ]);
-            if (!searchController.signal.aborted) {
-                // Two searches for the same person and root: the newer one ends the older one.
-                const previous = activeSearchesByCallerAndRoot.get(searchKey);
+            const searchKey = resolveWorkspaceSearchReplacementKey(context, authorization.resolvedPath);
+            if (searchKey !== null && !searchController.signal.aborted) {
+                const previous = activeSearchesByAskerAndRoot.get(searchKey);
                 if (previous && previous !== searchController && !previous.signal.aborted) {
                     previous.abort(createSearchAbortError('Superseded by a newer workspace file search', 'WORKSPACE_SEARCH_SUPERSEDED'));
                 }
-                activeSearchesByCallerAndRoot.set(searchKey, searchController);
+                activeSearchesByAskerAndRoot.set(searchKey, searchController);
             }
 
             try {
@@ -244,8 +269,8 @@ export function registerWorkspaceFileSearchHandler(
             } finally {
                 clearDeadline();
                 context?.signal?.removeEventListener('abort', onCallerAbort);
-                if (activeSearchesByCallerAndRoot.get(searchKey) === searchController) {
-                    activeSearchesByCallerAndRoot.delete(searchKey);
+                if (searchKey !== null && activeSearchesByAskerAndRoot.get(searchKey) === searchController) {
+                    activeSearchesByAskerAndRoot.delete(searchKey);
                 }
             }
         });
