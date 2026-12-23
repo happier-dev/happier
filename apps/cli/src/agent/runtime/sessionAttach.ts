@@ -2,6 +2,7 @@ import { decodeBase64 } from '@/api/encryption';
 import {
   assertSessionAttachFilePathWithinBaseDir,
   HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY,
+  resolveInitialSessionTitleBaseDir,
   resolveSessionAttachBaseDir,
 } from '@/agent/runtime/sessionAttachPaths';
 import { SessionAttachPayloadSchema } from '@/agent/runtime/sessionAttachPayload';
@@ -21,13 +22,17 @@ function readNonNegativeIntegerProperty(payload: unknown, key: string): number |
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
-async function consumeSessionStartupFile(env: NodeJS.ProcessEnv, envKey: string): Promise<string | null> {
+async function consumeSessionStartupFile(
+  env: NodeJS.ProcessEnv,
+  envKey: string,
+  resolveBaseDir = resolveSessionAttachBaseDir,
+): Promise<string | null> {
   const rawPath = env[envKey]?.trim();
   if (!rawPath) return null;
   delete env[envKey];
 
   const filePath = resolve(expandHomeDirPath(rawPath, env));
-  const baseDir = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
+  const baseDir = resolveBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
 
   // Safety: require attach file to live within the session-attach temp dir.
   // This prevents accidental reads from arbitrary locations when a user sets env vars manually.
@@ -88,16 +93,14 @@ export async function readSessionAttachFromEnv(): Promise<SessionAttachSecret | 
 
 export async function readInitialSessionTitleFromEnv(env: NodeJS.ProcessEnv): Promise<string | null> {
   if (env[HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY] === undefined) return null;
-  const raw = await consumeSessionStartupFile(env, HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY);
-  if (raw === null) return null;
-  let title: unknown;
   try {
-    title = JSON.parse(raw);
+    const raw = await consumeSessionStartupFile(env, HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY, resolveInitialSessionTitleBaseDir);
+    if (raw === null) return null;
+    const title: unknown = JSON.parse(raw);
+    if (typeof title === 'string' && title.trim()) return title;
   } catch {
-    throw new Error('Initial session title handoff is malformed');
+    // The title is optional; the first-input committer can still start the Session.
   }
-  if (typeof title !== 'string' || !title.trim()) {
-    throw new Error('Initial session title handoff is malformed');
-  }
-  return title;
+  logger.infoFile('[sessionAttach] Initial title handoff unavailable (initial_title_handoff_failed)');
+  return null;
 }

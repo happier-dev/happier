@@ -1,4 +1,8 @@
-import { assertSessionAttachFilePathWithinBaseDir, resolveSessionAttachBaseDir } from '@/agent/runtime/sessionAttachPaths';
+import {
+  assertSessionAttachFilePathWithinBaseDir,
+  resolveInitialSessionTitleBaseDir,
+  resolveSessionAttachBaseDir,
+} from '@/agent/runtime/sessionAttachPaths';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -19,7 +23,7 @@ function sanitizeHappySessionIdForFilename(happySessionId: string): string {
   return normalized.length > 96 ? normalized.slice(0, 96) : normalized;
 }
 
-async function pruneStaleSessionAttachFiles(baseDir: string): Promise<void> {
+async function pruneStaleSessionStartupFiles(baseDir: string): Promise<void> {
   const maxAgeMs = configuration.sessionAttachFileMaxAgeMs;
   if (maxAgeMs <= 0) return;
 
@@ -46,14 +50,15 @@ async function pruneStaleSessionAttachFiles(baseDir: string): Promise<void> {
 }
 
 async function createSessionStartupFile(params: {
+  baseDir: string;
   fileLabel: string;
   payload: SessionAttachFilePayload | string;
 }): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-  const baseDir = resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing);
+  const { baseDir } = params;
   await mkdir(baseDir, { recursive: true, mode: 0o700 });
   // Best-effort: mkdir does not update permissions for existing dirs.
   await chmod(baseDir, 0o700).catch(() => {});
-  await pruneStaleSessionAttachFiles(baseDir);
+  await pruneStaleSessionStartupFiles(baseDir);
 
   const safeFileLabel = sanitizeHappySessionIdForFilename(params.fileLabel);
   const filePath = resolve(join(baseDir, `${safeFileLabel}-${randomUUID()}.json`));
@@ -85,9 +90,17 @@ export async function createSessionAttachFile(params: {
   happySessionId: string;
   payload: SessionAttachFilePayload;
 }): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-  return await createSessionStartupFile({ fileLabel: params.happySessionId, payload: params.payload });
+  return await createSessionStartupFile({
+    baseDir: resolveSessionAttachBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing),
+    fileLabel: params.happySessionId,
+    payload: params.payload,
+  });
 }
 
 export async function createInitialSessionTitleFile(title: string): Promise<{ filePath: string; cleanup: () => Promise<void> }> {
-  return await createSessionStartupFile({ fileLabel: 'initial-title', payload: title });
+  return await createSessionStartupFile({
+    baseDir: resolveInitialSessionTitleBaseDir(configuration.happyHomeDir, configuration.publicReleaseRing),
+    fileLabel: 'initial-title',
+    payload: title,
+  });
 }

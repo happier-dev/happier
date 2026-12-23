@@ -14,6 +14,10 @@ export function resolveSessionAttachBaseDir(happyHomeDir: string, publicReleaseR
   return resolve(join(happyHomeDir, 'tmp', dirName));
 }
 
+export function resolveInitialSessionTitleBaseDir(happyHomeDir: string, publicReleaseRing: PublicReleaseRingId = 'stable'): string {
+  return join(resolveSessionAttachBaseDir(happyHomeDir, publicReleaseRing), 'initial-titles');
+}
+
 export function assertSessionAttachFilePathWithinBaseDir(baseDir: string, filePath: string): void {
   const resolvedBaseDir = resolve(baseDir);
   const resolvedFilePath = resolve(filePath);

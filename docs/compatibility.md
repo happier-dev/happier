@@ -486,9 +486,10 @@ retain default transfer. The current 0.3 V3 capability is not a V2 compatibility
 ### Explicit title on Session creation (development)
 
 The CLI sends `initialTitle` as an optional spawn field. For a fresh Session,
-the daemon hands it to the runner through the private startup-file path used
-for Session attach. The runner consumes the file and seeds the title before the
-first turn. This field takes precedence over a user-authored
+the daemon hands it to the runner through the shared private startup-file
+handling. Title files have their own directory so their age-based cleanup
+cannot remove a pending Session attach file. The runner seeds the title before
+the first turn. This field takes precedence over a user-authored
 `TITLE:` directive. The CLI keeps the pending prompt text intact across the
 spawn boundary, including when a released daemon ignores the new field.
 
@@ -496,10 +497,10 @@ For a fresh runner, the daemon confirms the title from the runner's existing
 readiness report. An `initialTitleAccepted: true` acknowledgement travels in
 the existing spawn result or nonce resolution and lets the CLI skip its
 post-spawn title update. That update remains the fallback when the title
-file cannot be created or the runner does not confirm the title. Released
-daemons such as `cli-v0.2.27` and `cli-v0.2.28` also use this fallback. On nonce
-recovery with no acknowledgement, a title already authored on the Session
-survives.
+file cannot be created, the runner cannot read it, or the runner otherwise
+does not confirm the title. Released daemons such as `cli-v0.2.27` and
+`cli-v0.2.28` also use this fallback. On nonce recovery with no acknowledgement,
+a title already authored on the Session survives.
 Replay-seeded Sessions commit the title with the new row. When a retry rejoins
 an authenticated row, it fills a missing title before attaching and preserves
 a later authored title.

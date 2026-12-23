@@ -89,6 +89,23 @@ describe('pending first input handoff', () => {
     }
   });
 
+  it('still commits the first prompt if its optional title file disappears', async () => {
+    const startupFile = await createInitialSessionTitleFile('A title');
+    await startupFile.cleanup();
+    const input = { text: 'Keep this prompt unchanged', localId: 'spawn-first:missing-title' };
+    const env = {
+      [HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]: startupFile.filePath,
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input),
+    };
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+
+    const committer = await createPendingFirstInputCommitter(env);
+    await committer.commit({ enqueueSessionUserMessage });
+
+    expect(env[HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]).toBeUndefined();
+    expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input));
+  });
+
   it('preserves input text and metadata on an existing Session', async () => {
     const input = { text: 'TITLE: Leave this intact', localId: 'spawn-first:attach' };
     const env = { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input) };
