@@ -122,6 +122,7 @@ import {
     extractToolUseBlocksFromSdkMessage,
     hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
     readClaudeAgentSdkResultFailure,
+    readClaudeAgentSdkResultFailureCode,
     shouldSurfaceClaudeAgentSdkRuntimeFailure,
 } from './streamEvents.js';
 import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
@@ -511,7 +512,7 @@ function buildResultFailureEvidence(
     const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
     if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
-    const code = normalizeProviderErrorCode(readString(message.subtype) ?? 'result_error');
+    const code = normalizeProviderErrorCode(readClaudeAgentSdkResultFailureCode(message));
     return {
         code,
         occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
@@ -634,7 +635,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
             ? event : ClaudeProviderEventSchema.parse(event);
     }
     if (isSdkResultMessage(params.message) && !params.turnId) return null;
-    if (isSdkResultMessage(params.message) && params.message.subtype === 'success' && params.message.is_error !== true) {
+    if (isSdkResultMessage(params.message) && readClaudeAgentSdkResultFailureCode(params.message) === null) {
         return ClaudeProviderEventSchema.parse({
             sessionId: params.sessionId,
             emittedAtMs: Date.now(),
@@ -2263,8 +2264,7 @@ export function createClaudeAgentSdkTurnOperations(
                     }
                 }
                 const isSuccessfulResultMessage = isSdkResultMessage(message)
-                    && message.subtype === 'success'
-                    && message.is_error !== true;
+                    && readClaudeAgentSdkResultFailureCode(message) === null;
                 if (nextProviderFailure || (isSdkResultMessage(message) && !isSuccessfulResultMessage)) {
                     // Recovery needs the same persisted conversation proof as a
                     // successful turn. Drain pending native rows before failure
@@ -2588,7 +2588,7 @@ export function createClaudeAgentSdkTurnOperations(
         }
         const primaryFailure = readProviderFailureEvidence(message)
             ?? (isSdkResultMessage(message)
-                && (message.subtype !== 'success' || message.is_error === true)
+                && readClaudeAgentSdkResultFailureCode(message) !== null
                 && shouldSurfaceClaudeAgentSdkRuntimeFailure(message)
                 ? buildResultFailureEvidence(message, null) : null);
         void recordClaudeRuntimeProviderAccountUsageSnapshot({

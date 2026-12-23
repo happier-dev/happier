@@ -516,7 +516,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             expect(JSON.stringify(events)).not.toContain('PRIVATE_PROVIDER_FIELD');
         } finally { await native.dispose('session_closed'); }
     });
-    it.each(['result', 'provider', 'exit', 'unknown-provider', 'unknown-result', 'signal'] as const)('logs the %s cause without provider text or credentials', async (ending) => {
+    it.each(['result', 'success-subtype-error', 'provider', 'exit', 'unknown-provider', 'unknown-result', 'signal'] as const)('logs the %s cause without provider text or credentials', async (ending) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
             exec: exec.service,
@@ -540,7 +540,9 @@ describe('Claude SDK turn failure diagnostics', () => {
                 await exec.emit({ type: 'assistant', error: ending === 'provider' ? 'authentication_failed' : `${privateText} ${secret}`, isApiErrorMessage: true,
                     message: { role: 'assistant', content: [{ type: 'text', text: `${privateText} ${secret}` }] } });
             } else {
-                await exec.emit({ type: 'result', subtype: ending === 'result' ? 'error_during_execution' : `${privateText} ${secret}`, is_error: true,
+                const subtype = ending === 'result' ? 'error_during_execution'
+                    : ending === 'success-subtype-error' ? 'success' : `${privateText} ${secret}`;
+                await exec.emit({ type: 'result', subtype, is_error: true,
                     session_id: 'native-diagnostic', result: `${privateText} ${secret}` });
             }
             await failed;
@@ -548,9 +550,11 @@ describe('Claude SDK turn failure diagnostics', () => {
                 sessionId: 'diagnostic-session', turnId: 'diagnostic-turn',
                 code: exited ? 'claude_sdk_stream_error'
                     : ending === 'provider' ? 'claude_authentication_failed'
-                        : ending === 'result' ? 'claude_error_during_execution' : 'Unrecognized failure code (details redacted)',
+                        : ending === 'result' || ending === 'success-subtype-error' ? 'claude_error_during_execution'
+                            : 'Unrecognized failure code (details redacted)',
                 sdkResultSubtype: ending === 'result' ? 'error_during_execution'
-                    : ending === 'unknown-result' ? 'Unrecognized result subtype (details redacted)' : null,
+                    : ending === 'success-subtype-error' ? 'success'
+                        : ending === 'unknown-result' ? 'Unrecognized result subtype (details redacted)' : null,
                 processExitObserved: exited,
                 exitCode: ending === 'exit' ? 1 : null, signal: ending === 'signal' ? 'SIGTERM' : null,
                 stderrSummary: ending === 'exit' ? 'Native resume state not found (details redacted)'

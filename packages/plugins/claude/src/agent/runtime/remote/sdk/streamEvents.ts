@@ -36,19 +36,27 @@ export function readClaudeAgentSdkResultText(message: unknown): string | null {
     return typeof record.result === 'string' && record.result.trim().length > 0 ? record.result.trim() : null;
 }
 
-export function readClaudeAgentSdkResultFailure(message: unknown): string | null {
+export function readClaudeAgentSdkResultFailureCode(message: unknown): string | null {
     if (!message || typeof message !== 'object') return null;
     const record = message as Record<string, unknown>;
     if (record.type !== 'result') return null;
-    const subtype = typeof record.subtype === 'string' ? record.subtype : '';
-    if (subtype !== 'error_max_turns' && subtype !== 'error_during_execution') return null;
+    if (record.subtype === 'success') {
+        // A failed final tool retry can retain the SDK success subtype.
+        return record.is_error === true ? 'error_during_execution' : null;
+    }
+    return (typeof record.subtype === 'string' && record.subtype.trim()) || 'result_error';
+}
 
+export function readClaudeAgentSdkResultFailure(message: unknown): string | null {
+    const code = readClaudeAgentSdkResultFailureCode(message);
+    if (code !== 'error_max_turns' && code !== 'error_during_execution') return null;
+    const record = message as Record<string, unknown>;
     const errorParts: string[] = [];
     collectAgentSdkResultErrorText(record.errors, errorParts);
     const resultText = readClaudeAgentSdkResultText(message);
     if (resultText) errorParts.push(resultText);
     const detail = trimBugReportTextToMaxBytes(redactBugReportSensitiveText(errorParts.join('; ')), 1_024).trim();
-    return detail ? `${subtype}: ${detail}` : subtype;
+    return detail ? `${code}: ${detail}` : code;
 }
 
 const claudeRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();
