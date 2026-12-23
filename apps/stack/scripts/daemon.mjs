@@ -810,7 +810,7 @@ function resolveExplicitRuntimeLaunchValidation({ cliEntrypoint = '', cliNodeEnt
   };
 }
 
-function resolveDaemonCommandSpec({
+export function resolveDaemonCommandSpec({
   cliBin,
   cliEntrypoint = '',
   cliNodeEntrypoint = '',
@@ -842,14 +842,17 @@ function resolveDaemonCommandSpec({
   if (explicitNodeEntrypoint && javaScriptRuntime && existsSync(explicitNodeEntrypoint)) {
     return {
       command: javaScriptRuntime,
-      argsPrefix: ['--no-warnings', '--no-deprecation', explicitNodeEntrypoint],
+      // Source entries (revision trees, direct checkouts) load only through their source loader.
+      argsPrefix: ['--no-warnings', '--no-deprecation', ...resolveSourceRevisionCliRuntimeFlags(explicitNodeEntrypoint),
+        explicitNodeEntrypoint],
       entrypoint: explicitNodeEntrypoint,
     };
   }
   if (explicitEntrypoint && javaScriptRuntime) {
     return {
       command: javaScriptRuntime,
-      argsPrefix: ['--no-warnings', '--no-deprecation', explicitEntrypoint],
+      argsPrefix: ['--no-warnings', '--no-deprecation', ...resolveSourceRevisionCliRuntimeFlags(explicitEntrypoint),
+        explicitEntrypoint],
       entrypoint: explicitEntrypoint,
     };
   }

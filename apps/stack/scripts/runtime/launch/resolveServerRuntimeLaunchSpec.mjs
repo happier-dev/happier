@@ -68,7 +68,8 @@ export function resolveServerRuntimeLaunchSpec({ serverComponent, dbProvider, sn
       // Preserve the override during env merges. Node omits undefined keys
       // when spawning, including a stale value inherited from the supervisor.
       env: { ...sourceRuntimeLaunch.env, HAPPIER_RELEASE_SOURCE_SHA: releaseSourceSha },
-      args: [...runtimeArgs, sourceRuntimeLaunch.entrypoint, ...(sourceRuntimeLaunch.args ?? [])],
+      args: [...runtimeArgs, ...(sourceRuntimeLaunch.nodeArgs ?? []), sourceRuntimeLaunch.entrypoint,
+        ...(sourceRuntimeLaunch.args ?? [])],
       migration: migrationsEnabled && !sourceRuntimeLaunch.lastGreen
         ? sourceRuntimeLaunch.migration ?? { mode: 'in-process' } : { mode: 'disabled' } };
   }

@@ -6,9 +6,14 @@ export const SOURCE_REVISION_TREE_MARKER = '.happier-revision-tree-ref.json';
 
 export function resolveSourceRevisionCliRuntimeFlags(entrypoint) {
   const root = resolve(dirname(entrypoint), '../../..');
-  if (!existsSync(join(root, SOURCE_REVISION_TREE_MARKER))) return [];
+  const loader = join(root, 'packages', 'cli-common', 'registerSourceRuntime.mjs');
   // Application Workers inherit Node's startup preloads.
-  return ['--import', pathToFileURL(join(root, 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href];
+  if (existsSync(join(root, SOURCE_REVISION_TREE_MARKER))) return ['--import', pathToFileURL(loader).href];
+  // A checkout's TypeScript CLI entry (Stack direct mode) runs only through its own source loader.
+  if (entrypoint.endsWith('.ts') && existsSync(loader)) {
+    return ['--conditions=happier-source', '--import', pathToFileURL(loader).href];
+  }
+  return [];
 }
 
 // Retained entrypoints re-read their capture on each launch. Keep a successful

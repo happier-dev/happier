@@ -45,6 +45,7 @@ import { pickMetroPort, resolveStablePortStart } from '../expo/metro_ports.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
+import { assertDirectSourceServerLoads, isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
 import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
@@ -687,6 +688,17 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
+  if (isDirectSourceRuntimeMode(serverEnv)) {
+    // The checkout itself is the generation; the server applies its own SQLite migrations at start.
+    const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'server',
+      stackBaseDir: sourceRuntimeOptions.stackBaseDir, serverComponent: serverComponentName, dbProvider });
+    await assertDirectSourceServerLoads({ repoDir: sourceRuntimeOptions.repoDir, launch, signal: sourceRuntimeOptions.signal,
+      env: serverEnv });
+    logger.log(`[local] server: running checkout source directly (${launch.identity})`);
+    return { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: launch,
+      migrationsEnabled: resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
+      stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
+  }
   if (!preparedIdentity) logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
   const { committed, stackBaseDir, signal } = sourceRuntimeOptions;
   let built;

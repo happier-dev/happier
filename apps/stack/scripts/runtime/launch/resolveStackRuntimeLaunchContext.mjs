@@ -16,6 +16,7 @@ import { parseArgs } from '../../utils/cli/args.mjs';
 import { resolveStackDaemonStartRequested } from '../../utils/auth/daemon_gate.mjs';
 import { validateRuntimeTarget } from '../shared/runtime_manifest.mjs';
 import { readSelectedSourceRuntimeRecord } from '../shared/source_bundle_record.mjs';
+import { resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 
 /** Compose admitted component snapshots in memory; the consumer pointer remains the primary snapshot. */
 export async function resolveStackRuntimeComponentSnapshots({ stackName, stackBaseDir, env = process.env,
@@ -119,15 +120,17 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
   }
   const runtimeMode = resolveStackRuntimeMode({ argv, env, activeRuntimeState });
   const context = { stackName, stackBaseDir, runtimeMode, snapshot: null };
+  const directSource = runtimeMode.direct === true;
   const liveSource = activeRuntimeState?.script === 'dev.mjs'
     || (runtimeMode.mode === 'source' && (String(env.HAPPIER_STACK_RUNTIME_MODE ?? '').trim().toLowerCase() === 'live'
-      || runtimeMode.committed));
+      || runtimeMode.committed || directSource));
   const usesSourceRuntime = runtimeMode.mode === 'source-snapshot'
     || (runtimeMode.mode === 'source' && (liveSource || activeRuntimeState?.sourceRuntimeLaunch));
   if (usesSourceRuntime && purpose !== 'deployment') {
     const sourceContext = { ...context, sourceRuntime: true };
     const readSelected = () => readSelectedSourceRuntimeRecord({ stackBaseDir, component: 'daemon', required: false });
     const prepareSource = async (reuseSelected) => {
+      if (directSource) return resolveDirectSourceRuntimeLaunch({ repoDir: getRepoDir(rootDir, env), component: 'daemon' });
       const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
       const built = await buildSourceRuntimeBundle({ repoDir: getRepoDir(rootDir, env),
         stackBaseDir, component: 'daemon', env, reuseSelected, sourceCapturedAfter });
@@ -140,7 +143,8 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
       });
       // Start and restart consume the Stack's selection. Live and explicitly
       // compiled starts can also ask the producer to satisfy a capture boundary.
-      const selected = sourceCapturedAfter == null ? await readSelected() : null;
+      // Direct mode always starts the checkout itself, never a retained selection.
+      const selected = sourceCapturedAfter == null && !directSource ? await readSelected() : null;
       if (selected) {
         const launch = { entrypoint: selected.entrypoint, cliDir: selected.cliDir, env: selected.env ?? {} };
         try {
@@ -168,6 +172,7 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
     const remoteDaemon = recorded?.remoteTargets?.[recorded?.placement?.daemon]?.services?.daemon === true;
     const retained = recorded?.sourceRuntimeLaunch;
     let sourceRuntimeLaunch = retained?.entrypoint && await pathExists(retained.entrypoint) ? retained : null;
+    if (!sourceRuntimeLaunch && directSource) sourceRuntimeLaunch = (await prepareSource(false)).launch;
     if (!sourceRuntimeLaunch && !remoteDaemon) {
       try {
         sourceRuntimeLaunch = await readSelected();

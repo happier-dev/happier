@@ -26,6 +26,14 @@ export function isCommittedSourceMode(env = process.env) {
   return String(env?.HAPPIER_STACK_RUNTIME_MODE ?? '').trim().toLowerCase() === 'committed';
 }
 
+/** Direct mode (`HAPPIER_STACK_RUNTIME_MODE=direct`, owner rulings 2026-12-13 and 2026-12-23):
+ * a development Stack runs the checkout's own source through the source loader, uncommitted
+ * edits included. Nothing is bundled, captured or built for other Stacks; QA Stacks keep
+ * their bundled source runtimes. The declaration wins over a retained runtime selection. */
+export function isDirectSourceRuntimeMode(env = process.env) {
+  return String(env?.HAPPIER_STACK_RUNTIME_MODE ?? '').trim().toLowerCase() === 'direct';
+}
+
 export function isRepoDevStack(stackName) {
   return /^repo-dev(?:-[a-f0-9]{8,10})?$/u.test(stackName);
 }
@@ -58,6 +66,7 @@ function resolveStackRuntimeModeOnly({ argv, env, activeRuntimeState }) {
     return { mode: 'source', source: 'flag' };
   }
 
+  if (isDirectSourceRuntimeMode(env)) return { mode: 'source', source: 'env', direct: true };
   if (isRepoDevStack(env.HAPPIER_STACK_STACK) && isCommittedSourceMode(env)) {
     return { mode: 'source', source: 'env' };
   }

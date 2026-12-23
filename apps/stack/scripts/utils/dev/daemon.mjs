@@ -21,6 +21,7 @@ import {
 import { isPidAlive, readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 import { resolveHappyCliRuntimeInputGroups } from '../proc/cli_runtime_inputs.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
+import { isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 
 const inFlightDevDaemonStarts = new Map();
 
@@ -53,6 +54,10 @@ export async function prepareDevDaemonSourceRuntime({
   ).buildSourceRuntimeBundle(options),
   logger = console,
 } = {}) {
+  if (isDirectSourceRuntimeMode(env)) {
+    logger.log('[local] daemon: running checkout source directly (no bundle)');
+    return resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'daemon' });
+  }
   if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
   const { committed, stackBaseDir, signal, requireRetainedRecovery } = sourceRuntimeOptions ?? {};
   let built;

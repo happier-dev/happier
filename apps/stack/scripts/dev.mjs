@@ -120,6 +120,7 @@ import {
   resolveMobileReachableServerUrl,
 } from './utils/server/mobile_api_url.mjs';
 import { hasExplicitStackRuntimeModeArg, isCommittedSourceMode, resolveStackRuntimeMode } from './runtime/shared/runtime_mode.mjs';
+import { isDirectSourceRuntimeMode } from './runtime/launch/directSourceRuntime.mjs';
 import { prepareCommittedStackWorktree, readCommittedHead, startCommittedStackFollower } from './runtime/launch/committed_head_follower.mjs';
 import { formatSourceCaptureIdentity } from './runtime/shared/source_bundle_record.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv } from './runtime/shared/borrowed_expo.mjs';
@@ -557,7 +558,8 @@ async function main() {
   await reclaimDevServerStartupOrphan({
     topologyObservation: serverTopologyObservation, serverPort, stackName, envPath, env: baseEnv,
   });
-  const priorRuntimeServer = startServer && startupDecision.startServer
+  // Direct mode serves the checkout itself; a retained bundle would serve older code first.
+  const priorRuntimeServer = startServer && startupDecision.startServer && !isDirectSourceRuntimeMode(baseEnv)
     ? await resolveDevPriorRuntimeServer({
         stackBaseDir: autostart.baseDir,
         serverComponentName,
@@ -1105,7 +1107,8 @@ async function main() {
   const localProducerProvider = resolveEffectiveDbProvider({ serverComponentName, env: serverEnv });
   const remoteProducerServer = remoteServerRuntimeConfig
     ?? resolveRemoteServerRuntimeConfig({ serverComponentName: 'happier-server-light' });
-  const sourceProducerReload = stackMode && localProducerProvider.ok ? await createSourceRuntimeProducerReload({
+  // Direct mode builds nothing for other Stacks.
+  const sourceProducerReload = stackMode && localProducerProvider.ok && !isDirectSourceRuntimeMode(baseEnv) ? await createSourceRuntimeProducerReload({
     repoDir, syncSourceDir: committedWorktree?.sourceRepoDir, stackBaseDir: autostart.baseDir, stackName, servicePlans: servicePlans.targets, localServicePlan: servicePlans.local,
     localComponents: committedWorktree ? [] : [{ component: 'server', serverComponent: serverComponentName,
       dbProvider: localProducerProvider.provider }, { component: 'daemon' }],
