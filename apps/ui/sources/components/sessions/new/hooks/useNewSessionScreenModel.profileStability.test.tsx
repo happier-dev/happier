@@ -116,7 +116,7 @@ describe('remembered launch profile through real New Session state', () => {
         beginProfileCatalogLoad(scope);
 
         const profileId = '2a78c879-4ecf-5323-9769-1007beb25305';
-        const host = { params: { machineId: 'studio', backendTargetKey: explicitTargetKey }, targetServerId: savedHome.id,
+        const host = { params: { machineId: 'studio' }, targetServerId: savedHome.id,
             setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
         const outcome = seedAndOpenNewSession({
             seed: { profileId, directoryIntent: { kind: 'path', path: '/home/owner' }, attachments: [{
@@ -148,6 +148,12 @@ describe('remembered launch profile through real New Session state', () => {
         expect(Boolean(beforeEdit.findByTestId('new-session-save-as-preset'))).toBe(false);
         await beforeEdit.unmount();
 
+        // A permission belongs to the Agent on screen, also when nobody chose that Agent.
+        await act(async () => launcher().handlePermissionModeChange('acceptEdits'));
+        const permitted = await renderScreen(<>{launcher().composerBottomContent}</>);
+        expect(Boolean(permitted.findByTestId('new-session-save-as-preset'))).toBe(true);
+        await permitted.unmount();
+
         await act(async () => launcher().setAcpConfigOptionOverride?.('reasoning_effort', 'minimal'));
         await vi.waitFor(() => {
             expect(launcher().acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
@@ -174,8 +180,26 @@ describe('remembered launch profile through real New Session state', () => {
         expect(network.requests).toHaveLength(daemonCalls);
 
         await model.unmount();
-        await projection.unmount();
         expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })?.selectedProfileId).toBe(profileId);
+
+        // Nothing written yet: the editor still receives the setup it was asked to save.
+        const empty = await renderHook(() => useNewSessionScreenModel({ draftId: 'nothing-written' }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider
+                host={{ ...host, params: { ...host.params, profileId } }}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const emptyLauncher = () => {
+            const current = empty.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
+            return current.simpleProps;
+        };
+        await act(async () => emptyLauncher().handlePermissionModeChange('read-only'));
+        const unsaved = await renderScreen(<>{emptyLauncher().composerBottomContent}</>);
+        await unsaved.pressByTestIdAsync('new-session-save-as-preset');
+        expect(readNewSessionDraftFromRepository({ scope, draftId: 'nothing-written' }))
+            .toMatchObject({ selectedProfileId: profileId, permissionMode: 'read-only' });
+        await unsaved.unmount();
+        await empty.unmount();
+        await projection.unmount();
     });
 
     it('reports the enabled native sandbox preference from a pushed isolated Machine policy', async () => {

@@ -21,7 +21,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     selectedMachineId: string | null;
     backendTargetRouteParams: SerializedBackendTargetRouteParams;
     buildCurrentPersistedDraft: () => NewSessionDraft;
-    persistDraftIfEnabled: (draft: NewSessionDraft) => void;
+    persistDraftIfEnabled: (draft: NewSessionDraft, materializationIntent?: 'seeded') => void;
     draftPersistenceEnabled: boolean;
     draftPersistenceGenerationRef: React.MutableRefObject<number>;
     draftText?: NewSessionDraftTextSource;
@@ -86,9 +86,10 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
 
     const saveSetupAsPreset = React.useCallback(() => {
         if (!params.draftPersistenceEnabled || !params.draftScope) return;
-        persistDraftNow();
+        // The editor reads the setup from the draft, so it is kept even while nothing is written in it.
+        params.persistDraftIfEnabled(params.buildCurrentPersistedDraft(), 'seeded');
         params.router.push(newProfileFromComposerRoute(params.draftId, params.draftScope) as Href);
-    }, [params.draftId, params.draftPersistenceEnabled, params.draftScope, params.router, persistDraftNow]);
+    }, [params.buildCurrentPersistedDraft, params.draftId, params.draftPersistenceEnabled, params.draftScope, params.persistDraftIfEnabled, params.router]);
 
     // The host owns draft activity: a docked composer stays active across navigation,
     // while an unfocused route instance must not overwrite the live draft.

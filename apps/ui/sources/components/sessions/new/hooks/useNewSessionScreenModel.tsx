@@ -3537,6 +3537,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => withNewBotDraftFaceSeed(hydratedInitialSessionFacts, draftId),
         [hydratedInitialSessionFacts, draftId],
     );
+    // A permission, mode or effort chosen here belongs to the Agent on screen, so the draft names that Agent with it.
+    const draftAgentTarget = authoredBackendTarget || permissionModeExplicit || Object.keys(authoredEngineOptions).length > 0
+        ? canonicalAgentTarget : null;
     const {
         currentAuthoringDraft,
         buildCurrentAuthoringDraft,
@@ -3590,7 +3593,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         promptStore,
         staticAgentId,
         backendTarget: operationalBackendTarget,
-        agentTarget: authoredBackendTarget ? canonicalAgentTarget : null,
+        agentTarget: draftAgentTarget,
         transcriptStorage,
         // An inherited Project default stays omitted from the draft.
         selectedProfileId: authoredSelectedProfileId,
@@ -5353,7 +5356,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!draftPersistenceEnabled || !preset || !('name' in preset) || !previewStart?.ok
             || previewStart.provenance.profileId !== preset.id) return null;
         const setup = projectPresetEditorSetup({
-            agentTarget: authoredBackendTarget ? canonicalAgentTarget : null,
+            agentTarget: draftAgentTarget,
             modelSelection: modelSelectionForPersistence,
             permissionMode: permissionModeForPersistence,
             permissionModeExplicit,
@@ -5369,8 +5372,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ...authoredEngineOptions,
         }, preset);
         return setup.status === 'supported' && setup.editor?.changed ? preset.name : null;
-    }, [approvalProfileId, authoredBackendTarget, authoredDirectoryIntent, authoredEngineOptions, canonicalAgentTarget, capabilitySelection,
-        checkoutCreationDraft, draftPersistenceEnabled, managedMachineSelection, modelSelectionForPersistence,
+    }, [approvalProfileId, authoredDirectoryIntent, authoredEngineOptions, capabilitySelection,
+        checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, managedMachineSelection, modelSelectionForPersistence,
         permissionModeExplicit, permissionModeForPersistence, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}

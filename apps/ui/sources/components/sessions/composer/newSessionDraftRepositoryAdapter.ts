@@ -332,6 +332,8 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     draft: NewSessionDraft;
     /** A delayed render snapshot must not replace an immediately committed title edit. */
     preserveLiveSessionName?: boolean;
+    /** Autosave keeps only authored content; `seeded` also keeps a setup the person handed on. */
+    materializationIntent?: SessionDraftMaterializationIntent;
 }>): void {
     const live = readNewSessionDraftFromRepository(input);
     // Unreadable retained custody is not a missing draft for resolved-default autosave.
@@ -361,7 +363,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         scope: input.scope,
         draftId: input.draftId,
         patch: { authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId) },
-        materializationIntent: 'userEdit',
+        materializationIntent: input.materializationIntent ?? 'userEdit',
     });
     writeSessionDraftLocalSupplement({
         scope: input.scope,

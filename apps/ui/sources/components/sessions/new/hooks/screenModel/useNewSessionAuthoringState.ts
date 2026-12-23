@@ -130,7 +130,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     effectiveAutomationDraft: NewSessionAutomationDraft;
     canCreate: boolean;
     buildCurrentPersistedDraft: () => PersistedDraft;
-    persistDraftIfEnabled: (draft: PersistedDraft) => void;
+    persistDraftIfEnabled: (draft: PersistedDraft, materializationIntent?: 'seeded') => void;
     persistCurrentDraftAndPause: (scope: ServerAccountScope) => void;
     pauseDraftPersistence: (scope: ServerAccountScope) => void;
     resumeDraftPersistence: (scope: ServerAccountScope) => void;
@@ -414,7 +414,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.windowsRemoteSessionLaunchModeOverride,
     ]);
 
-    const persistDraftIfEnabled = React.useCallback((draft: PersistedDraft) => {
+    const persistDraftIfEnabled = React.useCallback((draft: PersistedDraft, materializationIntent?: 'seeded') => {
         const scope = draftPersistenceBindingRef.current.readScopeForWrite();
         if (!scope || !params.draftId) return;
         writeNewSessionAuthoringDraftToRepository({
@@ -422,6 +422,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
             draftId: params.draftId,
             draft,
             preserveLiveSessionName: true,
+            materializationIntent,
         });
     }, [params.draftId]);
 
