@@ -54,6 +54,9 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -1097,7 +1100,7 @@ describe('daemon Session Account authority', () => {
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } }),
       metadataLayoutVersion: rawSessionFields.metadataLayoutVersion, metadata: rawSessionFields.sharedMetadata.ciphertext,
       ownerMetadata: rawSessionFields.ownerMetadata };
-    const rows = new Map<string, Record<string, unknown>>();
+    const rows = new Map<string, Readonly<{ id: string }> & Record<string, unknown>>();
     const resultPublications = new Set<string>();
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       const path = new URL(String(request.url)).pathname;
@@ -1122,7 +1125,7 @@ describe('daemon Session Account authority', () => {
       if (path === `/v2/sessions/${sessionId}/pending`) return acceptApprovalResult(body, resultPublications);
       if (path === '/v1/artifacts') {
         const id = String(Reflect.get(body, 'id'));
-        rows.set(id, { ...body, ownerAccountId: 'plugin-owner', access: 'owner', encryptionMode: 'plain',
+        rows.set(id, { ...body, id, ownerAccountId: 'plugin-owner', access: 'owner', encryptionMode: 'plain',
           publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return { status: 200, data: rows.get(id) };
       }
@@ -1422,7 +1425,7 @@ describe('daemon Session Account authority', () => {
     const rawSession = { ...ownedSessionRecord({}, credentials.token, source.machineId),
       ...(runnerCarrier || sourceMoveRemote || publishesVisualResult ? { active: true } : {}),
     };
-    const rows = new Map<string, Record<string, unknown>>();
+    const rows = new Map<string, Readonly<{ id: string }> & Record<string, unknown>>();
     const resultPublications = new Set<string>();
     const mintedRequests: unknown[] = [];
     let currentHomeId = homeId;
@@ -1550,7 +1553,7 @@ describe('daemon Session Account authority', () => {
       }
       if (path === '/v1/artifacts') {
         const id = String(Reflect.get(body, 'id'));
-        rows.set(id, { ...body, ownerAccountId: 'source-account', access: 'owner', encryptionMode: 'plain',
+        rows.set(id, { ...body, id, ownerAccountId: 'source-account', access: 'owner', encryptionMode: 'plain',
           publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
       }
@@ -2015,6 +2018,11 @@ describe('daemon Session Account authority', () => {
     ['agent', 'machines.provisioners.check', 'foreign-custodian-rpc'], ['agent', 'machines.managed.inspect', 'foreign-custodian-rpc'],
   ] as const)('executes %s %s through the original Home and current native owner over %s', async (surface, actionId, delivery) => {
     const serverHttpBaseUrl = 'https://managed-source.test';
+    if (delivery === 'foreign-custodian-rpc') {
+      // The receiver watches the guest's Account over its Home socket while it works as them.
+      const channel = await createRequesterCurrentnessSocketHarness();
+      onTestFinished(() => channel.close());
+    }
     const homeId = 'srv_source';
     const source = { machineId: 'source-machine', installationId: 'source-installation' };
     const controller = delivery !== 'local' ? { machineId: 'remote-controller', installationId: 'receiver-installation' } : source;
@@ -2074,6 +2082,8 @@ describe('daemon Session Account authority', () => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+      if (path === '/v1/account/profile') return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'source-account' }) };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path.startsWith('/v1/artifacts/')) {
         const artifact = readRejectedApproval(path.split('/').at(-1)!);
@@ -2144,9 +2154,11 @@ describe('daemon Session Account authority', () => {
         serverUrl: serverHttpBaseUrl, resolveCurrentMachineId: () => controller.machineId }),
       acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
     });
-    const executor = createCliActionExecutorFromCredentials({ credentials: receiverCredentials, serverId: configuration.activeServerId,
+    const createReceiverExecutor = (account: typeof receiverCredentials) => createCliActionExecutorFromCredentials({ credentials: account,
+      serverId: configuration.activeServerId,
       serverApiUrl: serverHttpBaseUrl, serverIdentityId: homeId, externalActionMachineRequestPrivateKey: keys.secretKey,
       externalActionMachineInstallationId: controller.installationId, managedMachineAction, pluginActionExecutionOwner: 'current_process' });
+    const executor = createReceiverExecutor(receiverCredentials);
     const execute = createDaemonSessionAccountActionExecutor({ ...plainSessionAdmission(credentials.token), serverId: configuration.activeServerId, serverHttpBaseUrl, token: credentials.token,
       prepareExternalActionAuthorization: async admission => {
         const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId, input, requestId: operation.requestId,
@@ -2158,7 +2170,13 @@ describe('daemon Session Account authority', () => {
         return authorization ? { authorization, target } : null;
       }, createExecutor: () => delivery === 'local' ? executor : { prepare: (...args) => executor.prepare(...args), execute: async (_id, actionInput, context) => {
         const rpc = new RpcHandlerManager({ scopePrefix: controller.machineId, localMachineId: controller.machineId,
-          encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ ok: true }) });
+          encryptionMode: 'plain', logger: () => {}, authorizeRequest: async () => ({ ok: true }),
+          // The receiving Machine opens the guest's own sign-in with its installation key and works as them.
+          prepareRequesterAccountContext: async ({ authorization: root, purpose, signal }) => prepareRequesterAccountActionContext({
+            authorization: root, purpose: purpose ?? { kind: 'external_action' }, ...controller,
+            installationPrivateKey: keys.secretKey, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl,
+            ownCredentials: receiverCredentials, isCurrent: async () => true, signal,
+            createExecutor: () => createReceiverExecutor(credentials) }) });
         registerActionSpecRpcHandlers({ rpcHandlerManager: rpc,
           actionIds: [actionId], targetMachineId: controller.machineId, actionExecutor: executor,
           ...(actionId === 'machines.managed.acquire' ? { observeExecution: request =>
@@ -2169,9 +2187,13 @@ describe('daemon Session Account authority', () => {
         // Private producer callbacks do not ride the existing socket wire.
         const authorization = context?.externalActionExecutionAuthorization;
         if (!authorization) throw new Error('Missing original source proof');
-        const wireAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(authorization)));
+        const params = { v: 1, kind: 'targeted_action_rpc', target, input: actionInput };
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(authorization)));
+        const wireAuthorization = delivery === 'foreign-custodian-rpc' ? sealExternalActionRequesterAccountContextV1({
+          authorization: root, credentials: { token: credentials.token }, purpose: { kind: 'machine_rpc', method: actionId, params },
+          installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes }) : root;
         const result = await rpc.handleRequest({ method: `${controller.machineId}:${actionId}`,
-          params: { v: 1, kind: 'targeted_action_rpc', target, input: actionInput },
+          params,
           requestId: 'home-relay-correlation', callerAuthority: 'account_automation',
           sessionActionOrigin: authorization.binding.sessionActionOrigin,
           callerInputAuthorization: wireAuthorization,
@@ -2182,13 +2204,7 @@ describe('daemon Session Account authority', () => {
       } },
     });
     const result = await execute({ ...operation, actionId, input, surface }, { sessionId: 'bob-session', isCurrent: async () => true });
-    if (delivery === 'foreign-custodian-rpc' && actionId === 'machines.managed.acquire') {
-      expect(result).toEqual({ ok: true, result: { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' } });
-      expect(storedApproval).toBeUndefined();
-      expect(native.effects()).toBe(0);
-      expect(paths.some(path => /\/(?:admit|submit|enrollment-context)$/.test(path))).toBe(false);
-      return;
-    }
+    // The owner's waived approval is not the guest's: the guest is asked, and nothing runs before they answer.
     if (actionId === 'machines.managed.acquire') {
       expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId,
         artifactId: storedApproval?.id } });
@@ -2266,7 +2282,7 @@ describe('daemon Session Account authority', () => {
       },
       createExecutor: () => createActionExecutor({
         ...createCliActionDeps({ token: 'bob-session-token', credentials: { token: 'bob-session-token', encryption: null },
-          serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
+          serverId: 'bob-profile', serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
         actionAutomations: createEmptyActionAutomationPort('bob'),
         // Machine RPC delivery is the genuine effect boundary.
         sessionHandoffStart: async () => ({ ok: false, errorCode: 'handoff_owner_reached', error: 'handoff_owner_reached' }),
@@ -2357,7 +2373,7 @@ describe('daemon Session Account authority', () => {
       } },
       createExecutor: () => createActionExecutor({
         ...createCliActionDeps({ token: automationToken, credentials: { token: automationToken, encryption: null },
-          serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
+          serverId: 'bob-profile', serverHttpBaseUrl: 'https://bob-home.test', sessionId: '', mode: 'plain', ctx: null }),
         notificationsNotifyMe: async (_input, context) => {
           deliveredOrigins = [context.sessionActionOrigin?.sourceTurnId,
             context.externalActionExecutionAuthorization?.binding.sessionActionOrigin?.sourceTurnId];
