@@ -264,26 +264,26 @@ describe('createSessionTurnLifecycle', () => {
         } finally { log.mockRestore(); }
     });
 
-    it('retains refused begin identity without a retry timer or a terminal marker clear', async () => {
+    it('publishes the accepted Turn to Home after a marker refusal without retrying the begin', async () => {
         vi.useFakeTimers();
         const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
         const mutations: SessionTurnMutationV1[] = [];
-        let attempts = 0;
+        const markerEvents: string[] = [];
         const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'retry-session',
             enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
-            onAcceptedTurnLifecycle: async () => {
-                attempts++;
-                throw new Error('private marker failure');
+            onAcceptedTurnLifecycle: async ({ event, turnId }) => {
+                markerEvents.push(`${event}:${turnId}`);
+                if (event === 'task_started') throw new Error('private marker failure');
             },
         });
         try {
             lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'retry-session', turnId: 'retry-turn', emittedAtMs: 1 }));
             lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId: 'retry-session', turnId: 'retry-turn', emittedAtMs: 2 }));
             await vi.advanceTimersByTimeAsync(500);
-            expect(attempts).toBe(1);
             expect(vi.getTimerCount()).toBe(0);
-            expect(mutations).toEqual([]);
             await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'complete']);
+            expect(markerEvents).toEqual(['task_started:retry-turn', 'assistant_message_end:retry-turn']);
             expect(log.mock.calls.filter(([label]) => label === '[provider-broker-application]')).toEqual([
                 ['[provider-broker-application]', { stage: 'turn_publication', sessionId: 'retry-session', turnId: 'retry-turn',
                     pid: process.pid, action: 'begin', outcome: 'failed', reason: 'marker_failed' }],
@@ -295,7 +295,6 @@ describe('createSessionTurnLifecycle', () => {
             log.mockRestore();
             vi.useRealTimers();
         }
-        expect(mutations).toEqual([]);
     });
 
     it.each(['accepted', 'unavailable'] as const)('keeps confirmed open usable when local mutation custody is %s', async custody => {

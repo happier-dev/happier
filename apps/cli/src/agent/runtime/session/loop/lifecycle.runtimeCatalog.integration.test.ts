@@ -1729,8 +1729,12 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     }
   });
 
-  it('does not finish runner cleanup until a rejected exact begin reaches marker custody', async () => {
+  it('publishes the accepted begin and completion when the daemon has no matching marker', async () => {
     const baseParams = createLifecycleParams({ policyAgentId: 'codex' });
+    Object.assign(baseParams.session, {
+      awaitTurnPublication: async () => ({ status: 'accepted' }),
+      requiresDurableTurnCompletionMarker: true,
+    });
     let runtimeEventHandler: RuntimeTurnMessageHandler | null = null;
     const runtime = baseParams.runtime as unknown as {
       subscribeRuntimeEvents: ReturnType<typeof vi.fn>;
@@ -1739,61 +1743,41 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       runtimeEventHandler = handler;
       return () => undefined;
     });
-    let releaseRecorded!: () => void;
-    const recorded = new Promise<void>((resolve) => {
-      releaseRecorded = resolve;
-    });
-    const notifyDaemonConnectedServiceTurnLifecycleFn = vi.fn<NotifyDaemonConnectedServiceTurnLifecycleFn>(async (input) => {
-      if (notifyDaemonConnectedServiceTurnLifecycleFn.mock.calls.length === 1) {
-        return {
-          status: 'continue' as const,
-          turnCustody: { status: 'ignored_marker_not_updated' as const, activeTurnId: null },
-        };
-      }
-      await recorded;
-      return {
-        status: 'continue' as const,
-        turnCustody: {
-          status: 'recorded' as const,
-          activeTurnId: input.turnId ?? null,
-        },
-      };
-    });
-    const cleanupBackendRunResourcesFn = vi.fn(async ({ stopKeepAlive }: { stopKeepAlive: () => void }) => {
-      stopKeepAlive();
-    });
+    const notifyDaemonConnectedServiceTurnLifecycleFn = vi.fn<NotifyDaemonConnectedServiceTurnLifecycleFn>(async () => ({
+      status: 'continue',
+      turnCustody: { status: 'ignored_marker_not_updated', activeTurnId: null },
+    }));
     const params: SessionLoopLifecycleParams = {
       ...baseParams,
       opts: { ...baseParams.opts, startedBy: 'daemon' },
       deps: {
         ...baseParams.deps,
-        cleanupBackendRunResourcesFn,
         notifyDaemonConnectedServiceTurnLifecycleFn,
         runPermissionModePromptLoopFn: vi.fn(async () => {
           runtimeEventHandler?.(canonicalRuntimeEvent({
             kind: 'turn-start',
             sessionId: 'session-1',
             emittedAtMs: 1,
-            turnId: 'turn-exact-retry',
+            turnId: 'turn-without-marker',
             startedBy: 'host',
+          }));
+          runtimeEventHandler?.(canonicalRuntimeEvent({
+            kind: 'turn-complete',
+            sessionId: 'session-1',
+            emittedAtMs: 2,
+            turnId: 'turn-without-marker',
           }));
         }),
       },
     };
 
-    let settled = false;
-    const run = runSessionLoopLifecycle(params).then(() => {
-      settled = true;
-    });
-    await vi.waitFor(() => expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledTimes(2));
-    expect((baseParams.session as any).enqueueSessionTurnMutation).not.toHaveBeenCalled();
-    expect(cleanupBackendRunResourcesFn).not.toHaveBeenCalled();
-    expect(settled).toBe(false);
+    await runSessionLoopLifecycle(params);
 
-    releaseRecorded();
-    await run;
-    expect(cleanupBackendRunResourcesFn).toHaveBeenCalledOnce();
-    expect(settled).toBe(true);
+    expect(vi.mocked(baseParams.session.enqueueSessionTurnMutation!).mock.calls.map(([mutation]) => mutation))
+      .toEqual([
+        expect.objectContaining({ action: 'begin', turnId: 'turn-without-marker' }),
+        expect.objectContaining({ action: 'complete', turnId: 'turn-without-marker' }),
+      ]);
   });
 
   it('retains the exact daemon marker without logging a hostile terminal mutation rejection', async () => {

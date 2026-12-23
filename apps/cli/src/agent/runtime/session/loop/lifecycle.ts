@@ -25,7 +25,7 @@ import { createRegisteredSessionStateFieldMutation } from '@/api/session/client/
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { RegisterProviderAcceptedEffect } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
-import { acceptHeldSessionTerminalTurn, hasExitingHeldSessionTranscript } from '@/subprocess/supervision/sessionHolder';
+import { acceptHeldSessionTerminalTurn, consumeAdoptedSessionTurn, hasExitingHeldSessionTranscript } from '@/subprocess/supervision/sessionHolder';
 import { HOLDER_REPLAY_METADATA_KEY, type CommittedHolderReplayRow } from '@/api/session/streamedTranscriptWriter/holderReplayCoverage';
 import { isTerminalSessionTurnMutationAction } from '@/api/session/sessionTurnStatusSnapshot';
 import type { Metadata, PermissionMode } from '@/api/types';
@@ -339,6 +339,41 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     context?: ReadyNotificationTurnContext;
   };
   let hostReadyCapture: HostReadyCapture | null = null;
+  const buildSendReady = () => params.config.createSendReady
+    ? params.config.createSendReady({ session: params.session, api: params.api })
+    : createReadyNotificationDispatcher({
+        session: params.session,
+        pushSender: params.api.push(),
+        waitingForCommandLabel: params.config.waitingForCommandLabel,
+        logPrefix: params.config.uiLogPrefix,
+        accountSettings: params.opts.accountSettingsContext?.settings ?? null,
+        settingsSecretsReadKeys: params.opts.accountSettingsContext?.settingsSecretsReadKeys ?? [],
+        readIncludeAssistantPreviewText: () => {
+          const settings = params.session.getProtectedSessionSettings?.();
+          return settings === undefined
+            ? params.opts.accountSettingsContext?.settings?.notificationsSettingsV1?.readyIncludeMessageText !== false
+            : settings?.readyIncludeMessageText === true;
+        },
+        sendReadyWithPushNotificationFn,
+      });
+  let sendReady: ReturnType<typeof buildSendReady> | undefined;
+  let releaseFinishedObservation: (() => void) | undefined;
+  const sendReadyAfterSettlement = async (context?: ReadyNotificationTurnContext): Promise<void> => {
+    const dispatchReady = sendReady ??= buildSendReady();
+    if (!context?.completedTurn) {
+      await dispatchReady(context);
+      return;
+    }
+    releaseFinishedObservation?.();
+    let published = false;
+    releaseFinishedObservation = params.session.observeFinishedTurn?.(context.completedTurn.turnId, () => {
+      if (published) return;
+      published = true;
+      void Promise.resolve().then(() => dispatchReady(context)).catch(error => {
+        logger.debug(`${params.config.uiLogPrefix} Finished notification could not be committed`, { error });
+      });
+    });
+  };
   // The foreground Runner owns current-generation Composer callbacks through its authenticated
   // daemon bridge. The prompt loop only receives these narrow dispatch operations; it never
   // gains registry or PluginInvocationContext authority of its own.
@@ -419,6 +454,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     failureEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>;
     terminalSourceMessage?: NonNullable<Extract<RuntimeTranscriptProjectionResult, { projected: true }>['terminalSourceMessage']>;
     startSeqExclusive?: number;
+    adoptedReadyCapture?: HostReadyCapture;
   }>();
   const pendingInputSettlementsByLocalId = new Map<string, Promise<void>>();
   const retireTurnTranscriptState = (turnId: string): void => {
@@ -602,6 +638,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             : mutation;
         if (mutation.action !== 'cancel') await enqueueTerminalMutation(settledMutation);
         if (mutation.action !== 'wait' && !terminalStatusOverride) acceptHeldSessionTerminalTurn();
+        const adoptedReady = turnState?.adoptedReadyCapture?.context;
+        if (mutation.action === 'complete' && adoptedReady?.completedTurn && !terminalStatusOverride) {
+          void sendReadyAfterSettlement(adoptedReady).catch(() => {
+            logger.debug(`${params.config.uiLogPrefix} Adopted turn finished observation unavailable`);
+          });
+        }
         if ((mutation.action === 'fail' || mutation.action === 'cancel') && turnState?.terminalSourceMessage) {
           const marker = turnState.terminalSourceMessage;
           const settledTurn = 'turnId' in mutation
@@ -851,6 +893,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       }
       activeRuntimeTranscriptTurnId = message.turnId;
       const state = readTurnTranscriptState(message.turnId);
+      if (consumeAdoptedSessionTurn(message.turnId, environment)) {
+        state.adoptedReadyCapture = { turnId: message.turnId, snapshotScope: null };
+      }
       delete state.failure;
       const startSeq = params.session.getLastObservedMessageSeq?.();
       if (typeof startSeq === 'number' && Number.isSafeInteger(startSeq) && startSeq >= 0) state.startSeqExclusive = startSeq;
@@ -889,7 +934,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         });
       }
     }
-    const readyCapture = hostReadyCapture?.turnId === projectionTurnId ? hostReadyCapture : null;
+    const readyCapture = hostReadyCapture?.turnId === projectionTurnId ? hostReadyCapture
+      : projectionTurnId ? runtimeTranscriptStateByTurnId.get(projectionTurnId)?.adoptedReadyCapture : undefined;
     const projectedTranscript = projectRuntimeTranscript({
       session: params.session,
       provider: runtimeTranscriptProvider,
@@ -1322,6 +1368,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       // Termination retires publication separately when the daemon is quiescing.
       await sessionTurnLifecycle.drainAcceptedLifecycle();
       sessionTurnLifecycle.retireAcceptedLifecyclePublication();
+      releaseFinishedObservation?.();
       if (closeFailedSession) {
         // Failed startup/terminal admission still owns an open Session RPC
         // channel. Withdraw controls and settle its callers through normal
@@ -1483,41 +1530,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     }
     throw error;
   }
-
-  const createSendReady = params.config.createSendReady
-    ? params.config.createSendReady({ session: params.session, api: params.api })
-    : createReadyNotificationDispatcher({
-        session: params.session,
-        pushSender: params.api.push(),
-        waitingForCommandLabel: params.config.waitingForCommandLabel,
-        logPrefix: params.config.uiLogPrefix,
-        accountSettings: params.opts.accountSettingsContext?.settings ?? null,
-        settingsSecretsReadKeys: params.opts.accountSettingsContext?.settingsSecretsReadKeys ?? [],
-        readIncludeAssistantPreviewText: () => {
-          const settings = params.session.getProtectedSessionSettings?.();
-          return settings === undefined
-            ? params.opts.accountSettingsContext?.settings?.notificationsSettingsV1?.readyIncludeMessageText !== false
-            : settings?.readyIncludeMessageText === true;
-        },
-        sendReadyWithPushNotificationFn,
-      });
-
-  let releaseFinishedObservation: (() => void) | undefined;
-  const sendReadyAfterSettlement = async (context?: ReadyNotificationTurnContext): Promise<void> => {
-    if (!context?.completedTurn) {
-      await createSendReady(context);
-      return;
-    }
-    releaseFinishedObservation?.();
-    let published = false;
-    releaseFinishedObservation = params.session.observeFinishedTurn?.(context.completedTurn.turnId, () => {
-      if (published) return;
-      published = true;
-      void Promise.resolve().then(() => createSendReady(context)).catch(error => {
-        logger.debug(`${params.config.uiLogPrefix} Finished notification could not be committed`, { error });
-      });
-    });
-  };
 
   // Opaque Agent identity: presence gates the strict-resume path below, and
   // the value itself reaches the prompt loop byte for byte.

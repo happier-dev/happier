@@ -152,24 +152,6 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         } catch { /* Diagnostics cannot change lifecycle custody. */ }
     }
 
-    async function publishAcceptedBeginMarker(
-        lifecycle: Readonly<{
-            event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
-            turnId: string;
-            terminalStatus?: 'completed' | 'failed';
-        }>,
-        mutation: RuntimeSessionTurnMutationV1,
-    ): Promise<boolean> {
-        if (acceptedLifecyclePublicationRetired) return false;
-        try {
-            await params.onAcceptedTurnLifecycle?.(lifecycle);
-            return true;
-        } catch {
-            recordPublicationFailure(mutation, 'marker_failed');
-            return false;
-        }
-    }
-
     function publish(
         mutation: RuntimeSessionTurnMutationV1,
         acceptedLifecycle?: Readonly<{
@@ -229,8 +211,15 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             const mutationTurnId = 'turnId' in mutation ? mutation.turnId : null;
             if (acceptedLifecycle?.event === 'task_started') {
                 turnsWithoutAcceptedBegin.add(acceptedLifecycle.turnId);
-                const markerPublished = await publishAcceptedBeginMarker(acceptedLifecycle, mutation);
-                if (!markerPublished) return;
+                if (acceptedLifecyclePublicationRetired) return;
+                try {
+                    await params.onAcceptedTurnLifecycle?.(acceptedLifecycle);
+                } catch {
+                    recordPublicationFailure(mutation, 'marker_failed');
+                    if (acceptedLifecyclePublicationRetired) return;
+                    // The marker owns local exit recovery. Home authenticates the publisher
+                    // and accepts or refuses the turn through its own mutation boundary.
+                }
                 try {
                     await enqueueResolvedMutation();
                     turnsWithoutAcceptedBegin.delete(acceptedLifecycle.turnId);

@@ -26,6 +26,7 @@ describe('observed exit across local admission and Home turn start', () => {
         { nativeStarted: true, markerFailure: 'none' },
         { nativeStarted: true, markerFailure: 'transient' },
         { nativeStarted: true, markerFailure: 'persistent' },
+        { nativeStarted: true, markerFailure: 'removed_after_admission' },
     ] as const)('settles once with the same host identity ($nativeStarted; marker failure=$markerFailure)', async ({ nativeStarted, markerFailure }) => {
         await withConfiguredDaemonTestHome({ prefix: 'observed-exit-start-' }, async () => {
             const sessionId = 'observed-exit-session';
@@ -62,18 +63,21 @@ describe('observed exit across local admission and Home turn start', () => {
                 await Promise.all([runtime.awaitReady(), daemon.awaitReady()]);
                 // Input admission owns an exact local identity before the native
                 // Agent starts. That authority is deliberately not a Home begin.
-                if (markerFailure === 'none') {
+                const markerRemoved = markerFailure === 'removed_after_admission';
+                if (markerFailure === 'none' || markerRemoved) {
                     expect(await applyTrackedSessionTurnLifecycle({
                         trackedSessions: [tracked], sessionId, event: 'prompt_or_steer', turnId,
                     })).toEqual({ status: 'recorded', activeTurnId: turnId });
                 }
+                if (markerRemoved) await removeSessionMarker(tracked.trackingKey);
                 if (nativeStarted) {
                     let markerCalls = 0;
+                    let startCustody: Awaited<ReturnType<typeof applyTrackedSessionTurnLifecycle>> | undefined;
                     let markerRenameFailed = false;
                     let restorePlatform: (() => void) | undefined;
                     const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
                     vi.mocked(rename).mockImplementation(async (from, to) => {
-                        if (markerFailure !== 'none' && (!markerRenameFailed || markerFailure === 'persistent') && String(to).endsWith(`pid-${tracked.pid}.json`)) {
+                        if (markerFailure !== 'none' && !markerRemoved && (!markerRenameFailed || markerFailure === 'persistent') && String(to).endsWith(`pid-${tracked.pid}.json`)) {
                             markerRenameFailed = true;
                             if (markerFailure === 'transient') {
                                 const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
@@ -91,8 +95,8 @@ describe('observed exit across local admission and Home turn start', () => {
                     }, onAcceptedTurnLifecycle: async input => {
                         markerCalls++;
                         try {
-                            expect(await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], sessionId, ...input }))
-                                .toEqual({ status: 'recorded', activeTurnId: turnId });
+                            startCustody = await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], sessionId, ...input });
+                            if (startCustody.status !== 'recorded') throw new Error(startCustody.status);
                         } finally { markerAttempted(); }
                     } });
                     lifecycle.observeRuntimeEvent({ kind: 'turn-start', sequence: 1,
@@ -102,7 +106,8 @@ describe('observed exit across local admission and Home turn start', () => {
                         expect(tracked.activeTurnId).toBe(turnId);
                         await lifecycle.drainAcceptedLifecycle();
                         expect(markerCalls).toBe(1);
-                        expect(markerRenameFailed).toBe(markerFailure !== 'none');
+                        expect(startCustody).toEqual({ status: markerRemoved ? 'ignored_marker_not_updated' : 'recorded', activeTurnId: turnId });
+                        expect(markerRenameFailed).toBe(markerFailure !== 'none' && !markerRemoved);
                     } finally {
                         lifecycle.retireAcceptedLifecyclePublication();
                         lifecycle.dispose();
@@ -117,7 +122,7 @@ describe('observed exit across local admission and Home turn start', () => {
                     });
                     await expect(readFile(paths.queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
                 }
-                expect((await readSessionMarker(tracked.trackingKey))?.activeTurnId).toBe(markerFailure === 'persistent' ? undefined : turnId);
+                expect((await readSessionMarker(tracked.trackingKey))?.activeTurnId).toBe(markerFailure === 'persistent' || markerRemoved ? undefined : turnId);
                 await stageObservedExit({ trackedSession: tracked, hostLost: true, observedAt: 200,
                     enqueueExactTurnEnd: async (mutation) => {
                         if (mutation.action !== 'fail') throw new Error('Expected an exact host-loss mutation');

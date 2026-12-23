@@ -262,12 +262,22 @@ export type SessionHolderAdoptToken = Readonly<{ socketPath: string; holderPid: 
  */
 const SESSION_HOLDER_ADOPTED_TURN_ENV_KEY = 'HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1';
 
+const adoptedTurnsByEnvironment = new WeakMap<NodeJS.ProcessEnv, string>();
+
+/** The runner's transcript owner consumes the identity that the native turn invariant adopted. */
+export function consumeAdoptedSessionTurn(turnId: string, environment = sessionProcessEnvironment()): boolean {
+    if (adoptedTurnsByEnvironment.get(environment) !== turnId) return false;
+    adoptedTurnsByEnvironment.delete(environment);
+    return true;
+}
+
 /** The adopted Session turn for this Session environment, taken once. */
 export function createSessionHolderAdoptedTurnReader(environment: NodeJS.ProcessEnv = sessionProcessEnvironment()): () => string | null {
     return () => {
         const turnId = environment[SESSION_HOLDER_ADOPTED_TURN_ENV_KEY];
         if (!turnId) return null;
         delete environment[SESSION_HOLDER_ADOPTED_TURN_ENV_KEY];
+        adoptedTurnsByEnvironment.set(environment, turnId);
         return turnId;
     };
 }

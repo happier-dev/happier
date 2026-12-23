@@ -1,3 +1,4 @@
+import { createSessionHolderAdoptedTurnReader } from '@/subprocess/supervision/sessionHolder';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { execFile as execFileCallback } from 'node:child_process';
@@ -73,10 +74,14 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'wake_exited' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'workers' },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, finishedHold: 'failed_lead', failure: 'native' },
-  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure, Finished hold=$finishedHold)', async (scenario) => {
+    { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true },
+  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure, Finished hold=$finishedHold, takeover=$takenOver)', async (scenario) => {
     const { hostAnswer, eagerStartup, retirePreview, omitReceipt, combinedCard, rejectDiff } = scenario;
     const failure = 'failure' in scenario && scenario.failure;
     const finishedHold = 'finishedHold' in scenario && scenario.finishedHold;
+    // This runner took over an Agent that was still answering its crashed predecessor's turn.
+    const takenOver = 'takenOver' in scenario && scenario.takenOver;
+    if (takenOver) vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'taken-over-turn');
     const scheduledWake = { pendingUntil: Date.now() + 120_000 };
     const checkpointRoot = combinedCard ? await mkdtemp(join(tmpdir(), 'happier-host-turn-card-')) : null;
     if (checkpointRoot) {
@@ -203,6 +208,7 @@ describe('host ready after a provider successor starts', () => {
       dispose() {},
     };
     const runtime = { ...createNativeAgentSessionOperations(provider, sessionId, undefined, undefined, undefined, undefined, undefined, {
+      ...(takenOver ? { takeAdoptedTurnId: createSessionHolderAdoptedTurnReader() } : {}),
       context: {} as AgentSessionRuntimeContext, cwd: checkpointRoot ?? '/tmp/ready-handoff', connectedAccounts: [],
       ...(combinedCard ? { scmCommandRunner: createHostScmCommandRunner({ isCurrent: () => true }) } : {}),
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
@@ -245,6 +251,7 @@ describe('host ready after a provider successor starts', () => {
         const parsed = SessionTurnMutationV1Schema.parse(mutation);
         if (parsed.action === 'append_transcript_anchors') inputAnchors.set(parsed.turnId, parsed.transcriptAnchors);
         if (parsed.action === 'complete' || parsed.action === 'fail') terminalMutations.push(parsed);
+        if (takenOver && parsed.action === 'complete') setTimeout(() => { ready = true; controller.abort(); }, 500);
       },
       enqueueAgentMessageCommitted: async (
         providerId: Parameters<NonNullable<typeof fixture.enqueueAgentMessageCommitted>>[0],
@@ -295,7 +302,7 @@ describe('host ready after a provider successor starts', () => {
     let metadataPublication: ReturnType<typeof subscribeSessionRuntimePublicationToMetadata> | null = null;
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
       mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
-    queue.push({ text: 'host input', localId: 'host-input', userMessageSeq: 1 }, { permissionMode: 'default' });
+    if (!takenOver) queue.push({ text: 'host input', localId: 'host-input', userMessageSeq: 1 }, { permissionMode: 'default' });
     const runtimeState = { thinking: false };
     let ready = false;
     const controller = new AbortController();
@@ -394,7 +401,7 @@ describe('host ready after a provider successor starts', () => {
           },
         }),
         sendReadyWithPushNotificationFn: async input => {
-          if (finishedHold) {
+          if (finishedHold || takenOver) {
             await sendReadyWithPushNotification(input);
             return;
           }
@@ -438,6 +445,12 @@ describe('host ready after a provider successor starts', () => {
       const running = runSessionLoopLifecycle({ ...params, runtime: runtimeForLoop });
       if (failure === 'strict_resume') await expect(running).rejects.toThrow('Native resume startup failed');
       else await running;
+      if (takenOver) {
+        expect(terminalMutations).toEqual([expect.objectContaining({ action: 'complete', turnId: 'taken-over-turn' })]);
+        // No prompt loop of this runner waits for that turn, but its end is reported like any other.
+        expect(readyEvents).toEqual([{ type: 'ready', completedTurnId: 'taken-over-turn', ownerActivityDelivery: 'rich_sender' }]);
+        return;
+      }
       if (finishedHold) {
         expect(terminalMutations).toContainEqual(expect.objectContaining({
           action: finishedHold === 'failed_lead' ? 'fail' : 'complete', turnId: hostTurnIds[0],
@@ -536,6 +549,7 @@ describe('host ready after a provider successor starts', () => {
         expect.soft(JSON.stringify(committedMessages)).toContain('EXTENSION_STARTUP_ANSWER');
       }
     } finally {
+      vi.unstubAllEnvs();
       metadataPublication?.();
       await lease.release();
       accountGet.mockRestore();
