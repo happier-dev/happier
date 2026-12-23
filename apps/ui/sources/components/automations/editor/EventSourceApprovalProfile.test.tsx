@@ -65,6 +65,16 @@ it('says which choice wins when the workflow or all of its triggers chose a prof
     expect(await lineFor({ definition: NOTHING_CHOSEN, triggerSet: restrictedSet }, null)).toContain(`${COPY}.runsFollowSettings`);
 });
 
+// The daemon drops a profile an Agent saved into a Workflow (`readOutsideStartWorkflowApprovalProfileV1`), so the trigger can't promise it.
+it('names what the trigger itself gives when an Agent saved the workflow\'s profile', async () => {
+    const definition = { blocks: [], defaults: { approvalProfileId: null } };
+    const byAgent = await lineFor({ definition, savedBy: { kind: 'agent', accountId: 'account-a' } });
+    expect(byAgent).toContain(`${COPY}.runsAsk`);
+    expect(byAgent).not.toContain(`${COPY}.runsFollowWorkflowInstead`);
+    expect(await lineFor({ definition, savedBy: null })).toContain(`${COPY}.runsAsk`);
+    expect(await lineFor({ definition, savedBy: { kind: 'person', accountId: 'account-a' } })).toContain(`${COPY}.runsFollowWorkflowInstead`);
+});
+
 it('says a step that writes into an existing Session keeps that Session\'s settings', async () => {
     const block = { kind: 'step' as const, id: 'deliver', document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
     expect(await lineFor({ definition: { blocks: [block], defaults: { conversation: { kind: 'origin_session' } } } }, null)).toContain(`${COPY}.triggerKeepsSession`);

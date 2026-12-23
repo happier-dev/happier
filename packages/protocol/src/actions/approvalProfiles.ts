@@ -160,6 +160,17 @@ export function resolveWorkflowOutsideStartSourceKindV1(cause: AutomationRunCaus
   return isOutsideStartSourceKindV1(kind) ? kind : undefined;
 }
 
+/**
+ * The profile a Workflow read by reference may choose for work an outside event starts. Nobody is asked when an Agent
+ * saves one, so only a revision a person saved chooses freely. Read-only always stands: it only tightens.
+ */
+export function readOutsideStartWorkflowApprovalProfileV1(
+  profileId: string | null | undefined,
+  savedBy: Readonly<{ kind: 'person' | 'agent' }> | null | undefined,
+): string | null | undefined {
+  return savedBy?.kind === 'person' || profileId === READ_ONLY_APPROVAL_PROFILE_ID ? profileId : undefined;
+}
+
 type WorkflowApprovalProfileSelectionV1 = Readonly<{
   profileId: string | null | undefined;
   from: WorkflowApprovalProfileSourceV1 | 'none';

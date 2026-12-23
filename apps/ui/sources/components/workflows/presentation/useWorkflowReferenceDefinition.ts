@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -16,6 +17,8 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
     definition: WorkflowDefinitionV1 | null;
     /** Saved/plugin identity from this exact read; built-in titles belong to the catalog. */
     title: string | null;
+    /** Who saved this revision, null when unknown. Only a saved Workflow has one. */
+    savedBy?: WorkflowDefinitionSavedByV1 | null;
     status: 'idle' | 'loading' | 'failed' | 'ready';
     retry: () => void;
 }> {
@@ -29,7 +32,7 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
     const artifactId = reference?.kind === 'artifact' ? reference.artifactId : null;
     const [attempt, setAttempt] = React.useState(0);
     const [read, setRead] = React.useState<Readonly<{
-        ref: string; scopeKey: string; definition: WorkflowDefinitionV1 | null; title: string | null; failed: boolean;
+        ref: string; scopeKey: string; definition: WorkflowDefinitionV1 | null; title: string | null; savedBy: WorkflowDefinitionSavedByV1 | null; failed: boolean;
         lifetime: ActiveServerAccountScopeLifetime;
     }> | null>(null);
     React.useEffect(() => {
@@ -39,11 +42,11 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
         void getWorkflowDefinition({ definitionId: artifactId, signal: controller.signal,
             ...(accountLifetime === undefined ? {} : { accountLifetime }) }).then((result) => {
             if (!controller.signal.aborted && lifetime?.isCurrent()) {
-                setRead({ ref: artifactId, scopeKey, definition: result.definition, title: formatWorkflowDefinitionLibraryTitle(result), failed: false, lifetime });
+                setRead({ ref: artifactId, scopeKey, definition: result.definition, title: formatWorkflowDefinitionLibraryTitle(result), savedBy: result.savedBy ?? null, failed: false, lifetime });
             }
         }).catch(() => {
             if (!controller.signal.aborted && lifetime?.isCurrent()) {
-                setRead({ ref: artifactId, scopeKey, definition: null, title: null, failed: true, lifetime });
+                setRead({ ref: artifactId, scopeKey, definition: null, title: null, savedBy: null, failed: true, lifetime });
             }
         });
         return () => controller.abort();
@@ -61,6 +64,6 @@ export function useWorkflowReferenceDefinition(ref: string | null, libraryEnable
     }
     if (reference === null) return { definition: null, title: null, status: 'failed', retry };
     const current = read?.ref === artifactId && read.scopeKey === scopeKey && read.lifetime.isCurrent() ? read : null;
-    return { definition: current?.definition ?? null, title: current?.title ?? null,
+    return { definition: current?.definition ?? null, title: current?.title ?? null, savedBy: current?.savedBy ?? null,
         status: current === null ? 'loading' : current.failed ? 'failed' : 'ready', retry };
 }

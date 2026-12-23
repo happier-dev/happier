@@ -264,8 +264,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ? [{ ...trigger, automationId: trigger.automationId, triggerId: trigger.triggerId }] : []));
     const [historyKey, setHistoryKey] = React.useState<string | null>(null);
     const triggerSet = props.set?.context;
-    const approvalHost = React.useMemo(() => ({ definition: props.definition, definitionSource: props.definitionSource, triggerSet }),
-        [props.definition, props.definitionSource, triggerSet]);
+    const savedDefinition = shared.definitions.find(definition => definition.definitionId === props.workflowDefinitionId);
+    const savedBy = savedDefinition && (savedDefinition.savedBy ?? null);
+    const approvalHost = React.useMemo(() => ({ definition: props.definition, definitionSource: props.definitionSource,
+        ...(savedBy === undefined ? {} : { savedBy }), triggerSet }),
+        [props.definition, props.definitionSource, savedBy, triggerSet]);
     const [inspector, setInspector] = React.useState<Readonly<{ key: string; anchorRef: React.RefObject<View | null> }> | null>(null);
     const toggleHistory = (key: string) => setHistoryKey(current => current === key ? null : key);
     const [localScheduleModes, setLocalScheduleModes] = React.useState<WorkflowTriggerScheduleModes['state']>({});

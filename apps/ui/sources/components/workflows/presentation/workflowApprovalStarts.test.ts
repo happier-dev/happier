@@ -98,6 +98,15 @@ describe('every way an edited Workflow can start', () => {
         expect(reading([{ ...event, defaultApprovalProfileId: null }])).toEqual({ kind: 'byStart', outside: { profileId: null, from: 'trigger' }, otherwise: nothing });
     });
 
+    it('leaves a profile an Agent saved into the Workflow out of what outside events start', () => {
+        const savedBy = (kind: 'person' | 'agent') => readWorkflowApprovalReading({ workflow: careful, starts: readWorkflowApprovalStarts({
+            ...set([watch, nightly]) as object, target: { kind: 'workflow', ref: '22222222-2222-4222-8222-222222222222' },
+            sourceSavedBy: { kind, accountId: 'account-a' } } as never, EMPTY_WORKFLOW_TRIGGER_DRAFT) });
+        const fromWorkflow = { profileId: careful, from: 'workflow' };
+        expect(savedBy('person')).toEqual({ kind: 'one', outcome: fromWorkflow });
+        expect(savedBy('agent')).toEqual({ kind: 'byStart', outside: restricted, otherwise: fromWorkflow });
+    });
+
     it('never guesses what was chosen on an Event trigger it could not open, unless all triggers share one choice', () => {
         const unread = { ...event, approvalProfileUnavailable: true };
         expect(reading([unread])).toEqual({ kind: 'varies' });

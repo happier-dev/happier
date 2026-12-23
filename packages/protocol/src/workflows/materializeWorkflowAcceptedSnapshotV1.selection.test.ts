@@ -316,6 +316,48 @@ describe('accepted Workflow selection bindings', () => {
       fresh: ['profile:trigger', source], continue: ['profile:trigger', source], list: ['profile:trigger', source],
     });
   });
+  describe('for a start by an outside event', () => {
+    const outside = { kind: 'direct' as const, outsideStartSourceKind: 'external_channel' as const, newSessionApprovalProfileId: 'builtin:external_restricted' };
+    const childId = '22222222-2222-4222-8222-222222222222';
+    const child = { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' } };
+    const nesting = { ...definition, blocks: [{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} }] };
+    const runChild = (savedBy: 'person' | 'agent' | undefined, origin: object = outside) => materialize({ definition: nesting,
+      context: { ...context, origin: { ...outside, ...origin } }, effects: { resolveTargetAvailability: available,
+        readWorkflowDefinition: async () => ({ definition: child, sourceKey: childId, ...(savedBy ? { savedBy: { kind: savedBy, accountId: 'account' } } : {}) }) } });
+
+    it.each([['agent', undefined], [undefined, undefined], ['person', 'custom:own']] as const)(
+      'takes a nested Workflow\'s profile only when a person saved it (%s)', async (savedBy, expected) => {
+        const accepted = await runChild(savedBy);
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'work')?.selection.approvalProfileId).toBe(expected);
+        expect(accepted.snapshot.frozenChildren[childId]?.defaults.approvalProfileId).toBe(expected);
+      });
+
+    it('leaves the same nested Workflow alone when a schedule or a person starts it', async () => {
+      const accepted = await runChild('agent', { outsideStartSourceKind: undefined, newSessionApprovalProfileId: undefined });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'work')?.selection.approvalProfileId).toBe('custom:own');
+    });
+
+    it('drops the profile inside a participant the saved Workflow names, and keeps the answer in a replay', async () => {
+      const launch = { ...projectDiscussionModelParticipantLaunchV1({ executionTarget: { serverId: 'home', machineId: 'machine' },
+        directory: { kind: 'path', path: '/project' }, agentTarget }), approvalProfileId: 'custom:own' };
+      const accepted = await materialize({ definition: { ...definition, defaults: { approvalProfileId: 'custom:own' },
+        inputs: [{ name: 'who', valueType: 'json', required: false, inputType: { hostType: 'agentParticipant' }, default: { kind: 'model', launch } }],
+        blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'who' } } }] },
+        context: { ...context, inputs: { who: { kind: 'model', launch } as JsonValue }, origin: outside,
+          source: { kind: 'saved', definitionId: childId, revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent', accountId: 'account' } } } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const [selected] = accepted.snapshot.materializedLeaves[0]!.participantBindings!.selections;
+      expect(selected?.selection.approvalProfileId).toBeUndefined();
+      expect(selected?.participant).toMatchObject({ kind: 'model', launch: { agentTarget } });
+      expect(selected?.participant).not.toHaveProperty('launch.approvalProfileId');
+      const again = await materialize({ replay: { snapshot: accepted.snapshot } });
+      if (!again.ok) throw new Error(JSON.stringify(again.error));
+      expect(again.snapshot.definition.defaults.approvalProfileId).toBeUndefined();
+      expect(again.snapshot.authoredDefinition.defaults.approvalProfileId).toBe('custom:own');
+    });
+  });
   it.each(['literal', 'input', 'item', 'model', 'child'] as const)('demands the selected Role at the canonical %s resolution and freezes its layered facts', async (kind) => {
     const roleId = 'selected-role';
     const reads: string[] = [];

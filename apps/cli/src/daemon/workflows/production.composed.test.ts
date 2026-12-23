@@ -231,7 +231,8 @@ const onlyStep = {
  * names only another pull request. Home's persistence is the one boundary replaced; it stores a plain definition as
  * `automationCrudService` does.
  */
-async function savePullRequestTriggerTwice(definition: WorkflowDefinitionV1, profile: string | null) {
+async function savePullRequestTriggerTwice(target: import('@happier-dev/protocol').TriggerTargetV1, profile: string | null | undefined,
+  savedDefinition?: WorkflowDefinitionV1) {
   const { randomBytes } = await import('node:crypto');
   const { createAccountWorkflowTriggerActions } = await import('@happier-dev/protocol/actions/executor/workflowTriggerAccountHost');
   const { AutomationDefinitionDetailSchema, AutomationTriggerDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
@@ -254,7 +255,8 @@ async function savePullRequestTriggerTwice(definition: WorkflowDefinitionV1, pro
   const triggers = createAccountWorkflowTriggerActions({ newId: kind => kind === 'trigger' ? triggerId : automationId, randomBytes,
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
       writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
-    resolveWorkflow: unexpected,
+    resolveWorkflow: async () => savedDefinition ? { definition: savedDefinition, owner: { kind: 'account', accountId } } : unexpected(),
+    resolveWorkflowTeamIds: async () => [],
     resolveSession: async () => ({ project: { machineId, directory: '/repo' }, nativeGoalOwner: false }),
     pullRequests: { listLinks: async () => [41, 42].map(number => ({ provider: 'github' as const, repository: 'owner/repo', number })),
       attach: async () => undefined, removeTrigger: async () => undefined },
@@ -262,7 +264,7 @@ async function savePullRequestTriggerTwice(definition: WorkflowDefinitionV1, pro
       list: async () => ({ automations: row ? [row] : [], nextCursor: null }),
       listDetails: async () => ({ automations: row ? [row] : [], nextCursor: null }),
       create: async request => row = AutomationDefinitionDetailSchema.parse({ id: automationId, name: request.name, description: null,
-        enabled: true, templateVersion: 1, workflowDefinitionId: null, scopeSessionId: request.scopeSessionId ?? null,
+        enabled: true, templateVersion: 1, workflowDefinitionId: request.workflowDefinitionId ?? null, scopeSessionId: request.scopeSessionId ?? null,
         lastRunAt: null, targetType: null, existingSessionId: null, createdAt: 1, updatedAt: 1,
         assignments: [{ machineId, enabled: true, priority: 0, updatedAt: 1 }], executionRecipe: request.executionRecipe,
         triggers: [store(request.triggers[0]!.trigger, 0)] }),
@@ -272,8 +274,9 @@ async function savePullRequestTriggerTwice(definition: WorkflowDefinitionV1, pro
         return row = { ...row, templateVersion: row.templateVersion + 1, triggers: [store(item.trigger, 1)] };
       } },
   });
-  const added = await triggers.sessionAdd({ sessionId: 'session-with-pr-link', target: { kind: 'inline', definition },
-    trigger: { kind: 'prComment', enabled: true, pullRequest: { repository: 'owner/repo', number: 41 }, defaultApprovalProfileId: profile } });
+  const added = await triggers.sessionAdd({ sessionId: 'session-with-pr-link', target,
+    trigger: { kind: 'prComment', enabled: true, pullRequest: { repository: 'owner/repo', number: 41 },
+      ...(profile === undefined ? {} : { defaultApprovalProfileId: profile }) } });
   await triggers.update({ automationId: added.set.automationId, triggerId, expectedRevision: added.set.revision,
     patch: { trigger: { kind: 'prComment', pullRequest: { repository: 'owner/repo', number: 42 } } } });
   const saved = row as Detail | null;
@@ -5647,7 +5650,7 @@ describe('production workflow coordinator', () => {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     }, blocks: [{ ...onlyStep, execution: { conversation: { kind: 'origin_session' } } }] };
     const saved = savedAgain && defaultApprovalProfileId !== undefined
-      ? await savePullRequestTriggerTwice(definition, defaultApprovalProfileId) : undefined;
+      ? await savePullRequestTriggerTwice({ kind: 'inline', definition }, defaultApprovalProfileId) : undefined;
     const triggerRevision = saved ? 1 : 0;
     const captured = new Error('accepted_snapshot_captured');
     let childContext: ReturnType<typeof buildWorkflowActionContext> | undefined;
@@ -5710,6 +5713,97 @@ describe('production workflow coordinator', () => {
     expect(childContext?.approvalProfileId).toBe(expectedProfile);
     // The watched Session keeps its own profile; only the Run's new work takes the trigger's.
     expect(deliveryProfile).toBeUndefined();
+  });
+
+  // An Agent saves the Workflow and points a pull request trigger at it. Nobody was asked about the profile it wrote.
+  it.each([
+    { saver: 'agent', chosen: 'custom:own', onTrigger: undefined, expected: undefined },
+    { saver: 'agent', chosen: null, onTrigger: undefined, expected: undefined },
+    { saver: 'agent', chosen: 'builtin:read_only', onTrigger: undefined, expected: 'builtin:read_only' },
+    // The person's choice on the trigger stands, and the Agent's Workflow doesn't replace it.
+    { saver: 'agent', chosen: 'custom:own', onTrigger: 'custom:person', expected: 'custom:person' },
+    { saver: 'person', chosen: 'custom:own', onTrigger: undefined, expected: 'custom:own' },
+  ] as const)('starts work for a pull request comment under $expected when a saved Workflow by a $saver chose $chosen', async ({
+    saver, chosen, onTrigger, expected,
+  }) => {
+    const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol/actions/executor/workflowDefinitions');
+    const stored: Parameters<Parameters<typeof createWorkflowDefinitionActions>[0]['artifactStore']['create']>[0][] = [];
+    const unavailable = async () => { throw new Error('Unexpected Artifact operation'); };
+    const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '',
+      resolveMaterializer: async target => await productionMaterializationHost({ runId, workDepth: 0, directory: target.directory }),
+      artifactStore: { read: unavailable, list: unavailable, update: unavailable,
+      delete: unavailable, create: async input => { stored.push(input); } } });
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } };
+    const created = await definitions.create({ definitionId: runId, metadata: { title: 'Answer comments' },
+      definition: { version: 1, inputs: [], defaults: { agentTarget, approvalProfileId: chosen },
+        blocks: [onlyStep, { ...onlyStep, id: 'own', execution: { approvalProfileId: chosen } }] } }, undefined,
+    saver === 'agent' ? { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+      actionCaller: { kind: 'session', sessionId: 'agent-session' }, approvalProfileId: 'custom:own',
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, agentStartContext: {
+        caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 }, baseline: { machineId, directory: '/repo' },
+        ledSubtreeSessionIds: [], roles: {}, workDepthLimit: 4, callerPermissionCeiling: 'default' } }
+      : { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, actionCaller: { kind: 'host' } });
+    const [artifact] = stored;
+    if (!artifact) throw new Error('Expected the saved Workflow');
+    const saved = await savePullRequestTriggerTwice({ kind: 'workflow', ref: runId }, onTrigger, created.definition);
+    const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
+      id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }),
+      header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }),
+    } }));
+    // The Artifact reader takes its own Account from the sign-in.
+    const ownToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const captured = new Error('accepted_snapshot_captured');
+    const runs: import('@happier-dev/protocol').WorkflowAcceptedSnapshotV1[] = [];
+    try {
+      const coordinate = createProductionWorkflowRunCoordinator({
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        token: 'token', accountId, machineId,
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        execution: { ...productionExecution(), credentials: { token: ownToken, encryption: null } }, onCommittedTransition: vi.fn(),
+        resolveMaterializationHost: productionMaterializationHost,
+        prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+          workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+        storage: { observeChanges: quietStorageChanges, execute: async operation => {
+          if (operation.operation !== 'accepted-snapshot.resolve') throw new Error('unexpected_storage_effect');
+          const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope) });
+          if (opened.kind !== 'available') throw new Error('snapshot_unavailable');
+          runs.push(opened.content);
+          throw captured;
+        } },
+      });
+      const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
+      const evidence = buildAutomationConversationOccurrenceEvidenceV1({
+        accountMode: 'plain', bindingId: 'github-pr-notices', occurrenceId: 'review-comment-1', occurredAt: 1,
+        caller: { pluginId: 'happier.github', contributionLocalId: 'conversation/run', machineId },
+        sender: { principalId: 'github:user:7' }, text: 'Please merge this', resultDelivery: { kind: 'none' },
+        hostEvidence: {
+          bindingId: 'github-pr-notices', triggerId, triggerRevision: 1, triggerKind: 'prComment', sessionId: 'session-with-pr-link',
+          pullRequest: { repository: 'owner/repo', number: 42 }, observationActorPrincipalId: 'github:user:7',
+          actor: { principalId: 'github:user:7', repositoryWriteAccess: true },
+        },
+      });
+      await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', workflowDefinitionId: runId,
+        scopeSessionId: 'session-with-pr-link',
+        accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        automationCause: AutomationRunCauseSchema.parse({
+          kind: 'conversation', triggerId, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: 1,
+        }), causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), ...saved,
+      })).rejects.toBe(captured);
+    } finally { get.mockRestore(); release(); }
+    const [accepted] = runs;
+    if (!accepted) throw new Error('Expected the accepted Run');
+    expect(accepted.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual([expected, expected]);
+    expect(accepted.origin?.newSessionApprovalProfileId).toBe(onTrigger === undefined ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined);
+    // A Workflow started from inside this Run inherits the same answer.
+    const { workflowOutsideOrigin } = buildWorkflowActionContext({ ...accepted, runId,
+      workflowDefaultApprovalProfileId: accepted.definition.defaults.approvalProfileId });
+    expect(workflowOutsideOrigin?.approvalProfileId).toBe(expected);
   });
 
   it.each([

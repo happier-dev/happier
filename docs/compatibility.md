@@ -12928,8 +12928,10 @@ background agents and direct Workflow Actions consume that admitted default,
 including in child Workflows. External / Restricted asks before changing state
 or reading sensitive data. Exact saved step approvals answer the implicit
 default. A selected approval profile takes precedence in step, Workflow, trigger
-order, and its own Require still applies. Delivery to an existing Session keeps
-that Session's settings.
+order, and its own Require still applies. For a start by an outside event, a
+profile in a saved or repository Workflow counts only when a person saved that
+version; Read only always counts. Delivery to an existing Session keeps that
+Session's settings.
 
 Workflow trigger-set updates send the profile control's explicit selection as
 `patch.approvalProfileChoice`, with `null` selecting Account settings. The trigger
