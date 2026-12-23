@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 
-import { resolveAgentNativeTranscriptPathFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { resolveNativeResumeFileHintFromSessionMetadata } from '@happier-dev/agents';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { ConnectedServiceMaterializationIdentityV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
@@ -91,9 +92,9 @@ function resolveTrackedConnectedServiceResumeContext(input: Readonly<{
   const explicitCandidatePersistedSessionFile = normalizeOptionalString(input.candidatePersistedSessionFile);
   const metadataCandidate = (vendorResumeId: string) =>
     (persistedMetadataVendorResumeId === vendorResumeId
-      ? resolveAgentNativeTranscriptPathFromSessionMetadata(input.agentId, persistedMetadata) : null)
+      ? resolveNativeResumeFileHintFromSessionMetadata(input.agentId, persistedMetadata) : null)
     ?? (trackedMetadataVendorResumeId === vendorResumeId
-      ? resolveAgentNativeTranscriptPathFromSessionMetadata(input.agentId, trackedMetadata) : null);
+      ? resolveNativeResumeFileHintFromSessionMetadata(input.agentId, trackedMetadata) : null);
 
   if (trackedVendorResumeId) {
     return {
@@ -135,8 +136,8 @@ function resolveTrackedConnectedServiceResumeContext(input: Readonly<{
     vendorResumeId: explicitVendorResumeId,
     candidatePersistedSessionFile: explicitCandidatePersistedSessionFile
       ?? (explicitVendorResumeId === null
-        ? resolveAgentNativeTranscriptPathFromSessionMetadata(input.agentId, persistedMetadata)
-          ?? resolveAgentNativeTranscriptPathFromSessionMetadata(input.agentId, trackedMetadata)
+        ? resolveNativeResumeFileHintFromSessionMetadata(input.agentId, persistedMetadata)
+          ?? resolveNativeResumeFileHintFromSessionMetadata(input.agentId, trackedMetadata)
         : null),
   };
 }

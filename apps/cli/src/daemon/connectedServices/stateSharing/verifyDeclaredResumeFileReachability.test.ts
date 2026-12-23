@@ -19,7 +19,10 @@ import { importConnectedServiceSessionFiles } from './importConnectedServiceSess
 // Keep the OS read boundary observable even when a plugin loads the SDK first.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, open: (...args: Parameters<typeof actual.open>) => actual.open(...args) };
+  return { ...actual,
+    open: (...args: Parameters<typeof actual.open>) => actual.open(...args),
+    realpath: (...args: Parameters<typeof actual.realpath>) => actual.realpath(...args),
+  };
 });
 
 const descriptor = {
@@ -253,6 +256,39 @@ describe('verifyDeclaredResumeFileReachability', () => {
         expect(opens.mock.calls).toEqual([]);
       } finally { opens.mockRestore(); syncBuiltinESMExports(); }
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    ['codex', verifyResumeReachableCodex, (id: string) => `rollout-2026-11-08T15-02-00-${id}.jsonl`],
+    ['claude', verifyResumeReachableClaude, (id: string) => `${id}.jsonl`],
+  ] as const)('finds a %s conversation by name with file work that does not grow with the store', async (_agent, verifyResumeReachable, nameFor) => {
+    const id = '019e7327-46cc-7dca-bb14-8473727db321';
+    const countFileWork = async (unrelated: number) => {
+      const root = await mkdtemp(join(tmpdir(), 'happier-resume-fallback-cost-'));
+      const older = join(root, 'sessions', '2026', '07');
+      const newer = join(root, 'sessions', '2026', '08');
+      const candidate = join(newer, nameFor(id));
+      try {
+        await mkdir(older, { recursive: true });
+        await mkdir(newer);
+        await Promise.all(Array.from({ length: unrelated }, (_, index) =>
+          writeFile(join(older, nameFor(`019e7327-46cc-7dca-bb14-${String(index).padStart(12, '0')}`)), '{}\n')));
+        await writeFile(candidate, '{}\n');
+        const opens = vi.spyOn(fileSystem, 'open');
+        const resolves = vi.spyOn(fileSystem, 'realpath');
+        syncBuiltinESMExports();
+        try {
+          await expect(verifyDeclaredResumeFileReachability({
+            targetMaterializedRoot: root, stateSharingDescriptor: descriptor, vendorResumeId: id, verifyResumeReachable,
+          })).resolves.toEqual({ ok: true, resolvedPath: candidate });
+          return { opens: opens.mock.calls.length, resolves: resolves.mock.calls.map(([path]) => relative(root, String(path))) };
+        } finally { opens.mockRestore(); resolves.mockRestore(); syncBuiltinESMExports(); }
+      } finally { await rm(root, { recursive: true, force: true }); }
+    };
+    // The declared root, then only the file that is used.
+    const expected = { opens: 0, resolves: ['sessions', join('sessions', '2026', '08', nameFor(id))] };
+    expect(await countFileWork(2)).toEqual(expected);
+    expect(await countFileWork(200)).toEqual(expected);
   });
 
   it.each([false, true])('uses a target-visible persisted hint without reading unrelated file heads (linked=%s)', async linked => {

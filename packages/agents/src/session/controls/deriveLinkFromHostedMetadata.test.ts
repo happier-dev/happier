@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
-import { deriveLinkFromHostedMetadata } from '../../index.js';
+import { deriveLinkFromHostedMetadata, resolveNativeResumeFileHintFromSessionMetadata } from '../../index.js';
 
 describe('deriveLinkFromHostedMetadata', () => {
   it('recovers the released native transcript address without altering the native id', () => {
@@ -38,5 +38,27 @@ describe('deriveLinkFromHostedMetadata', () => {
     const metadata = { machineId: 'machine', claudeSessionId: 'native-id' };
     expect(deriveLinkFromHostedMetadata({ ...metadata, runtimeDescriptorV1: {} })).toBeNull();
     expect(deriveLinkFromHostedMetadata({ ...metadata, externalSessionV1: {} })).toBeNull();
+  });
+});
+
+describe('resolveNativeResumeFileHintFromSessionMetadata', () => {
+  const recorded = (agentId: string, idField: string, source: Record<string, unknown>) => ({
+    machineId: 'machine', [idField]: 'native-id',
+    runtimeDescriptorV1: { v: 1, agentId, agent: {},
+      nativeExternalTranscriptSource: { machineId: 'machine', remoteSessionId: 'native-id', source } },
+  });
+  const codex = recorded('codex', 'codexSessionId', { kind: 'codexHome', home: 'user', homePath: '/home/u/.codex', rolloutPath: '/home/u/.codex/sessions/r.jsonl' });
+
+  it('reads the exact file each Agent recorded for this conversation', () => {
+    expect(resolveNativeResumeFileHintFromSessionMetadata('codex', codex)).toBe('/home/u/.codex/sessions/r.jsonl');
+    expect(resolveNativeResumeFileHintFromSessionMetadata('pi', recorded('pi', 'piSessionId',
+      { kind: 'piAgentDir', agentDir: '/home/u/.pi', sessionFile: '/home/u/.pi/sessions/s.jsonl' }))).toBe('/home/u/.pi/sessions/s.jsonl');
+    expect(resolveNativeResumeFileHintFromSessionMetadata('claude', { claudeSessionId: 'c', claudeTranscriptPath: '/c.jsonl' })).toBe('/c.jsonl');
+  });
+
+  it('offers no file recorded for another conversation, Machine or Agent', () => {
+    expect(resolveNativeResumeFileHintFromSessionMetadata('codex', { ...codex, codexSessionId: 'newer-id' })).toBeNull();
+    expect(resolveNativeResumeFileHintFromSessionMetadata('codex', { ...codex, machineId: 'other-machine' })).toBeNull();
+    expect(resolveNativeResumeFileHintFromSessionMetadata('pi', codex)).toBeNull();
   });
 });

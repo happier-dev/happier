@@ -9,6 +9,7 @@ import { accountSettingsParse, QualifiedConnectedAccountListResponseV4Schema } f
 import {
   createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { describeOpenedCodexTranscriptSource } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/models';
 import { writeProviderSessionIdSessionState } from '../../../../../packages/agents/src/session/state/bindings/providerSessionId';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { ApiClient } from '@/api/api';
@@ -27,6 +28,7 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...actual,
     open: (...args: Parameters<typeof actual.open>) => actual.open(...args),
     readdir: (...args: Parameters<typeof actual.readdir>) => actual.readdir(...args),
+    realpath: (...args: Parameters<typeof actual.realpath>) => actual.realpath(...args),
   };
 });
 const home = vi.hoisted(() => ({ session: vi.fn(), encryption: vi.fn() }));
@@ -34,47 +36,64 @@ vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionByIdCompat: home.session,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
   fetchAccountEncryptionCurrentness: home.encryption,
+  fetchAccountEncryptionCurrentnessFromServer: home.encryption,
 }));
 
-describe('persisted Claude resume → connected-service target reachability', () => {
+const id = '019e7327-46cc-7dca-bb14-8473727db321';
+const agents = {
+  claude: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, homeKey: 'CLAUDE_CONFIG_DIR',
+    storeEntry: 'projects', folder: '-project', nameFor: (sessionId: string) => `${sessionId}.jsonl`,
+    descriptor: {}, credentialFiles: { '.credentials.json': '{"token":"fixture"}' }, transcriptOpens: 1,
+    recordIdentity: (_home: string, transcript: string) => ({ metadataKey: 'claudeSessionId' as const, value: id, nativeSessionLogPath: transcript }) },
+  codex: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, homeKey: 'CODEX_HOME',
+    storeEntry: 'sessions', folder: '2026', nameFor: (sessionId: string) => `rollout-2026-11-08T15-02-00-${sessionId}.jsonl`,
+    descriptor: { backendMode: 'appServer' }, credentialFiles: { 'auth.json': '{"access_token":"fixture"}' }, transcriptOpens: 0,
+    recordIdentity: (home: string, transcript: string) => ({ metadataKey: 'codexSessionId' as const, value: id,
+      nativeExternalTranscriptSource: describeOpenedCodexTranscriptSource({ home: 'user', homePath: home }, transcript) }) },
+};
+
+describe('persisted native resume → connected-service target reachability', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
   beforeAll(async () => {
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+      runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex'] } });
   });
   afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
 
-  it.each(['flat', 'owner'] as const)('reads one hinted transcript and traverses zero candidates in a store of 4,097 sessions (%s metadata)', async layout => {
+  it.each([['claude', 'flat'], ['claude', 'owner'], ['codex', 'owner']] as const)('checks one hinted %s transcript and traverses zero candidates in a store of 4,097 sessions (%s metadata)', async (agentId, layout) => {
+    const agent = agents[agentId];
     const root = await mkdtemp(join(tmpdir(), 'resume-hint-spawn-'));
     const native = join(root, 'native');
-    const projects = join(native, 'projects');
-    const store = join(projects, '-project');
-    const id = '019e7327-46cc-7dca-bb14-8473727db321';
-    const transcript = join(store, `${id}.jsonl`);
-    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const projects = join(native, agent.storeEntry);
+    const store = join(projects, agent.folder);
+    const transcript = join(store, agent.nameFor(id));
+    const { service } = agent;
     const bindings: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
-      'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'work' },
+      [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'work' },
     } };
     const identity = { v: 1, id: 'csm_resume_hint_fixture', createdAt: 1, source: 'first_spawn' } as const;
     const credentials = { token: 'synthetic-owner', encryption: null };
-    const { owner } = createForegroundPurposeOwnerFixture({ consumer: { pluginId: service.pluginId, localId: 'claude' },
+    const { owner } = createForegroundPurposeOwnerFixture({ consumer: { pluginId: service.pluginId, localId: agentId },
       service, accountId: 'work',
-      materializeAccount: async () => ({ kind: 'files', files: { '.credentials.json': Buffer.from('{"token":"fixture"}') } }),
+      materializeAccount: async ({ request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, 'fixture'])) }
+        : { kind: 'files', files: Object.fromEntries(
+          Object.entries(agent.credentialFiles).map(([name, contents]) => [name, Buffer.from(contents)])) },
     });
     let result: Awaited<ReturnType<typeof prepareDaemonConnectedServices>> | undefined;
     try {
       await mkdir(store, { recursive: true });
-      await Promise.all(Array.from({ length: 4096 }, (_, index) => writeFile(join(store, `000-unrelated-${index}.jsonl`), '{}\n')));
+      await Promise.all(Array.from({ length: 4096 }, (_, index) => writeFile(join(store, agent.nameFor(`000-unrelated-${index}`)), '{}\n')));
       await writeFile(transcript, `{"sessionId":"${id}"}\n`);
-      const { metadata: initial } = createSessionMetadata({ flavor: 'claude', directory: '/project',
-        machineId: 'machine-resume-hint', startedBy: 'daemon', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+      const { metadata: initial } = createSessionMetadata({ flavor: agentId, directory: '/project',
+        machineId: 'machine-resume-hint', startedBy: 'daemon', runtimeDescriptorV1: { v: 1, agentId, agent: agent.descriptor },
         launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) });
       const metadata = writeProviderSessionIdSessionState({ ...initial, connectedServices: bindings,
         connectedServiceMaterializationIdentityV1: identity },
-      { metadataKey: 'claudeSessionId', value: id, nativeSessionLogPath: transcript });
+      agent.recordIdentity(native, transcript));
       const envelope = createSessionOwnerMetadataV1({ metadata });
       if (!envelope.ok) throw new Error('Invalid resume owner metadata');
       home.encryption.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null,
@@ -95,10 +114,11 @@ describe('persisted Claude resume → connected-service target reachability', ()
       }] });
       const settings = accountSettingsParse({ connectedServicesProviderStateSharingSettingsV1: {
         v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' },
-        byAgentId: { claude: { stateMode: 'shared' } }, acknowledgedRisksByAgentId: { claude: true },
+        byAgentId: { [agentId]: { stateMode: 'shared' } }, acknowledgedRisksByAgentId: { [agentId]: true },
       } });
       const opens = vi.spyOn(fileSystem, 'open');
       const reads = vi.spyOn(fileSystem, 'readdir');
+      const resolves = vi.spyOn(fileSystem, 'realpath');
       syncBuiltinESMExports();
       try {
         result = await prepareDaemonConnectedServices({ options: { ...prepared, directory: prepared.directory },
@@ -113,25 +133,25 @@ describe('persisted Claude resume → connected-service target reachability', ()
           accountSettingsSnapshot: { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] },
           connectedServiceRefreshCoordinator: null, activeServerDir: join(root, 'server'),
           connectedServicesMaterializationBaseDir: join(root, 'materialized'),
-          processEnv: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: native },
+          processEnv: { HOME: root, USERPROFILE: root, [agent.homeKey]: native },
           pluginRuntimeRegistry: runtime.registry,
         });
-        expect(result).toMatchObject({ ok: true, auth: { env: { CLAUDE_CONFIG_DIR: expect.any(String) } } });
+        expect(result).toMatchObject({ ok: true, auth: { env: { [agent.homeKey]: expect.any(String) } } });
         const beneathProjects = (path: unknown) => {
           if (typeof path !== 'string') return false;
           const rel = relative(projects, path);
           return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
         };
         const transcriptOpens = opens.mock.calls.filter(([path]) => beneathProjects(path));
-        expect(transcriptOpens).toHaveLength(1);
-        expect(transcriptOpens.map(([path]) => path)).toEqual([transcript]);
+        expect(transcriptOpens.map(([path]) => path)).toEqual(Array.from({ length: agent.transcriptOpens }, () => transcript));
+        expect(resolves.mock.calls.filter(([path]) => String(path).startsWith(store))).toEqual([[transcript]]);
         expect(reads.mock.calls.filter(([path]) => beneathProjects(path))).toHaveLength(0);
-      } finally { opens.mockRestore(); reads.mockRestore(); syncBuiltinESMExports(); }
+      } finally { opens.mockRestore(); reads.mockRestore(); resolves.mockRestore(); syncBuiltinESMExports(); }
       const inactive = await resolveInactiveConnectedServiceSessionContext({ token: credentials.token,
         credentials, sessionId: 'resume-hint-session', currentMachineId: 'machine-resume-hint' });
       expect(inactive).toMatchObject({ vendorResumeId: id, candidatePersistedSessionFile: transcript });
       for (const tracked of [null, { spawnOptions: { directory: '/project' }, vendorResumeId: id, happySessionMetadataFromLocalWebhook: metadata }]) {
-        expect(resolveTrackedConnectedServiceSwitchContinuityContext({ agentId: 'claude',
+        expect(resolveTrackedConnectedServiceSwitchContinuityContext({ agentId,
           baseDir: join(root, 'materialized'), tracked, persistedSessionMetadata: metadata,
         })).toMatchObject({ vendorResumeId: id, candidatePersistedSessionFile: transcript });
       }

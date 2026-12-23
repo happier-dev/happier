@@ -452,7 +452,7 @@ export {
   type VendorResumeEligibilityReasonCode,
   type VendorResumeLinkedSessionCurrentAgent,
 } from './session/controls/vendorResumePolicy.js';
-export { deriveLinkFromHostedMetadata } from './session/controls/deriveLinkFromHostedMetadata.js';
+export { deriveLinkFromHostedMetadata, resolveNativeResumeFileHintFromSessionMetadata } from './session/controls/deriveLinkFromHostedMetadata.js';
 export {
   evaluateExistingSessionAutomationEligibility,
   type ExistingSessionAutomationEligibility,

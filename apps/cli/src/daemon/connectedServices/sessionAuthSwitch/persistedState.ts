@@ -1,7 +1,8 @@
 import { resolveFailedFirstLaunchAccountSwitch } from '@/session/agentTransition/failedFirstLaunch';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
-import { resolveAgentNativeTranscriptPathFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { resolveNativeResumeFileHintFromSessionMetadata } from '@happier-dev/agents';
+import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -121,7 +122,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
     ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
     : null;
   const candidatePersistedSessionFile = agentId
-    ? resolveAgentNativeTranscriptPathFromSessionMetadata(agentId, metadata)
+    ? resolveNativeResumeFileHintFromSessionMetadata(agentId, metadata)
     : null;
   const cwd = resolveSessionMachineWorkspacePath({
     metadata,

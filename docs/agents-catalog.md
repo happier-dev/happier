@@ -2146,6 +2146,11 @@ log-path key, still spelled `vendorResumeContinuityProofField` pending a generat
 rename), so the projector stays Agent-agnostic. The path is a POINTER offered to a successor Agent on
 the same machine; it gates nothing.
 
+Before a reopen with a Connected Account, the resume check uses one hinted file:
+`resolveNativeResumeFileHintFromSessionMetadata` reads that path, or for Codex and Pi the exact file
+in the recorded `nativeExternalTranscriptSource`. The check still proves the file. Only without a
+usable hint does it walk the Agent's declared store, by file name first.
+
 `carry` versus `clear` is the difference between the two Session-level moves:
 
 - **Session handoff** moves the *same* Agent to another Machine, so work state, commands,

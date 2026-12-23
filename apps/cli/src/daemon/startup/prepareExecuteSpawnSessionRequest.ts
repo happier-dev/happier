@@ -1,7 +1,7 @@
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { isAbsolute } from 'node:path';
-import { resolveAgentNativeTranscriptPathFromSessionMetadata } from '@happier-dev/agents';
+import { resolveNativeResumeFileHintFromSessionMetadata } from '@happier-dev/agents';
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -452,7 +452,7 @@ export async function prepareExecuteSpawnSessionRequest(
         ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
         candidatePersistedSessionFile: isAbsolute(effectiveResume)
             ? effectiveResume
-            : catalogAgentId ? resolveAgentNativeTranscriptPathFromSessionMetadata(catalogAgentId, persistedMetadata) : null,
+            : catalogAgentId ? resolveNativeResumeFileHintFromSessionMetadata(catalogAgentId, persistedMetadata) : null,
         catalogAgentId,
         ...(selectedAgent ? { sessionModeDescriptor: selectedAgent.richDefinition?.definition.sessionModeDescriptor ?? null } : {}),
         daemonSpawnHooks,

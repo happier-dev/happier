@@ -12,7 +12,8 @@ import { readLegacyAgentRuntimeDescriptorV1FromMetadata, readRuntimeDescriptorV1
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
 import { readSessionMetadataRuntimeDescriptor } from '../../runtime/identity/readSessionMetadataRuntimeDescriptor.js';
-import { resolveVendorResumeIdFromSessionMetadata } from './vendorResumePolicy.js';
+import type { AgentId } from '../../types.js';
+import { resolveAgentNativeTranscriptPathFromSessionMetadata, resolveVendorResumeIdFromSessionMetadata } from './vendorResumePolicy.js';
 
 function nonBlank(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
@@ -91,4 +92,19 @@ export function deriveLinkFromHostedMetadata(
     ...(descriptor ? { runtimeDescriptorV1: descriptor } : {}),
   });
   return result.success ? result.data : null;
+}
+
+/**
+ * The exact file this Session last ran on, as a hint for the resume check: the
+ * Agent's declared log-path field, or the file inside its recorded native
+ * address. The resume check still proves the file itself.
+ */
+export function resolveNativeResumeFileHintFromSessionMetadata(agentId: AgentId, metadata: unknown): string | null {
+  const declared = resolveAgentNativeTranscriptPathFromSessionMetadata(agentId, metadata);
+  if (declared) return declared;
+  const link = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+  if (!link || !areSameAgentRoutingIdentity(link.agentId, agentId)) return null;
+  const source: Readonly<Record<string, unknown>> = link.source;
+  return nonBlank(source.kind === 'codexHome' ? source.rolloutPath
+    : source.kind === 'piAgentDir' ? source.sessionFile : undefined) ?? null;
 }

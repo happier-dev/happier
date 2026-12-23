@@ -55,26 +55,36 @@ async function findDeclaredCandidateInRoot(input: Readonly<{
   includeNativeSessionId: boolean;
   matchesCandidate(candidate: AgentConnectedAccountResumeFileCandidateV1): boolean;
 }>): Promise<string | null> {
+  const files: string[] = [];
+  // Only the file that is used is resolved. Links never enter the walk, and a
+  // match that still resolves outside the declared root is not evidence.
+  const match = async (path: string, includeNativeSessionId: boolean): Promise<string | null> => {
+    if (!input.matchesCandidate(await readCandidate(path, input.root, input.stateEntryPath, includeNativeSessionId))) return null;
+    const canonicalPath = await realpath(path);
+    return isWithinRoot(input.root, canonicalPath) ? canonicalPath : null;
+  };
   const walk = async (directory: string): Promise<string | null> => {
-    const entries = await readdir(directory, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() && !entry.isFile()) continue;
-      const joinedPath = join(directory, entry.name);
-      const canonicalPath = await realpath(joinedPath);
-      if (!isWithinRoot(input.root, canonicalPath)) continue;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        const nested = await walk(canonicalPath);
+        const nested = await walk(path);
         if (nested) return nested;
-        continue;
-      }
-      const candidate = await readCandidate(canonicalPath, input.root, input.stateEntryPath, input.includeNativeSessionId);
-      if (input.matchesCandidate(candidate)) {
-        return canonicalPath;
+      } else if (entry.isFile()) {
+        const found = await match(path, false);
+        if (found) return found;
+        if (input.includeNativeSessionId) files.push(path);
       }
     }
     return null;
   };
-  return await walk(input.root);
+  const named = await walk(input.root);
+  if (named) return named;
+  // No name matched: an Agent that also correlates by header needs each file's first record.
+  for (const path of files) {
+    const found = await match(path, true);
+    if (found) return found;
+  }
+  return null;
 }
 
 /**
