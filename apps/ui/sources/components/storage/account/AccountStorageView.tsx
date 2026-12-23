@@ -1149,8 +1149,8 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
           { text: targets.map(({ label }) => label).join('\n') },
           { text: t('approvals.irreversibleNote'), irreversible: true },
         ],
-        confirmText: verb === 'trim' ? t('artifacts.browser.storageView.items.deleteOldVersions')
-          : verb === 'remove' ? t('artifacts.browser.storageView.discussion.removeFile') : t('artifacts.delete'),
+        confirmText: verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
+          : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'),
       })) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
