@@ -318,7 +318,8 @@ describe('resumeBackendControllerForResumableRun', () => {
     });
 
     const finishRun = vi.fn(async () => {});
-    const privateText = 'PRIVATE_RUN_RESUME_PROVIDER_BODY';
+    const secret = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const privateText = `The saved login ${secret} has expired`;
     const failureCause = { code: 'provider_endpoint_unavailable', phase: 'thread_open', retryable: true,
       requestId: 'native-resume-request', failureReason: 'unknown' } as const;
     const transientFailure = await resumeBackendControllerForResumableRun({
@@ -342,11 +343,13 @@ describe('resumeBackendControllerForResumableRun', () => {
       errorCode: 'provider_endpoint_unavailable',
       resumeFailureKind: 'indeterminate',
     });
-    expect(JSON.stringify(transientFailure)).not.toContain(privateText);
+    // The person who resumes reads the Agent's own reason, never the secret in it.
+    expect(JSON.stringify(transientFailure)).toContain('has expired');
+    expect(JSON.stringify(transientFailure)).not.toContain(secret);
     expect(finishRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({
       error: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ failureCause: expect.objectContaining(failureCause) }) }),
     }), expect.anything());
-    expect(JSON.stringify(finishRun.mock.calls)).not.toContain(privateText);
+    expect(JSON.stringify(finishRun.mock.calls)).not.toContain(secret);
 
     const missingRuns = new Map([[run.runId, run]]);
     const missingControllers = new Map();

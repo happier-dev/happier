@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The publication fixture imports fs; load it before replacing that OS boundary.
@@ -406,13 +406,15 @@ describe('startExecutionRun', () => {
           .toMatchObject({ runId: expect.any(String) });
         const result = ExecutionRunStartResponseSchema.parse(response);
         expect(captured.manager.get(result.runId)?.instructions).toContain(catalogStatus === 'ready'
-          ? 'OWNER_REVIEW_INSTRUCTIONS' : BUILT_IN_ROLES_V1.reviewer.instructions);
+          ? 'OWNER_REVIEW_INSTRUCTIONS' : readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.reviewer.instructions));
         expect(captured.manager.listPublic().map(run => run.runId)).toEqual([...retainedRunIds, result.runId]);
       } else {
-        const reason = catalogStatus === 'retired' ? 'scope-retired'
-          : catalogStatus === 'requester missing custody' ? 'credentials-unavailable' : 'forbidden';
-        expect(response).toMatchObject({ ok: false, errorCode: 'account_role_overrides_unavailable',
-          details: { reason, executionRunStart: { runCreation: 'noRunCreated' } } });
+        // Another person's Review without their sign-in has no Account to save findings to;
+        // Run start refuses it before it reads a Role.
+        const refusal = catalogStatus === 'requester missing custody' ? { errorCode: 'review_comment_permission_denied' }
+          : { errorCode: 'account_role_overrides_unavailable', details: { reason: catalogStatus === 'retired' ? 'scope-retired' : 'forbidden' } };
+        expect(response).toMatchObject({ ok: false, ...refusal });
+        expect(response).toMatchObject({ details: { executionRunStart: { runCreation: 'noRunCreated' } } });
         expect(captured.manager.listPublic().map(run => run.runId)).toEqual(retainedRunIds);
       }
       expect(roleReadAccounts).toEqual(catalogStatus === 'requester missing custody' ? [] :
@@ -1164,7 +1166,7 @@ describe('startExecutionRun', () => {
       })));
       expect(scmDirectories).toEqual([tmpdir(), tmpdir()]);
       const run = runs.get(started.runId)!;
-      expect(run.instructions).toContain(BUILT_IN_ROLES_V1.second_opinion.instructions);
+      expect(run.instructions).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.second_opinion.instructions));
       expect(run.instructions).toContain('<happier_role');
       expect(run.instructions.match(/<happier_role\b/g)).toHaveLength(1);
       expect(run.instructions).toContain('Assess this change.');
@@ -2618,30 +2620,25 @@ describe('startExecutionRun', () => {
 
     try {
       await provisionStarted;
-      const startOutcome = await Promise.race([
-        startPromise.then((started) => ({ kind: 'started' as const, started })),
-        new Promise<{ kind: 'still_waiting' }>((resolve) => {
-          setTimeout(() => resolve({ kind: 'still_waiting' }), 30);
-        }),
-      ]);
-      const followUp = startOutcome.kind === 'started'
-        ? send(startOutcome.started.runId, { message: 'Follow-up work.' })
-        : Promise.resolve({ ok: false });
+      // The caller holds the Run while its Agent is still starting.
+      const started = await startPromise;
+      let followUpAnswered = false;
+      const followUp = send(started.runId, { message: 'Follow-up work.' })
+        .finally(() => { followUpAnswered = true; });
       expect(prompts).toEqual([]);
 
       releaseProvision();
-      const started = await startPromise;
-      await expect(followUp).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_busy' });
-      expect(startOutcome).toMatchObject({ kind: 'started', started: { runId: started.runId } });
-      expect(prompts).toHaveLength(1);
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(followUpAnswered).toBe(false);
       releaseInitialTurn();
+      await expect(followUp).resolves.toEqual({ ok: true });
       await vi.waitFor(() => {
         const controller = controllers.get(started.runId);
         expect(controller?.kind).toBe('backend');
         if (controller?.kind === 'backend') expect(controller.turnInFlight).toBe(false);
       });
-      await expect(send(started.runId, { message: 'Follow-up work.' })).resolves.toEqual({ ok: true });
-      await vi.waitFor(() => expect(prompts).toHaveLength(2));
+      expect(prompts).toHaveLength(2);
       expect(prompts[0]).toContain('Initial work.');
       expect(prompts[1]).toBe('Follow-up work.');
       await stopExecutionRun({

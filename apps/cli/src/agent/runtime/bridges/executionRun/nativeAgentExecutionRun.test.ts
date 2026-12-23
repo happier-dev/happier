@@ -451,12 +451,13 @@ it('redacts Provider secrets inside a finite native failure cause before public 
     } finally { await host.dispose(); }
 });
 
-it('settles a native execution-only Run when send returns unavailable without a terminal event', async () => {
+it('answers a refused follow-up and keeps the native execution-only Run going until it ends', async () => {
+    let publish: ((event: AgentExecutionRunEvent) => void) | undefined;
     const host = createNativeAgentExecutionRunHostRuntime({
         runtime: { executionRuns: { async open() { return {
             async send() { return { status: 'unavailable' as const, diagnostic: { code: 'native_input_unavailable', severity: 'error' as const } }; },
             async stop() { return { status: 'notRunning' as const }; },
-            watch() { return { dispose() {} }; }, async dispose() {},
+            watch(listener) { publish = listener; return { dispose() {} }; }, async dispose() {},
         }; } } },
         lease: { pluginId: 'acme.execution-only', pluginVersion: '1.0.0', agentId: 'acme.execution-only/default',
             localAgentId: 'default', occurrenceId: 'unavailable-fixture', isCurrent: () => true },
@@ -469,9 +470,13 @@ it('settles a native execution-only Run when send returns unavailable without a 
     try {
         await host.provisionRuntime({ initialPrompt: 'Initial input' });
         completion = host.waitForTurnCompletion!().then(() => { outcome.completed = true; }, error => { outcome.code = readExecutionRunErrorCode(error); });
-        await expect(host.deliverInput('native-unavailable', { text: 'Follow up' })).rejects.toThrow();
-        await Promise.resolve();
-        expect(outcome).toEqual({ code: 'native_input_unavailable' });
+        await expect(host.deliverInput('native-unavailable', { text: 'Follow up' })).resolves.toEqual({
+            status: 'unavailable', diagnostic: { code: 'native_input_unavailable', severity: 'error' }, retryable: false });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(outcome).toEqual({});
+        publish?.({ kind: 'run-complete', runId: 'native-unavailable', sequence: 1, emittedAtMs: 1 });
+        await completion;
+        expect(outcome).toEqual({ completed: true });
     } finally { await host.dispose(); await completion; }
 });
 
@@ -999,6 +1004,7 @@ describe('retained native Voice conversation continuity', () => {
 
 describe('createNativeAgentExecutionRunHostRuntime', () => {
     it('joins exact-turn durable interaction retirement before reporting native turn completion', async () => {
+        const cleanupLog = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
         const requests: Parameters<AgentSessionRuntime['send']>[0][] = [];
         let sequence = 0;
@@ -1069,10 +1075,10 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             await host.deliverInput(runtimeId, { text: 'second' }, { localId: 'input-second' });
             const secondCompletion = host.waitForTurnCompletion!();
             emitTurn(requests[1]!);
-            await expect(secondCompletion).rejects.toMatchObject({
-                code: 'workflow_interaction_capacity_exceeded',
-                recoverable: true,
-            });
+            // The Agent finished this turn; a retirement that fails is logged beside that result.
+            await expect(secondCompletion).resolves.toBeUndefined();
+            expect(cleanupLog).toHaveBeenCalledWith('[EXECUTION RUN] retained Session cleanup failed',
+                expect.objectContaining({ runId: 'run-cleanup', code: 'workflow_interaction_capacity_exceeded' }));
         } finally {
             firstRetirement.resolve?.();
             await host.dispose();
@@ -1628,7 +1634,8 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             cancelled: false, turnCount: 0, turnEpoch: 0, turnInFlight: false,
             turnCancelReason: null, turnCancelEpoch: null, admittedLiveInterventions: [],
             admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
-            terminalPromise: Promise.resolve(), resolveTerminal() {},
+            // The controller stays live for the whole case, as an admitted Run's does.
+            terminalPromise: new Promise(() => {}), resolveTerminal() {},
         };
         const run = executeBoundedBackendRun({
             runId: 'run-interrupt', callId: 'call-interrupt', sidechainId: 'side-interrupt', startedAtMs: 0,
@@ -1805,13 +1812,14 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             { type: 'model-output', textDelta: 'answer-1' },
             { type: 'model-output', textDelta: 'answer-2' },
         ]);
-        await host.deliverInput('run-voice', { text: 'wait for cancellation' });
+        // Words added to a running turn carry the same conversation's authority as the turn itself.
+        await host.deliverInput('run-voice', { text: 'wait for cancellation' }, { causalPermissionAuthority: secondAuthority });
         const steeredTurnId = activeTurnId;
         expect(host.steerInput).toBeTypeOf('function');
-        await host.steerInput!('run-voice', { text: 'finish this turn' }, {
+        await expect(host.steerInput!('run-voice', { text: 'finish this turn' }, {
             localId: 'voice-steer-input',
             causalPermissionAuthority: secondAuthority,
-        });
+        })).resolves.toEqual({ status: 'admitted' });
         await host.waitForTurnCompletion?.();
         expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
             delivery: { kind: 'steer', turnId: steeredTurnId },
@@ -2402,9 +2410,10 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             expect(refusal).not.toHaveProperty('details');
             let terminalFailure: unknown;
             const completion = failingOpenHost.waitForTurnCompletion!().catch(error => { terminalFailure = error; });
-            await vi.waitFor(() => expect(terminalFailure).toMatchObject({
-                executionRunErrorCode: typeof failure === 'object' ? 'provider_open_rejected' : 'agent_execution_run_open_failed',
-                message: 'open echoed [REDACTED]',
+            // The waiter receives the same sanitized refusal the caller did.
+            await vi.waitFor(() => expect(terminalFailure).toBe(refusal));
+            expect(failureLog).toHaveBeenLastCalledWith('[EXECUTION RUN] provider failure', expect.objectContaining({
+                phase: 'open', code: typeof failure === 'object' ? 'provider_open_rejected' : 'agent_execution_run_open_failed',
             }));
             await failingOpenHost.dispose();
             await completion;
@@ -2444,16 +2453,14 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
         activeHost.subscribeMessages((message) => messages.push(message));
 
         await activeHost.provisionRuntime({ initialPrompt: 'start' });
-        await expect(activeHost.deliverInput('run-provider-redaction', { text: 'again' }))
-            .rejects.toThrow('send echoed [REDACTED]');
-        await expect(activeHost.waitForTurnCompletion!()).rejects.toMatchObject({
-            executionRunErrorCode: 'provider_send_rejected', message: 'send echoed [REDACTED]',
+        await expect(activeHost.deliverInput('run-provider-redaction', { text: 'again' })).resolves.toEqual({
+            status: 'rejected', retryable: false,
+            diagnostic: { code: 'provider_send_rejected', severity: 'error', message: 'send echoed [REDACTED]' },
         });
-        expect(messages).toContainEqual({ type: 'status', status: 'error', detail: 'send echoed [REDACTED]' });
+        expect(JSON.stringify(messages)).not.toContain(secret);
         await expect(activeHost.cancel('run-provider-redaction'))
             .rejects.toThrow('stop echoed [REDACTED]');
-        // Definite send rejection already settled this Run. Check provider-event
-        // redaction on a fresh Run so a second terminal event cannot replace it.
+        // Check provider-event redaction on a fresh Run.
         await activeHost.dispose();
         const eventHost = createNativeAgentExecutionRunHostRuntime({
             runtime: activeRuntime, lease: createLease(activeRuntime), options: baseOptions, supportsResume: false,

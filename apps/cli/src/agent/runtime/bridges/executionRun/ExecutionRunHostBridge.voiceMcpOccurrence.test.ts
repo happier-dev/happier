@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentSessionRuntime, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -46,6 +46,7 @@ import { logger } from '@/ui/logger';
 import { ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 const fixtureCredentials = vi.hoisted(() => ({
   token: `header.${Buffer.from(JSON.stringify({ sub: 'voice-mcp-account' })).toString('base64url')}.signature`,
@@ -83,6 +84,9 @@ describe('Voice Run MCP provisioning occurrence', () => {
     { mode: 'global', delivery: 'shell_bridge' },
   ] as const).filter(row => row.delivery === 'native_mcp' || process.platform !== 'win32'))('keeps $mode $delivery Voice carriers and prompt aligned with Agent policy', async ({ mode, delivery }) => {
     const home = await mkdtemp(join(tmpdir(), 'happier-voice-mcp-occurrence-'));
+    // The Account's update channel to its Home; encryption currentness is only trusted while it is connected.
+    const accountChannel = await createRequesterCurrentnessSocketHarness();
+    onTestFinished(async () => { await accountChannel.close(); });
     const diagnostics = vi.spyOn(logger, 'infoFile');
     vi.stubEnv('HAPPIER_HOME_DIR', home);
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
@@ -121,6 +125,8 @@ describe('Voice Run MCP provisioning occurrence', () => {
       } } };
     let bridge: ExecutionRunHostBridge | undefined;
     const proofs: Array<{ runId: string; occurrenceId: string }> = [];
+    // The local bridge carries the Account's servers to every Agent, also one that only runs shell commands.
+    const opensUserMcp = delivery !== 'shell_bridge' || process.platform !== 'win32';
     const opened: AgentSessionOpenRequest[] = [];
     let openFailure: unknown = null;
     let providerFailure: unknown = null;
@@ -217,10 +223,11 @@ describe('Voice Run MCP provisioning occurrence', () => {
           expect(catalog.tools.map(tool => tool.name)).not.toContain('approval_request_decide');
         } finally { await client.close(); }
       }
-      // The shared carrier retains the Account's selected MCP catalog whenever
-      // this Agent's declared delivery accepts user MCP servers.
-      if (delivery === 'shell_bridge') expect(request.mcpServers?.['voice-oauth']).toBeUndefined();
-      else expect(request.mcpServers?.['voice-oauth']).toBeDefined();
+      // An Agent that takes MCP servers gets a local relay for each of the
+      // Account's servers; the server's address and sign-in stay on the host.
+      expect(Object.keys(request.mcpServers ?? {}).sort()).toEqual(delivery === 'native_mcp' ? ['happier', 'voice_oauth']
+        : delivery === 'native_extension' ? ['voice_oauth'] : []);
+      expect(JSON.stringify(request.mcpServers ?? {})).not.toContain(resource);
       if (holdProvider) { entered.resolve(); await release.promise; }
       let sequence = 0;
       const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
@@ -394,7 +401,7 @@ describe('Voice Run MCP provisioning occurrence', () => {
       if (providerFailure) throw providerFailure;
       expect(proofs, JSON.stringify({ started, run: bridge.get(started.runId),
         preparation: diagnostics.mock.calls.filter(([message]) => message.includes('Prompt')) }))
-        .toHaveLength(delivery === 'shell_bridge' ? 0 : 1);
+        .toHaveLength(opensUserMcp ? 1 : 0);
       expect(opened).toHaveLength(1);
       if (process.platform !== 'win32') {
         expect(opened[0]?.launchEnvironment?.values[SESSION_MCP_CONTEXT_FILE_ENV]).toEqual(expect.any(String));
@@ -412,7 +419,7 @@ describe('Voice Run MCP provisioning occurrence', () => {
       expect(prompts[0]).not.toContain('<voice_actions>');
       expect(prompts[0]).toContain("The person's explicit spoken request is the confirmation");
       expect(prompts[0]).toContain('do not ask for confirmation again');
-      expect(prompts[0]).toContain('When Voice agent can approve requests is off');
+      expect(prompts[0]).toContain('If the setting is off or the read is unavailable, direct the person to tap in the request UI');
       expect(prompts[0]).toContain('a tap in the request UI is required');
       expect(prompts[0]).toContain('Only report the permission as approved, denied, or settled after canonical request state shows that outcome');
       expect(prompts[0]).not.toContain('Read the specific request aloud within the sharing policy, ask the person, and follow their answer before deciding');
@@ -452,17 +459,17 @@ describe('Voice Run MCP provisioning occurrence', () => {
         await expect(readFile(contextFiles[0]!, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       }
       expect(bridge.readExecutionRunOccurrenceWitnessReader().readCurrentRunOccurrence(started.runId)).toBeNull();
-      expect(closed).toHaveLength(delivery === 'shell_bridge' ? 0 : 1);
+      expect(closed).toHaveLength(opensUserMcp ? 1 : 0);
       holdProvider = true;
       const resuming = bridge.ensure(started.runId, { resume: true });
       try {
         await Promise.race([entered.promise, resuming.then(result => { throw new Error(`Resume settled before provider open: ${JSON.stringify(result)}`); })]);
-        expect(proofs).toHaveLength(delivery === 'shell_bridge' ? 0 : 2);
+        expect(proofs).toHaveLength(opensUserMcp ? 2 : 0);
         if (process.platform !== 'win32') {
           expect(contextFiles).toHaveLength(2);
           expect(contextFiles[1]).not.toBe(contextFiles[0]);
         }
-        if (delivery !== 'shell_bridge') expect(proofs[1]?.occurrenceId).not.toBe(first.occurrenceId);
+        if (opensUserMcp) expect(proofs[1]?.occurrenceId).not.toBe(first.occurrenceId);
         expect(bridge.resolveLiveBrokerAuthority({ v: 1, executionRunId: started.runId, expectedOccurrenceId: first.occurrenceId }))
           .toEqual({ status: 'not_current', reason: 'occurrence_mismatch' });
         const stopping = bridge.stop(started.runId);

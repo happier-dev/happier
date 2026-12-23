@@ -27,6 +27,14 @@ import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/di
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 
+// The daemon's control route is another process; it prepares the home of a Run another Account asked for.
+vi.mock('@/daemon/controlClient', async importOriginal => ({
+    ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+    requestExecutionRunConnectedServicesMaterialization: async (input: { activationId?: string; connectedServices: unknown }) => ({ ok: true,
+        result: { activationId: input.activationId ?? 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
+    releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
+}));
+
 const reviewQuestionSecret = 'detached-review-fixture-secret';
 const backendId = 'acme.review/agents/default';
 const agent: ResolvedAgentContribution = {

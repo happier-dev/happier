@@ -59,6 +59,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { recordSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -160,6 +161,13 @@ const {
   };
 });
 
+const materializeRequesterHome = vi.hoisted(() => vi.fn<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>());
+// The runner-to-daemon transport is the boundary.
+vi.mock('@/daemon/controlClient', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  requestExecutionRunConnectedServicesMaterialization: materializeRequesterHome,
+  releaseExecutionRunConnectedServices: async () => ({ ok: true as const, released: true as const }),
+}));
 vi.mock('./createExecutionRunBridgeRuntime', () => ({
   createExecutionRunBridgeRuntime: createExecutionRunRuntimeMock,
 }));
@@ -233,6 +241,8 @@ beforeEach(async () => {
   dispatchBridgeLifecycleHookEvent.mockClear();
   await seedTestServerProfile({ id: configuration.activeServerId, homeId: 'srv_manager_fixture',
     serverUrl: configuration.apiServerUrl });
+  // This plain http Home has identified itself on the current connection.
+  recordSavedHttpHomeAnswer(configuration.apiServerUrl, 'srv_manager_fixture');
   admitDefaultVoiceAccountFixture();
   // Review completion persists findings through the real service and signed
   // transport. Only Home's HTTP response and the installation key are fixtures.
@@ -694,7 +704,8 @@ it('stamps generated retained initial input with host admission that has a deter
 });
 
 it('enqueues a terminal worker report only for the admitted parent Run', async () => {
-  const host = createManagerParentHost();
+  // Reports of other Runs stay saved under their own parent Session.
+  const host = createManagerParentHost('worker_report_session');
   const reportAdmissions: Array<{ recipient: unknown; localId: string; text: string }> = [];
   const reportAdmitted = Promise.withResolvers<void>();
   const manager = createExecutionRunManager({
@@ -1162,6 +1173,12 @@ describe('ExecutionRunManager (review intent)', () => {
     runGit(home.directory, ['init', '--initial-branch=main']);
     const workspaceFile = join(home.directory, 'review.ts');
     writeFileSync(workspaceFile, 'const reviewed = true;');
+    // This Machine starts the Agent as an isolated OS user, so the daemon answers with no home of its own.
+    materializeRequesterHome.mockImplementation(async request => ({ ok: true, result: { activationId: 'isolated-home', env: {},
+      connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, registration: { v: 1, activationId: 'isolated-home',
+        runKey: request.runId, agentId: request.agentId, materializationKey: request.runId, sessionDirectory: request.cwd,
+        connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, connectedServiceSelectionsEnv: {}, materializedRoot: null } } }));
+    onTestFinished(() => { materializeRequesterHome.mockReset(); });
     const observations: unknown[] = [];
     let nativeFailure: unknown;
     const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async (request, context) => {
@@ -4430,7 +4447,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         idleTtlSeconds: 60,
       });
 
-      expect(manager.get(started.runId)?.status).toBe('running');
+      expect(manager.get(started.runId)?.status, JSON.stringify(manager.get(started.runId)?.error)).toBe('running');
 
       nowMs = 59_999;
       await vi.advanceTimersByTimeAsync(59_999);
@@ -4561,7 +4578,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       expect(welcomed.ok).toBe(true);
       const prompt = prompts.at(-1);
       expect(prompt).toContain('RPC_ACCOUNT_PERSONA');
-      expect(prompt).toContain('RPC_PROFILE_PERSONA');
+      // Lasting guidance of a Session comes from its Role; the Preset it started from adds none.
+      expect(prompt).not.toContain('RPC_PROFILE_PERSONA');
       expect(prompt).toContain('RPC_TARGET_PERSONA_CURRENT');
       expect(prompt).not.toContain('RPC_TARGET_PERSONA_OLD');
       expect(prompt).not.toContain('misleading-history-profile');

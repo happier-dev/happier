@@ -62,8 +62,8 @@ import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION
 import { createCommittedExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
-import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema,
-  ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '@happier-dev/protocol';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentMutationBatchRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1 } from '@happier-dev/protocol';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '@/api/artifacts/accountArtifactStore';
@@ -349,20 +349,23 @@ else if (args[0] === 'review') {
             if (String(url).includes('/v1/artifacts')) return artifactPost!(url, body, config);
             const availability = absentAccountPluginAvailabilityHttpResponse(String(url), body);
             if (availability) return availability;
-            if (String(url).endsWith('/v1/reviews/comments/mutations/prepare')) {
-              const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+            if (String(url).endsWith('/v1/reviews/comments/mutations/prepareBatch')) {
+              const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
+              const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item?.input);
               const result = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'owner',
                 actor: { kind: 'agent', agentId: engine!.agent.id, sessionId: 'review-owner-session' }, current: [],
                 runtime: { now: () => 1, createId: kind => kind === 'review-comment' ? 'comment-coderabbit-1' : `${kind}-1` } });
               prepared = result.records;
-              return { status: 200, data: { v: 1, receipt: 'comment-fixture-receipt', request, ...result, replayed: false } };
+              return { status: 200, data: { items: [{ ok: true,
+                value: { v: 1, receipt: 'comment-fixture-receipt', request, ...result, replayed: false } }] } };
             }
-            if (String(url).endsWith('/v1/reviews/comments/mutations/commit')) {
-              const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
-              const stored = request.records.map(row => ({ v: 1, structural: prepared.find(item => item.structural.id === row.commentId)!.structural,
-                sensitiveEnvelope: row.sensitiveEnvelope }));
+            if (String(url).endsWith('/v1/reviews/comments/mutations/commitBatch')) {
+              const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
+              const request = ReviewCommentCommitMutationRequestV1Schema.parse(item?.input);
+              const stored = request.records.map(row => ({ structural: prepared.find(record => record.structural.id === row.commentId)!.structural,
+                source: { v: 1, layout: 'canonical_v1', envelope: row.sensitiveEnvelope } }));
               comments.push(...stored);
-              return { status: 200, data: { v: 1, comments: stored, replayed: false, failed: [] } };
+              return { status: 200, data: { items: [{ ok: true, value: { v: 1, comments: stored, replayed: false, failed: [] } }] } };
             }
             throw new Error('Unexpected fixture Home request');
           });
@@ -890,11 +893,12 @@ else if (args[0] === 'review') {
       phase = 'failed provider load';
       failLoad = true;
       await expect(bridge.ensure(started.runId, { resume: true })).resolves.toMatchObject({
-        ok: false, errorCode: intent === 'agent' ? 'execution_run_failed' : 'execution_run_not_allowed',
+        ok: false, errorCode: intent === 'agent' ? 'execution_run_failed' : 'VOICE_AGENT_START_FAILED',
       });
       const terminalMarker = (await listExecutionRunMarkersForRehydration()).find((marker) => marker.runId === started.runId);
       if (intent === 'agent') {
-        expect(bridge.get(started.runId)?.launch).toEqual({ ...retainedLaunch, connectedServicesSelectionAgent: agent });
+        // A settled Run keeps no live Agent handle.
+        expect(bridge.get(started.runId)?.launch).toEqual(retainedLaunch);
         expect(bridge.get(started.runId)).toMatchObject({ status: 'failed', error: { code: 'execution_run_failed' } });
         expect(terminalMarker).toMatchObject({ status: 'failed', errorCode: 'execution_run_failed' });
       } else {

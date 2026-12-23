@@ -56,6 +56,13 @@ vi.mock('@/persistence', async importOriginal => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readStoredCredentials: async () => ({ token, encryption: null }),
 }));
+// The daemon's control route is another process; it prepares the home of a Run another Account asked for.
+vi.mock('@/daemon/controlClient', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/controlClient')>(),
+  requestExecutionRunConnectedServicesMaterialization: async (input: { activationId?: string; connectedServices: unknown }) => ({ ok: true,
+    result: { activationId: input.activationId ?? 'activation', env: {}, connectedServicesBindings: input.connectedServices } }),
+  releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
+}));
 
 afterAll(async () => {
   await pluginReloadController.shutdown();

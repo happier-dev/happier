@@ -88,7 +88,8 @@ it.each([
     runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } satisfies RoleArtifactV1;
   let roleAvailable = true;
   try {
-    await withAdmittedSessionRun({ directOwner: true, machineRunOwner: machineIngress && !agentIngress, reviewComments: comments,
+    await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repository.rootPath,
+      machineRunOwner: machineIngress && !agentIngress, reviewComments: comments,
       registerArtifactHome: (home, { accountId, token }) => {
         home.addHook('onRequest', async (request, reply) => {
           if (!request.url.startsWith('/v1/artifacts')) return;
@@ -403,9 +404,9 @@ it.each([
         if (!sessionOwnerIngress) {
           currentRoles = {};
           roleAvailable = false;
-          // Typed Account lookup failures take precedence over missing start context.
+          // The Account no longer has this Role, which names the refusal over a missing start context.
           expect(await executeRound()).toMatchObject({ ok: false,
-            ...(agentIngress ? {} : { errorCode: 'account_role_overrides_unavailable' }) });
+            ...(agentIngress ? {} : { errorCode: 'role_target_unavailable' }) });
         }
       } finally {
         restoreTransport?.();
@@ -431,8 +432,8 @@ it.each([
   { ambientAccountId: 'custodian', detachedWorkflow: false },
   { ambientAccountId: undefined, detachedWorkflow: true },
 ])('prepares a captured Review as its requester (ambient Account $ambientAccountId, detached Workflow $detachedWorkflow)', async ({ ambientAccountId, detachedWorkflow }) => {
-  await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
-    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-account-' });
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-account-' });
+  await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repository.rootPath, run: async fixture => {
     const registration = createGitScmBackendRuntimeRegistration();
     const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
       definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',

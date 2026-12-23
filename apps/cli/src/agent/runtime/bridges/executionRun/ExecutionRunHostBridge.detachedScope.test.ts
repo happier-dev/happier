@@ -29,10 +29,8 @@ import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOc
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import type {
-  AgentExecutionRunEvent,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
-  AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentRuntime,
   AgentSessionExecutionRunRuntimeFactoryV1,
@@ -1061,10 +1059,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
   });
 
   it('surfaces detached execution-run Workflow persistence capacity failure through the exact Run input', async () => {
-    const runtimeListeners = new Set<(event: AgentExecutionRunEvent) => void>();
-    const runtimeEvents: AgentExecutionRunEvent[] = [];
     let executionRunContext: AgentExecutionRunRuntimeContextV1 | null = null;
-    let sequence = 0;
     const providerExecution = vi.fn();
     const publishRequestAndWait = vi.fn(async () => { throw createWorkflowInteractionCapacityError(); });
     const permissionRequestStore = {
@@ -1075,51 +1070,32 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       completeRequest: vi.fn(async () => false),
       retireCompletedRequestsForTurn: vi.fn(async () => undefined),
     };
-    const executionRunContextV1 = { async open(request: { runId: string }, context: AgentExecutionRunRuntimeContextV1) {
+    const executionRunContextV1: AgentSessionExecutionRunRuntimeFactoryV1 = { async openConversation(_request, context) {
       executionRunContext = context;
-      const emit = (event: AgentExecutionRunEvent) => {
-        runtimeEvents.push(event);
-        for (const listener of runtimeListeners) listener(event);
-      };
-      const execute = async () => {
-        emit({ kind: 'run-start', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence });
-        try {
-          await context.services.interactions.requestApproval({
+      let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+      return {
+        watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+        async send(input) {
+          const { turnId } = input.delivery;
+          listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+          void context.services.interactions.requestApproval({
             kind: 'approval', title: 'Allow write?',
             subject: { kind: 'tool', name: 'Write', input: { path: '/repo/a.txt' } },
-          });
-          providerExecution();
-        } catch (error) {
-          emit({
-            kind: 'run-failed', runId: request.runId, sequence: ++sequence, emittedAtMs: sequence,
-            diagnostic: {
-              code: (error as { code?: string }).code ?? 'generic_failure',
-              message: error instanceof Error ? error.message : 'failure',
-              severity: 'error',
-            },
-          });
-        }
-      };
-      void execute();
-      return {
-        async send(_input) {
-          return { status: 'admitted' as const };
-        },
-        async stop() { return { status: 'requested' as const }; },
-        watch(listener) {
-          runtimeListeners.add(listener);
-          for (const event of runtimeEvents) listener(event);
-          return { dispose() { runtimeListeners.delete(listener); } };
+          }).then(() => {
+            providerExecution();
+            listener?.({ kind: 'turn-complete', turnId });
+          }, (error: unknown) => listener?.({ kind: 'turn-failed', turnId, diagnostic: {
+            code: (error as { code?: string }).code ?? 'generic_failure',
+            message: error instanceof Error ? error.message : 'failure',
+            severity: 'error',
+          } }));
+          return { status: 'admitted' };
         },
         async dispose() {},
-      } satisfies AgentExecutionRunRuntime;
+      };
     } };
-    const agentRuntime: AgentRuntime = {
-      sessions: {
-        open: vi.fn(),
-        executionRunContextV1,
-      },
-    } as unknown as AgentRuntime;
+    const agentRuntime: AgentRuntime = { sessions: { open: vi.fn(), executionRunContextV1 } };
     const lease = {
       pluginId: 'acme.agent', pluginVersion: '1.0.0', agentId: 'acme.agent/default',
       localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true,

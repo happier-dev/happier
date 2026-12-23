@@ -150,7 +150,7 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
     const command = scmRuntime.runScmCommand;
     // The Git write boundary rejects endpoint retention; snapshot creation and cleanup stay real.
     vi.spyOn(scmRuntime, 'runScmCommand').mockImplementation(async (request) => request.args[0] === 'update-ref'
-      && request.args[1]?.startsWith('refs/happier/comparisons/')
+      && request.stdin?.includes('create refs/happier/comparisons/')
       ? { success: false, stdout: '', stderr: 'Endpoint retention denied', exitCode: 1 } : command(request));
     await expect(captureScmComparison({ cwd, source: { kind: 'workingTree' } })).rejects.toThrow('Endpoint retention denied');
     expect(git(cwd, ['for-each-ref', '--format=%(refname)', 'refs/happier/checkpoints/'])).toBe('');

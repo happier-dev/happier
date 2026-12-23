@@ -175,10 +175,7 @@ it('carries a protected encrypted requester from signed Start into the native ch
         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
         serverIdentityId: home, machineId: installed.machineId, installationId, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
         requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId },
-      } }), credentials: {
-        token: fixture.credentials.token, encryption: { publicKey: Buffer.alloc(32, 7).toString('base64'),
-          machineKey: Buffer.alloc(32, 8).toString('base64') },
-      }, purpose: { kind: 'machine_rpc', method, params },
+      } }), credentials: { token: fixture.credentials.token }, purpose: { kind: 'machine_rpc', method, params },
       installationPublicKey: Buffer.from(publicKey, 'base64url'), randomBytes: nacl.randomBytes });
     const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: installed.machineId,
       encryptionMode: 'plain', protectedSessionRequester: { accountId: requester.accountId, homeServerIdentityId: home },

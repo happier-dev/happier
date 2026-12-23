@@ -289,10 +289,10 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     if (!sourceCustody) throw new Error('Native review source was not admitted');
     const providerSnapshot = usesSavedProvider ? await createSavedProviderSnapshot(fixture) : undefined;
     bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath,
-      happyHomeDir: home.directory, machineId, resolveAccountSettings: async () => ({}),
+      happyHomeDir: home.directory, machineId, runtimeAccountId: 'fixture-account', resolveAccountSettings: async () => ({}),
       ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
       sendAcp: async () => {}, resolveExecutionRunProfileCatalog: () => ({ profileCatalog, engineRegistry }) });
-    const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget,
+    const started = await bridge.start({ sessionId: null, intent: 'review', backendTarget, admittedAccountId: 'fixture-account',
       runnerAgentTarget: reviewer.runnerAgentTarget, modelSelection: reviewer.modelSelection,
       sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({ updatedAt: 1,
         overrides: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAt: 1 } } }),

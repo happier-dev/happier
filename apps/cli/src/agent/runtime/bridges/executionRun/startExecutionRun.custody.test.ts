@@ -291,11 +291,13 @@ describe('execution run start transcript custody', () => {
       let settled = false;
       try {
         await publishing;
-        expect(runs.get(run.runId)?.status).toBe('succeeded');
+        // The result stays pending until its transcript write is accepted.
+        expect(runs.get(run.runId)?.status).toBe('running');
         const wait = waitForExecutionRunTerminal({
           runId: run.runId, timeoutMs: null, condition,
           readRun: async ({ runId }) => ({ ok: true as const, data: { run: runs.get(runId) } }),
           waitForTerminal: async () => { await completed; },
+          waitForChange: async () => { await completed; },
         }).then((result) => { settled = true; return result; });
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(settled).toBe(false);
@@ -642,29 +644,23 @@ describe('execution run start transcript custody', () => {
         voiceAgentManager,
       });
 
-      const startOutcome = await Promise.race([
-        startPromise.then((started) => ({ kind: 'started' as const, started })),
-        new Promise<{ kind: 'still_waiting' }>((resolve) => {
-          setTimeout(() => resolve({ kind: 'still_waiting' }), 30);
-        }),
-      ]);
-      expect(startOutcome).toMatchObject({ kind: 'started' });
-      if (startOutcome.kind !== 'started') throw new Error('run handle was withheld');
+      // The Agent has not answered yet; a withheld handle never settles here.
+      const started = await startPromise;
 
       releaseResumeSupport();
-      const controller = controllers.get(startOutcome.started.runId);
+      const controller = controllers.get(started.runId);
       if (!controller || controller.kind !== 'backend') throw new Error('backend controller missing');
       await (controller as typeof controller & { provisioningPromise?: Promise<void> }).provisioningPromise;
 
       expect(enqueueRetainedRunInitialInput).toHaveBeenCalledTimes(2);
       expect(enqueueRetainedRunInitialInput).toHaveBeenNthCalledWith(1, {
-        runId: startOutcome.started.runId,
+        runId: started.runId,
         text: 'Initial lazy work.',
         localId: 'workflow-input-lazy',
         requestedAction: { v: 1, kind: 'enqueue' },
       });
       expect(enqueueRetainedRunInitialInput).toHaveBeenNthCalledWith(2, {
-        runId: startOutcome.started.runId,
+        runId: started.runId,
         text: 'Initial lazy work.',
         localId: 'workflow-input-lazy',
         requestedAction: { v: 1, kind: 'enqueue' },
@@ -672,14 +668,14 @@ describe('execution run start transcript custody', () => {
       expect(provisionRuntime).toHaveBeenCalledOnce();
       expect(attachRetainedRunSessionInput).toHaveBeenCalledOnce();
       expect(controller.runtimeId).toBe('child_runtime_1');
-      expect(runs.get(startOutcome.started.runId)).toMatchObject({
+      expect(runs.get(started.runId)).toMatchObject({
         status: 'running',
         error: {
           code: 'execution_run_initial_input_outcome_unknown',
           message: 'pending admission outcome unknown',
         },
       });
-      expect(controllers.has(startOutcome.started.runId)).toBe(true);
+      expect(controllers.has(started.runId)).toBe(true);
     } finally {
       releaseResumeSupport();
       for (const controller of controllers.values()) {

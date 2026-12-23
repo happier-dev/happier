@@ -196,7 +196,7 @@ describe('initial generation context', () => {
             const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
               checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
               buildContext: async () => { throw new Error('Protocol description must not discover native agents'); } });
-            return readExecutionRunProtocolV2Support({ supported: true, response: capabilities.describe() }, requirement, options?.signal);
+            return readExecutionRunProtocolV2Support({ supported: true, response: await capabilities.describe() }, requirement, options?.signal);
           } finally { env.restore(); }
         },
         executionRunGet: async () => { throw new Error('Retired Run transport is unavailable'); },

@@ -116,7 +116,7 @@ describe('terminal Run approval occurrence custody', () => {
       expectedServerRevision: 1, expectedBodyVersion: 1, nextBody: 'Approved edit', clientMutationId: 'edit',
     }, {
       surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'srv_home',
-      actionRequestId: 'request', defaultSessionId: 'session', defaultSessionMachineId: 'machine',
+      runtimeAccountId: 'account', actionRequestId: 'request', defaultSessionId: 'session', defaultSessionMachineId: 'machine',
       runtimeRunId: run.runId, runtimeRunOccurrenceId: 'original-occurrence',
       actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
       reviewCommentPrincipal: { actor: { kind: 'agent', agentId: 'acme.external/agent', sessionId: 'session' } },

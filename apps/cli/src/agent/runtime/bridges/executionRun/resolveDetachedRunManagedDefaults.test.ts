@@ -155,7 +155,7 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
   vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
   const prepared = await prepareRequesterAccountActionContext({
     authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-      credentials: { token: f.bootstrap.credentials.token, encryption: null },
+      credentials: { token: f.bootstrap.credentials.token },
       installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
     purpose, machineId: 'machine', installationId: f.installation.installationId,
     installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),

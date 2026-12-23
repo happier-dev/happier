@@ -5,6 +5,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createExecutionRunRpcActionDeps } from './dispatchExecutionRunRpcAction';
 
 vi.mock('node:fs', async original => {
@@ -17,6 +18,7 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
     if (!fixture.bridge) throw new Error('Missing real Run host');
     const manager = fixture.bridge;
+    const { accountId, machineId, installationId } = fixture.requesterWorkAttributionV1;
     // The authored external Agent SDK is the process boundary. All Run,
     // configuration, invocation admission and lifecycle owners remain real.
     fixture.nativeOpen.mockImplementation(async request => {
@@ -34,11 +36,14 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
           emit?.({ ...base(), kind: 'turn-complete', turnId });
           return { status: 'admitted' };
         },
+        // The fixture Agent declares cancel, so its Session must offer it.
+        async cancel(input) { return { status: 'requested', turnId: input.turnId }; },
         async dispose() {},
       };
     });
     const deps = createExecutionRunRpcActionDeps({ manager,
       context: { sessionId: fixture.session.sessionId, cwd: fixture.directory,
+        ...fixture.requesterWorkAttributionV1, runtimeAccountId: accountId,
         getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }) }) },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
       isExecutionRunsEnabled: () => true,
@@ -53,15 +58,22 @@ it('retains only the exact signed Voice root when fresh Ensure-or-Start creates 
     for (const proof of ['matching-root', 'wrong-root', 'unsigned'] as const) {
       // This is the already-verified private Account RPC boundary, not a
       // public Run field. The production socket opener verifies its signature.
-      const context: NonNullable<Parameters<NonNullable<typeof deps.executionRunEnsureOrStart>>[2]> = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' },
+      const context: NonNullable<Parameters<NonNullable<typeof deps.executionRunEnsureOrStart>>[2]> = { surface: 'voice', authority: 'present_user', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
         ...(proof === 'unsigned' ? {} : { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
-          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice',
-            authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation', machineId: 'machine',
+          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, installationId, machineId,
             actionId: proof === 'matching-root' ? 'execution.run.ensure_or_start' : 'execution.run.start',
-            requestId: `voice-${proof}`, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
+            requestId: `voice-${proof}`, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId } },
         }) }),
       };
-      const result = await deps.executionRunEnsureOrStart!(fixture.session.sessionId, { start }, context);
+      // The Machine's own admission of this request, as its RPC receiver keeps it.
+      const caller: RpcActionExecutorContext = { surface: 'voice', authority: 'present_user', runtimeAccountId: accountId,
+        actionCaller: { kind: 'host' }, serverId: fixture.requesterWorkAttributionV1.serverId,
+        externalActionExecutionAuthorization: context.externalActionExecutionAuthorization,
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId,
+          role: 'manage', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true };
+      const result = await deps.executionRunEnsureOrStart!(fixture.session.sessionId, { start }, { ...context, runtimeAccountContext: caller });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, created: true, runId: expect.any(String) });
       if (!('runId' in result) || typeof result.runId !== 'string') throw new Error('Missing created Run');
       if (proof === 'matching-root') {

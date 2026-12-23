@@ -36,6 +36,8 @@ import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
   AgentExecutionRunConversationEventV1,
   AgentSessionRuntimeEvent,
@@ -113,6 +115,13 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       nativeToolEnvironment: { HAPPIER_JS_RUNTIME_PATH: process.execPath },
       run: async fixture => {
         runScmExecutable(fixture.directory, 'git', ['init']);
+        if (explicitRunner) {
+          // The reviewer launches the chosen Agent's own CLI, so this Machine has one.
+          const runnerBin = join(fixture.directory, 'tools', 'runner-bin');
+          await mkdir(runnerBin, { recursive: true });
+          vi.stubEnv(resolveAgentCliOverrideEnvKey('codex'), writeExecutableShimSync({ dir: runnerBin, fileName: 'codex',
+            contents: '#!/bin/sh\nprintf "selected-runner\\n"\n' }));
+        }
         const dependency = CLAWPATCH_PLUGIN.manifest.contributes?.managedDependencies?.find(item => item.id === 'review-executable');
         const source = dependency?.sources.find(item => item.kind === 'managedJavaScriptPackage');
         if (!dependency || source?.kind !== 'managedJavaScriptPackage') throw new Error('Missing managed clawpatch package declaration');
@@ -171,7 +180,9 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
             modelSelection: { agentTargetKey: resolveBackendTargetKeyV2(explicitRunner ? runnerAgentTarget
               : { kind: 'agent', identity: { pluginId: CLAWPATCH_PLUGIN.manifest.id, localId: 'clawpatch' } }),
               providerConnectionId: null, modelId: 'machine-login-model' } }],
-        }, { surface: 'ui' });
+          // The Session's RPC adapter names its own Home and Account on every Action.
+        }, { surface: 'ui', serverId: fixture.requesterWorkAttributionV1.serverId,
+          runtimeAccountId: fixture.requesterWorkAttributionV1.accountId });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
           result: { results: [{ ok: true, result: { runId: expect.any(String) } }] } });
         const payload = result.ok && result.result as { results: [{ result: { runId: string } }] };
@@ -583,8 +594,8 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const failure = await rawStart(fixture);
       expect(failure).toMatchObject({ ok: false, errorCode: 'native_agent_privileged_effect_outcome_unknown',
         details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
-        failureCause: { phase: 'execution.run.start', errorClass: 'Error',
-          errorCode: 'native_agent_privileged_effect_outcome_unknown', httpStatus: null } });
+        failureCause: { phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError',
+          errorCode: 'native_agent_privileged_effect_outcome_unknown', httpStatus: 500 } });
       expect(Object.keys(failure)).toEqual(expect.arrayContaining(['ok', 'error', 'errorCode', 'details', 'failureCause']));
       expect(failure).not.toHaveProperty('cause');
       expect(failure).not.toHaveProperty('stack');

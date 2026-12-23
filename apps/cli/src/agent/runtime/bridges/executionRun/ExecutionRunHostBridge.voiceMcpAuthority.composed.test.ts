@@ -317,10 +317,11 @@ describe('OpenCode Voice authority through shared MCP', () => {
     vi.stubEnv('HAPPIER_HOME_DIR', home); vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1'); reloadConfiguration();
     const serverIdentityId = `srv_voice_acp_authority_${canApprove}`;
     const serverId = await homes.addHome({ name: 'OpenCode Voice MCP', serverUrl: `https://voice-acp-authority-${canApprove}.test`,
-      serverIdentityId, accountId: 'alice', currentAccount: true });
+      serverIdentityId, accountId: 'alice', currentAccount: true,
+      // Voice on, without the hosted service, in both the public and the signed-in features answer.
+      hostedVoiceEnabled: false });
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
-    homes.answer(serverId, '/v1/features', { body: features });
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice, canApproveRequests: canApprove } } };
     let version = 1;
     homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
@@ -451,7 +452,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
             metadata: JSON.stringify(session.getMetadataSnapshot()) })] }) };
         throw new Error(`Unexpected Home request ${path}`);
       });
-      const createBridge = () => new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: home, happyHomeDir: home, sendAcp: async () => {},
+      const createBridge = () => new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: home, happyHomeDir: home, runtimeAccountId: 'alice', sendAcp: async () => {},
         resolveRunReportPolicy: async () => ({ preset: 'important' }), resolveAccountSettingsSnapshot: async () => snapshot,
         sessionInteractionHost: { session, machineId: 'voice-machine', permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Voice ACP]' }),
           // The parent Session's applied provider selection is supplied by its
@@ -475,7 +476,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
       bridge = createBridge();
       let admittedStartInput: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
       let producedStart: Awaited<ReturnType<ReturnType<typeof createActionExecutor>['execute']>> | undefined;
-      const createDeps = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps({ manager, context: { sessionId: session.sessionId, cwd: home,
+      const createDeps = (manager: ExecutionRunHostBridge) => createExecutionRunRpcActionDeps({ manager, context: { sessionId: session.sessionId, cwd: home, machineId: 'voice-machine', serverId, runtimeAccountId: 'alice',
         getServerFeaturesSnapshot: () => ({ status: 'ready', features }) },
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }), isExecutionRunsEnabled: () => true });
       let deps = createDeps(bridge);
@@ -518,7 +519,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
           purpose: input.purpose ?? { kind: 'external_action' }, ...(input.signal ? { signal: input.signal } : {}) }),
       });
       registerExecutionRunActionRpcHandlers(rpc, { defaultSessionId: session.sessionId, serverId, runtimeAccountId: 'alice',
-        executor: createExecutionRunRpcActionExecutor({ manager: bridge, context: { sessionId: session.sessionId, cwd: home,
+        executor: createExecutionRunRpcActionExecutor({ manager: bridge, context: { sessionId: session.sessionId, cwd: home, machineId: 'voice-machine', serverId, runtimeAccountId: 'alice',
           getServerFeaturesSnapshot: () => ({ status: 'ready', features }) },
           policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
           isExecutionRunsEnabled: () => true }) });
@@ -556,6 +557,10 @@ describe('OpenCode Voice authority through shared MCP', () => {
             const result = await rpc.handleRequest({ method: packet.method, params: packet.params, requestId: packet.requestId,
               authorization: { kind: 'session.write', sessionId: session.sessionId },
               callerAuthority: execution ? resolveExternalActionRootInvocationAuthority(execution.authorization) : 'account_automation',
+              // Home sends the Machine it admitted with every attached Run start.
+              ...(packet.method === `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` ? { machineAdmission: {
+                actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'voice-machine',
+                installationId: 'voice-installation', role: 'manage' as const, encryptionMode: 'plain' as const } } : {}),
               ...(execution ? { callerInputAuthorization: execution.authorization } : {}) });
             acknowledge({ ok: true, result });
           })().catch(error => acknowledge({ ok: false, error: String(error) }));

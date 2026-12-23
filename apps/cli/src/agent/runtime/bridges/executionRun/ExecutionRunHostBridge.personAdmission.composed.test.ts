@@ -43,7 +43,9 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
         isExecutionRunsEnabled: () => true,
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
     });
-    return { actions, bridge, context };
+    // The Session's action adapter names its own Account on every start.
+    const { runtimeAccountId } = context;
+    return { actions, bridge, context, runtimeAccountId };
 }
 
 describe('present-user attached Run admission', () => {
@@ -86,14 +88,14 @@ it.each(['authenticatedAccount', 'authenticatedMachine'] as const)(
         const native = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(native.open);
         const sessionId = fixture.session.sessionId;
-        const { actions, bridge } = admittedRunActions(fixture);
+        const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
         const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
         const rawStart = await actions.execute('execution.run.start', {
             sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
             permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
             launchOrigin,
             modelSelection: null, connectedServices: null,
-        }, { surface: 'rpc', authority: 'present_user', executionRunLaunchOrigin: launchOrigin,
+        }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
             rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
         if (!rawStart.ok) throw new Error(JSON.stringify(rawStart));
         const started = ExecutionRunStartResponseSchema.parse(rawStart.result);
@@ -128,13 +130,13 @@ it.each(['shared editor', 'unverified owner', 'plugin caller'] as const)(
                 const native = createNativeSessionBoundary();
                 fixture.nativeOpen.mockImplementation(native.open);
                 const sessionId = fixture.session.sessionId;
-                const { actions, bridge } = admittedRunActions(fixture);
+                const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
                 const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
                 const result = await actions.execute('execution.run.start', {
                     sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
                     permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived',
                     ioMode: 'streaming', launchOrigin, modelSelection: null, connectedServices: null,
-                }, { surface: 'rpc', authority: 'present_user', executionRunLaunchOrigin: launchOrigin,
+                }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
                     rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
                 if (!result.ok) throw new Error(JSON.stringify(result));
                 const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
@@ -172,13 +174,13 @@ it('keeps the Session ceiling for a person’s Pending input to an agent-started
             const native = createNativeSessionBoundary();
             fixture.nativeOpen.mockImplementation(native.open);
             const sessionId = fixture.session.sessionId;
-            const { actions, bridge, context } = admittedRunActions(fixture);
+            const { actions, bridge, context, runtimeAccountId } = admittedRunActions(fixture);
             const caller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
             const rawStart = await actions.execute('execution.run.start', {
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
                 instructions: 'Agent launch', permissionMode: 'workspace_write', retentionPolicy: 'resumable',
                 runClass: 'long_lived', ioMode: 'streaming', modelSelection: null, connectedServices: null,
-            }, { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+            }, { surface: 'agent', authority: 'account_automation', runtimeAccountId, actionCaller: caller,
                 callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
                 defaultSessionMachineId: context.machineId,
                 agentStartContext: { caller, baseline: { machineId: context.machineId, directory: context.cwd },

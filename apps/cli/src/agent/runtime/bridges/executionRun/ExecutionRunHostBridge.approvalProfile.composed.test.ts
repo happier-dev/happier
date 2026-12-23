@@ -7,6 +7,7 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { listExecutionRunMarkers, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import * as executionRunRegistry from '@/daemon/executionRunRegistry';
 
@@ -35,7 +36,13 @@ it('retains only the selected approval profile reference and persists attachment
 
 it('retains the selected running approval profile once', async () => {
   await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
-    const started = await fixture.start({ approvalProfileId: 'builtin:apply-safe' });
+    const native = createNativeSessionBoundary();
+    fixture.nativeOpen.mockImplementation(native.open);
+    const started = await fixture.start({ approvalProfileId: 'builtin:apply-safe', localInputId: 'first-input' });
+    // The start saves its own progress until the Agent has taken the first input.
+    await native.waitForInputs(1);
+    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(started.runId))?.state)
+      .toMatchObject({ inputTurns: { current: { state: 'active' } } }));
     const retain = vi.spyOn(executionRunRegistry, 'retainExecutionRunState');
     retain.mockClear();
 

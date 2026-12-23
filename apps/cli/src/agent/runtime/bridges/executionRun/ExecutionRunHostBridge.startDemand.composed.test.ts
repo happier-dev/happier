@@ -101,7 +101,8 @@ describe('ExecutionRunHostBridge new Run demand', () => {
         };
         const started = await actions.execute(actionId, actionId === 'execution.run.start' ? request
           : { sessionId: fixture.session.sessionId, start: request },
-        { authority: 'present_user', surface: 'rpc', defaultSessionId: fixture.session.sessionId });
+        { authority: 'present_user', surface: 'rpc', defaultSessionId: fixture.session.sessionId,
+          runtimeAccountId: fixture.requesterWorkAttributionV1.accountId });
         expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
         const voice = fixture.bridge!.listPublic().find(run => run.intent === 'voice_agent');
         expect(voice?.error).toBeUndefined();
@@ -115,7 +116,8 @@ describe('ExecutionRunHostBridge new Run demand', () => {
       }
       expect(fixture.bridge!.get('unrelated-retained-a')).toBeNull();
       expect(await actions.execute('execution.run.list', { sessionId: fixture.session.sessionId },
-        { authority: 'present_user', surface: 'rpc', defaultSessionId: fixture.session.sessionId }))
+        { authority: 'present_user', surface: 'rpc', defaultSessionId: fixture.session.sessionId,
+          runtimeAccountId: fixture.requesterWorkAttributionV1.accountId }))
         .toMatchObject({ ok: true });
       expect(fixture.bridge!.get('unrelated-retained-a')).toMatchObject({ status: 'succeeded' });
     } });
