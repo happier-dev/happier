@@ -4,6 +4,16 @@ export function asRecord(value: unknown): Readonly<Record<string, unknown>> | nu
     : null;
 }
 
+/** The durable V2 execution outcome carried by an idle history row. */
+export function readOpenCodeV2IdleMessage(info: Readonly<Record<string, unknown>>) {
+  if (info.type !== 'idle' && info.role !== 'idle') return null;
+  const outcome = info.outcome;
+  return {
+    outcome: outcome === 'succeeded' || outcome === 'failed' || outcome === 'interrupted' ? outcome : null,
+    error: info.error,
+  };
+}
+
 /** OpenCode V1 names the error, while V2 tags it with a type. */
 export function isOpenCodeNativeAbortError(value: unknown): boolean {
   const error = asRecord(value);

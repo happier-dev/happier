@@ -1,4 +1,4 @@
-import { asRecord, isOpenCodeNativeAbortError } from './openCodeParsing.js';
+import { asRecord, isOpenCodeNativeAbortError, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
 import { classifyOpenCodeAssistantCompletion } from './transcript/projection/index.js';
 
 export type OpenCodeNativeChildStatus = 'running' | 'completed' | 'failed' | 'aborted';
@@ -9,10 +9,11 @@ export function readOpenCodeNativeChildOutcome(messages: readonly unknown[]): Ex
     const entry = asRecord(messages[index]);
     const info = asRecord(entry?.info) ?? entry;
     if (!info) continue;
-    if (info.type === 'idle' || info.role === 'idle') {
-      if (info.outcome === 'succeeded') return 'completed';
-      if (info.outcome === 'failed') return 'failed';
-      if (info.outcome === 'interrupted') return 'aborted';
+    const idle = readOpenCodeV2IdleMessage(info);
+    if (idle) {
+      if (idle.outcome === 'succeeded') return 'completed';
+      if (idle.outcome === 'failed') return 'failed';
+      if (idle.outcome === 'interrupted') return 'aborted';
       return null;
     }
     // A new prompt invalidates an earlier execution's outcome.

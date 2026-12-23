@@ -497,7 +497,15 @@ export function normalizeOpenCodeV2Message(params: Readonly<{
   }
 
   return {
-    info: { ...base, ...(type ? { type } : {}), ...(type === 'idle' ? { outcome: record.outcome } : {}) },
+    info: {
+      ...base,
+      ...(type ? { type } : {}),
+      ...(type === 'idle' ? {
+        sessionID: params.sessionId,
+        outcome: record.outcome,
+        ...(record.error === undefined ? {} : { error: record.error }),
+      } : {}),
+    },
     parts: [],
   };
 }

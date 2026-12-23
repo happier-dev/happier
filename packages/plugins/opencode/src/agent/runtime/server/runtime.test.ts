@@ -921,6 +921,36 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
+  it('fails a V2 native command when its execution fails before the callback returns', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    vi.mocked(client.appCommands).mockResolvedValue([{ name: 'review' }]);
+    const runtime = await createStartedRuntime({ ctx, harness, client, dialect: 'v2' });
+    let acceptCommand!: () => void;
+    vi.mocked(client.sessionCommand).mockImplementationOnce(() => new Promise<void>(resolve => { acceptCommand = resolve; }));
+    const error = { type: 'output-limit', message: 'Native command exceeded the output limit' };
+    beginTestHostTurn(runtime);
+    const send = runtime.sendTurnPrompt('/review').catch((cause: unknown) => cause);
+    try {
+      await vi.waitFor(() => expect(client.sessionCommand).toHaveBeenCalledTimes(1));
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses-1' }));
+      client.setMessages(normalizeOpenCodeV2Messages([
+        { id: 'command-idle', type: 'idle', time: { created: Date.now() }, outcome: 'failed', error },
+      ], 'ses-1'));
+      await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error }));
+      acceptCommand?.();
+      await send;
+      expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
+        expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
+          sanitizedPreview: expect.stringContaining(error.message),
+        }) }),
+      ]);
+    } finally {
+      acceptCommand?.();
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it('streams parent inference witnessed after a native callback and keeps provider controls active', async () => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();
@@ -6794,6 +6824,47 @@ describe('createOpenCodeServerRuntime', () => {
         failureCause: expect.objectContaining({ failureReason: 'authentication_required', httpStatus: 401 }),
       }),
     })]);
+  });
+
+  it.each(['succeeded', 'failed'] as const)('settles V2 output-limit continuations across native inputs in one execution (%s)', async (outcome) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let userMessageId = '';
+    client.sessionPromptImplementation.mockImplementationOnce(async input => {
+      userMessageId = input.messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+
+    const error = { type: 'output-limit', message: 'Response still truncated after output limit continuations' };
+    client.setMessages(normalizeOpenCodeV2Messages([
+      { id: userMessageId, type: 'user', text: 'hello', time: { created: 10 } },
+      { id: 'partial-1', type: 'assistant', finish: 'length', time: { created: 11, completed: 12 } },
+      { id: 'steered-input', type: 'user', text: 'change direction', time: { created: 13 } },
+      { id: 'partial-2', type: 'assistant', finish: 'length', time: { created: 14, completed: 15 } },
+      { id: 'synthetic-continue', type: 'synthetic', time: { created: 16 } },
+      { id: 'last-output', type: 'assistant', finish: outcome === 'succeeded' ? 'stop' : 'length',
+        content: [{ type: 'text', text: 'last assistant output' }], time: { created: 17, completed: 18 } },
+      { id: 'execution-idle', type: 'idle', time: { created: 19 }, outcome, ...(outcome === 'failed' ? { error } : {}) },
+    ], 'ses-1'));
+    const historyReadsBeforeIdle = vi.mocked(client.sessionMessages).mock.calls.length;
+    const frame = normalizeOpenCodeV2Event(`session.execution.${outcome}`, { sessionID: 'ses-1', error });
+    await runtime.handleProviderEvent(frame);
+    const terminal = runtimeEvents.filter(event =>
+      event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
+    expect(terminal).toEqual(outcome === 'succeeded'
+      ? [expect.objectContaining({ kind: 'turn-complete' })]
+      : [expect.objectContaining({
+          kind: 'turn-failed',
+          issue: expect.objectContaining({ sanitizedPreview: expect.stringContaining(error.message) }),
+        })]);
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'transcript-agent-message-committed',
+      turnId: terminal[0]?.turnId,
+      body: expect.objectContaining({ message: 'last assistant output' }),
+    }));
+    expect(vi.mocked(client.sessionMessages).mock.calls.length - historyReadsBeforeIdle).toBe(1);
   });
 
   it('fails the turn when OpenCode V2 refuses the selected variant before any assistant message', async () => {
