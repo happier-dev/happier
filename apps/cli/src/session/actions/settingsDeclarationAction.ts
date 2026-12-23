@@ -17,6 +17,7 @@ import { readPortableDomainSettingBindingV1,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { executeHomeSettingDeclaration, readHomeSettingsDeclarationOwner } from '@happier-dev/protocol/actions/settings/homeSettingsDeclarationAction';
 import { executeTeamSettingDeclaration } from '@happier-dev/protocol/actions/settings/teamSettingsDeclarationAction';
 import { executeSessionAutoFollowSetting } from '@happier-dev/protocol/actions/settings/sessionAutoFollowSettingsAction';
@@ -27,6 +28,7 @@ import { readPortableCatalogAccountSettingBindingV1, PORTABLE_SETTING_VALUE_UNAV
   type PortableVoiceSettingsBindingContextV1 } from '@happier-dev/protocol/actions/settings/catalogAccountSettingBindings';
 
 import type { StoredCredentials } from '@/persistence';
+import { readContributorOwnerSettingRefusal } from './actionPrincipalAccount';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -162,6 +164,8 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   });
   const execute: NonNullable<ActionExecutorDeps['settingsDeclarationAction']> = async ({ actionId, input, context, executeOwnerAction }) => {
     context.signal?.throwIfAborted();
+    const refusal = isSettingsDeclarationWriteActionIdV1(actionId) ? readContributorOwnerSettingRefusal(context) : null;
+    if (refusal) return refusal;
     if (isActionPolicyActionId(actionId)) {
       const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
       if (custody.kind === 'unavailable') return refuse(custody.errorCode);

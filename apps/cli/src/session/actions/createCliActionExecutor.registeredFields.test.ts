@@ -24,8 +24,10 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { prepareHappierMcpToolInventory, registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { SessionConfigOptionRequestSchema } from '@happier-dev/protocol/sessions/control/sessionConfigOptionV1';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionDeps } from './createCliActionDeps';
+import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 
 const boundary = vi.hoisted(() => ({
   session: null as RawSessionRecord | null,
@@ -637,6 +639,66 @@ describe('headless registered Session field Actions', () => {
         expect(await owner.execute(actionId, input, context)).toMatchObject({ ok: true });
         expect(boundary.patches.length).toBeGreaterThan(saved);
       }
+    });
+
+    // The recorded answer as the approval replay hands it to the saver.
+    const answeredBy = (actionId: ActionId, decidingAccountId: string): Partial<ActionExecutorContext> => ({
+      ...approvedBy(actionId, decidingAccountId), bypassApprovals: true,
+      approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+    });
+
+    it('changes the approval profile only for the owner or once the owner approved it', async () => {
+      if (!boundary.session) throw new Error('Missing Home fixture');
+      const actionId = 'session.approval_profile.set';
+      const unprofiled = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 }) };
+      const attach = async (context: ActionExecutorContext) => {
+        boundary.session = unprofiled;
+        return await executor().execute(actionId, { sessionId, serverId: 'home',
+          expectedMetadataRevision: unprofiled.metadataVersion, approvalProfileId: 'builtin:full-trust' }, context);
+      };
+
+      for (const context of [workFor('guest', answeredBy(actionId, 'guest')), workFor('guest', { ...answeredBy(actionId, 'guest'), ...workflow })]) {
+        const refused = await attach(context);
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      }
+      expect(boundary.patches).toEqual([]);
+
+      for (const context of [workFor('guest', answeredBy(actionId, 'owner')), workFor('owner', answeredBy(actionId, 'owner'))]) {
+        const attached = await attach(context);
+        expect(attached, JSON.stringify(attached)).toMatchObject({ ok: true });
+        expect(readBotOwner().runtime?.approvalProfileId).toBe('builtin:full-trust');
+      }
+    });
+
+    it('changes the mode through an Agent option only for the owner or once the owner approved it, and leaves other options open', async () => {
+      const actionId = 'session.config_option.set';
+      const sent: unknown[] = [];
+      const mode = { sessionId, configId: 'mode', valueId: 'full-access' };
+      const effort = { sessionId, configId: 'effort', valueId: 'high' };
+      const notReached = async () => { throw new Error('Only the Machine call belongs to this Action'); };
+      const deps = createCliControlActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId, mode: 'plain', ctx: null,
+        serverId: 'home', serverHttpBaseUrl: 'https://home.example.test' }, {
+        callMachineAction: async call => { sent.push(call.request); return { ...SessionConfigOptionRequestSchema.parse(call.request), metadataVersion: 5 }; },
+        readServerFeaturesSnapshot: async () => undefined, resolveServerRequestHeaders: () => null,
+        resolveTransportForSession: notReached, withProjectHome: operation => operation(),
+      });
+      const owner = createActionExecutor({ ...actionDeps(), sessionConfigOptionSet: deps.sessionConfigOptionSet,
+        clientActionExecute: async ({ actionId: id }) => clientActionUnavailable(id) });
+      const change = (context: ActionExecutorContext, input: typeof mode = mode) => owner.execute(actionId, input,
+        { ...context, expectedSessionMachineId: 'machine', defaultSessionMachineId: 'machine' });
+
+      for (const context of [workFor('guest'), workFor('guest', workflow), workFor('guest', approvedBy(actionId, 'guest'))]) {
+        expect(await change(context)).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+      }
+      expect(sent).toEqual([]);
+
+      const admitted = [workFor('owner'), workFor(null), workFor('guest', approvedBy(actionId, 'owner'))];
+      for (const context of admitted) expect(await change(context)).toMatchObject({ ok: true });
+      expect(sent).toEqual(admitted.map(() => mode));
+
+      expect(await change(workFor('guest'), effort)).toMatchObject({ ok: true });
+      expect(sent.at(-1)).toEqual(effort);
     });
   });
 });

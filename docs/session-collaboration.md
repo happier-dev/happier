@@ -156,8 +156,9 @@ already waiting. The one owner is the `session.permission_mode.set` row in
 `packages/protocol/src/rpc/socketSessionAuthorization.ts`. The other writer of that
 mode, the owner metadata tuple, stays owner-only.
 
-An Agent saves the Session's permission mode and agent mode with the owner's sign-in, so
-work that names another person is refused there: their turn, or a Workflow it started.
+An Agent saves the owner's Account settings and the Session's permission mode, agent mode
+(also when the Agent publishes it as its `mode` option) and approval profile with the owner's
+sign-in, so work that names another person is refused there: their turn, or a Workflow it started.
 Only the owner's approval of that Action admits it. The one predicate, shared with Actions
 that reach the owner's open App, is in `apps/cli/src/session/actions/actionPrincipalAccount.ts`.
 

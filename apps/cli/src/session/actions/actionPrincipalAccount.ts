@@ -15,9 +15,9 @@ const OWNER_TURN_ONLY = {
   error: 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request.',
 };
 
-const OWNER_SAFETY_SETTING_ONLY = {
+const OWNER_SETTING_ONLY = {
   ok: false as const, errorCode: 'permission_denied',
-  error: 'Only the Session owner can change this Session\u2019s permission or agent mode. A mode chosen with a message applies to that message only.',
+  error: 'Only the Session owner can change their Happier settings or this Session\u2019s permission mode, agent mode or approval profile. A mode chosen with a message applies to that message only.',
 };
 
 /**
@@ -36,9 +36,12 @@ export function readContributorClientActionRefusal(context: ClientActionRequeste
   return isUnapprovedWorkForAnotherPerson(context) ? OWNER_TURN_ONLY : null;
 }
 
-/** The modes saved on a Session decide how much the owner's later turns ask, so another person's work never changes them. */
-export function readContributorSafetySettingRefusal(context: ClientActionRequesterContext | undefined) {
-  return isUnapprovedWorkForAnotherPerson(context) ? OWNER_SAFETY_SETTING_ONLY : null;
+/**
+ * The owner's Account settings, and the modes and approval profile saved on a Session, decide how the owner's
+ * later work runs and how much it asks, so another person's work never changes them.
+ */
+export function readContributorOwnerSettingRefusal(context: ClientActionRequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPerson(context) ? OWNER_SETTING_ONLY : null;
 }
 
 /**

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readSessionStateFieldApprovalBasis } from '@happier-dev/agents/session/state/metadataWriters';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
 import * as z from 'zod/mini';
+import { readContributorOwnerSettingRefusal } from '@/session/actions/actionPrincipalAccount';
 import { createSessionAgentTitleWriteGuard, SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
@@ -223,6 +224,8 @@ export function createCliMetadataActionDeps(
 
     sessionStateFieldSet: async (write) => {
       const { context, actionId, sessionId, fieldId, value, serverId } = write;
+      const refusal = fieldId === 'intent.approvalProfileId' ? readContributorOwnerSettingRefusal(context) : null;
+      if (refusal) return refusal;
       const credentials = params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

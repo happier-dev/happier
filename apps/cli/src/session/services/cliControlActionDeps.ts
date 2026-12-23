@@ -5,7 +5,7 @@ import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_I
 import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
-import { readContributorSafetySettingRefusal } from '@/session/actions/actionPrincipalAccount';
+import { readContributorOwnerSettingRefusal } from '@/session/actions/actionPrincipalAccount';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { requestSessionStop } from '@/session/services/requestSessionStop';
@@ -40,11 +40,15 @@ export function createCliControlActionDeps(
   }>,
 ): FamilyActionDeps {
   return {
-    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => callMachineAction({
-      machineId, ...(serverId ? { serverId } : {}), request, context, authority: context.authority,
-      method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, effectActionId: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
-      exactMachine: true, signal: context.signal, authorization: { kind: 'session.write', sessionId: request.sessionId },
-    }),
+    sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => {
+      const { isSessionModeConfigOptionId } = await import('@happier-dev/agents');
+      const refusal = isSessionModeConfigOptionId(request.configId) ? readContributorOwnerSettingRefusal(context) : null;
+      return refusal ?? await callMachineAction({
+        machineId, ...(serverId ? { serverId } : {}), request, context, authority: context.authority,
+        method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, effectActionId: SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
+        exactMachine: true, signal: context.signal, authorization: { kind: 'session.write', sessionId: request.sessionId },
+      });
+    },
     sessionConfigOptionChoices: async ({ machineId, serverId, sessionId }, context) => callMachineAction({
       machineId, ...(serverId ? { serverId } : {}), request: { sessionId }, context, authority: context.authority,
       method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, effectActionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
@@ -312,7 +316,7 @@ export function createCliControlActionDeps(
     }),
 
     sessionModeSet: async ({ sessionId, modeId, context }) => {
-      const refusal = readContributorSafetySettingRefusal(context);
+      const refusal = readContributorOwnerSettingRefusal(context);
       if (refusal) return refusal;
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

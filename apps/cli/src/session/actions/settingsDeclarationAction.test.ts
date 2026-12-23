@@ -14,6 +14,7 @@ import { readActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAu
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountArtifactRoutes, registerActionHttpBodyBoundary } from '@/session/actions/widgetApproval.testkit';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -81,6 +82,66 @@ describe('headless settings conditional writes', () => {
             await expect(executor.execute('settings.set', voiceSetting, {
                 ...cli, presentUserConfirmation: { actionId: 'settings.set' },
             })).resolves.toMatchObject({ ok: true, result: voiceSetting });
+        }
+    });
+
+    it('saves Account settings only for their owner or once the owner approved the change', async () => {
+        const serverId = 'shared-home';
+        const sessionId = 'shared-session';
+        let version = 1;
+        let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: {} };
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+            if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+            if (!url.endsWith('/v2/account/settings')) throw new Error(`Unexpected HTTP write: ${url}`);
+            const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+            if (!request.content) throw new Error('Expected stored Account settings');
+            content = request.content;
+            return { status: 200, data: { success: true, version: ++version } };
+        });
+        const executorFor = (accountId: string) => createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            settingsDeclarationAction: createCliSettingsDeclarationAction({ serverId, serverHttpBaseUrl: 'https://shared-home.example.test',
+                credentials: { token: `test.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.test`, encryption: null } }) });
+        const agentCaller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+        const workflowCaller = { kind: 'workflowRun' as const, runId: 'run',
+            authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } };
+        // The recorded answer as the approval replay hands it to the saver.
+        const change = (runtimeAccountId: string, requester: string, approver: string, actionId: 'settings.set' | 'settings.reset',
+            input: Readonly<{ anchor: string; value?: unknown }>, actionCaller: typeof agentCaller | typeof workflowCaller = agentCaller) =>
+            executorFor(runtimeAccountId).execute(actionId, input, {
+                surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: sessionId, runtimeAccountId, actionCaller,
+                actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
+                    requester: { serverId, accountId: requester }, persona: { serverId, sessionId }, origin: null }),
+                bypassApprovals: true, approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+                presentUserApproval: { artifactId: 'approval', actionId, requestId: 'request', inputDigest: 'digest',
+                    requestSurface: 'agent', decidingAccountId: approver },
+            });
+        const permission = { anchor: 'agents.defaultPermission', value: { agentTargetKey: 'agent:happier.agent.claude/claude', value: 'yolo' } };
+        const preference = { anchor: 'transcript.messageTimestamps', value: 'always' };
+
+        for (const setting of [permission, preference]) {
+            for (const caller of [agentCaller, workflowCaller]) {
+                expect(await change('owner', 'guest', 'guest', 'settings.set', setting, caller))
+                    .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+            }
+        }
+        expect(await change('owner', 'guest', 'guest', 'settings.reset', { anchor: preference.anchor }))
+            .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        expect({ content, version }).toEqual({ content: { t: 'plain', v: {} }, version: 1 });
+
+        // The owner's own turn, a guest's request the owner approved, and the guest's own Account.
+        for (const [account, requester, approver] of [['owner', 'owner', 'owner'], ['owner', 'guest', 'owner'], ['guest', 'guest', 'guest']] as const) {
+            for (const setting of [permission, preference]) {
+                const before = version;
+                const saved = await change(account, requester, approver, 'settings.set', setting);
+                expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+                expect(version).toBe(before + 1);
+            }
+            content = { t: 'plain', v: {} };
         }
     });
 

@@ -354,6 +354,11 @@ type ModelDescriptorWithConfigOptions = Readonly<{
     modelOptions?: ReadonlyArray<SessionConfigOptionInput>;
 }>;
 
+/** An Agent without its own mode list publishes its Session mode as this option. */
+export function isSessionModeConfigOptionId(id: string): boolean {
+    return id === 'mode';
+}
+
 function buildSessionConfigOptionControls(params: Readonly<{
     configOptions: ReadonlyArray<SessionConfigOptionInput>;
     overrides?: Readonly<Record<string, Readonly<{ value: unknown }>>> | null;
@@ -387,7 +392,7 @@ function buildSessionConfigOptionControls(params: Readonly<{
         if (!id || !name || !type || idCounts.get(id) !== 1) continue;
 
         if (entry.category === VENDOR_PERMISSION_MODE_CONFIG_CATEGORY) continue;
-        if (params.hideModeOption && id === 'mode') continue;
+        if (params.hideModeOption && isSessionModeConfigOptionId(id)) continue;
         if (params.hideModelOption && id === params.modelConfigOptionId) {
             selectorPassed = true;
             continue;
