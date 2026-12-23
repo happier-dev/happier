@@ -55,7 +55,8 @@ type AgentStartConfigurationV1 = Readonly<{
   agentModeId?: string;
   configOptions?: NonNullable<SessionSpawnNewInputV2['configuration']>['options'];
   profileId?: string;
-  connectedServices?: SessionSpawnNewInputV2['connectedServices'];
+  /** `null` is a parent known to run without connected accounts; its child inherits that. */
+  connectedServices?: SessionSpawnNewInputV2['connectedServices'] | null;
   capabilitySelection?: SessionSpawnNewInputV2['capabilitySelection'];
   transcriptStorage?: SessionSpawnNewInputV2['transcriptStorage'];
 }>;

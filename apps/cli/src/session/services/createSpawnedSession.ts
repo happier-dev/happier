@@ -1281,7 +1281,7 @@ async function createSpawnedSessionInTransportScope(
               ...(restoreNativeSandbox ? { nativeSandboxOrigin: retained.data.recipe.nativeSandboxOrigin,
                 configuration: withSessionNativeSandbox(recipe.configuration, nativeSandbox) ?? null } : {}),
             } },
-            ...(restorePlacement && managedCreation ? { managedTargetPlacement: {
+            ...(restorePlacement && managedCreation && params.directory !== undefined ? { managedTargetPlacement: {
               managedId: managedCreation.managedId, workspaceRoot: params.directory,
               ...(projectFilesSource ? { projectFilesSource } : {}),
               ...(projectFilesOrigin && !isManagedWorkspaceRefV2(projectFilesOrigin.sourceWorkspace)

@@ -602,7 +602,8 @@ export type AutomationEventActionArgs = Readonly<{
   actionId: AutomationEventActionIdV1;
   input:
     | AutomationEventSourcesListInputV1
-    | z.input<typeof AutomationEventAdmitInputV1Schema>
+    // Admission parses the payload itself, so a caller may hand over any JSON it holds.
+    | Readonly<Omit<z.input<typeof AutomationEventAdmitInputV1Schema>, 'payload'> & { payload: import('../../json/strictJsonValue.js').JsonValue }>
     | AutomationEventSourceStatusReportV1;
   caller: ActionPluginCaller;
   /** Original admitted requester when entered through the Action executor. */

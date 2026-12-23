@@ -20,8 +20,8 @@ export function resolveAgentStartBaselineSelectionV1<Profile, Connected>(input: 
     modelSelection?: unknown;
     teamCredentialModel?: unknown;
     childSelection?: unknown;
-}>, parent: (Omit<NonNullable<AgentStartContextV1['baseline']['configuration']>, 'connectedServices'>
-    & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null; directParentCustody?: true }>) | undefined): Readonly<{
+}>, parent: (NonNullable<AgentStartContextV1['baseline']['configuration']>
+    & Readonly<{ directParentCustody?: true }>) | undefined): Readonly<{
     profileId?: Profile | string;
     connectedServices?: Connected | ConnectedServiceBindingsV2 | null;
 }> {
