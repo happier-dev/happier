@@ -124,6 +124,18 @@ export function sameStrictJsonValue(left: unknown, right: unknown,
   }
 }
 
+const decodedJsonValidationOnly = Symbol('happier.strictJsonValue.decodedJsonValidationOnly');
+
+/**
+ * Internal parse context for values freshly returned by `JSON.parse` during
+ * validation-only checks whose caller discards the parsed value. `JSON.parse`
+ * output already satisfies every strict-JSON invariant (plain objects, dense
+ * arrays, finite numbers, enumerable data properties, acyclic).
+ */
+export function createDecodedJsonValidationParseContext(): z.core.ParseContext<z.core.$ZodIssue> {
+  return { [decodedJsonValidationOnly]: true } as z.core.ParseContext<z.core.$ZodIssue>;
+}
+
 const StrictJsonValueNormalizationSchema = z.transform((value, context): JsonValue => {
   try {
     return normalizeStrictJsonValue(value);
@@ -134,6 +146,13 @@ const StrictJsonValueNormalizationSchema = z.transform((value, context): JsonVal
     return z.NEVER;
   }
 });
+const strictJsonValueNormalizationRun = StrictJsonValueNormalizationSchema._zod.run;
+StrictJsonValueNormalizationSchema._zod.run = (payload, context) => {
+  if ((context as Record<symbol, unknown>)[decodedJsonValidationOnly] === true) {
+    return payload;
+  }
+  return strictJsonValueNormalizationRun(payload, context);
+};
 
 export const StrictJsonValueSchema = lazyZodSchema(() => z.pipe(z.unknown(), StrictJsonValueNormalizationSchema));
 

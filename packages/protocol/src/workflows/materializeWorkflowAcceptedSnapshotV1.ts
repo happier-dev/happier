@@ -1,4 +1,5 @@
 import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
+import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
 import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
@@ -1382,7 +1383,17 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           return invalidInput(leaf.id);
         }
         sidecar.actionId = leaf.actionId;
-        sidecar.actionContract = structuredClone(contract);
+        const reuseFrozenStrictJson = <T>(value: T): T =>
+          value !== null && typeof value === 'object' && isNormalizedStrictPluginJsonObject(value)
+            ? value
+            : structuredClone(value);
+        sidecar.actionContract = {
+          ...contract,
+          inputSchema: reuseFrozenStrictJson(contract.inputSchema),
+          ...(contract.outputSchema !== undefined ? { outputSchema: reuseFrozenStrictJson(contract.outputSchema) } : {}),
+          ...(contract.completion !== undefined ? { completion: reuseFrozenStrictJson(contract.completion) } : {}),
+          ...(contract.secretInputPaths !== undefined ? { secretInputPaths: [...contract.secretInputPaths] } : {}),
+        };
         const bindingContext = sourceKey === '$root' ? input.context : { ...input.context, inputs: {} };
         const hasDeferredBinding = Object.values(leaf.input).some((binding) => binding.kind === 'text'
           || listWorkflowActionFieldReferencesV1(binding).some((reference) =>

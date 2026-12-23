@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
+import { createDecodedPluginJsonSchemaAdmissionContext, PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
 
 import { forEachJsonSchemaChild, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { SessionRunStreamReadEnvelopeSchema } from '../../sessions/control/contract.js';
@@ -164,5 +164,38 @@ describe('PluginJsonSchemaV2Schema direct structural parser', () => {
       'x-happier-value-constraints': [{ kind: 'invalid_kind', left: { value: 1 }, right: { value: 2 } }],
     });
     expect(badConstraints.success).toBe(false);
+  });
+
+  it('preserves authored properties/definitions/$defs key order and avoids JSON.stringify or structuredClone in async admission', async () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        issues: { type: 'array', items: { type: 'string' } },
+        commits: { type: 'array', items: { type: 'string' } },
+        summary: { type: 'string' },
+      },
+      $defs: {
+        zebra: { type: 'string' },
+        alpha: { type: 'number' },
+      },
+    };
+    const syncParsed = PluginJsonSchemaV2Schema.parse(schema);
+    expect(Object.keys(syncParsed.properties!)).toEqual(['issues', 'commits', 'summary']);
+    expect(Object.keys(syncParsed.$defs!)).toEqual(['zebra', 'alpha']);
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const ctx = createDecodedPluginJsonSchemaAdmissionContext(async () => {});
+      const asyncParsed = await PluginJsonSchemaV2Schema.parseAsync(schema, ctx);
+      expect(Object.keys(asyncParsed.properties!)).toEqual(['issues', 'commits', 'summary']);
+      expect(Object.keys(asyncParsed.$defs!)).toEqual(['zebra', 'alpha']);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+      cloneSpy.mockRestore();
+    }
   });
 });

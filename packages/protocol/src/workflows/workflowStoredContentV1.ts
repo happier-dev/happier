@@ -2,7 +2,7 @@ import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { createDecodedJsonValidationParseContext, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { parseSerializedJsonValue } from '../crypto/serializedJsonValue.js';
@@ -165,44 +165,45 @@ function parsePayloadForBinding(
   value: unknown,
   storedRead = false,
   listing = false,
+  parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
 ): ParsedWorkflowStoredPayloadV1 | null {
   switch (binding.purpose) {
     case 'accepted_snapshot': {
       if (listing) {
-        const parsed = createStoredReadSchema(WorkflowAcceptedSnapshotListingStoredPayloadV1Schema).safeParse(value);
+        const parsed = createStoredReadSchema(WorkflowAcceptedSnapshotListingStoredPayloadV1Schema).safeParse(value, parseContext);
         return parsed.success ? { purpose: 'accepted_snapshot_listing', payload: parsed.data } : null;
       }
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowAcceptedSnapshotStoredPayloadV1Schema) : WorkflowAcceptedSnapshotStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowAcceptedSnapshotStoredPayloadV1Schema) : WorkflowAcceptedSnapshotStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'display_summary': {
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowDisplaySummaryStoredPayloadV1Schema) : WorkflowDisplaySummaryStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowDisplaySummaryStoredPayloadV1Schema) : WorkflowDisplaySummaryStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'invocation_progress': {
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowInvocationProgressStoredPayloadV1Schema) : WorkflowInvocationProgressStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowInvocationProgressStoredPayloadV1Schema) : WorkflowInvocationProgressStoredPayloadV1Schema).safeParse(value, parseContext);
       if (!parsed.success || parsed.data.content.attempt !== parsed.data.binding.attempt) return null;
       if (parsed.data.binding.attempt === '0'
         && parsed.data.content.logicalInvocationRecordId !== parsed.data.binding.recordId) return null;
       return { purpose: binding.purpose, payload: parsed.data };
     }
     case 'run_destination': {
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowDestinationStoredPayloadV1Schema) : WorkflowDestinationStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowDestinationStoredPayloadV1Schema) : WorkflowDestinationStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'checkpoint': {
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowCheckpointStoredPayloadV1Schema) : WorkflowCheckpointStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowCheckpointStoredPayloadV1Schema) : WorkflowCheckpointStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
     case 'final_result': {
-      const parsed = (storedRead ? createStoredReadSchema(WorkflowFinalResultStoredPayloadV1Schema) : WorkflowFinalResultStoredPayloadV1Schema).safeParse(value);
+      const parsed = (storedRead ? createStoredReadSchema(WorkflowFinalResultStoredPayloadV1Schema) : WorkflowFinalResultStoredPayloadV1Schema).safeParse(value, parseContext);
       return parsed.success ? { purpose: binding.purpose, payload: parsed.data } : null;
     }
   }
 }
 
 function sameBinding(left: WorkflowStoredContentBindingV1, right: WorkflowStoredContentBindingV1): boolean {
-  return createCanonicalJsonSigningInput(left) === createCanonicalJsonSigningInput(right);
+  return sameStrictJsonValue(left, right);
 }
 
 type WorkflowStoredEnvelopeInputV1 = Readonly<{ envelope: unknown }> | Readonly<{ serializedEnvelope: string }>;
@@ -210,7 +211,9 @@ type WorkflowStoredEnvelopeInputV1 = Readonly<{ envelope: unknown }> | Readonly<
 export function validateWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1;
 }> & WorkflowStoredEnvelopeInputV1): WorkflowStoredContentOuterValidationV1 {
-  const validated = readWorkflowStoredEnvelopeOuterForModeV1(params);
+  const validated = readWorkflowStoredEnvelopeOuterForModeV1(
+    'serializedEnvelope' in params ? { ...params, decodedJsonValidationOnly: true } : params,
+  );
   return validated.kind === 'available'
     ? { kind: 'available', envelope: validated.envelope }
     : validated;
@@ -225,10 +228,14 @@ type ReadWorkflowStoredEnvelopeOuterV1 =
 // re-encode it again. The public outer-only validator still returns no bytes.
 function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
   mode: 'plain' | 'e2ee'; binding: WorkflowStoredContentBindingV1; listing?: boolean;
+  decodedJsonValidationOnly?: boolean;
 }> & WorkflowStoredEnvelopeInputV1): ReadWorkflowStoredEnvelopeOuterV1 {
   const binding = WorkflowStoredContentBindingV1Schema.safeParse(params.binding);
+  const parseContext = params.decodedJsonValidationOnly && 'serializedEnvelope' in params
+    ? createDecodedJsonValidationParseContext()
+    : undefined;
   const envelope = 'serializedEnvelope' in params
-    ? parseWorkflowStoredContentEnvelopeV1(params.serializedEnvelope)
+    ? parseSerializedWorkflowStoredEnvelopeV1(params.serializedEnvelope, parseContext)
     : parseWorkflowStoredEnvelopeValueV1(params.envelope);
   if (!binding.success || !envelope) return { kind: 'contentInvalid' };
   if ((params.mode === 'plain' && envelope.t !== 'plain')
@@ -240,7 +247,7 @@ function readWorkflowStoredEnvelopeOuterForModeV1(params: Readonly<{
     return bytes
       ? { kind: 'available', envelope: envelope, bytes, binding: binding.data } : { kind: 'contentInvalid' };
   }
-  const payload = parsePayloadForBinding(binding.data, envelope.v, true, params.listing);
+  const payload = parsePayloadForBinding(binding.data, envelope.v, true, params.listing, parseContext);
   if (!payload) return { kind: 'payloadInvalid' };
   return sameBinding(payload.payload.binding, binding.data)
     ? { kind: 'available', envelope: envelope, bytes: null, payload }
@@ -536,16 +543,26 @@ export function serializeWorkflowStoredContentEnvelopeV1(envelope: unknown): str
   return JSON.stringify(WorkflowStoredContentEnvelopeV1Schema.parse(envelope));
 }
 
-function parseWorkflowStoredEnvelopeValueV1(value: unknown): WorkflowStoredContentEnvelopeV1 | null {
-  const parsed = createStoredReadSchema(WorkflowStoredContentEnvelopeV1Schema).safeParse(value);
+function parseWorkflowStoredEnvelopeValueV1(
+  value: unknown,
+  parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
+): WorkflowStoredContentEnvelopeV1 | null {
+  const parsed = createStoredReadSchema(WorkflowStoredContentEnvelopeV1Schema).safeParse(value, parseContext);
   return parsed.success ? parsed.data : null;
 }
 
-export function parseWorkflowStoredContentEnvelopeV1(serialized: unknown): WorkflowStoredContentEnvelopeV1 | null {
+function parseSerializedWorkflowStoredEnvelopeV1(
+  serialized: unknown,
+  parseContext?: z.core.ParseContext<z.core.$ZodIssue>,
+): WorkflowStoredContentEnvelopeV1 | null {
   if (typeof serialized !== 'string') return null;
   try {
-    return parseWorkflowStoredEnvelopeValueV1(JSON.parse(serialized));
+    return parseWorkflowStoredEnvelopeValueV1(JSON.parse(serialized), parseContext);
   } catch {
     return null;
   }
+}
+
+export function parseWorkflowStoredContentEnvelopeV1(serialized: unknown): WorkflowStoredContentEnvelopeV1 | null {
+  return parseSerializedWorkflowStoredEnvelopeV1(serialized);
 }

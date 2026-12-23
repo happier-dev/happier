@@ -681,9 +681,11 @@ function tryParseValidPluginJsonSchemaV2(root: unknown): PluginJsonSchemaV2 | ty
           const mapKeys = Object.keys(mapRecord);
           const mapOut: Record<string, unknown> = {};
           out[key] = mapOut;
+          for (let j = 0; j < mapKeys.length; j += 1) {
+            setPlainObjectMember(mapOut, mapKeys[j]!, undefined);
+          }
           for (let j = mapKeys.length - 1; j >= 0; j -= 1) {
             const mk = mapKeys[j]!;
-            setPlainObjectMember(mapOut, mk, undefined);
             pending.push({ kind: 'visit', value: mapRecord[mk], target: mapOut, key: mk });
           }
           break;
@@ -713,16 +715,15 @@ PluginJsonSchemaDocumentV2Schema._zod.run = PluginJsonSchemaDocumentV2Schema._zo
     return PluginJsonSchemaV2Definition._zod.run(payload, context);
   }
   return admission.enqueue(async () => {
+    const fast = tryParseValidPluginJsonSchemaV2(payload.value);
+    if (fast !== SCHEMA_FAST_INVALID) {
+      payload.value = fast;
+      return payload;
+    }
     const text = decodedSchemaText(payload.value);
     const existing = text === undefined ? undefined : admission.documents.get(text);
     if (existing) {
       payload.value = structuredClone(existing);
-      return payload;
-    }
-    const fast = tryParseValidPluginJsonSchemaV2(payload.value);
-    if (fast !== SCHEMA_FAST_INVALID) {
-      payload.value = fast;
-      if (text !== undefined) admission.documents.set(text, fast);
       return payload;
     }
     // The recursive grammar uses one parse context without re-queuing or

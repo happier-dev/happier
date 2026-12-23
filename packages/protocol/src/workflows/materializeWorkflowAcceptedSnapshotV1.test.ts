@@ -1,5 +1,5 @@
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { admitAgentStartV1, type AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
@@ -1422,4 +1422,45 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     });
     expect(resolveSessionTargetCalls).toBe(1);
   });
+});
+
+
+it('reuses already-frozen normalized actionContract schemas without structuredClone', async () => {
+  const actionContract = freezeWorkflowActionContractV1(
+    actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse('session.message.send'))),
+  )!;
+  const actionDef = {
+    version: 1 as const,
+    defaults: { agentTarget },
+    blocks: [
+      {
+        kind: 'action' as const,
+        id: 'notify',
+        actionId: 'session.message.send',
+        input: {
+          sessionId: { kind: 'literal' as const, value: 's1' },
+          message: { kind: 'literal' as const, value: 'hi' },
+        },
+      },
+    ],
+  };
+  const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
+  try {
+    const result = await materializeWorkflowAcceptedSnapshotV1({
+      definition: actionDef,
+      admission: { kind: 'user' },
+      context,
+      effects: {
+        resolveTargetAvailability: available,
+        readActionContract: async () => actionContract,
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const leaf = result.snapshot.materializedLeaves.find((l) => l.blockId === 'notify');
+    expect(leaf?.actionContract?.inputSchema).toBe(actionContract.inputSchema);
+    expect(cloneSpy.mock.calls.some(([arg]) => arg !== null && typeof arg === 'object' && 'inputSchema' in arg)).toBe(false);
+  } finally {
+    cloneSpy.mockRestore();
+  }
 });
