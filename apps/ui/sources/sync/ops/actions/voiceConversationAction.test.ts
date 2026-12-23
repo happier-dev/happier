@@ -307,6 +307,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const expectedAttempt = getVoiceSessionAttemptId()!;
     const invoke = (action: Parameters<typeof executeVoiceConversationAction>[0], input: unknown) => executeVoiceConversationAction(action, input, { navigate() {} });
     let event = 0;
+    let spokenResponseId: string | null = null;
     return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.httpRequests,
         providerRequests: () => providerFetch.mock.calls.map(([url]) => new URL(String(url)).pathname),
         peers: browser.peers, micTracks: browser.micTracks,
@@ -315,8 +316,21 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         activationEntered: activationEntered.promise,
         explicitServerId: home.homes.explicit!.id, focusedServerId: home.homes.focused!.id, competingServerId: home.homes.competing!.id,
         micTrack: () => browser.micTrack,
-        speaking() { browser.peer.channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: `action-${++event}` })); },
-        acknowledgeOutputCleared() { browser.peer.channel.message(JSON.stringify({ type: 'output_audio_buffer.cleared', event_id: `action-${++event}` })); },
+        // Every reply is a new provider response, and its audio events name that response.
+        speaking() {
+            const response_id = spokenResponseId = `spoken-${++event}`;
+            for (const value of [{ type: 'response.created', response: { id: response_id, status: 'in_progress' } },
+                { type: 'output_audio_buffer.started', response_id }]) {
+                browser.peer.channel.message(JSON.stringify({ ...value, event_id: `action-${++event}` }));
+            }
+        },
+        acknowledgeOutputCleared() { browser.peer.channel.message(JSON.stringify({ type: 'output_audio_buffer.cleared',
+            response_id: spokenResponseId, event_id: `action-${++event}` })); },
+        /** The Home switches Voice off while the call it admitted goes on. */
+        disableVoice() {
+            features.features.voice.enabled = false;
+            for (const value of Object.values(home.homes)) primeServerFeaturesSnapshot({ serverId: value.id, snapshot: { status: 'ready', features } });
+        },
         fail() { browser.peer.channel.message(JSON.stringify({ type: 'error', event_id: `action-${++event}`, error: { code: 'session_expired' } })); },
         rejectCredentials() { mintStatus = 401; },
         holdFeatureResponse() {
@@ -1046,7 +1060,8 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
                 : scenario === 'history' ? `/session/saved-conversation?serverId=${serverId}`
                 : scenario === 'companion' ? hrefForDestinationRef(catalog, { kind: 'session', params: { serverId, id: 'session-original', mobileSurface: 'companion' } })
                 : `${SETTINGS_ROUTES.voiceConversations}?setting=${encodeURIComponent(VOICE_CONVERSATIONS_SETTINGS.settings.provider.anchor)}`;
-            expect(screen.findByTestId('voice-action-hosted-destination')?.props.children).toBe(destination);
+            // A Session destination loads its own scope before it shows its content.
+            await vi.waitFor(() => expect(screen.findByTestId('voice-action-hosted-destination')?.props.children).toBe(destination));
             if (scenario !== 'companion') {
                 const stale = await createDefaultActionExecutor().execute(actionId, { expectedAttempt: 'previous-attempt' }, context);
                 expect(stale).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'stale_voice_attempt' } });
@@ -1058,8 +1073,9 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         }
     });
     it('admits safe mute but refuses microphone reopening when the captured Home disables Voice', async () => {
-        const { lifecycle, expectedAttempt, serverId } = await createHarness(true, false);
+        const { lifecycle, expectedAttempt, serverId, disableVoice } = await createHarness();
         try {
+            disableVoice();
             const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
             const executor = createDefaultActionExecutor();
             const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId,

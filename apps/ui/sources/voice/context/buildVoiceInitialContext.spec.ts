@@ -470,7 +470,7 @@ describe('buildVoiceInitialContext', () => {
     expect(out).not.toContain('INITIAL_PERMISSION_SECRET');
   });
 
-  it('includes already-pending user-action requests from transcript tool calls when agentState is missing', () => {
+  it('includes an already-pending question the Agent still holds, but not one only the transcript still shows', () => {
     storage.setState((state: any) => ({
       ...state,
       sessions: {
@@ -484,7 +484,26 @@ describe('buildVoiceInitialContext', () => {
         },
         s1: {
           ...createSession('Target session summary'),
-          agentState: null,
+          // Only a question still in Agent State can be answered.
+          agentState: {
+            requests: {
+              ua_voice_1: {
+                tool: 'AskUserQuestion',
+                kind: 'user_action',
+                arguments: {
+                  questions: [
+                    {
+                      header: 'What',
+                      question: 'What should I work on next?',
+                      options: [{ label: 'Fix bugs', description: 'Resolve current issues' }],
+                    },
+                  ],
+                },
+                createdAt: 2,
+              },
+            },
+            completedRequests: {},
+          },
         },
       },
       sessionMessages: {
@@ -523,6 +542,29 @@ describe('buildVoiceInitialContext', () => {
                 },
               },
             } as any,
+            {
+              kind: 'tool-call',
+              id: 'tool_question_retired',
+              localId: null,
+              createdAt: 1,
+              children: [],
+              tool: {
+                id: 'tool_question_retired',
+                name: 'AskUserQuestion',
+                description: 'Ask the user a question',
+                state: 'running',
+                input: { questions: [{ question: 'Which retired option?' }] },
+                createdAt: 1,
+                startedAt: 1,
+                completedAt: null,
+                result: null,
+                permission: {
+                  id: 'ua_voice_retired',
+                  kind: 'user_action',
+                  status: 'pending',
+                },
+              },
+            } as any,
           ],
         },
       },
@@ -537,6 +579,8 @@ describe('buildVoiceInitialContext', () => {
     expect(out).toContain('Coding assistant needs user input to continue in');
     expect(out).toContain('What should I work on next?');
     expect(out).toContain('Reply with answerUserActionRequest');
+    expect(out).toContain('<request_id>ua_voice_1</request_id>');
+    expect(out).not.toContain('<request_id>ua_voice_retired</request_id>');
   });
 
   it('omits completed transcript requests while exposing live pending permission and user-action requests', () => {
@@ -553,7 +597,17 @@ describe('buildVoiceInitialContext', () => {
         },
         s1: {
           ...createSession('Target session summary'),
-          agentState: null,
+          agentState: {
+            requests: {
+              req_live_question: {
+                tool: 'AskUserQuestion',
+                kind: 'user_action',
+                arguments: { questions: [{ question: 'Continue with the live request?' }] },
+                createdAt: 6,
+              },
+            },
+            completedRequests: {},
+          },
         },
       },
       sessionMessages: {

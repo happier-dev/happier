@@ -12,7 +12,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, readVoiceProviderSettingsConfig, voiceSettingsParse, writeLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import type { VoiceSettingsIntent } from '@/voice/settings/voiceSettingsIntents';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import { t, tLoose } from '@/text';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 
@@ -216,7 +216,7 @@ describe('VoiceSettingsScreen (server voice unsupported)', () => {
             && node.props?.testID === 'settings.voice.mode.hosted')[0];
         expect(hosted).toBeTruthy();
         expect(hosted!.props.accessibilityState?.disabled).toBe(true);
-        expect(hosted!.props.accessibilityHint).toBe(t('settingsVoice.pages.conversations.happierBillingUnavailable'));
+        expect(hosted!.props.accessibilityHint).toBe(tLoose('voice.readiness.hosted_voice_unconfigured'));
         expect(account!.writes).toEqual([]);
     });
 });
@@ -231,6 +231,8 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
         replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
         voiceState.providerId = null;
         voiceState.dictation.sttBinding = 'same_as_local';
+        // The person agrees to Happier Voice's processing, which is asked before the first switch to it.
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         try {
             const screen = await renderVoiceSettings('conversations', true);
             const hosted = screen.findAll((node) => typeof node.type === 'string' && node.props.role === 'radio'
@@ -258,6 +260,7 @@ describe('VoiceSettingsScreen (voice settings UX)', () => {
             }
             await hub.unmount();
         } finally {
+            confirm.mockRestore();
             removeExternalVoiceProviderRegistration(projection);
         }
     });

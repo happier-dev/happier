@@ -21,9 +21,9 @@ import { registerVoiceAdapters } from '@/voice/session/voiceAdapterRegistry';
 import { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
-import { writeVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
-import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
-import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { answerElevenLabsProviderApi, createElevenLabsByoServerSettings } from '@/dev/testkit/harness/elevenLabsVoiceRuntime';
+import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import 'fake-indexeddb/auto';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -50,6 +50,7 @@ vi.mock('expo-router', async () => {
 });
 
 await loadSyncSingletonForTests();
+const { sync } = await import('@/sync/sync');
 const initialStorageState = getStorage().getState();
 const initialBindings = voiceSessionBindingStore.getState();
 const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
@@ -94,6 +95,7 @@ describe('VoiceComposerPlanetMount targeting', () => {
         };
         const sessionHttp = createSessionMetadataHttpBoundary(() => sessions);
         const sessionRead = createSessionReadBatchFetchBoundary(async (url, init) => sessionHttp.handle(url, init));
+        const purposes = createConnectedPurposeCatalogHttpBoundary();
         const serverIdentityId = `srv_voice_composer_${crypto.randomUUID()}`;
         account = await serveAccountHomes({
             homes: [{ key: 'composer', serverUrl: 'https://composer-targeting.test', accountId: 'composer-account',
@@ -106,10 +108,7 @@ describe('VoiceComposerPlanetMount targeting', () => {
                 }));
                 const preparation = answerVoiceRealtimePreparationHttpRequest(url, getStorage().getState().settings);
                 if (preparation) return preparation;
-                if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'composer-token', leaseId: 'composer-lease',
-                    bindingNonce: 'composer-nonce', expiresAtMs: Date.now() + 60_000 });
-                if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
-                return (await sessionRead(url, init)) ?? createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
+                return (await purposes.handle(url, init)) ?? (await sessionRead(url, init)) ?? createEmptyAccountBootstrapHttpResponse(path, init) ?? undefined;
             },
         });
         await account.restoreActiveConnection();
@@ -119,10 +118,13 @@ describe('VoiceComposerPlanetMount targeting', () => {
             expect(storage.getState().profileScope?.serverId).toBe(serverId);
             expect(storage.getState().isDataReady).toBe(true);
         });
-        const voice = writeVoiceProviderSettingsConfig(initialStorageState.settings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
-        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
-            voice: { ...voice, providerId: entry.providerId },
-        }, storage.getState().settings));
+        // ElevenLabs runs on the person's own key and agent; without them the mark offers setup instead of Start.
+        setRuntimeFetch(async (input, init) => await answerElevenLabsProviderApi(input, init) ?? await account.fetch(input, init));
+        const { settings, settingsVersion, settingsScope } = storage.getState();
+        if (settingsVersion === null) throw new Error('Composer targeting requires hydrated Account settings');
+        account.replaceAccountSettings('composer', { version: settingsVersion + 1, settings: await createElevenLabsByoServerSettings({
+            serverId, accountId: 'composer-account', hydrated: settings, settingsVersion }) });
+        await sync.refreshAccountSettingsFromServer(settingsVersion + 1, settingsScope);
         storage.getState().applySessions(Object.values(sessions).map(session => ({ ...session, serverId })));
         assembly = (await createBuiltinVoiceAdapterAssembly({ bundledEntries: [entry] }));
         registerVoiceAdapters(assembly.adapters);
