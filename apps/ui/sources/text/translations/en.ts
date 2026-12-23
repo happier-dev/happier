@@ -14940,15 +14940,15 @@ const enBrowserSurface = {
     noGroupYet: 'No group yet · opens one for this session',
     signedIn: 'Signed in',
     cleanProfile: 'Clean profile',
-    userBrowserTitle: 'Your Chrome tab group (Signed in)',
+    userBrowserTitle: 'Your Chrome tab group',
     userBrowserConsequence:
       'Uses your signed-in tabs inside a coloured happier tab group.',
-    managedTitle: 'Managed browser (Clean profile)',
+    managedTitle: 'Managed browser',
     managedConsequence:
       'Runs an isolated browser profile with no personal logins.',
     captureOnly: "Capture works here, but agents need a Chromium browser to use tabs.",
     zeroHostPermissionsFooter:
-      'Zero host permissions — Happier only sees tabs inside its group or tabs you explicitly send.',
+      'Happier only sees tabs inside its group or tabs you explicitly send.',
     extensionDisconnected: 'Extension disconnected',
     menuTitle: 'Where the agent browses',
     installHostTitle: 'Install native host',

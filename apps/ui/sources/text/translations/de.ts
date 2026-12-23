@@ -13664,15 +13664,15 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             noGroupYet: 'Noch keine Gruppe · öffnet eine für diese Sitzung',
             signedIn: 'Angemeldet',
             cleanProfile: 'Sauberes Profil',
-            userBrowserTitle: 'Deine Chrome-Tabgruppe (Angemeldet)',
+            userBrowserTitle: 'Deine Chrome-Tabgruppe',
             userBrowserConsequence:
                 'Nutzt deine angemeldeten Tabs in einer farbigen happier-Tabgruppe.',
-            managedTitle: 'Verwalteter Browser (Sauberes Profil)',
+            managedTitle: 'Verwalteter Browser',
             managedConsequence:
                 'Führt ein isoliertes Browserprofil ohne persönliche Anmeldungen aus.',
             captureOnly: "Die Erfassung funktioniert hier, aber Agenten benötigen einen Chromium-Browser, um Tabs zu verwenden.",
             zeroHostPermissionsFooter:
-                'Keine Host-Berechtigungen — Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
+                'Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
             extensionDisconnected: 'Erweiterung getrennt',
             menuTitle: 'Wo der Agent surft',
             installHostTitle: 'Nativen Host installieren',

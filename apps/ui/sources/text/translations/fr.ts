@@ -13612,15 +13612,15 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       noGroupYet: 'Pas encore de groupe · en ouvre un pour cette session',
       signedIn: 'Connecté',
       cleanProfile: 'Profil vierge',
-      userBrowserTitle: 'Votre groupe d’onglets Chrome (Connecté)',
+      userBrowserTitle: 'Votre groupe d’onglets Chrome',
       userBrowserConsequence:
         'Utilise vos onglets connectés dans un groupe d’onglets happier coloré.',
-      managedTitle: 'Navigateur géré (Profil propre)',
+      managedTitle: 'Navigateur géré',
       managedConsequence:
         'Exécute un profil de navigateur isolé sans connexions personnelles.',
       captureOnly: "La capture fonctionne ici, mais les agents ont besoin d’un navigateur Chromium pour utiliser les onglets.",
       zeroHostPermissionsFooter:
-        'Aucune autorisation d’hôte — Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
+        'Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
       extensionDisconnected: 'Extension déconnectée',
       menuTitle: 'Où l’agent navigue',
       installHostTitle: 'Installer l’hôte natif',

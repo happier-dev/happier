@@ -13608,15 +13608,15 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       noGroupYet: 'Nie ma jeszcze grupy · otworzy ją dla tej sesji',
       signedIn: 'Zalogowano',
       cleanProfile: 'Czysty profil',
-      userBrowserTitle: 'Twoja grupa kart Chrome (zalogowano)',
+      userBrowserTitle: 'Twoja grupa kart Chrome',
       userBrowserConsequence:
         'Korzysta z Twoich zalogowanych kart w kolorowej grupie kart happier.',
-      managedTitle: 'Zarządzana przeglądarka (czysty profil)',
+      managedTitle: 'Zarządzana przeglądarka',
       managedConsequence:
         'Uruchamia odizolowany profil przeglądarki bez osobistych logowań.',
       captureOnly: "Przechwytywanie działa tutaj, ale agenci potrzebują przeglądarki Chromium, aby korzystać z kart.",
       zeroHostPermissionsFooter:
-        'Zero uprawnień do witryn — Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
+        'Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
       extensionDisconnected: 'Rozszerzenie rozłączone',
       menuTitle: 'Gdzie przegląda agent',
       installHostTitle: 'Zainstaluj natywny host',

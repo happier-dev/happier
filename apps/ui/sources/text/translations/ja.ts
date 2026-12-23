@@ -14074,15 +14074,15 @@ localTailscale: {
       noGroupYet: 'グループはまだありません · このセッション用に開きます',
       signedIn: 'ログイン済み',
       cleanProfile: 'クリーンプロファイル',
-      userBrowserTitle: '自分の Chrome タブグループ（ログイン済み）',
+      userBrowserTitle: '自分の Chrome タブグループ',
       userBrowserConsequence:
         '色付きの happier タブグループ内でログイン済みのタブを使用します。',
-      managedTitle: 'マネージドブラウザー（クリーンプロファイル）',
+      managedTitle: 'マネージドブラウザー',
       managedConsequence:
         '個人ログインを含まない分離されたブラウザープロファイルで実行します。',
       captureOnly: "ここではキャプチャできますが、エージェントがタブを操作するには Chromium ブラウザが必要です。",
       zeroHostPermissionsFooter:
-        'ホスト権限ゼロ — Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
+        'Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
       extensionDisconnected: '拡張機能が未接続',
       menuTitle: 'エージェントが閲覧する場所',
       installHostTitle: 'ネイティブホストをインストール',

@@ -13774,15 +13774,15 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       noGroupYet: 'Aún sin grupo · abre uno para esta sesión',
       signedIn: 'Con sesión iniciada',
       cleanProfile: 'Perfil limpio',
-      userBrowserTitle: 'Tu grupo de pestañas de Chrome (Con sesión iniciada)',
+      userBrowserTitle: 'Tu grupo de pestañas de Chrome',
       userBrowserConsequence:
         'Usa tus pestañas con sesión iniciada dentro de un grupo de pestañas de color de happier.',
-      managedTitle: 'Navegador gestionado (Perfil limpio)',
+      managedTitle: 'Navegador gestionado',
       managedConsequence:
         'Ejecuta un perfil de navegador aislado sin inicios de sesión personales.',
       captureOnly: "La captura funciona aquí, pero los agentes necesitan un navegador Chromium para usar las pestañas.",
       zeroHostPermissionsFooter:
-        'Sin permisos de host: Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
+        'Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
       extensionDisconnected: 'Extensión desconectada',
       menuTitle: 'Dónde navega el agente',
       installHostTitle: 'Instalar host nativo',

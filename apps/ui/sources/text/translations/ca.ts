@@ -12972,15 +12972,15 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             noGroupYet: 'Encara sense grup · n’obre un per a aquesta sessió',
             signedIn: 'Sessió iniciada',
             cleanProfile: 'Perfil net',
-            userBrowserTitle: 'El teu grup de pestanyes de Chrome (Sessió iniciada)',
+            userBrowserTitle: 'El teu grup de pestanyes de Chrome',
             userBrowserConsequence:
                 'Fa servir les teves pestanyes amb sessió iniciada dins d’un grup de pestanyes de color de happier.',
-            managedTitle: 'Navegador gestionat (Perfil net)',
+            managedTitle: 'Navegador gestionat',
             managedConsequence:
                 'Executa un perfil de navegador aïllat sense inicis de sessió personals.',
             captureOnly: "La captura funciona aquí, però els agents necessiten un navegador Chromium per utilitzar les pestanyes.",
             zeroHostPermissionsFooter:
-                'Sense permisos d’amfitrió — Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
+                'Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
             extensionDisconnected: 'Extensió desconnectada',
             menuTitle: 'On navega l’agent',
             installHostTitle: 'Instal·la l’amfitrió natiu',

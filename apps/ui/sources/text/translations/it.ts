@@ -13999,15 +13999,15 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       noGroupYet: 'Ancora nessun gruppo · ne apre uno per questa sessione',
       signedIn: 'Con accesso',
       cleanProfile: 'Profilo pulito',
-      userBrowserTitle: 'Il tuo gruppo di schede Chrome (Con accesso)',
+      userBrowserTitle: 'Il tuo gruppo di schede Chrome',
       userBrowserConsequence:
         'Usa le tue schede con accesso effettuato in un gruppo di schede happier colorato.',
-      managedTitle: 'Browser gestito (Profilo pulito)',
+      managedTitle: 'Browser gestito',
       managedConsequence:
         'Esegue un profilo browser isolato senza accessi personali.',
       captureOnly: "La cattura funziona qui, ma gli agenti hanno bisogno di un browser Chromium per usare le schede.",
       zeroHostPermissionsFooter:
-        'Zero permessi host — Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
+        'Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
       extensionDisconnected: 'Estensione disconnessa',
       menuTitle: 'Dove naviga l’agente',
       installHostTitle: 'Installa host nativo',

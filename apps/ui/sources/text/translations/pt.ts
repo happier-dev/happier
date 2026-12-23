@@ -13891,15 +13891,15 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       noGroupYet: 'Ainda sem grupo · abre um para esta sessão',
       signedIn: 'Sessão iniciada',
       cleanProfile: 'Perfil limpo',
-      userBrowserTitle: 'O seu grupo de separadores do Chrome (Sessão iniciada)',
+      userBrowserTitle: 'O seu grupo de separadores do Chrome',
       userBrowserConsequence:
         'Usa os seus separadores com sessão iniciada dentro de um grupo de separadores colorido do happier.',
-      managedTitle: 'Navegador gerido (Perfil limpo)',
+      managedTitle: 'Navegador gerido',
       managedConsequence:
         'Executa um perfil de navegador isolado sem inícios de sessão pessoais.',
       captureOnly: "A captura funciona aqui, mas os agentes precisam de um navegador Chromium para usar os separadores.",
       zeroHostPermissionsFooter:
-        'Zero permissões de host — O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
+        'O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
       extensionDisconnected: 'Extensão desligada',
       menuTitle: 'Onde o agente navega',
       installHostTitle: 'Instalar anfitrião nativo',
