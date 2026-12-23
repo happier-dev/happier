@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildSessionStopTranscriptEventV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -477,6 +478,19 @@ describe('transcript markers', () => {
       .toEqual(['tool-group-header', 'tool-group-footer', 'transcript-marker:turn-end:turn-1', 'm5']);
     expect(place([tool(2, 'Bash'), tool(4, 'Bash'), user(5)]))
       .toEqual(['tool-group-header', 'tool-group-footer', 'm5']);
+  });
+
+  it('ends a turn above the later note that its idle Session was stopped', () => {
+    const event = (seq: number, value: object) => ({ kind: 'agent-event', id: `m${seq}`, localId: null, seq, createdAt: seq,
+      event: value } as Message);
+    const { rows, getMessageById } = rowsFor([user(1), event(2, { type: 'message', message: 'The agent stopped with an error.' }),
+      event(3, buildSessionStopTranscriptEventV1({ v: 1, status: 'requested', at: 900_000, rule: 'idle_sessions', idleMs: 900_000 })), user(4)]);
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'turn-1', status: 'failed', startedAt: 0, updatedAt: 2_000, terminalAt: 2_000,
+        transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 1 } },
+    ]);
+    expect(shape(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds })))
+      .toEqual(['m1', 'm2', 'transcript-marker:turn-end:turn-1', 'm3', 'm4']);
   });
 
   it('ends a turn after its own error and late tool rows, before the next prompt or turn, with closing spacing', () => {

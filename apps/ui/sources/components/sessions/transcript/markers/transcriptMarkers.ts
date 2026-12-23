@@ -2,6 +2,7 @@ import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
@@ -142,6 +143,8 @@ type SeqBlock = {
   maxSeq: number;
   prompt: boolean;
   viewerPrompt: boolean;
+  /** The note that the whole Session was stopped: it follows the turn, it is not one of its rows. */
+  sessionStop?: boolean;
   memberSeqs?: readonly number[];
 };
 
@@ -200,7 +203,7 @@ function holdsScreenRead(item: TranscriptRowShellItem, getMessageById: (messageI
  *   prompt, only when some read row precedes it (a divider needs read history above it).
  * - Each settled turn's duration line after the turn's last row, or directly above the turn's own
  *   changes card when that card is in the transcript, so the line and the card read as one turn end. A
- *   turn's last row is the last one before the next prompt or the next turn's start: its error row and any
+ *   turn's last row is the last one before the next prompt, the Session's own stop or the next turn's start: its error row and any
  *   tool rows recorded after its end anchor still belong to it. The end anchor must be represented
  *   by a row, a group member, or loaded coverage for an absorbed row.
  * - A turn whose host died says so after its last row, in place of the duration line. Its end was never recorded,
@@ -266,6 +269,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       blocks.push({
         first: index, last: index, minSeq: item.seq, maxSeq: item.seq, prompt: isPrompt,
         viewerPrompt: newDividerAfterSeq !== null && isPrompt && areServerAccountScopesEqual(message.accountActor, viewerScope),
+        sessionStop: message?.kind === 'agent-event' && readSessionStopTranscriptRecordV1(message.event) !== null,
       });
       continue;
     }
@@ -317,7 +321,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
     const until = fact.nextTurnStartSeq ?? Number.POSITIVE_INFINITY;
     if (fact.cutOff && fact.endSeq !== null) {
       let last = lastBlockStartingAtOrBefore(blocks, fact.endSeq);
-      while (blocks[last + 1] && !blocks[last + 1]!.prompt && blocks[last + 1]!.minSeq < until) last += 1;
+      while (blocks[last + 1] && !blocks[last + 1]!.prompt && !blocks[last + 1]!.sessionStop && blocks[last + 1]!.minSeq < until) last += 1;
       const row = blocks[last];
       const following = blocks[last + 1];
       if (!row || row.maxSeq < fact.endSeq) continue;
@@ -360,7 +364,7 @@ export function insertTranscriptMarkers(params: TranscriptMarkerInputs & Readonl
       continue;
     }
     for (let next = blocks[blockIndex + 1]; next; next = blocks[blockIndex + 1]) {
-      if (next.prompt || next.minSeq >= until || !fitsWindow(next.minSeq)) break;
+      if (next.prompt || next.sessionStop || next.minSeq >= until || !fitsWindow(next.minSeq)) break;
       blockIndex += 1;
     }
     place(after, blocks[blockIndex]!.last, markerItem(id, {
