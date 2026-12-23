@@ -656,7 +656,6 @@ export async function runDevTargetCommand(
     environment: {
       ...environment,
       ...(toolingRepoDir ? { HAPPIER_STACK_COMMITTED_TOOLING_REPO: toolingRepoDir } : {}),
-      ...(target.platform === 'windows' ? {} : { HAPPIER_WORKER_MIRROR_DIR: target.executorRepoDir ?? target.repoDir }),
       [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
         repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
       })]),

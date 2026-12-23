@@ -5,20 +5,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, open, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { admitWorkerDiskBudget } from './worker_disk_budget.mjs';
 
 const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
 const dayMs = 24 * 60 * 60 * 1000;
-const until = async (ready, message) => {
-  for (let waited = 0; !ready(); waited += 50) {
-    assert.ok(waited < 60_000, message);
-    await new Promise(next => setTimeout(next, 50));
-  }
-};
-
 async function fixture(t) {
   const { root } = await createTempFixture(t, { prefix: 'worker-disk-reclaim-' });
   const mirror = join(root, 'mirror');
@@ -68,16 +62,20 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\nfixture 1700000
     for (const entry of [file, path]) await utimes(entry, at, at);
     return path;
   };
-  const admit = (availableBytes, retainedQaCuts = []) => admitWorkerDiskBudget({
+  const admit = availableBytes => admitWorkerDiskBudget({
     repoDir: mirror, cacheBaseDir, commandClass: 'validation', procRoot: join(root, 'proc'),
-    diskReclaim: { repoDir: mirror, retainedQaCuts: JSON.stringify(retainedQaCuts) },
+    diskReclaim: { repoDir: mirror, retainedQaCuts: '[]' },
     observeFilesystem: () => ({ device: 'fixture', totalBytes: 1_700e9, availableBytes }),
   });
+  // The hourly clean-up starts the sweep on the worker with the controller's named cuts.
+  const sweepArgs = ['--conditions=happier-source', '--import', join(mirror, 'packages/cli-common/registerSourceRuntime.mjs'),
+    join(mirror, 'apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs'), JSON.stringify({ repoDir: mirror, cacheBaseDir })];
+  const sweepEnv = cuts => ({ ...process.env, HAPPIER_STACK_RETAINED_QA_CUTS: cuts && JSON.stringify(cuts) });
   const lock = join(home, '.happier/stacks/worker-disk-reclaim.lock');
-  return { root, treesRoot, base, log, admit, lock, started, freed, release };
+  return { root, treesRoot, base, log, admit, sweepArgs, sweepEnv, lock, started, freed, release };
 }
 
-test('an admission below 100 GB starts the sweep beside the job, which stops at 200 GB and keeps everything in use', {
+test('the sweep stops at 200 GB and keeps everything in use, named or recent', {
   skip: process.platform !== 'linux',
 }, async t => {
   const f = await fixture(t);
@@ -98,27 +96,39 @@ test('an admission below 100 GB starts the sweep beside the job, which stops at 
   t.after(() => reader.close());
   await writeFile(f.freed, oldest);
 
-  assert.equal((await f.admit(100e9)).admitted, true);
-  assert.equal((await f.admit(99e9, ['a'.repeat(40)])).admitted, true);
-  await until(() => existsSync(f.started), 'the sweep never started');
-  assert.ok(existsSync(oldest) && existsSync(expired), 'admission returned while the sweep was still held');
-  // Another job arriving within the hour is admitted without a second sweep.
-  assert.equal((await f.admit(99e9)).admitted, true);
+  const sweep = () => once(spawn(process.execPath, f.sweepArgs, { env: f.sweepEnv(['a'.repeat(40)]), stdio: 'inherit' }), 'exit');
   await writeFile(f.release, '');
-  await until(() => !existsSync(oldest) && !existsSync(f.lock), 'the sweep never finished');
+  assert.deepEqual(await sweep(), [0, null]);
+  assert.equal(existsSync(oldest), false);
 
   for (const path of [expired, expiredUi]) assert.equal(existsSync(path), false, path);
   for (const path of [named, live, locked, next, previous, newest, recent, recentUi, opened]) assert.ok(existsSync(path), path);
 
   // A small host never reaches the target: the sweep takes all that is removable and stops.
   await writeFile(f.freed, f.root);
-  assert.equal((await f.admit(99e9, ['a'.repeat(40)])).admitted, true);
-  const now = Date.now;
-  t.mock.method(Date, 'now', () => now() + 60 * 60 * 1000);
-  assert.equal((await f.admit(99e9, ['a'.repeat(40)])).admitted, true);
-  await until(() => !existsSync(next) && !existsSync(f.lock), 'the second sweep never finished');
-  assert.equal(new Set(readFileSync(f.started, 'utf8').trim().split('\n')).size, 2, 'four short admissions ran two sweeps');
+  assert.deepEqual(await sweep(), [0, null]);
+  assert.equal(existsSync(next), false);
   for (const path of [named, live, locked, previous, newest]) assert.ok(existsSync(path), path);
+});
+
+test('a short worker admits a job without starting a sweep', { skip: process.platform !== 'linux' }, async t => {
+  const f = await fixture(t);
+  await writeFile(f.release, '');
+  assert.equal((await f.admit(90e9)).admitted, true);
+  await new Promise(next => setTimeout(next, 3_000));
+  assert.equal(existsSync(f.started), false);
+});
+
+test('the sweep removes nothing without the named QA cuts of the controller', { skip: process.platform !== 'linux' }, async t => {
+  const f = await fixture(t);
+  const named = await f.base('a', 90);
+  const expired = await f.log('expired', 8);
+  await writeFile(f.release, '');
+  await writeFile(f.freed, f.root);
+  const result = spawnSync(process.execPath, f.sweepArgs, { encoding: 'utf8', env: f.sweepEnv() });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /HAPPIER_STACK_RETAINED_QA_CUTS/u);
+  for (const path of [named, expired]) assert.ok(existsSync(path), path);
 });
 
 test('a short host runs one sweep at a time', { skip: process.platform !== 'linux' }, async t => {
@@ -128,19 +138,7 @@ test('a short host runs one sweep at a time', { skip: process.platform !== 'linu
   await writeFile(f.freed, f.root);
   await mkdir(dirname(f.lock), { recursive: true });
   await writeFile(f.lock, JSON.stringify({ pid: process.pid, createdAtMs: Date.now(), updatedAtMs: Date.now() }));
-  const mirror = join(f.root, 'mirror');
-  const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import',
-    join(mirror, 'packages/cli-common/registerSourceRuntime.mjs'),
-    join(mirror, 'apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs'),
-    JSON.stringify({ repoDir: mirror, cacheBaseDir: join(f.root, 'target/cache') })], { encoding: 'utf8' });
+  const result = spawnSync(process.execPath, f.sweepArgs, { encoding: 'utf8', env: f.sweepEnv([]) });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(existsSync(expired), 'the running sweep keeps sole ownership');
-});
-
-test('only a short worker receives the controller\'s named cuts', async () => {
-  const owner = fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url));
-  const cuts = kib => spawnSync(process.execPath, [owner, '--retained-cuts', `--free-kib=${kib}`],
-    { encoding: 'utf8', env: { ...process.env, HAPPIER_STACK_RETAINED_QA_CUTS: JSON.stringify(['a'.repeat(40)]) } }).stdout;
-  assert.equal(cuts(100e9 / 1024), '');
-  assert.equal(cuts(90e9 / 1024), JSON.stringify(['a'.repeat(40)]));
 });

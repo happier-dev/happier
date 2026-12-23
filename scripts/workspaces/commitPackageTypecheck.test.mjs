@@ -3983,9 +3983,9 @@ test('a Git runtime entry worker exports the ranked host disk floor', async () =
   let command;
   const result = await runGitTypecheckWorker({
     ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0,
-      hostDiskFloorBytes: 25_000_000_000, executorRepoDir: '/fixture/mirror' },
+      hostDiskFloorBytes: 25_000_000_000 },
     remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
-    args: ['--worker-runtime-entry-loads'], env: { HAPPIER_STACK_RETAINED_QA_CUTS: '["named"]' },
+    args: ['--worker-runtime-entry-loads'], env: {},
     spawnWorker: (_file, args) => {
       command = args.at(-1);
       queueMicrotask(() => {
@@ -3998,8 +3998,6 @@ test('a Git runtime entry worker exports the ranked host disk floor', async () =
   });
   assert.equal(result.status, 0);
   assert.match(command, /export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=25000000000\b/u);
-  assert.match(command, /HAPPIER_WORKER_MIRROR_DIR=\S*\/fixture\/mirror/u);
-  assert.match(command, /HAPPIER_STACK_RETAINED_QA_CUTS=\S*named/u);
   assert.match(command, /export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1\b/u);
 });
 

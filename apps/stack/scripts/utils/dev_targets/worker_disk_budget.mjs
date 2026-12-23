@@ -1,8 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statfsSync, statSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import { focusedIdleDirectories } from './focused_worktree_pool.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
@@ -12,12 +12,8 @@ import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappie
 
 export { workerDiskAdditionalBytes };
 
-// P03 ruling 2026-12-23: below 100 GB free, a worker reclaims until 200 GB is free.
-const WORKER_DISK_RECLAIM_BELOW_BYTES = 100e9;
+// P03 ruling 2026-12-23: a sweep reclaims until 200 GB is free.
 export const WORKER_DISK_RECLAIM_TARGET_BYTES = 200e9;
-// A host can stay short with nothing left to remove. An empty sweep took 25 s
-// on nl3 and 259 s on nl2 (2026-12-23), so admissions repeat it at most hourly.
-const WORKER_DISK_RECLAIM_REST_MS = 60 * 60 * 1000;
 
 const writeRootsByClass = {
   validation: ['repoDir'],
@@ -273,41 +269,10 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
       : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${demand(shortfall)} bytes)` };
 }
 
-/** The controller's named cuts for a short worker, whose mirror has no naming
- * authority. Roomy workers get none. */
-async function readShortWorkerRetainedCuts(freeBytes) {
-  if (!(freeBytes < WORKER_DISK_RECLAIM_BELOW_BYTES)) return null;
-  const { readRetainedNamedQaCuts } = await import('../../stack/qa_green.mjs');
-  const { resolveStacksStorageRoot } = await import('../stack/repo_stack_identity.mjs');
-  return [...await readRetainedNamedQaCuts({ repoDir: fileURLToPath(new URL('../../../../..', import.meta.url)), stacksRoot: resolveStacksStorageRoot() })];
-}
-
-let diskReclaimStartedAt = -Infinity;
-/** Start the host's sweep beside the job being admitted, never ahead of it. */
-function startWorkerDiskReclaim({ repoDir, retainedQaCuts }, { cacheBaseDir, revisionInstall }) {
-  if (Date.now() - diskReclaimStartedAt < WORKER_DISK_RECLAIM_REST_MS) return;
-  diskReclaimStartedAt = Date.now();
-  try {
-    const child = spawn('ionice', ['-c', '3', process.execPath, '--conditions=happier-source',
-      '--import', join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs'),
-      join(repoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_reclaim.mjs'),
-      JSON.stringify({ repoDir, cacheBaseDir, revisionInstall })], {
-      cwd: repoDir, detached: true, stdio: ['ignore', 'ignore', 'inherit'],
-      env: { ...process.env, HAPPIER_STACK_RETAINED_QA_CUTS: retainedQaCuts },
-    });
-    child.once('error', error => console.error(`[worker-disk] reclaim unavailable: ${error.message}`));
-    child.unref();
-  } catch (error) { console.error(`[worker-disk] reclaim unavailable: ${error.message}`); }
-}
-
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem, maintenance = false, diskReclaim }) {
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem, maintenance = false }) {
   const options = { repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   if (initial.refusal) return initial;
-  if (diskReclaim && process.platform === 'linux'
-    && initial.filesystems.some(({ availableBytes }) => availableBytes < WORKER_DISK_RECLAIM_BELOW_BYTES)) {
-    startWorkerDiskReclaim(diskReclaim, { cacheBaseDir, revisionInstall });
-  }
   const reclamation = [];
   let current = initial;
   // Maintenance enforces age retention even on roomy workers. Admission only
@@ -361,11 +326,6 @@ export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClas
 export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
   const value = key => args.find(arg => arg.startsWith(`--${key}=`))?.slice(key.length + 3);
   try {
-    if (args.includes('--retained-cuts')) {
-      const cuts = await readShortWorkerRetainedCuts(Number(value('free-kib')) * 1024);
-      if (cuts) process.stdout.write(JSON.stringify(cuts));
-      return cuts;
-    }
     const options = { repoDir: value('repo') ?? process.cwd(), cacheBaseDir: value('cache') ?? process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR,
       commandClass: value('class') ?? 'runtime-build',
       requiredAdditionalBytes: Number(value('required-additional-bytes') ?? 0),

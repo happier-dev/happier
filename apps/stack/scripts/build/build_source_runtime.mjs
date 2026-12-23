@@ -756,10 +756,10 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
 }
 
 async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dryRun = false, privateStackNames,
-  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, retainedPaths = [], satisfied, signal }) {
+  reclaimShared = !privateStackNames, reclaimStoppedRevisionClones = false, guestPayloadRoot, satisfied, signal }) {
   if (!dryRun) await mkdir(bundleRoot, { recursive: true });
   const references = [newest];
-  const revisionReferences = [...retainedPaths];
+  const revisionReferences = [];
   const candidates = [];
   const privateWeb = [];
   const runtimeStacks = [];
@@ -1059,9 +1059,9 @@ export async function reclaimPrivateSourceWebExports({ stacksRoot, repoDir, stac
 
 /** Reuse publication retention without publishing a replacement or nominating
  * any Stack's private outputs. Current selections and live readers stay pinned. */
-export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, retainedPaths, satisfied, signal }) {
+export async function reclaimSourceBundles({ stacksRoot, repoDir, dryRun = true, guestPayloadRoot, satisfied, signal }) {
   return await retainSourceBundles({ stacksRoot, repoDir, bundleRoot: join(stacksRoot, 'source-bundles'),
-    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, retainedPaths, satisfied, signal });
+    dryRun, privateStackNames: [], reclaimShared: true, reclaimStoppedRevisionClones: true, guestPayloadRoot, satisfied, signal });
 }
 
 export async function retainAfterSourcePublication({ stackBaseDir, repoDir, newest, signal }) {

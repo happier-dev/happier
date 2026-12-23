@@ -9864,7 +9864,6 @@ test('native launcher excludes a low-load target that cannot launch the requeste
   assert.match(result.stderr, /selected mac /);
   assert.match(result.stdout, /remote:.*mac-host.*probe-command.*ok/);
   assert.doesNotMatch(result.stdout, /mac2-host/);
-  assert.match(result.stdout, /export HAPPIER_WORKER_MIRROR_DIR=\S*\/remote\/repo\S* export HAPPIER_STACK_RETAINED_QA_CUTS=/, 'a worker sampled short of space can sweep its mirror');
 });
 
 test('native launcher bootstraps dependency-consuming commands and leaves source-only commands bootstrap-free', async () => {

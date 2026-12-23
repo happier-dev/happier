@@ -1,8 +1,9 @@
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { reclaimSourceBundles } from '../../build/build_source_runtime.mjs';
-import { revisionInstallDir, withBaseLock } from '../../build/source_revision_install.mjs';
+import { withBaseLock } from '../../build/source_revision_install.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../proc/jsonOwnerFileLock.mjs';
+import { RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
 import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
@@ -26,11 +27,12 @@ function reclaimRunLogs(repoDir) {
   return removed;
 }
 
-/** One sweep of this worker, started by an admission that found it short of space. */
-async function reclaimWorkerDisk({ repoDir, cacheBaseDir, revisionInstall }) {
+/** One sweep of this worker, started by the hourly clean-up. */
+async function reclaimWorkerDisk({ repoDir, cacheBaseDir }) {
+  // A worker's mirror has no naming authority. Without the controller's list,
+  // named cuts would look removable.
+  if (!process.env[RETAINED_QA_CUTS_ENV]) throw new Error(`${RETAINED_QA_CUTS_ENV} is required`);
   const hostRoot = resolveStacksStorageRoot({});
-  // The admitted job has not pinned its published installation yet.
-  const retainedPaths = revisionInstall?.identity ? [revisionInstallDir(revisionInstall.scratchRoot, revisionInstall.identity)] : [];
   const run = async () => {
     const free = () => observeWorkerFilesystem(cacheBaseDir).availableBytes;
     const before = free();
@@ -39,7 +41,7 @@ async function reclaimWorkerDisk({ repoDir, cacheBaseDir, revisionInstall }) {
       if (!existsSync(stacksRoot)) continue;
       const satisfied = () => observeWorkerFilesystem(stacksRoot).availableBytes >= WORKER_DISK_RECLAIM_TARGET_BYTES;
       if (satisfied()) continue;
-      const { sharedRoots = [], revisions } = await reclaimSourceBundles({ stacksRoot, dryRun: false, retainedPaths, satisfied });
+      const { sharedRoots = [], revisions } = await reclaimSourceBundles({ stacksRoot, dryRun: false, satisfied });
       roots += sharedRoots.length + (revisions?.bases.length ?? 0) + (revisions?.guestPayloads?.length ?? 0)
         + (revisions?.installs?.roots.length ?? 0);
     }
