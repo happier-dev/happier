@@ -237,7 +237,7 @@ describe('SessionItem real web touch responder', () => {
         expect(navigate).toHaveBeenCalledTimes(1);
     });
 
-    it('takes its actions away once the pointer went into its menu and the menu closed', async () => {
+    it('takes its actions away when the pointer is elsewhere though the row heard no leave', async () => {
         media.setCoarse(false);
         // A browser gives focus back to the menu's button without a focus ring after a pointer click; the test DOM always rings.
         const matches = Element.prototype.matches;
@@ -267,6 +267,9 @@ describe('SessionItem real web touch responder', () => {
         expect(actions()).toBeNull();
         await act(async () => cross(null, row));
         expect(actions()).not.toBeNull();
+        // Unpinning moves the row away under the pointer: the row hears nothing, only its new neighbour does.
+        await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); });
+        expect(actions()).toBeNull();
         rings.mockRestore();
     });
 

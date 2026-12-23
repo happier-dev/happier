@@ -912,13 +912,24 @@ const SessionItemContent = React.memo(
             setIsActionsHovered(false);
         }, []);
 
-        // The row's menus are its React children but are drawn elsewhere in the page, so moving into one is no
-        // "leave" for React, and a menu that closes under the pointer never reports one.
+        // The browser reports no "leave" when the row moves away under the pointer (unpin, reorder), nor when one of
+        // its menus, drawn elsewhere in the page, closes under it. The next place the pointer is over tells.
+        const hoveredRowRef = React.useRef<Element | null>(null);
         const handleRowPointerOver = React.useCallback((event: PointerEvent) => {
-            const row: object = event.currentTarget;
-            if ('contains' in row && typeof row.contains === 'function' && row.contains(event.target) !== true) handleRowPointerLeave();
-            else setIsRowHovered(true);
-        }, [handleRowPointerLeave]);
+            const row: unknown = event.currentTarget;
+            const target: unknown = event.target;
+            if (!(row instanceof Element) || !(target instanceof Node) || !row.contains(target)) return;
+            hoveredRowRef.current = row;
+            setIsRowHovered(true);
+        }, []);
+        React.useEffect(() => {
+            if (!isWeb || !isRowHovered) return;
+            const handleDocumentPointerOver = (event: globalThis.PointerEvent) => {
+                if (event.target instanceof Node && hoveredRowRef.current?.contains(event.target) === false) handleRowPointerLeave();
+            };
+            document.addEventListener('pointerover', handleDocumentPointerOver);
+            return () => document.removeEventListener('pointerover', handleDocumentPointerOver);
+        }, [handleRowPointerLeave, isRowHovered, isWeb]);
 
         // Keyboard focus inside the row engages it as hover does; a pointer click's focus (not :focus-visible) does not,
         // so a clicked row leaves no actions behind. Moving focus onto the row's own actions keeps it engaged.
