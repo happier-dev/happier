@@ -1,6 +1,7 @@
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
 import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
@@ -2135,6 +2136,21 @@ export const ACTION_SPECS: readonly ActionSpec[] = lazyActionSpecArray(() => Obj
 
 export function listActionSpecs(): readonly ActionSpec[] {
   return ACTION_SPECS;
+}
+
+const REGISTERED_ACTION_OPTIONS_SOURCE_IDS = memoizeActionSpecValue(() => {
+  const ids = new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID]);
+  for (const spec of ACTION_SPECS_WITHOUT_APPROVAL as readonly PreNormalizedActionSpec[]) {
+    for (const field of spec.inputHints?.fields ?? []) {
+      if (field.optionsSourceId) ids.add(field.optionsSourceId);
+    }
+  }
+  return ids;
+});
+
+/** True when any catalog Action declares or derives this options source, without projecting JSON Schemas. */
+export function hasRegisteredActionOptionsSourceId(optionsSourceId: string): boolean {
+  return REGISTERED_ACTION_OPTIONS_SOURCE_IDS().has(optionsSourceId);
 }
 
 /** UI-surfaced Actions that declare one placement, in catalog order, read through their families only. */

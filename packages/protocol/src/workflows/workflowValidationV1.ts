@@ -3,7 +3,7 @@ import type { WorkflowTriggerEventDeclarationV1 } from './workflowTriggerEventRe
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { findActionSpec, listActionSpecs } from '../actions/actionSpecs.js';
+import { findActionSpec, hasRegisteredActionOptionsSourceId } from '../actions/actionSpecs.js';
 import { resolveWorkflowActionInputV1 } from '../actions/actionCatalog.js';
 import { resolveEffectiveActionInputFields } from '../actions/actionInputHintsRuntime.js';
 import { readInputPath } from '../inputs/inputPredicates.js';
@@ -1324,8 +1324,7 @@ function validateInputs(state: WalkState, definition: WorkflowDefinitionV1): voi
       state.issues.push(issue('invalid_input', joinPath(path, 'name'), `Input "${input.name}" is declared twice.`));
     }
     seen.add(input.name);
-    if (input.optionsSourceId !== undefined && !listActionSpecs().some((spec) =>
-      spec.inputHints?.fields.some((field) => field.optionsSourceId === input.optionsSourceId))) {
+    if (input.optionsSourceId !== undefined && !hasRegisteredActionOptionsSourceId(input.optionsSourceId)) {
       state.issues.push(issue('invalid_input', joinPath(path, 'optionsSourceId'), 'This Action options source is not registered.'));
     }
     if (input.default !== undefined) {

@@ -61,21 +61,46 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     };
     let rosterObservation: ReturnType<typeof observeRoster> | undefined;
     const readRoster = () => rosterObservation ??= observeRoster();
+    type InventoryProjection = ReturnType<typeof projectMachineAgentsDetectResponse>;
+    type DetachedObservation = Readonly<{
+      detachedFacts: Readonly<Record<string, unknown>> | null;
+      detachedBackends: Readonly<Record<string, unknown>> | null;
+      detachedFeatures: Readonly<Record<string, unknown>> | null;
+    }>;
+    const agentProbeById = new Map<string, Promise<Readonly<{
+      item: InventoryProjection['items'][number] | undefined;
+      unavailable: NonNullable<InventoryProjection['unavailable']>[number] | undefined;
+    }>>>();
+    let detachedObservation: Promise<DetachedObservation> | undefined;
+    const extractDetachedObservation = (response: unknown): DetachedObservation => {
+      const results = object(object(response)?.results);
+      const detached = object(results?.['tool.executionRuns']);
+      const detachedFacts = detached?.ok === true ? object(detached.data) : null;
+      return {
+        detachedFacts,
+        detachedBackends: object(detachedFacts?.backends),
+        detachedFeatures: object(detachedFacts?.features),
+      };
+    };
     const observeMachine = async () => {
       try {
         const roster = await readRoster();
         if (!roster) return null;
         const agents = buildMachineAgentInventoryDescriptors(roster.projection);
-        const request = buildMachineAgentsDetectRequest({ agents });
+        const request = buildMachineAgentsDetectRequest({ agents, readinessOnly: true });
         const response = await call(RPC_METHODS.CAPABILITIES_DETECT, {
           ...request, requests: [...(request.requests ?? []), { id: 'tool.executionRuns' }],
         });
         const inventory = projectMachineAgentsDetectResponse({ agents, response });
-        const results = object(object(response)?.results);
-        const detached = object(results?.['tool.executionRuns']);
-        const detachedFacts = detached?.ok === true ? object(detached.data) : null;
-        return { roster, inventory, detachedFacts,
-          detachedBackends: object(detachedFacts?.backends), detachedFeatures: object(detachedFacts?.features) };
+        const detached = extractDetachedObservation(response);
+        detachedObservation ??= Promise.resolve(detached);
+        for (const descriptor of agents) {
+          if (descriptor.definitionId !== undefined || agentProbeById.has(descriptor.agentId)) continue;
+          const item = inventory.items.find((candidate) => candidate.agentId === descriptor.agentId);
+          const unavailable = inventory.unavailable?.find((candidate) => candidate.agentId === descriptor.agentId);
+          agentProbeById.set(descriptor.agentId, Promise.resolve({ item, unavailable }));
+        }
+        return { roster, inventory, ...detached };
       } catch (error) {
         throwIfAborted(target.signal);
         throw error;
@@ -83,6 +108,49 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     };
     let observation: ReturnType<typeof observeMachine> | undefined;
     const readMachine = () => observation ??= observeMachine();
+    const observeTargetReadiness = async (
+      roster: NonNullable<Awaited<ReturnType<typeof observeRoster>>>,
+      agentId: string,
+      needsAgentProbe: boolean,
+      needsDetached: boolean,
+    ) => {
+      try {
+        const missingAgent = needsAgentProbe && !agentProbeById.has(agentId);
+        const missingDetached = needsDetached && !detachedObservation;
+        if (missingAgent || missingDetached) {
+          const singleProjection = missingAgent
+            ? { agentsById: { [agentId]: roster.projection.agentsById[agentId]! } }
+            : { agentsById: {} };
+          const agents = missingAgent ? buildMachineAgentInventoryDescriptors(singleProjection) : [];
+          const agentRequest = agents.length > 0 ? buildMachineAgentsDetectRequest({ agents, readinessOnly: true }) : { requests: [] };
+          const requests = [
+            ...(agentRequest.requests ?? []),
+            ...(missingDetached ? [{ id: 'tool.executionRuns' as const }] : []),
+          ];
+          const detectPromise = call(RPC_METHODS.CAPABILITIES_DETECT, { ...agentRequest, requests });
+          if (missingAgent) {
+            agentProbeById.set(agentId, detectPromise.then((response) => {
+              const inventory = projectMachineAgentsDetectResponse({ agents, response });
+              return {
+                item: inventory.items.find((candidate) => candidate.agentId === agentId),
+                unavailable: inventory.unavailable?.find((candidate) => candidate.agentId === agentId),
+              };
+            }));
+          }
+          if (missingDetached) {
+            detachedObservation = detectPromise.then(extractDetachedObservation);
+          }
+        }
+        const [agentProbe, detached] = await Promise.all([
+          needsAgentProbe ? agentProbeById.get(agentId) : Promise.resolve(undefined),
+          needsDetached ? detachedObservation : Promise.resolve(undefined),
+        ]);
+        return { agentProbe, detached };
+      } catch (error) {
+        throwIfAborted(target.signal);
+        throw error;
+      }
+    };
     const sessions = new Map<string, ReturnType<WorkflowMaterializationHostDepsV1['readAuthorizedSession']>>();
     const readSession = (sessionId: string) => {
       let observation = sessions.get(sessionId);
@@ -252,27 +320,32 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           const definitionIds = agentTarget.definitionId === undefined ? [] : await readDefinitionIds(true);
           if (agentTarget.definitionId !== undefined && !definitionIds.includes(agentTarget.definitionId)) return unavailable('selection_unavailable');
           const key = buildBackendTargetKeyV2(agentTarget);
-          const machine = await readMachine();
-          if (!machine) return unavailable('machine_check_failed');
-          const { roster, inventory, detachedFacts, detachedBackends, detachedFeatures } = machine;
+          const roster = await readRoster();
+          if (!roster) return unavailable('machine_check_failed');
           const entry = Object.entries(roster.projection.agentsById).find(([, agent]) => agent.identity
             && listAgentExecutionTargetsV1(agent.identity, definitionIds).some((executionTarget) => buildBackendTargetKeyV2(executionTarget) === key));
           if (!entry) return unavailable('selection_unavailable');
           const [agentId, agent] = entry;
+          if (leaf.executionTarget.kind === 'session' && agent.capabilities?.sessions?.open.includes('create') !== true) {
+            return unavailable('session_creation_unavailable', { agentId });
+          }
+          const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined);
+          const needsDetached = leaf.executionTarget.kind !== 'session' || agentTarget.definitionId !== undefined;
+          const readiness = await observeTargetReadiness(roster, agentId, needsAgentProbe, needsDetached);
+          const detachedFacts = readiness.detached?.detachedFacts ?? null;
+          const detachedBackends = readiness.detached?.detachedBackends ?? null;
+          const detachedFeatures = readiness.detached?.detachedFeatures ?? null;
           const backend = object(detachedBackends?.[agentTarget.definitionId === undefined ? agent.catalogAgentId ?? agentId : key]);
-          if (leaf.executionTarget.kind === 'session') {
-            if (agent.capabilities?.sessions?.open.includes('create') !== true) return unavailable('session_creation_unavailable', { agentId });
-            if (agentTarget.definitionId !== undefined) {
-              return backend?.available === true || unavailable('selection_unavailable', { agentId });
-            }
+          if (leaf.executionTarget.kind === 'session' && agentTarget.definitionId !== undefined) {
+            return backend?.available === true || unavailable('selection_unavailable', { agentId });
           }
           // A Session-backed detached Run opens the same Agent executable.
           // Declared Run support cannot override the Machine's installation facts.
           // Configured commands and execution-only factories retain their own owners.
-          if (agent.capabilities?.sessions && agentTarget.definitionId === undefined) {
-            const current = inventory.items.find((item) => item.agentId === agentId);
+          if (needsAgentProbe) {
+            const current = readiness.agentProbe?.item;
             if (!current) {
-              const failed = inventory.unavailable?.find((item) => item.agentId === agentId);
+              const failed = readiness.agentProbe?.unavailable;
               return unavailable('agent_probe_failed', { agentId, ...(failed?.errorCode ? { errorCode: failed.errorCode } : {}) });
             }
             if (!current.installed) return unavailable('agent_not_installed', { agentId });

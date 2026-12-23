@@ -3451,12 +3451,34 @@ export type PluginProjectionV2 = z.infer<typeof PluginProjectionV2Schema>;
  * remain closed. Diagnostics describe the producing daemon's rejected entry;
  * no field is coerced and an omitted entry grants no execution authority.
  */
+const admittedFrozenPluginProjectionV2Cache = new WeakMap<
+  object,
+  ReturnType<typeof PluginProjectionV2Schema.safeParse>
+>();
+
+function isImmutableProjectionEnvelope(projection: Record<string, unknown> | null): projection is Record<string, unknown> {
+  return projection !== null
+    && Object.isFrozen(projection)
+    && (projection.agentsById === undefined || Object.isFrozen(projection.agentsById))
+    && (projection.actionsById === undefined || Object.isFrozen(projection.actionsById))
+    && (projection.familiesById === undefined || Object.isFrozen(projection.familiesById))
+    && (projection.installedPackagesById === undefined || Object.isFrozen(projection.installedPackagesById))
+    && (projection.resourcesById === undefined || Object.isFrozen(projection.resourcesById))
+    && (projection.settingsById === undefined || Object.isFrozen(projection.settingsById))
+    && (projection.diagnostics === undefined || Object.isFrozen(projection.diagnostics));
+}
+
 function admitPluginProjectionV2(raw: unknown): ReturnType<typeof PluginProjectionV2Schema.safeParse> {
   const record = (value: unknown): Record<string, unknown> | null => (
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? value as Record<string, unknown> : null
   );
   let projection = record(raw);
+  const immutable = isImmutableProjectionEnvelope(projection);
+  if (immutable) {
+    const cached = admittedFrozenPluginProjectionV2Cache.get(projection);
+    if (cached) return cached;
+  }
   let families = record(projection?.familiesById);
   // Older daemons can include Voice packs in general describe. Pack inventory
   // has its own read now, so discard that predecessor family at this boundary.
@@ -3466,7 +3488,10 @@ function admitPluginProjectionV2(raw: unknown): ReturnType<typeof PluginProjecti
     projection = { ...projection, familiesById: families };
   }
   const parsed = PluginProjectionV2Schema.safeParse(projection ?? raw);
-  if (parsed.success) return parsed;
+  if (parsed.success) {
+    if (immutable && raw !== null && typeof raw === 'object') admittedFrozenPluginProjectionV2Cache.set(raw, parsed);
+    return parsed;
+  }
   const packages = record(projection?.installedPackagesById);
   if (!projection || !families || !packages) return parsed;
   const failures = new Map<string, Map<string, string[][]>>();
