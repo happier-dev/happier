@@ -1217,8 +1217,6 @@ export const zhHant = {
     store_listing_publisher_preview: "查看商店發佈者預覽",
     account_password_request: "管理帳戶密碼",
     review_publication_preview: "預覽審查發佈內容",
-    machines_repair_reboot: "透過修復存取權重新啟動機器",
-    machines_repair_withdraw: "撤銷修復存取權",
     machines_alwaysOn_enrollment_set: "設定機器的 Always-On",
     machines_maintenance_get: "讀取機器維護政策",
     machines_maintenance_set: "設定機器維護政策",

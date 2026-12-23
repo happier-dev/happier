@@ -1,5 +1,4 @@
 import type { AccountErasureResponseV1 } from '@happier-dev/protocol/auth/accountErasure';
-import type { AccountErasureRepairCleanupV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
 import type { ManagedResourceDependencyV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { readAccountErasureProviderResourceBlockerV1 } from '@happier-dev/deployments';
@@ -41,10 +40,7 @@ export async function completeAccountDeletion(params: Readonly<{
     readManagedResourcePreview?: () => Promise<Readonly<{
         resources: readonly ManagedResourceDependencyV1[];
         erasureBlocked: boolean;
-        repairCleanup?: AccountErasureRepairCleanupV1;
     }> | null>;
-    /** Withdraws each Repair binding with the installed signer; false when the person stops at the leftover-key warning. */
-    withdrawRepairAccess?: (cleanup: AccountErasureRepairCleanupV1) => Promise<boolean>;
     detachAbsentDeploymentTargets?: (blocker: AccountErasureDeploymentBlockerV1) => Promise<Readonly<{ detachedCount: number }>>;
     logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
@@ -80,12 +76,6 @@ export async function completeAccountDeletion(params: Readonly<{
                                     const reviewed = await reviewManagedResources(preview.resources);
                                     if (!reviewed || !params.target.isCurrent()) throw abortError();
                                     managedResourceDispositions = reviewed;
-                                }
-                                // While the Machines can still answer: erasure leaves no signer to remove the key later.
-                                if (preview.repairCleanup?.machines.length && !preview.erasureBlocked && params.withdrawRepairAccess) {
-                                    if (!await params.withdrawRepairAccess(preview.repairCleanup) || !params.target.isCurrent()) {
-                                        throw abortError();
-                                    }
                                 }
                                 manualRevokeRequired = preview.erasureBlocked
                                     || !await params.revokeOauthConnectedAccounts().catch(() => false);

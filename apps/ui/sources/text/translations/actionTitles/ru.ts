@@ -1217,8 +1217,6 @@ export const ru = {
     store_listing_publisher_preview: "Открыть предпросмотр для издателя в магазине",
     account_password_request: "Управлять паролем аккаунта",
     review_publication_preview: "Посмотреть, как будет опубликована проверка",
-    machines_repair_reboot: "Перезагрузить машину через доступ для восстановления",
-    machines_repair_withdraw: "Отозвать доступ для восстановления",
     machines_alwaysOn_enrollment_set: "Настроить Always-On для машины",
     machines_maintenance_get: "Получить политику обслуживания машины",
     machines_maintenance_set: "Задать политику обслуживания машины",

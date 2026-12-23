@@ -14309,7 +14309,6 @@ settingsSession: {
         accountErasureExternalStepHostedAnalytics: "清理託管分析資料",
         accountErasureExternalStepCloudMachines: "清理雲端機器",
         accountErasureExternalStepDeploymentAccess: "撤銷部署和資料檢視存取權限",
-        accountErasureExternalStepPrivateRepair: "撤銷私人修復存取權",
         accountErasureDeviceSignOutPending: "這部裝置未能完成登出。請重試以移除本機登入資訊。",
         accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `Home 未能確認下列作業：${steps}。`,
         accountErasureUnconfirmedCloud: ({ machines }: { machines: string }) => `下次清理時，Home 會再次嘗試刪除它可存取的機器。 下列機器可能仍在執行並產生費用：${machines}。雲端帳戶擁有者可以在雲端服務供應商處刪除它們。`,
@@ -14320,8 +14319,6 @@ settingsSession: {
         deleteAccountDeletedTitle: "帳戶已刪除",
         deleteAccountCleanupFailedTitle: "帳戶已刪除",
         deleteAccountOauthRevokeUnconfirmed: "Happier 已刪除你的帳戶，但無法確認所有已連接的 OAuth 提供者都已撤銷存取權限。請開啟各提供者的帳戶設定，手動撤銷 Happier 的存取權限。",
-        deleteAccountRepairKeyRemainsTitle: "修復金鑰仍留在你的伺服器上",
-        deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier 無法從 ${machines} 移除修復金鑰。刪除帳戶會關閉修復存取，但金鑰仍留在該伺服器上。之後，請在該伺服器上開啟 ~/.ssh/authorized_keys，刪除包含 Happier 修復金鑰的那一行。`,
         deleteAccountCleanupFailed: "Home已確認刪除，但此裝置未能完成本機資料清理。請重新開啟 Happier；如果仍顯示此帳戶，請登出。",
         storeCancellationBillingContinues: '你的商店訂閱會持續扣款，直到你在商店中取消為止。刪除帳戶並不會取消訂閱。',
         storeCancellationLink: ({ store }: { store: 'app_store' | 'play_store' | 'amazon' }) =>

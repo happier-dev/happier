@@ -1217,8 +1217,6 @@ export const de = {
     store_listing_publisher_preview: "Veröffentlichungsvorschau für den Store ansehen",
     account_password_request: "Kontopasswort verwalten",
     review_publication_preview: "Vorschau der Review-Veröffentlichung ansehen",
-    machines_repair_reboot: "Rechner über Reparaturzugriff neu starten",
-    machines_repair_withdraw: "Reparaturzugriff entziehen",
     machines_alwaysOn_enrollment_set: "Always-On für einen Rechner konfigurieren",
     machines_maintenance_get: "Wartungsrichtlinie des Rechners abrufen",
     machines_maintenance_set: "Wartungsrichtlinie des Rechners festlegen",

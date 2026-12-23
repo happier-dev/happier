@@ -6,7 +6,6 @@ const stepLabel = {
     backup_vault: 'settingsAccount.accountErasureExternalStepBackupVault',
     hosted_analytics: 'settingsAccount.accountErasureExternalStepHostedAnalytics',
     cloud_machines: 'settingsAccount.accountErasureExternalStepCloudMachines',
-    private_repair: 'settingsAccount.accountErasureExternalStepPrivateRepair',
     deployment_access: 'settingsAccount.accountErasureExternalStepDeploymentAccess',
 } as const satisfies Record<AccountErasureExternalStepV1, string>;
 

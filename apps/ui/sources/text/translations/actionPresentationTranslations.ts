@@ -1230,8 +1230,6 @@ const en = {
         store_listing_publisher_preview: "Read Store publisher preview",
         account_password_request: "Manage Account password",
         review_publication_preview: "Preview Review publication",
-        machines_repair_reboot: "Reboot through Repair Access",
-        machines_repair_withdraw: "Withdraw Repair Access",
         machines_alwaysOn_enrollment_set: "Set Always-On for a Machine",
         machines_maintenance_get: "Get Machine maintenance policy",
         machines_maintenance_set: "Set Machine maintenance policy",

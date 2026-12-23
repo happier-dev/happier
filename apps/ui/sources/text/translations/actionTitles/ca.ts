@@ -1217,8 +1217,6 @@ export const ca = {
     store_listing_publisher_preview: "Consulta la previsualització per a editors de la botiga",
     account_password_request: "Gestiona la contrasenya del compte",
     review_publication_preview: "Previsualitza la publicació de la revisió",
-    machines_repair_reboot: "Reinicia la màquina amb l’accés de reparació",
-    machines_repair_withdraw: "Retira l’accés de reparació",
     machines_alwaysOn_enrollment_set: "Configura Always-On per a una màquina",
     machines_maintenance_get: "Consulta la política de manteniment de la màquina",
     machines_maintenance_set: "Defineix la política de manteniment de la màquina",

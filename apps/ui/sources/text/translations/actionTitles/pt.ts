@@ -1217,8 +1217,6 @@ export const pt = {
     store_listing_publisher_preview: "Consultar a pré-visualização para editores da loja",
     account_password_request: "Gerir a palavra-passe da conta",
     review_publication_preview: "Pré-visualizar a publicação da revisão",
-    machines_repair_reboot: "Reiniciar com acesso de reparo",
-    machines_repair_withdraw: "Revogar acesso de reparo",
     machines_alwaysOn_enrollment_set: "Configurar Always-On para uma máquina",
     machines_maintenance_get: "Consultar política de manutenção da máquina",
     machines_maintenance_set: "Definir política de manutenção da máquina",

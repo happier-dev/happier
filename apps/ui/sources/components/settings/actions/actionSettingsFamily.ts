@@ -348,8 +348,6 @@ const ACTION_PLACEMENTS = {
     'workspace.files.exec': { category: 'session', subgroup: 'execution' },
     'machines.worker.policy.get': { category: 'machines', subgroup: 'manage' },
     'machines.worker.policy.set': { category: 'machines', subgroup: 'manage' },
-    'machines.repair.reboot': { category: 'machines', subgroup: 'manage' },
-    'machines.repair.withdraw': { category: 'machines', subgroup: 'manage' },
     'machines.alwaysOn.enrollment.set': { category: 'machines', subgroup: 'manage' },
     'machines.maintenance.get': { category: 'machines', subgroup: 'manage' },
     'machines.maintenance.set': { category: 'machines', subgroup: 'manage' },

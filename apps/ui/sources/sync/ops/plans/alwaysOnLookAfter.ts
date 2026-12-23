@@ -4,9 +4,7 @@ import {
     BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     BILLING_PLAN_CHANGE_ACTION_ID_V1,
     HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
-    MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
-import { MachineRepairBrokerWithdrawActionResultV1Schema } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import {
     buildHealthCheckMonitorPlacementInputV1,
     HomeMonitorPlacementSetResultV1Schema,
@@ -37,7 +35,7 @@ import { getPreferredLanguage, t, tLoose } from '@/text';
  * `homeUnsupported` means the check is not one the Home can run.
  */
 export type AlwaysOnLookAfterOutcome =
-    | Readonly<{ kind: 'done'; repairPublicKey?: string; repairCleanupPending?: true }>
+    | Readonly<{ kind: 'done' }>
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'checkout' }>
     | Readonly<{ kind: 'checkoutUnavailable' }>
@@ -157,12 +155,10 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
     offer: AlwaysOnOffer;
     machineId: string;
     enabled: boolean;
-    requestRepairAccess?: boolean;
 }>): Promise<AlwaysOnLookAfterOutcome> {
-    const { scope, offer, machineId, enabled, requestRepairAccess } = params;
+    const { scope, offer, machineId, enabled } = params;
     if (offer.kind === 'unavailable') return refused(null);
     let addedServer = false;
-    let repairCleanupPending = false;
     try {
         if (enabled && !isMachineLookedAfterByHome(offer, machineId)) {
             const billing = resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 });
@@ -173,26 +169,17 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
                 addedServer = true;
             }
         }
-        if (!enabled && offer.repairAccessSupported === true) {
-            const repair = await runTeamAction({ scope, actionId: MACHINE_REPAIR_BROKER_WITHDRAW_ACTION_ID_V1,
-                approval: 'surface_confirmed', input: { machineId }, outputSchema: MachineRepairBrokerWithdrawActionResultV1Schema });
-            if (repair.kind === 'failed') return refused(repair.failure);
-            repairCleanupPending = repair.value.kind === 'withdrawn' && repair.value.remoteCleanup.kind === 'pending';
-        }
         let set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-            input: { machineId, enabled, ...(enabled && requestRepairAccess ? { requestRepairAccess: true } : {}) }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
+            input: { machineId, enabled }, outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
         if (enabled && set.kind === 'failed' && set.failure.code === 'terms_acceptance_required') {
             const accepted = await requestHostedTermsAcceptance(undefined,
                 tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'));
             if (!accepted) return refused(set.failure);
             set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-                input: { machineId, enabled, ...(enabled && requestRepairAccess ? { requestRepairAccess: true } : {}), termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+                input: { machineId, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
                 outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });
         }
-        if (set.kind === 'succeeded') {
-            if (repairCleanupPending) return { kind: 'done', repairCleanupPending: true };
-            return set.value.repairPublicKey ? { kind: 'done', repairPublicKey: set.value.repairPublicKey } : DONE;
-        }
+        if (set.kind === 'succeeded') return DONE;
         // The subscription grew, but the Home raises capacity only once its signed webhook lands: a press, not a limit.
         return addedServer && set.failure.code === 'managed_server_limit' ? CAPACITY_PENDING : refused(set.failure);
     } catch (error) {

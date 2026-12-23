@@ -11,7 +11,7 @@ export type AlwaysOnPrice = Readonly<{
   currency: string;
 }>;
 
-type ManagedServerEnrollments = Pick<AlwaysOnOfferV1['managedServers'], 'enrolledMachines' | 'repairAccessSupported'>;
+type ManagedServerEnrollments = Pick<AlwaysOnOfferV1['managedServers'], 'enrolledMachines'>;
 
 /**
  * The one Always-On offer every surface reads (Channels, Monitoring, the managed-server billing block, the wake
@@ -183,7 +183,6 @@ export function resolveAlwaysOnOffer(
   const enrolledMachines = homeOffer?.managedServers.enrolledMachines;
   const enrollment = {
     ...(enrolledMachines === undefined ? {} : { enrolledMachines }),
-    ...(homeOffer?.managedServers.repairAccessSupported === true ? { repairAccessSupported: true as const } : {}),
   };
   if (homeOffer?.homeKind === 'self_hosted') return { kind: 'selfHosted', homeName, ...enrollment };
   const plans = plan.offers?.plans ?? [];

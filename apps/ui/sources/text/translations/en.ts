@@ -19588,7 +19588,6 @@ const enSettingsAccount = {
   accountErasureExternalStepHostedAnalytics: "hosted analytics cleanup",
   accountErasureExternalStepCloudMachines: "cloud Machine cleanup",
   accountErasureExternalStepDeploymentAccess: "deployment and Data View access withdrawal",
-  accountErasureExternalStepPrivateRepair: "private repair access removal",
   accountErasureDeviceSignOutPending: "This device couldn’t finish signing out. Retry to remove its local sign-in.",
   accountErasureRetryingExternalSteps: ({ steps }: { steps: string }) => `The Home couldn’t confirm: ${steps}.`,
   accountErasureUnconfirmedCloud: ({ machines }: { machines: string }) => `At the next cleanup, the Home will retry deleting any Machines it can access. These Machines may still be running and incurring charges: ${machines}. The cloud account owner can remove them with the provider.`,
@@ -19599,8 +19598,6 @@ const enSettingsAccount = {
   deleteAccountDeletedTitle: 'Account deleted',
   deleteAccountCleanupFailedTitle: 'Account deleted',
   deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
-  deleteAccountRepairKeyRemainsTitle: 'Repair key stays on your server',
-  deleteAccountRepairKeyRemains: ({ machines }: { machines: string }) => `Happier couldn’t remove its repair key from ${machines}. Deleting your account turns repair access off, but the key stays on that server. Afterwards, open ~/.ssh/authorized_keys there and delete the line with the Happier repair key.`,
   deleteAccountCleanupFailed:
     'The Home confirmed deletion, but this device could not finish clearing local data. Reopen Happier, then sign out if this account still appears.',
   encryptionUpdateFailed: 'Failed to update encryption setting',

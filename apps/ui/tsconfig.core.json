@@ -5881,7 +5881,6 @@
     "sources/sync/api/machines/managedMachineOrigination.ts",
     "sources/sync/api/machines/managedMachinePresets.ts",
     "sources/sync/api/machines/managedPresetAcquireOrigin.ts",
-    "sources/sync/api/machines/privateRepairBroker.ts",
     "sources/sync/api/mediaSources/copiedStockMediaClient.ts",
     "sources/sync/api/mediaSources/unsplashMediaClient.ts",
     "sources/sync/api/pets/apiAccountPets.ts",

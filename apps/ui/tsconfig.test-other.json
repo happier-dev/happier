@@ -1349,7 +1349,6 @@
     "sources/sync/api/machines/managedMachineOrigination.recovery.test.ts",
     "sources/sync/api/machines/managedMachinePresets.test.ts",
     "sources/sync/api/machines/managedMachineResponse.test.ts",
-    "sources/sync/api/machines/privateRepairBrokerAction.test.ts",
     "sources/sync/api/pets/apiAccountPets.test.ts",
     "sources/sync/api/plugins/availability/activePluginAccountHostedArtifactBrowserFrame.test.ts",
     "sources/sync/api/plugins/availability/activePluginAccountHostedArtifactPublish.test.ts",

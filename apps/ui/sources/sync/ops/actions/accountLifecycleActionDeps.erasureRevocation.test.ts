@@ -10,7 +10,6 @@ import * as openProgressModule from '@/components/settings/account/openAccountDe
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
-import * as privateRepairBrokerModule from '@/sync/api/machines/privateRepairBroker';
 import { createUiAccountLifecycleAction } from './accountLifecycleActionDeps';
 
 const SERVER = 'srv-erasure-revocation';
@@ -97,14 +96,12 @@ describe('Account deletion upstream revocation notice', () => {
 describe('Account deletion questions', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  // The Home that asks about a cloud resource, in its preview or in its refusal, and the Repair key it can't remove.
+  // The Home that asks about a cloud resource, in its preview or in its refusal.
   it.each([
     { question: 'a cloud resource in the preview', answer: true }, { question: 'a cloud resource in the preview', answer: false },
     { question: 'a cloud resource in the refusal', answer: true }, { question: 'a cloud resource in the refusal', answer: false },
-    { question: 'a Repair key that stays behind', answer: true }, { question: 'a Repair key that stays behind', answer: false },
   ])('shows one card at a time for $question (accepted: $answer)', async ({ question, answer }) => {
     const resource = createManagedResourceDependencyFixture();
-    const repair = question === 'a Repair key that stays behind';
     let cards = 0;
     const cardsBehindQuestion: number[] = [];
     let shown: string[] = [];
@@ -113,10 +110,8 @@ describe('Account deletion questions', () => {
       shown = (options?.messageParagraphs ?? []).map(paragraph => paragraph.text);
       return answer;
     });
-    vi.spyOn(privateRepairBrokerModule, 'bindMachineRepairBrokerAction').mockReturnValue((async () => null) as never);
     const erased = eraseWith([], () => null, [], {
       managedResources: question === 'a cloud resource in the preview' ? [resource] : [],
-      ...(repair ? { repairCleanup: { machines: [{ machineId: 'm-1', state: 'active' }] } } : {}),
     }, () => {
       cards += 1;
       let open = true;
@@ -133,7 +128,7 @@ describe('Account deletion questions', () => {
     const outcome = await erased.then(({ result }) => result, (error: unknown) => error);
 
     expect(cardsBehindQuestion).toEqual([0]);
-    if (!repair) expect(shown).toContain(t('managedCleanup.eraseReview'));
+    expect(shown).toContain(t('managedCleanup.eraseReview'));
     const refusedFirst = question === 'a cloud resource in the refusal' ? 1 : 0;
     expect(cardsAtRequest).toEqual(Array(refusedFirst + (answer ? 1 : 0)).fill(1));
     // The finished card stays for the person to close; a stopped deletion leaves none.

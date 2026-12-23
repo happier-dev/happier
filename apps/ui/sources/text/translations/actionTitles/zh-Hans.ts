@@ -1217,8 +1217,6 @@ export const zhHans = {
     store_listing_publisher_preview: "查看商店发布者预览",
     account_password_request: "管理账户密码",
     review_publication_preview: "预览审查发布内容",
-    machines_repair_reboot: "通过修复访问权限重启机器",
-    machines_repair_withdraw: "撤销修复访问权限",
     machines_alwaysOn_enrollment_set: "设置机器的 Always-On",
     machines_maintenance_get: "读取机器维护策略",
     machines_maintenance_set: "设置机器维护策略",

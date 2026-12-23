@@ -1217,8 +1217,6 @@ export const ja = {
     store_listing_publisher_preview: "ストア公開者向けプレビューを表示",
     account_password_request: "アカウントのパスワードを管理",
     review_publication_preview: "レビューの公開内容をプレビュー",
-    machines_repair_reboot: "修復アクセスで再起動",
-    machines_repair_withdraw: "修復アクセスを取り消す",
     machines_alwaysOn_enrollment_set: "マシンの Always-On を設定",
     machines_maintenance_get: "マシンのメンテナンスポリシーを確認",
     machines_maintenance_set: "マシンのメンテナンスポリシーを設定",
