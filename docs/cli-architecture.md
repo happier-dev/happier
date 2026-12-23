@@ -6867,6 +6867,11 @@ Three cases have no frozen definition. The Agent start refuses them with
 - a Role id a called Workflow receives through its inputs
 - a Run accepted before `inputRoles` existed; start the Workflow again
 
+An approved step runs with its Run requester's retained sign-in. The approval
+gives up that sign-in once the Start is answered. A detached Run started by the
+approval keeps its own hold on it until the Run ends, however it ends. A refused
+Start keeps none. An attached Run uses its Session's own sign-in instead.
+
 The coordinator reads the root checkpoint and each entered body, If, loop or
 inline Workflow cursor. It does not rebuild completed siblings to recover a
 result map. Completed container selectors expand only when a declared dependency

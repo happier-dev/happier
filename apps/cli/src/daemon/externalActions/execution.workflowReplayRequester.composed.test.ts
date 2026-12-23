@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import fastify from 'fastify';
@@ -30,7 +30,10 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
-import { acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
+import { requesterSessionCredentialPath, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
@@ -56,9 +59,14 @@ const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
   import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
 vi.mock('node:fs', async importOriginal => createBundledPluginPublicationFsFixture(await importOriginal<typeof import('node:fs')>()));
+type NativeRunOptions = Readonly<{ projectLaunchContext?: Readonly<{ requester?: Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap }> }> }>;
+const nativeRun = await vi.hoisted(async () => ({ work: undefined as ((options: NativeRunOptions) => Promise<void>) | undefined }));
 // The vendor process is the boundary. The installed Machine receiver still admits the nested Run.
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
-  createExecutionRunBridgeRuntime: () => createTestExecutionRunHostRuntime(),
+  createExecutionRunBridgeRuntime: (options: NativeRunOptions) => {
+    const work = nativeRun.work;
+    return createTestExecutionRunHostRuntime(work ? { onSendPrompt: () => work(options) } : {});
+  },
 }));
 
 let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
@@ -102,12 +110,18 @@ const custodyCases = [
   // The Role was deleted after acceptance: only the accepted snapshot still defines it.
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', frozenRole: true },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, frozenRole: true },
+  // The Run outlives its approval and reads its Provider connection afterwards. However it ends, nothing is kept.
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'completed' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'failed' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'stopped' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'daemon shutdown' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1, runEnds: 'refused' },
   { custody: 'another person', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1 },
   { custody: 'a Run owned by another Account', signedStart: false, normalizedAsk: 'recorded', approvedAction: REVIEW_START_ACTION_ID_V1 },
 ] as const;
 
 it.each(custodyCases)(
-  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole)',
+  'replays an approved native Workflow Run start with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, frozen Role: $frozenRole, Run ends: $runEnds)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
@@ -116,7 +130,21 @@ it.each(custodyCases)(
     const frozenRole = 'frozenRole' in scenario ? ResolvedRoleV1Schema.parse({ roleId: 'accepted-role', name: 'Accepted role',
       instructions: roleInstructionsFromTextV1('Work as accepted.'), enabled: true, workspaceWrites: 'deny', secondOpinion: 'off',
       runsAs: { kind: 'background_run', intent: nestedReview ? 'review' : 'delegate' } }) : undefined;
+    const runEnds = 'runEnds' in scenario ? scenario.runEnds : undefined;
+    const approvalAnswered = Promise.withResolvers<void>();
+    const providerRead = Promise.withResolvers<unknown>();
+    const nativeWork = Promise.withResolvers<void>();
+    let workflowSettled = false;
+    onTestFinished(() => { nativeRun.work = undefined; nativeWork.resolve(); });
     const endpoint = 'http://workflow-native-replay.test';
+    if (runEnds) nativeRun.work = async options => {
+      await approvalAnswered.promise;
+      const requester = options.projectLaunchContext?.requester?.bootstrap;
+      const operationContext = requester?.savedSecretOperationContext;
+      providerRead.resolve(requester && operationContext ? await runWithServerHttpBaseUrl(endpoint, () => prepareProviderConnectionsCatalogForCli({
+        expectedScopeKey: resolveAccountSettingsScopeKey(requester.credentials), operationContext })) : 'no requester');
+      await nativeWork.promise;
+    };
     await withConfiguredDaemonTestHome({ prefix: 'workflow-native-replay-', env: { HAPPIER_SERVER_URL: endpoint } }, async ({ homeDir }) => {
       vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
       const app = fastify();
@@ -169,6 +197,9 @@ it.each(custodyCases)(
             content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) }));
         app.post('/v1/account/project-rows/:operation', async request =>
           projectAccountRowsReadHttpResponse([], request.url, request.body).data);
+        app.get('/v1/account/entity-rows/provider-connections', async () => ({ status: 'present', revision: 1,
+          content: { t: 'plain', v: { v: 1, connections: [], connectionTombstones: [], accountGrants: [], machineGrants: [],
+            secretBindingsByConnectionId: {}, manualModelsByConnectionId: {}, modelVisibilityByRef: {}, experimentalBindingConfirmations: [] } } }));
         app.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
         // The daemon's loopback control port admits new Runs; it is a network boundary for the receiver.
         const control = createServer((request, response) => {
@@ -183,7 +214,8 @@ it.each(custodyCases)(
           controlToken: 'fixture-control-token' });
       }
       const authoredInput = nestedReview ? { target: { kind: 'detached' }, cwd, scope: 'repository',
-        reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null, ...(frozenRole ? { roleId: frozenRole.roleId } : {}) }],
+        reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
+          ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
         instructions: 'Presented to the Workflow' }
         : { sessionId: null, intent: 'delegate', ...(frozenRole ? { roleId: frozenRole.roleId } : {}),
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
@@ -238,8 +270,10 @@ it.each(custodyCases)(
         checkpointEnvelope, invocations: [{ id: 'review', sequence: '1', parentRecordId: 'root', memberOrdinal: '0',
           contentEnvelope: progressEnvelope() }] });
       app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, async (request, reply) => {
+        const operation = request.body as WorkflowRunStorageTestkitOperation & { activeOrPendingCustody?: boolean };
+        if (operation.operation === 'list' && operation.activeOrPendingCustody && workflowSettled) return { runs: [] };
         try {
-          return await runStorage.execute(request.body as WorkflowRunStorageTestkitOperation);
+          return await runStorage.execute(operation);
         } catch (error) {
           const response = error && typeof error === 'object' && 'response' in error
             ? error.response as { status?: number; data?: unknown } : null;
@@ -252,6 +286,7 @@ it.each(custodyCases)(
         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       });
       const replaySignal = new AbortController();
+      let endMachine: (() => Promise<unknown>) | undefined;
       try {
         await app.ready();
         const custodyAccountId = custody === 'another person' ? 'mallory' : 'owner';
@@ -315,6 +350,7 @@ it.each(custodyCases)(
             actionOperations: createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'owner' }),
             createProjectFiniteRuntime: async () => { throw new Error('The substituted vendor launches no native Project work'); } },
         }) : undefined;
+        endMachine = async () => await machineRegistration?.dispose();
         const projectionRpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' });
         const relayed: string[] = [];
         if (nestedReview) {
@@ -406,6 +442,7 @@ it.each(custodyCases)(
 
         const replayed = await runWithServerHttpBaseUrl(endpoint, () => createExternal(installed)
           .replayApprovedApprovalRequest({ artifactId, signal: replaySignal.signal, callerAuthority: 'present_user' }));
+        approvalAnswered.resolve();
         const settled = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(endpoint,
           () => store.approvalsGet({ artifactId, serverId: null })));
         const evidence = JSON.stringify({ replayed, execution: settled.execution, status: settled.status,
@@ -431,6 +468,34 @@ it.each(custodyCases)(
           // The real owner opened the Run's admitted invocation from Home before admitting its requester.
           expect(runStorage.operations(), evidence).toEqual(expect.arrayContaining(['get', 'invocations.get']));
           expect(settled, evidence).toMatchObject({ status: 'executed', execution: { ok: true } });
+          if (runEnds) {
+            const requester = starts[0]!.rpcContext!.requesterSessionBootstrap as AdmittedRequesterSessionBootstrap;
+            const scope = { happyHomeDir: configuration.happyHomeDir, serverId, machineId, installationId: installation.installationId, scopeId: runId,
+              serverHttpBaseUrl: endpoint };
+            const stored = requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId: runId,
+              attribution: requester.attribution, scope: 'workflow_trigger' });
+            if (runEnds === 'refused') {
+              expect(starts[0]?.answer, evidence).toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+            } else {
+              expect(starts[0]?.answer, evidence).toMatchObject({ runId: expect.any(String) });
+              expect(await providerRead.promise, evidence).toMatchObject({ status: 'ready' });
+              // The settled Workflow retires its custody only once the Run that still uses it has ended.
+              workflowSettled = true;
+              await retireWorkflowRequesterCredentials(scope);
+              expect(existsSync(stored)).toBe(true);
+              expect(await requester.isCurrent()).toBe(true);
+              if (runEnds === 'completed') nativeWork.resolve();
+              else if (runEnds === 'failed') nativeWork.reject(new Error('The vendor process failed'));
+              else if (runEnds === 'daemon shutdown') await machineRegistration?.dispose();
+              else expect(await machineRpc!.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
+                { sessionId: null, runId: (starts[0]!.answer as { runId: string }).runId },
+                { rpcContext: starts[0]!.rpcContext, localActionContext: starts[0]!.localActionContext } as never)).toMatchObject({ ok: true });
+            }
+            await vi.waitFor(async () => expect(await requester.isCurrent()).toBe(false));
+            if (runEnds === 'refused') { workflowSettled = true; await retireWorkflowRequesterCredentials(scope); }
+            await vi.waitFor(() => expect(existsSync(stored)).toBe(false));
+            return;
+          }
           if (nestedReview) expect(starts[0]?.answer, evidence).toMatchObject({ runId: expect.any(String) });
           // Every approved Start carries the context the Run was accepted with, whether or not it names a Role.
           expect(starts[0]?.localActionContext?.agentStartContext, evidence).toMatchObject({
@@ -460,9 +525,10 @@ it.each(custodyCases)(
         }
         // The foreign-Account refusal came from Home's Run read, not from a skipped read.
         if (custody === 'a Run owned by another Account') expect(runStorage.operations(), evidence).toContain('get');
-        await machineRegistration?.dispose();
       } finally {
         replaySignal.abort();
+        // A Run still going holds its requester's connection to this Home. End it before the Home goes away.
+        await endMachine?.();
         await channel.close();
         fetchBoundary.mockRestore();
         restore();

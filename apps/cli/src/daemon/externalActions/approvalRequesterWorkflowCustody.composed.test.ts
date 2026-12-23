@@ -406,6 +406,15 @@ it.each(['session', 'host'] as const)('replays a guest %s-principal Workflow Ask
         hostExecutionTarget: { machineId, installationId: installation.installationId } });
       expect(identity).toMatchObject({ kind: 'isolated', requester: { accountId: identities.requester.accountId }, separationRequired: true });
       expect(isHostRequesterUnrestrictedOwner(identity)).toBe(false);
+      // A Run started by this approval keeps the guest's access after the approval ends, and gives it up when it ends.
+      const requester = replay.context.requesterSessionBootstrap;
+      const endRun = requester.retain?.();
+      await replay.release();
+      expect(await requester.isCurrent()).toBe(true);
+      expect(requester.savedSecretOperationContext.readSnapshot()).not.toBeNull();
+      await endRun?.();
+      expect(await requester.isCurrent()).toBe(false);
+      expect(requester.savedSecretOperationContext.readSnapshot()).toBeNull();
     } finally { await replay?.release(); await channel.close(); fetchBoundary.mockRestore(); restore(); await app.close(); }
   });
 });

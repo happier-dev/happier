@@ -431,6 +431,8 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   isCurrent(signal?: AbortSignal): Promise<boolean>;
   /** Retires this bootstrap's observation when its ordinary runtime lifetime ends. */
   dispose(): Promise<void>;
+  /** Present when a finite call lent this bootstrap: work that outlives the call holds it until it ends. */
+  retain?(): () => Promise<void>;
   /** A dispatched hosted launch owns cleanup even if its cancelled caller returns first. */
   transferLaunchCleanup(): void;
   getBoundSessionId(): string | null;

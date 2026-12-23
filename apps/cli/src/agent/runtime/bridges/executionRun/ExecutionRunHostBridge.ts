@@ -1989,7 +1989,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // Keep its private requester ports with the existing runtime lifetime,
     // including cold resume; currentness still checks the admitted authority.
     const releaseRequester = opts.projectLaunchContext?.forRunLifetime ? undefined
-      : (requesterCustody ?? readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization))?.retain();
+      : (requesterCustody ?? readRequesterAccountActionContext(opts.projectLaunchContext?.ingress?.callerInputAuthorization))?.retain()
+        ?? opts.projectLaunchContext?.requester?.bootstrap.retain?.();
     const retainedRuntime = releaseRequester ? withExecutionRunHostRuntimeCleanup(runtime, releaseRequester) : runtime;
     // Preserve runtime accessors and the host's pending-permission projection.
     return Object.create(retainedRuntime, {

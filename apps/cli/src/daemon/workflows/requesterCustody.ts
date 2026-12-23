@@ -651,10 +651,20 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     boundary: { serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
     ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });
   if (!bootstrap) { await retained.release(); return null; }
+  // The approval ends when its Start is answered. A Run it started keeps this custody until the Run ends.
+  let holds = 0;
+  const retain = () => {
+    holds++;
+    let held = true;
+    return async () => {
+      if (!held) return;
+      held = false;
+      if (--holds > 0) return;
+      try { await bootstrap.cleanupOnFailure(); } finally { await retained.release(); }
+    };
+  };
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
-    requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: bootstrap.admitted,
+    requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: Object.freeze({ ...bootstrap.admitted, retain }),
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
-    verifyMachineAdmissionCurrent }, release: async () => {
-    try { await bootstrap.cleanupOnFailure(); } finally { await retained.release(); }
-  } };
+    verifyMachineAdmissionCurrent }, release: retain() };
 }
