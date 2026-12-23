@@ -15530,7 +15530,18 @@ describe('mounted Design browser Account placement', () => {
         }
     });
 
-    it('settles an explicitly confirmed mounted Design proposal through the exact Home decision owner', async () => {
+    it.each([
+        { caller: 'Decline in the open review', prompts: 0, decides: true },
+        { caller: 'Accept in the open review', decision: 'accept', prompts: 0, decides: true },
+        { caller: 'the open review with a saved Ask', savedAsk: true, prompts: 1, decides: true },
+        { caller: 'the open review with a saved Ask declined', savedAsk: true, cancels: true, prompts: 1, decides: false },
+        { caller: 'a page that is no longer active', inactive: true, prompts: 0, decides: false },
+        { caller: 'another plugin’s active page', foreignPlugin: true, prompts: 0, decides: false },
+        { caller: 'an agent', agent: true, prompts: 0, decides: false },
+        { caller: 'another person’s Session page', foreignPage: true, prompts: 0, decides: false },
+    ])('decides a mounted Design proposal only for the person in its own review ($caller)', async scenario => {
+        const { prompts, decides } = scenario;
+        const accepting = 'decision' in scenario;
         const { plugin, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
         const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
         const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
@@ -15559,26 +15570,45 @@ describe('mounted Design browser Account placement', () => {
             expect(input).toEqual({ proposalRef });
             return { body: result };
         } });
-        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-studio' };
+        const callerId = 'foreignPlugin' in scenario ? 'acme.other-plugin' : DESIGN_PLUGIN_ID;
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: callerId, contributionId: 'design-studio' };
+        const previousState = getStorage().getState();
+        if ('savedAsk' in scenario) getStorage().setState(state => ({ ...state, settings: { ...state.settings,
+            actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+                [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['ui'] } } }),
+        } }));
         const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
-            callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+            callerBinding: { pluginId: callerId, contributionLocalId: requestSurface.contributionId,
                 occurrenceId: decision.occurrenceId, pluginVersion: plugin.manifest.version },
             actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
             hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
         });
+        const asked = vi.fn((confirm: () => void, cancel: () => void) => 'cancels' in scenario ? cancel() : confirm());
+        nestedActionConfirmation.onShow = asked;
         try {
-            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true);
-            try {
-                const input = { proposalRef, decision: 'decline' };
-                nestedActionConfirmation.onShow = (_confirm, cancel) => cancel();
-                expect(await settleComposed(carrier.api.executeAction(action, input))).toMatchObject({ settled: 'rejected' });
-                expect(homes.requestsFor(declinePath)).toHaveLength(0);
-                nestedActionConfirmation.onShow = confirm => confirm();
-                const outcome = await settleComposed(carrier.api.executeAction(action, input));
-                expect(outcome).toEqual({ settled: 'fulfilled', result });
-                expect(homes.requestsFor(declinePath)).toHaveLength(1);
-            } finally { await carrier.dispose(); }
+            const input = accepting ? { proposalRef, decision: 'accept', expectedRevision: { headerVersion: 1, bodyVersion: 1 } }
+                : { proposalRef, decision: 'decline' };
+            if ('agent' in scenario || 'foreignPage' in scenario) {
+                // An agent's call, and content on a Session page someone else shares, never carry the active page mark.
+                expect(await dispatchPluginSurfaceAction({ action, input, invocationSurface: 'agent' in scenario ? 'agent' : 'ui',
+                    clientAction: {}, resolveContributedAction, actionAccountLifetime: lifetime,
+                    hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'account_automation',
+                        ...('foreignPage' in scenario ? { callerSurface: 'foreign_session_html' as const } : {}) } },
+                })).toMatchObject({ ok: false });
+            } else {
+                const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, !('inactive' in scenario));
+                try {
+                    const outcome = await settleComposed(carrier.api.executeAction(action, input));
+                    if (decides && !accepting) expect(outcome).toEqual({ settled: 'fulfilled', result });
+                    if (!decides) expect(outcome).toMatchObject({ settled: 'rejected' });
+                } finally { await carrier.dispose(); }
+            }
+            expect(asked).toHaveBeenCalledTimes(prompts);
+            expect(homes.requestsFor(declinePath)).toHaveLength(decides && !accepting ? 1 : 0);
+            // Accept reaches the decision owner, which reads the committed proposal first.
+            expect(homes.requests.some(request => request.path.startsWith('/v1/discussions/original-discussion'))).toBe(accepting);
         } finally {
+            getStorage().setState(previousState);
             nestedActionConfirmation.onShow = null;
             host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
         }

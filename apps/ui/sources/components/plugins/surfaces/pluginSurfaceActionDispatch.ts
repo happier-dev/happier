@@ -2044,10 +2044,11 @@ async function executeClientContributedAction(
                 }
                 const hostContext = { ...input.hostAction?.context, surface: invocationSurface, authority: invocationAuthority };
                 const ownUiPress = invocationSurface === 'ui' && isPresentUserHostInvocation(hostContext);
-                // The mounted gate already accepted this exact decision. Preserve that person's
+                // The mounted gate already accepted this exact decision: the press in the plugin's own active UI,
+                // or its dialog where the declaration or a saved Ask requires one. Preserve that person's
                 // authority only for the Canvas decision service, keeping ordinary nested calls as plugin calls.
                 const canvasDecisionContext = ownUiPress ? hostContext
-                    : activeOwnMountedUi && confirmedInvocation && current.action.personOnly === true
+                    : activeOwnMountedUi && current.action.personOnly === true
                         && declarationAuthority === 'present_user'
                         ? { ...hostContext, authority: declarationAuthority } : null;
                 const reviewedInput = confirmedInvocation?.input ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
