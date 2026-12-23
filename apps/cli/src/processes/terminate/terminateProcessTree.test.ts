@@ -38,7 +38,7 @@ import {
   spawnInlineNodeTestProcess,
   waitForProcessExit,
 } from '@/testkit/process/spawn';
-import { terminateProcessTree } from './terminateProcessTree';
+import { createProcessTreeTerminator, terminateProcessTree } from './terminateProcessTree';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 
 let restoreCensusClock: (() => void) | undefined;
@@ -77,41 +77,22 @@ async function waitForPidFile(filePath: string, opts: { timeoutMs: number }): Pr
 
 describe('terminateProcessTree', () => {
   it('does not invoke Windows taskkill when the authoritative census is unavailable', async () => {
-    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-    if (!platformDescriptor) throw new Error('Expected process.platform to be configurable');
     const pid = 987_654_321;
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('Access denied'), { code: 'EPERM' }); });
-    const budgets: number[] = [];
-    const stoppedTools: boolean[] = [];
-    // Keep genuine filesystem I/O outside this deterministic taskkill deadline check.
-    vi.mocked(fs.readFile).mockRejectedValue(new Error('procfs unavailable'));
-    vi.mocked(fs.open).mockRejectedValue(new Error('procfs unavailable'));
-    vi.mocked(fs.readdir).mockRejectedValue(new Error('procfs unavailable'));
-    procfsState.rejectCensus = true;
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    try {
-      Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
-      const result = terminateProcessTree({ pid }, {
-        graceMs: 700,
-        terminateWindowsTree: async (input: { timeoutMs?: number }) => new Promise<void>((_resolve, reject) => {
-          if (input.timeoutMs === undefined) return; // Old owner never bounded this adapter.
-          budgets.push(input.timeoutMs);
-          setTimeout(() => {
-            stoppedTools.push(true);
-            reject(Object.assign(new Error('taskkill deadline'), { killed: true }));
-          }, input.timeoutMs);
-        }),
-      }).then(() => 'success', (error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(budgets).toEqual([]);
-      expect(stoppedTools).toEqual([]);
-      expect(await result).toMatchObject({ code: 'plugin_exec_termination_incomplete' });
-    } finally {
-      Object.defineProperty(process, 'platform', platformDescriptor);
-      kill.mockRestore();
-      vi.useRealTimers();
-    }
+    const terminateWindowsTree = vi.fn(async () => {});
+    const terminate = createProcessTreeTerminator({
+      platform: 'win32',
+      censusDependencies: {
+        platform: 'win32',
+        helperExecutablePath: '/native-helper',
+        execFile: async () => { throw new Error('native census unavailable'); },
+      },
+      terminateWindowsTree,
+    });
+    await expect(terminate({ targets: [{ pid }], graceMs: 700 })).resolves.toMatchObject({
+      status: 'unavailable',
+      outcomes: [{ pid, outcome: 'refused', reason: 'census_unavailable' }],
+    });
+    expect(terminateWindowsTree).not.toHaveBeenCalled();
   });
 
   it('refuses every signal and records incomplete cleanup when the census is unavailable', async () => {
