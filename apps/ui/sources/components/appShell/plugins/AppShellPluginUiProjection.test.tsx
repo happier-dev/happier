@@ -2598,7 +2598,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         const cancel = new AbortController();
         onTestFinished(() => cancel.abort());
         let reply: unknown;
-        await act(async () => { void receive(request, { signal: cancel.signal }).then((answer: unknown) => { reply = answer; }); });
+        await act(async () => { void Promise.resolve(receive(request, { signal: cancel.signal })).then(answer => { reply = answer; }); });
         await flushHookEffects({ cycles: 8 });
         await vi.waitFor(() => expect(reply).toEqual({ ok: true, result: 'opened' }));
         expect(execute).toHaveBeenCalledTimes(1);
