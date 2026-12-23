@@ -206,6 +206,7 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
   z.strictObject({ v: z.literal(1), status: z.literal('none') }),
   z.strictObject({ v: z.literal(1), status: z.literal('unavailable') }),
   z.strictObject({ v: z.literal(1), status: z.literal('available'), progress: SessionMessageReplyProgressV1Schema,
+    verifiedPersonQuestion: z.optional(z.literal(true)),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
@@ -215,6 +216,7 @@ export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReply
  * input (it stays retryable, its custody open), or the wait ended with its Session or Home.
  */
 export const SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1 = 'settled' as const;
+export const SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 = 'publication' as const;
 export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   settled: z.enum(['reply', 'delivery_blocked', 'session_archived', 'server_shutdown']),

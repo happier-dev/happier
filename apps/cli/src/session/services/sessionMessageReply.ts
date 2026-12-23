@@ -3,7 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema,
   type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
-  SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, isSessionMessageReplyReadSettledV1,
+  SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
   type SessionMessageReplyWaitResultV1,
   SessionMessageReplyMutationResultV1Schema, SessionMessageReplyCapabilityV1Schema,
   SessionMessageReplyMachinePendingPageV1Schema,
@@ -109,8 +109,8 @@ export async function readSessionMessageReplyCapability(input: Omit<ReplyAddress
 }
 
 /** Current original-input custody only; this grants no access to the source transcript. */
-export async function readSessionMessageReply(input: ReplyAddress) {
-  const path = replyPath(input);
+export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ includePublicationFacts?: boolean }>) {
+  const path = `${replyPath(input)}${input.includePublicationFacts ? `?include=${SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1}` : ''}`;
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
   return SessionMessageReplyReadResultV1Schema.parse(response.data);

@@ -1154,6 +1154,14 @@ Definition capture that cannot retain an attached input uses its existing
 `unsupported_content` refusal instead of silently capturing an executable text-only
 Workflow.
 
+In 0.3 development, the Home records direct addressing from a verified person on
+the original Discussion message. The protected reply lookup includes this fact
+only for the completed answer to the turn's sole accepted user input. The host
+publisher matches the exact Session, input, turn and publication ID. The
+existing safe default applies after reading the Account settings and receiving
+Session's approval profile. Explicit Require approval, participant draft review
+and read-only policies keep their usual decisions.
+
 #### Per-Discussion check-in and composer recipients (r0.3f development)
 
 The existing Discussion resource now carries optional operational `settingsV1`.

@@ -1361,6 +1361,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-bound original Discussion obligation, including failures before any turn was accepted. */
   discussionReplyReturn?: DiscussionReplyReturnV1;
+  /** Invocation-local Home fact carried by the host that publishes the completed native answer. */
+  verifiedPersonDiscussionAnswer?: true;
 
   /**
    * Exact target-path evidence recovered only from an approved

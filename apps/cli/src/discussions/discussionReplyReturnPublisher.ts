@@ -11,7 +11,9 @@ import { readSessionMessageReply, type DiscussionReplyReturnPublisher,
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { logger } from '@/ui/logger';
-import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { DiscussionAgentPostPublicationV1, DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -124,12 +126,14 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     if (original.workflow && !isCapturedHome(original.serverId, origin.serverIdentityId) || !await current()) return denied();
     const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: original.requestSessionId,
       localId: original.requestLocalId, acceptedTurnId: original.acceptedTurnId });
+    let verifiedPersonDiscussionAnswer = false;
     if (!original.workflow) {
       // Recovery's result projection can await while an explicit answer commits.
       // Reconcile the same original before even preparing another Action approval;
       // the append owner's later dedupe alone cannot prevent a duplicate prompt.
       const latest = await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readSessionMessageReply({
         credentials: params.credentials, sessionId: original.requestSessionId, localId: original.requestLocalId, signal,
+        includePublicationFacts: true,
       }));
       const progress = latest.status === 'available' ? latest.progress : undefined;
       if (!await current() || progress?.mode !== 'return' || progress.disposition !== 'return_pending'
@@ -139,17 +143,31 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         || progress.discussion.discussionId !== original.discussion.discussionId
         || progress.discussion.messageId !== original.discussion.messageId
         || progress.discussion.throughSeq !== original.discussion.throughSeq) return denied();
+      verifiedPersonDiscussionAnswer = latest.status === 'available' && latest.verifiedPersonQuestion === true
+        && progress.outcome.kind === 'answer' && 'result' in progress.outcome
+        && original.content === undefined && original.sourceMessageRef?.session.sessionId === progress.outcome.result.sessionId
+        && original.sourceMessageRef.messageId === progress.outcome.result.messageId;
     }
     const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
     if (!await current()) return denied();
     const receipt: { value?: DiscussionAgentPostResponseV1 } = {};
     const transportFailure: { value?: Readonly<{ error: unknown }> } = {};
     let phase: SessionMessageReplyPublicationFailureV1['phase'] = 'action_admission';
+    let actionsSettingsProvider = params.actionsSettingsProvider;
+    if (verifiedPersonDiscussionAnswer) {
+      const provider = actionsSettingsProvider ?? createActionSettingsProvider({
+        scopeKey: runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.credentials.token)),
+        credentials: params.credentials,
+      });
+      const accountSettings = provider.getAccountSettings?.();
+      verifiedPersonDiscussionAnswer = accountSettings != null;
+      actionsSettingsProvider = { ...provider, getAccountSettings: () => accountSettings ?? null,
+        getActionsSettings: () => accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined) };
+    }
     const executor = createCliActionExecutor({ token: params.credentials.token, credentials: params.credentials,
-      sessionId: '', mode: 'plain', ctx: null, serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl,
-      serverIdentityId: origin.serverIdentityId,
-      isCredentialCurrent: current,
-      ...(params.actionsSettingsProvider ? { actionsSettingsProvider: params.actionsSettingsProvider } : {}),
+      sessionId: verifiedPersonDiscussionAnswer ? original.requestSessionId : '', mode: 'plain', ctx: null,
+      serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl, serverIdentityId: origin.serverIdentityId,
+      isCredentialCurrent: current, ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       postAgentDiscussionMessage: async request => {
         phase = 'publisher_request';
         const parsed = DiscussionAgentPostRequestV1Schema.safeParse(request);
@@ -201,6 +219,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     }, { ...workflowContext, serverId: params.serverId, surface: 'agent', authority: 'account_automation',
       defaultSessionId: original.requestSessionId, defaultSessionMachineId: params.machineId,
       actionCaller: workflowContext?.actionCaller ?? { kind: 'host' },
+      ...(verifiedPersonDiscussionAnswer ? { verifiedPersonDiscussionAnswer: true } : {}),
       discussionReplyReturn: { serverId: origin.serverIdentityId, requestLocalId: original.requestLocalId,
         ...(original.workflow ? { workflow: original.workflow } : {}),
         ...(original.acceptedTurnId ? { acceptedTurnId: original.acceptedTurnId } : {}) },

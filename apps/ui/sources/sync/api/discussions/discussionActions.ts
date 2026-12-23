@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
@@ -582,7 +583,10 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 ...options,
                 request: lendHttpConditionalTransportScope((path: string, init?: RequestInit) => {
                     dispatched = true;
-                    return options.request(path, init);
+                    if (context.authority !== 'account_automation') return options.request(path, init);
+                    const headers = new Headers(init?.headers);
+                    headers.set(AUTHORITY_CEILING_HEADER_V1, 'account_automation');
+                    return options.request(path, { ...init, headers });
                 }, options.request),
             };
             if (byteUpload) invalidateDiscussionsConditionalCache(options.scope);

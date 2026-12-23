@@ -235,6 +235,7 @@ import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings
 
 
 
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createActionSettingsProvider, readBoundCliApprovalProfile, readInvocationApprovalProfile } from '@/settings/actionsSettingsProvider';
 import {
   captureAccountSettingsBootstrapIncumbent,
@@ -1516,20 +1517,31 @@ export function createCliActionDeps(params: CliActionDepsParams,
         || (typeof callerSessionId === 'string' && callerSessionId === params.sessionId
           && readCliActionBoundSessionId(callerSessionId) !== null);
       if (!applies) return undefined;
-      const caller = await resolveActionCallerSession(context).catch(() => {
+      const isDiscussionAnswerHost = context.actionCaller?.kind === 'host' && context.verifiedPersonDiscussionAnswer === true;
+      const caller = await resolveActionCallerSession(context).catch(error => {
+        if (!isDiscussionAnswerHost) throw error;
         context.signal?.throwIfAborted();
         return null;
       });
-      if (!caller?.metadata) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      if (!caller?.metadata) {
+        if (isDiscussionAnswerHost) return undefined;
+        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      }
       const causalPermissionAuthority = context.causalPermissionAuthority == null ? undefined
         : SessionInputCausalPermissionAuthorityV1Schema.safeParse(context.causalPermissionAuthority).data;
       const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata, causalPermissionAuthority);
       return { approvalProfileId, approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true };
     },
-    readApprovalProfile: (id, context) => {
+    readApprovalProfile: async (id, context) => {
       if (params.savedSecretOperationContext) return readInvocationApprovalProfile(params.savedSecretOperationContext, id, context.signal);
       const read = () => readBoundCliApprovalProfile(profileSettingsProvider, id, context.signal, readColdApprovalProfile);
-      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read();
+      try {
+        return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
+      } catch (error) {
+        if (context.actionCaller?.kind !== 'host' || context.verifiedPersonDiscussionAnswer !== true) throw error;
+        context.signal?.throwIfAborted();
+        return bindApprovalProfileV1([], id);
+      }
     },
     readSessionApprovalConsents: async context => {
       // F-2: the rows of the Session the host stamped as this call's caller, read with that Session's

@@ -145,7 +145,7 @@ import { readSessionMessageRepliesInTx, readSessionMessageReplyInTx, mutateSessi
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingPageV1Schema, SessionMessageReplyCapabilityV1Schema, SessionMessageReplyAccountMutationV1Schema,
     SessionMessageReplyReadBatchRequestV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
-    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SessionMessageReplyWaitResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, SessionMessageReplyWaitResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { waitForSessionMessageReplySettlement } from '@/app/session/messages/waitForSessionMessageReply';
 import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
@@ -425,7 +425,8 @@ export function registerSessionMessageRoutes(app: Fastify) {
         const params = { accountId: request.userId, sessionId: request.params.sessionId, localId: request.params.localId,
             authentication: readSessionAccessAuthenticationFromRequest(request) };
         if (request.query.wait !== SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1) {
-            return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, params)));
+            return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, { ...params,
+                includePublicationFacts: request.query.include === SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 })));
         }
         const left = new AbortController();
         const leave = () => { if (!reply.raw.writableFinished) left.abort(); };

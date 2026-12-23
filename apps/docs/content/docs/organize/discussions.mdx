@@ -136,6 +136,11 @@ Replying to a person does not ask every agent in the thread.
 Under the default answer policy, an ordinary message with no agent addressed
 does not start an agent turn. Invitation and presence alone do not start work.
 A returned answer is informational; asking a new question is a separate act.
+In 0.3 development, when a signed-in person directly addresses an agent, its
+completed answer posts automatically under the default approval settings when
+the question was the turn's only input. **Require approval** in Account settings
+or the Session's approval profile and **Drafts for approval** still ask before
+publication. Other messages and actions follow their usual approval settings.
 
 In unreleased 0.3 source, an addressed question shows a pending delivery notice
 until the Session accepts it. The author can choose **Retry** on that same

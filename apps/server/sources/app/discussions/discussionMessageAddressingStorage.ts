@@ -8,7 +8,10 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 export const StoredDiscussionMessageAddressingSchema = createStoredReadSchema(lazyZodSchema(() =>
     z.safeExtend(DiscussionMessageAddressingV1Schema, {
         informationalSessionIds: DiscussionMessageAddressingV1Schema.shape.watcherSessionIds,
+        directlyAddressedByPersonSessionIds: DiscussionMessageAddressingV1Schema.shape.watcherSessionIds,
     }).check(z.refine(value => value.informationalSessionIds?.every(id => value.watcherSessionIds?.includes(id)) !== false,
-        'Informational Canvas recipients must be admitted watchers')),
+        'Informational Canvas recipients must be admitted watchers'),
+        z.refine(value => value.directlyAddressedByPersonSessionIds?.every(id => value.participantSessionIds.includes(id)) !== false,
+            'Direct recipients must be admitted participants')),
 ));
 export type StoredDiscussionMessageAddressing = z.infer<typeof StoredDiscussionMessageAddressingSchema>;

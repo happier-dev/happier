@@ -1469,7 +1469,7 @@ describe('First-class Discussions service (SQLite)', () => {
             await close();
         }
     });
-    it('never exposes the causal Run as a Discussion destination or accepts its Session-return ACK', async () => {
+    it('keeps an Agent-authored question on ordinary publication approval and never exposes its causal Run as a Discussion destination', async () => {
         const { owner, discussionId } = await fixture();
         const [source, target] = await Promise.all([1, 2].map(() => db.session.create({ data: {
             accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
@@ -1489,11 +1489,20 @@ describe('First-class Discussions service (SQLite)', () => {
         const machine = await plainMachine(owner.id);
         const requestLocalId = 'original-discussion-input', acceptedTurnId = 'answer-turn';
         await db.sessionMessage.create({ data: { sessionId: target.id, localId: requestLocalId, seq: 1, messageRole: 'user',
-            content: { t: 'plain', v: {} }, replyDisposition: 'return_pending', replyProgress: { ...progress!, acceptedTurnId, outcome: { kind: 'pass' } },
+            content: { t: 'plain', v: {} }, acceptedTurnId, turnStartWitnessId: acceptedTurnId,
+            replyDisposition: 'return_pending', replyProgress: { ...progress!, acceptedTurnId, outcome: {
+                kind: 'answer', result: { sessionId: target.id, messageId: 'original-agent-answer' },
+            } },
             inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', admittedTarget: { homeId: await getOrCreateServerIdentityId(), accountId: owner.id,
                 sessionId: target.id, machineId: machine.id, installationId: machine.installationId! } } } });
-        const visible = await inTx(tx => readSessionMessageReplyInTx(tx, { accountId: owner.id, sessionId: target.id, localId: requestLocalId, authentication }));
-        expect(visible).toMatchObject({ status: 'available' });
+        await db.sessionMessage.create({ data: { id: 'original-agent-answer', sessionId: target.id, seq: 2, messageRole: 'agent',
+            content: { t: 'plain', v: {} } } });
+        await db.sessionTurn.create({ data: { sessionId: target.id, turnId: acceptedTurnId, status: 'completed', startedAt: 1n, updatedAt: 2n,
+            transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1], finalAssistantMessageSeq: 2 }) } });
+        const visible = await inTx(tx => readSessionMessageReplyInTx(tx, { accountId: owner.id, sessionId: target.id, localId: requestLocalId,
+            authentication, includePublicationFacts: true }));
+        expect(visible).toMatchObject({ status: 'available', progress: { outcome: { kind: 'answer' } } });
+        expect.soft(visible).not.toHaveProperty('verifiedPersonQuestion');
         expect.soft(visible).not.toHaveProperty('returnRecipient');
         const returnedInputLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId: requestLocalId, acceptedTurnId });
         await db.sessionPendingMessage.create({ data: { sessionId: source.id, localId: returnedInputLocalId, position: 0,
@@ -1503,7 +1512,9 @@ describe('First-class Discussions service (SQLite)', () => {
             mutation: { v: 1, machineId: machine.id, requestSessionId: target.id, requestLocalId,
                 operation: { kind: 'returned', returnedInputLocalId } } }))).toMatchObject({ ok: false, error: 'conflict' });
         expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: target.id, localId: requestLocalId } } })).replyProgress)
-            .toMatchObject({ disposition: 'return_pending', outcome: { kind: 'pass' } });
+            .toMatchObject({ disposition: 'return_pending', outcome: {
+                kind: 'answer', result: { sessionId: target.id, messageId: 'original-agent-answer' },
+            } });
     });
     it('creates without a Session and admits only the independently invited Account', async () => {
         const { owner, invitee, outsider, created, discussionId } = await fixture();

@@ -146,6 +146,7 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
     addressedSessionIds?: readonly string[];
     watcherSessionIds?: readonly string[];
     informationalSessionIds?: readonly string[];
+    directlyAddressedByPersonSessionIds?: readonly string[];
     publicReview?: Readonly<{
         publicReviewGuestHash: string | null; publicReviewReplyGuestHash: string | null;
         publicReviewEmail?: PublicShareReviewCommentInputV1['email'];
@@ -162,6 +163,8 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
         addressingV1: { throughSeq: input.seq, participantSessionIds: [...input.addressedSessionIds ?? []],
             ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}),
             ...(input.informationalSessionIds?.length ? { informationalSessionIds: [...input.informationalSessionIds] } : {}),
+            ...(input.directlyAddressedByPersonSessionIds?.length
+                ? { directlyAddressedByPersonSessionIds: [...input.directlyAddressedByPersonSessionIds] } : {}),
         } satisfies StoredDiscussionMessageAddressing,
         ...(mentionedAccountIds.length ? { mentions: { create: mentionedAccountIds.map(accountId => ({ accountId })) } } : {}),
     }, select: DISCUSSION_MESSAGE_SCALAR_SELECT });
@@ -649,7 +652,8 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     parentProducerV1?: unknown;
     canvasComment?: boolean;
     sourceAdapter?: ResourceContextStorageAdapter;
-}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[]; informationalSessionIds: string[] }>> {
+}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[];
+    informationalSessionIds: string[]; directlyAddressedByPersonSessionIds?: string[] }>> {
     const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
@@ -701,7 +705,11 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
     const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
     const informationalSessionIds = eligible.filter(participant => participant.informational).map(participant => participant.sessionId).sort();
-    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort(), informationalSessionIds });
+    const directlyAddressedByPersonSessionIds = humanPost && input.authentication.verifiedPresentAccountCredential
+        ? eligible.filter(({ sessionId, informational }) => !informational && ids.has(sessionId)).map(({ sessionId }) => sessionId).sort()
+        : undefined;
+    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort(), informationalSessionIds,
+        directlyAddressedByPersonSessionIds });
 }
 
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.

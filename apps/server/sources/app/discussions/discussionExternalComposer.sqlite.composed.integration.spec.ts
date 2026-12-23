@@ -5,7 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { AUTHORITY_CEILING_HEADER_V1, narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { createDiscussionActionAdapter } from '../../../../ui/sources/sync/api/discussions/discussionActions';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1 } from '@happier-dev/protocol/discussions/api';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
@@ -28,7 +35,7 @@ import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/ap
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
-import { createActionExecutor, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, createActionExecutor, FeaturesResponseSchema, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
 import { DiscussionPostInputV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createPluginTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createDiscussionActionDeps } from '../../../../cli/src/discussions/discussionActionDeps';
@@ -51,7 +58,6 @@ import { applyRunnerMcpSessionContext } from '../../../../cli/src/mcp/runtime/ap
 import * as sessionSockets from '../../../../cli/src/api/session/sockets';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
 import { registerMachineSessionMessageReplyRoutes } from '@/app/api/routes/machines/registerMachineSessionMessageReplyRoutes';
@@ -90,7 +96,7 @@ const plainMachine = (accountId: string) => db.machine.create({ data: { id: cryp
 
 describe('External Discussion composer through the public Action and native reply owners (SQLite composition)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-discussion-', initAuth: false,
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-discussion-', initAuth: false, initEncrypt: true,
         env: { HAPPIER_FEATURE_SESSIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         // Manual Fastify composition still needs the normal Home startup owner:
@@ -118,7 +124,7 @@ describe('External Discussion composer through the public Action and native repl
         await getSocketHandler(socket, 'session-runtime-activity-snapshot')({ sessionId, mutationId: crypto.randomUUID(), snapshot: { state: 'idle', activeCount: 0 } }, () => {});
         return { socket, machine };
     }
-    it.each(['final', 'explicit'] as const)('carries the external mounted-composer Action producer through Follow and Pending to one protected reply (%s)', async answer => {
+    it.each(['final', 'explicit', 'profile-requires', 'settings-unavailable', 'second-input', 'automation'] as const)('carries the external mounted-composer Action producer through Follow and Pending to one protected reply (%s)', async answer => {
         const control = externalManifest.contributes.composerControls.find(control => control.id === 'discussion-helper');
         expect(control, 'The actual external fixture must declare its Discussion composer entry').toBeDefined();
         if (!control || control.interaction.kind !== 'surface') throw new Error('The Discussion control has no declared renderer');
@@ -147,19 +153,20 @@ describe('External Discussion composer through the public Action and native repl
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         const requests: { method: string; url: string; status: number }[] = [];
         app.addHook('onResponse', async (request, reply) => { requests.push({ method: request.method, url: request.url, status: reply.statusCode }); });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         // Only credential verification is replaced; the Action adapter uses real
         // loopback HTTP, strict routes, grants, codec and storage below it.
         app.decorate('authenticate', async (request: FastifyRequest) => {
             request.userId = owner.id;
-            request.authAuthority = 'present_user';
+            request.authAuthority = narrowCredentialAuthority('present_user', request.headers[AUTHORITY_CEILING_HEADER_V1]);
             request.authTokenKind = 'account';
+            request.authTokenLegacy = false;
         });
         // Vitest mode travels in the actual AUTO payload; ambient controller
         // environment is deliberately not assumed to cross execution hosts.
         if (import.meta.env.MODE !== 'u6-subtract-discussion-route') registerDiscussionRoutes(app);
         registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
         registerSessionListingRoutes(app);
         registerSessionLookupByTagsRoute(app);
         registerSessionFollowRoutes(app);
@@ -170,6 +177,9 @@ describe('External Discussion composer through the public Action and native repl
         featuresRoutes(app);
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         const serverId = await getOrCreateServerIdentityId();
+        const ready = await app.inject('/v1/features');
+        expect(ready.statusCode, ready.body).toBe(200);
+        expect(ready.json()).toMatchObject({ capabilities: { serverIdentity: { serverIdentityId: serverId } } });
         const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({
             features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: serverId } },
@@ -178,8 +188,12 @@ describe('External Discussion composer through the public Action and native repl
             serverId, serverHttpBaseUrl: origin, resolveServerFeaturesSnapshot: () => features }));
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const,
             actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
+        const postFromApp = createDiscussionActionAdapter({ scope: { serverId, accountId: owner.id }, serverIdentityId: serverId,
+            request: (path, init) => fetch(new URL(path, origin), init), encryption: null, accountMode: 'plain', availability: 'available' });
         const ref = { kind: 'discussion' as const, discussionId };
         const post = async (value: ReturnType<typeof DiscussionPostInputV1Schema.parse>) => {
+            if (answer === 'automation') return await postFromApp({ actionId: 'discussion.post', input: value,
+                context: { ...context, surface: 'voice', authority: 'account_automation' } });
             const result = await executor.execute('discussion.post', value, context);
             return result.ok ? result.result : result;
         };
@@ -295,7 +309,8 @@ describe('External Discussion composer through the public Action and native repl
             expect(later.message.seq).toBeGreaterThan(discussion.throughSeq);
             const { socket, machine } = await publisherSocket(owner.id, receiver.id);
             await db.session.update({ where: { id: receiver.id }, data: { active: true,
-                metadata: JSON.stringify({ machineId: machine.id, path: '/repo', claudeSessionId: 'native' }) } });
+                metadata: JSON.stringify({ machineId: machine.id, path: '/repo', claudeSessionId: 'native',
+                    ...(answer === 'profile-requires' ? { approvalProfileId: 'discussion-require' } : {}) }) } });
             const current = await db.session.findUniqueOrThrow({ where: { id: receiver.id } });
             const publisherAuthority = { accountId: owner.id, sessionId: receiver.id, machineId: machine.id, committedFence: current.lastActiveAt };
             const localId = deriveDiscussionFollowInputLocalIdV1(discussion);
@@ -388,13 +403,26 @@ describe('External Discussion composer through the public Action and native repl
             restoreRpcBoundary = () => rpcBoundary.mockRestore();
             const returnPublisher = createDiscussionReplyReturnPublisher({ credentials, machineId: machine.id, serverId,
                 serverHttpBaseUrl: origin, signal: runtimeLifetime.signal, isCurrent: async () => true,
-                actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
-                    approvalWaivedSurfaces: { 'discussion.reply': ['agent'] } }) },
+                actionsSettingsProvider: {
+                    getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+                    getAccountSettings: () => answer === 'settings-unavailable' ? null : AccountSettingsSchema.parse({}),
+                    getApprovalProfiles: () => [{
+                        id: 'discussion-require', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+                        profile: ApprovalProfileV1Schema.parse({ id: 'discussion-require', name: 'Discussion review',
+                            actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }),
+                    }],
+                },
             });
             const attempts: DiscussionReplyReturnPublication[] = [];
+            const publications: Awaited<ReturnType<typeof returnPublisher>>[] = [];
             const recover = () => runWithServerHttpBaseUrl(origin, () => recoverSessionMessageRepliesForMachine({
                 machineId: machine.id, serverId, credentials, signal: runtimeLifetime.signal, isCurrent: async () => true,
-                publishDiscussionReply: async original => { attempts.push(original); return returnPublisher(original); },
+                publishDiscussionReply: async original => {
+                    attempts.push(original);
+                    const result = await returnPublisher(original);
+                    publications.push(result);
+                    return result;
+                },
                 machineAdmissionTransport: async () => { throw new Error('A Discussion return must not send another Session input'); },
                 markReturned: async () => { throw new Error('A Discussion return must settle through its own append transaction'); },
             }));
@@ -412,6 +440,11 @@ describe('External Discussion composer through the public Action and native repl
             if (explicit) expect(explicit).toMatchObject({ ok: true });
             // The provider boundary yields one exact final; C2's terminal hook
             // and the authenticated publisher retain the real original custody.
+            const second = answer === 'second-input' ? await createSessionMessage({ actorUserId: owner.id, sessionId: receiver.id,
+                publisherAuthority, inputAdmission: 'transcriptOnly', messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Follow this other instruction.' } } },
+            }) : null;
+            if (second) expect(second).toMatchObject({ ok: true });
             const final = await createSessionMessage({ actorUserId: owner.id, sessionId: receiver.id, publisherAuthority,
                 inputAdmission: 'transcriptOnly', messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', content: {
                     type: 'text', text: answer === 'explicit' ? 'A later final cannot replace the explicit answer' : answerText,
@@ -420,21 +453,38 @@ describe('External Discussion composer through the public Action and native repl
             if (!final.ok) throw new Error(final.error);
             const terminal = { v: 1, sessionId: receiver.id, mutationId: 'external-turn-complete', action: 'complete', turnId,
                 observedAt: observedAt + 1, transcriptAnchors: { startSeqInclusive: original.seq, endSeqInclusive: final.message.seq,
-                    userMessageSeqs: [original.seq], finalAssistantMessageSeq: final.message.seq } } satisfies SessionTurnMutationV1;
+                    userMessageSeqs: [original.seq, ...(second?.ok ? [second.message.seq] : [])], finalAssistantMessageSeq: final.message.seq } } satisfies SessionTurnMutationV1;
             expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: terminal })).toMatchObject({ ok: true });
             if (answer === 'final') expect((await db.sessionMessage.findUniqueOrThrow({
                 where: { sessionId_localId: { sessionId: receiver.id, localId } },
             })).replyProgress).toMatchObject({ disposition: 'return_pending', outcome: {
                 kind: 'answer', result: { sessionId: receiver.id, messageId: final.message.id },
             } });
+            if (answer !== 'explicit') {
+                const reply = await app.inject({ method: 'GET',
+                    url: `/v2/sessions/${receiver.id}/messages/by-local-id/${encodeURIComponent(localId)}/reply?include=publication` });
+                expect(reply.statusCode).toBe(200);
+                expect(reply.json()).toMatchObject({ status: 'available' });
+                if (answer === 'second-input' || answer === 'automation') expect(reply.json()).not.toHaveProperty('verifiedPersonQuestion');
+                else expect(reply.json()).toMatchObject({ verifiedPersonQuestion: true });
+            }
             loseNextPublicationAck = answer === 'final';
-            if (answer === 'final') {
-                const lostAcknowledgement = recover();
-                await expect(lostAcknowledgement).rejects.toBeInstanceOf(RpcError);
-                await expect(lostAcknowledgement).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
-                    cause: { message: 'socket has been disconnected' } });
-            } else await recover();
+            // The publisher reports an uncertain acknowledgement as a value.
+            // Check that the real append ran and the injected loss occurred.
+            await recover();
             expect(loseNextPublicationAck).toBe(false);
+            if (answer !== 'final' && answer !== 'explicit') {
+                expect(await db.discussionMessage.findUnique({ where: { discussionId_localId: { discussionId, localId: answerLocalId } } })).toBeNull();
+                const approvals = await db.artifact.findMany({
+                    where: { accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn }) },
+                    select: { id: true, approvalState: true },
+                });
+                expect(approvals, JSON.stringify({ publications, requests: requests.slice(-4) })).toMatchObject([{ approvalState: 'open' }]);
+                expect(publications).toMatchObject([
+                    { ok: false, pending: { kind: 'approval', artifactId: approvals[0]?.id } },
+                ]);
+                return;
+            }
             const posted = await db.discussionMessage.findUniqueOrThrow({ where: { discussionId_localId: { discussionId, localId: answerLocalId } } });
             expect(posted).toMatchObject({ authorAccountId: owner.id,
                 producerV1: { kind: 'agent', sessionId: receiver.id, actionRequestAttributionV1: request.actionRequestAttributionV1 },

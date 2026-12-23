@@ -1470,26 +1470,35 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const participant = roster.data.participants.find(entry => entry.participant.kind === 'session'
       ? entry.participant.sessionId === publisherSessionId : 'sessionId' in entry && entry.sessionId === publisherSessionId);
-    const marker = returned;
+    const exactReturn = matchesDiscussionSessionReturn(actionId, publication, ctx, publisherSessionId, discussionId);
+    const informationalReturn = Boolean(exactReturn && returned?.workflow
+      && (ctx.actionCaller?.kind === 'host' || ctx.actionCaller?.kind === 'workflowRun' && ctx.actionCaller.runId === returned.workflow.runId)
+      && returned.requestLocalId === deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation',
+        runId: returned.workflow.runId, invocationRecordId: returned.workflow.invocationRecordId }));
+    const exactPersonDiscussionAnswer = exactReturn && ctx.verifiedPersonDiscussionAnswer === true
+      && ctx.actionCaller?.kind === 'host' && !returned?.workflow && !ctx.externalActionExecutionAuthorization;
+    if (participant) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: participant.answerPolicy, informationalReturn,
+      ...(exactPersonDiscussionAnswer ? { exactPersonDiscussionAnswer: true } : {}) };
+    if (informationalReturn) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: 'when_addressed', informationalReturn };
+    return { ok: false, errorCode: 'discussion_participant_required', error: 'discussion_participant_required' };
+  }
+
+  function matchesDiscussionSessionReturn(actionId: string, publication: ReturnType<typeof readRecord>, ctx: ActionExecutorContext,
+    publisherSessionId: string, discussionId: unknown): boolean {
+    const marker = ctx.discussionReplyReturn;
+    if (actionId !== 'discussion.reply' || !marker || 'kind' in marker || !marker.acceptedTurnId) return false;
     const parsedSource = SessionInputSourceSessionV1Schema.safeParse(ctx.sessionInputSource);
     const source = parsedSource.success ? parsedSource.data : undefined;
     const addressing = source?.discussionAddressing;
     const target = readRecord(publication.replyTarget);
     // Eligibility to reach the incumbent trusted publisher only. Its durable
     // execution proof and the Home's original/G checks remain the authority.
-    const informationalReturn = Boolean(actionId === 'discussion.reply'
-      && (ctx.actionCaller?.kind === 'host' || ctx.actionCaller?.kind === 'workflowRun' && ctx.actionCaller.runId === marker?.workflow?.runId) && marker?.workflow
-      && ctx.serverIdentityId === marker.serverId && marker.acceptedTurnId
+    return ctx.serverIdentityId === marker.serverId
       && source?.sourceSessionId === publisherSessionId && source.sourceInputId === marker.requestLocalId
       && source.sourceTurnId === marker.acceptedTurnId && addressing?.participantSessionId === publisherSessionId
       && addressing.discussionId === discussionId && target.kind === 'message' && target.messageId === addressing.messageId
-      && marker.requestLocalId === deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation',
-        runId: marker.workflow.runId, invocationRecordId: marker.workflow.invocationRecordId })
       && publication.localId === deriveSessionMessageReplyReturnLocalIdV1({ sessionId: publisherSessionId,
-        localId: marker.requestLocalId, acceptedTurnId: marker.acceptedTurnId }));
-    if (participant) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: participant.answerPolicy, informationalReturn };
-    if (informationalReturn) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: 'when_addressed', informationalReturn };
-    return { ok: false, errorCode: 'discussion_participant_required', error: 'discussion_participant_required' };
+        localId: marker.requestLocalId, acceptedTurnId: marker.acceptedTurnId });
   }
 
   async function requireDiscussionDraftReviewAuthority(request: ApprovalRequest, ctx: ActionExecutorContext): Promise<ActionExecuteFailure | null> {
@@ -5027,6 +5036,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Speaking policy is the participant owner's deliberate publication choice,
     // independent of the Settings confirmation policy and its normal bypasses.
     let discussionDraftReviewRequired = false;
+    let discussionAnswerNeedsProfileReview = false;
     const discussionPolicy = existingAdmission ? null : options?.discussionPublicationPolicy !== undefined
       ? options.discussionPublicationPolicy : await readDiscussionPublicationPolicy(actionId, admittedInput, ctx);
     if (discussionPolicy) {
@@ -5039,10 +5049,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && review.actionId === actionId && review.requestId === ctx.actionRequestId && review.decidingAccountId
         && review.inputDigest === computeActionInputApprovalDigestV1(actionId, admittedInput));
       discussionDraftReviewRequired = discussionPolicy.answerPolicy === 'drafts_for_approval' && !reviewed;
-      // The exact Workflow original already authorized this informational
-      // answer. Keep explicit Settings Require and private draft review at
-      // their existing owners instead of applying the generic new-post default.
-      if (discussionPolicy.informationalReturn) contextualSafety = 'safe';
+      // A completed answer to its sole original question can use the safe default.
+      // Explicit Settings Require, the receiving Session profile and private draft review still apply.
+      discussionAnswerNeedsProfileReview = discussionPolicy.exactPersonDiscussionAnswer === true
+        && ctx.approvalProfileId !== null && ctx.approvalProfile?.resolution.status !== 'available';
+      if (discussionPolicy.informationalReturn || discussionPolicy.exactPersonDiscussionAnswer && !discussionAnswerNeedsProfileReview) {
+        contextualSafety = 'safe';
+      }
       if (discussionDraftReviewRequired && options?.approvalReplay) {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
       }
@@ -5304,7 +5317,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Only executor-proved consequences pass a boolean; settings and host facts reach the router,
         // which applies its centralized default when a host supplies no settings. (F7)
         requiredByPolicy: childReviewRequired ? true : reviewAdmitted ? undefined
-          : ctx.workflowTriggerMutationAdmission?.reviewsFolderWatch === true ? true : context.bypassApprovals ? false
+          : ctx.workflowTriggerMutationAdmission?.reviewsFolderWatch === true
+            || discussionAnswerNeedsProfileReview ? true : context.bypassApprovals ? false
           : visualAdmission?.networkCreationApprovalRequired === true ? true : undefined,
         ...(deps.readApprovalOwner?.(actionId, context) === 'receiver'
           || requesterAppReview

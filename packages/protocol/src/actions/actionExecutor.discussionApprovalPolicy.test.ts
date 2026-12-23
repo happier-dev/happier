@@ -72,6 +72,48 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
     } };
 }
 
+describe('completed answers to a verified person in Discussion', () => {
+  it.each([
+    { name: 'the exact final answer to a person', person: true, publishes: true },
+    { name: 'a second message', person: true, second: true },
+    { name: 'the final answer to another Agent', person: false },
+    { name: 'the final answer under explicit Require', person: true, require: true },
+    { name: 'the final answer with an unreadable receiving profile', person: true, unreadable: true },
+    { name: "the Agent's own reply to the person's message", person: true, tool: true },
+  ])('uses the existing policy for $name', async scenario => {
+    const h = harness('when_addressed');
+    const requestLocalId = 'original-input';
+    const acceptedTurnId = 'completed-turn';
+    const finalLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: requestLocalId, acceptedTurnId });
+    const localId = scenario.second ? 'second-message' : finalLocalId;
+    const approvalSettings = normalizeActionsSettingsV1({ v: 1, ...(scenario.require ? {
+      actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } },
+    } : {}) });
+    const host: ActionExecutorContext & { verifiedPersonDiscussionAnswer?: true } = { ...context,
+      actionCaller: scenario.tool ? context.actionCaller : { kind: 'host' },
+      actionRequestId: localId, actionsSettings: approvalSettings,
+      ...(scenario.unreadable ? { approvalProfileId: 'missing-profile', approvalProfile: {
+        profile: null, resolution: { status: 'missing' as const, requestedId: 'missing-profile' },
+      } } : { approvalProfileId: null }),
+      ...(!scenario.tool && scenario.person ? { verifiedPersonDiscussionAnswer: true } : {}),
+      discussionReplyReturn: { serverId: 'srv_home', requestLocalId, acceptedTurnId },
+      sessionInputSource: { sourceSessionId: 'receiver', sourceInputId: requestLocalId,
+        sourceTurnId: acceptedTurnId, via: 'action', discussionAddressing: {
+          discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 'receiver',
+        } },
+    };
+    const outcome = await h.executor.execute('discussion.reply', { ...input, localId }, host);
+    if (scenario.publishes) {
+      expect(outcome).toMatchObject({ ok: true, result: { message: { id: 'answer-message' } } });
+      expect(h.stored()).toBeNull();
+    } else {
+      expect(outcome).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(h.stored()).toMatchObject({ status: 'open', actionArgs: { localId } });
+    }
+    expect(h.publications).toHaveLength(scenario.publishes ? 1 : 0);
+  });
+});
+
 describe('Discussion direct-user creation policy', () => {
   it('keeps a cross-Account draft private when the terminal return lacks a signed requester binding', async () => {
     const state = harness();

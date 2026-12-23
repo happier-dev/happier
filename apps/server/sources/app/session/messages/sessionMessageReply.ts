@@ -593,7 +593,7 @@ export async function isDiscussionReplyDestinationCurrentInTx(tx: Tx, params: Re
 async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Readonly<{
     accountId: string; discussion: DiscussionAddressingV1; authentication?: SessionAccessAuthentication; workflow?: SessionInputWorkflowV2;
 }>, readRetainedCustody: boolean): Promise<Readonly<{
-    disposition: 'return_pending' | 'observing'; producerV1: unknown;
+    disposition: 'return_pending' | 'observing'; producerV1: unknown; verifiedPersonQuestion?: true;
 }> | null> {
     const { discussion } = params;
     const authentication = params.authentication ?? backgroundDeliveryAuthentication();
@@ -621,7 +621,10 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
     if (!disposition || !(await mayInjectResourceContextInTx(tx, { configuringAccountId: params.accountId, authentication,
         source: { kind: 'resource', resourceId: discussion.discussionId, adapter: discussionContextStorageAdapter },
         destination: { kind: 'session', sessionId: discussion.participantSessionId } })).ok) return null;
-    return { disposition, producerV1: question.producerV1 };
+    return { disposition, producerV1: question.producerV1,
+        ...(question.producerV1 == null && addressing?.success
+            && addressing.data.directlyAddressedByPersonSessionIds?.includes(discussion.participantSessionId)
+            ? { verifiedPersonQuestion: true as const } : {}) };
 }
 
 /** Only protected original custody can classify a Discussion publication as an informational return. */
@@ -825,6 +828,7 @@ async function preloadSessionInputSourcesInTx(tx: Tx, sources: readonly SessionI
 /** Reads custody only; observation never consumes an outcome or changes a disposition. */
 export async function readSessionMessageReplyInTx(tx: Tx, params: Readonly<{
     accountId: string; sessionId: string; localId: string; authentication: SessionAccessAuthentication;
+    includePublicationFacts?: boolean;
 }>): Promise<SessionMessageReplyReadResultV1> {
     return (await readSessionMessageRepliesInTx(tx, { ...params, requests: [params] }))[0]!.reply;
 }
@@ -843,6 +847,7 @@ type ReplyReadParams = Readonly<{
     accountId: string; requests: readonly ReplyKey[]; authentication: SessionAccessAuthentication;
     /** Recovery additionally requires original-input custody; Machine admission stays with its caller. */
     recoveryMachineId?: string;
+    includePublicationFacts?: boolean;
     /** Optional preloaded originals from the same transaction snapshot. */
     preloadedOriginals?: ReadonlyMap<string, Original>;
 }>;
@@ -884,7 +889,7 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
         ? await preloadSessionInputSourcesInTx(tx, batchSourceSessions)
         : null;
     // These are shared decisions inside this read snapshot, not retained result caches.
-    const currentness = new Map<string, Promise<boolean>>();
+    const currentness = new Map<string, Promise<Readonly<{ current: boolean; verifiedPersonQuestion?: true }>>>();
     const returnRecipients = new Map<string, Promise<string | null>>();
     const read = async (key: ReplyKey): Promise<SessionMessageReplyReadResultV1> => {
         const original = originals.get(replyKey(key));
@@ -920,14 +925,16 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
                 : ['session', progress.sourceSession]);
         let current = currentness.get(sourceKey);
         if (!current) {
-            current = retainedWorkflowCustody && progress.discussion
+            current = progress.discussion && (retainedWorkflowCustody || !progress.humanOrigin)
                 ? readDiscussionReplyDestinationAdmissionInTx(tx, { accountId: params.accountId,
-                    discussion: progress.discussion, workflow: progress.workflow }, true).then(Boolean)
+                    discussion: progress.discussion, workflow: progress.workflow }, retainedWorkflowCustody)
+                    .then(admission => ({ current: admission !== null, verifiedPersonQuestion: admission?.verifiedPersonQuestion }))
                 : isSessionInputReplySourceCurrentInTx(tx, params.accountId, progress, params.authentication,
-                    { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId });
+                    { requesterAccountId: original.requesterAccountId, sessionId: original.sessionId }).then(current => ({ current }));
             currentness.set(sourceKey, current);
         }
-        if (!await current) return { v: 1, status: 'unavailable' };
+        const admission = await current;
+        if (!admission.current) return { v: 1, status: 'unavailable' };
         const recipientKey = JSON.stringify(progress.discussion ? null : progress.sourceSession ?? null);
         let recipient = returnRecipients.get(recipientKey);
         if (!recipient) {
@@ -935,7 +942,11 @@ async function readSessionMessageRepliesWithAccessInTx(tx: Tx, params: ReplyRead
             returnRecipients.set(recipientKey, recipient);
         }
         const returnExecutionRunId = await recipient;
+        const isUnambiguousPersonAnswer = params.includePublicationFacts && admission.verifiedPersonQuestion
+            && progress.outcome?.kind === 'answer' && 'result' in progress.outcome && progress.acceptedTurnId
+            && await hasOnlyOriginalTurnInputInTx(tx, original, progress.acceptedTurnId);
         return { v: 1, status: 'available', progress,
+            ...(isUnambiguousPersonAnswer ? { verifiedPersonQuestion: true as const } : {}),
             ...(original.targetExecutionRunId ? { recipient: { kind: 'execution_run', runId: original.targetExecutionRunId } as const } : {}),
             ...(returnExecutionRunId ? { returnRecipient: { kind: 'execution_run', runId: returnExecutionRunId } as const } : {}),
             ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}) };
@@ -1199,6 +1210,33 @@ async function releaseDiscussionWatchReturnInTx(tx: Tx, progress: SessionMessage
     return settleDiscussionWatchProgress(progress, participant?.answerPolicy);
 }
 
+function sessionTurnUserMessagesWhere(sessionId: string, turnId: string, anchoredInputs: readonly number[],
+    includeAccepted: boolean): Prisma.SessionMessageWhereInput {
+    return { sessionId, messageRole: 'user', targetExecutionRunId: null, sidechainId: null,
+        OR: [
+            ...(anchoredInputs.length > 0 ? [{ seq: { in: [...anchoredInputs] } }] : []),
+            ...(includeAccepted ? [{ acceptedTurnId: turnId, OR: [
+                { turnStartWitnessId: turnId },
+                { acceptedTurnKind: 'steer', turnStartWitnessId: null },
+            ] }] : []),
+        ],
+    };
+}
+
+async function hasOnlyOriginalTurnInputInTx(tx: Tx, original: Original, turnId: string): Promise<boolean> {
+    if (!original.messageId || original.targetExecutionRunId !== null || original.sidechainId !== null) return false;
+    const turn = await tx.sessionTurn.findUnique({ where: { sessionId_turnId: { sessionId: original.sessionId, turnId } },
+        select: { status: true, transcriptAnchorsJson: true } });
+    if (turn?.status !== 'completed') return false;
+    const anchors = parseStoredSessionTurnTranscriptAnchors(turn.transcriptAnchorsJson);
+    const inputs = await tx.sessionMessage.findMany({
+        // Two rows disprove a single input, including a steer committed after settlement.
+        where: sessionTurnUserMessagesWhere(original.sessionId, turnId, anchors?.userMessageSeqs ?? [], true),
+        select: { id: true }, take: 2,
+    });
+    return inputs.length === 1 && inputs[0]?.id === original.messageId;
+}
+
 /** Runs inside the canonical turn transaction: exact inputs, exact final, no latest-text inference. */
 export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Readonly<{
     sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null;
@@ -1211,16 +1249,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
     // A provider-accepted steer can be committed after the final answer and
     // uses the incumbent Turn's accepted ID without starting a Turn itself.
     const inputs = terminal || anchoredInputs.length > 0 ? await tx.sessionMessage.findMany({
-        where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null,
-            sidechainId: null, replyDisposition: { not: null },
-            ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }),
-            OR: [
-                ...(anchoredInputs.length > 0 ? [{ seq: { in: [...anchoredInputs] } }] : []),
-                ...(terminal ? [{ acceptedTurnId: turn.turnId, OR: [
-                    { turnStartWitnessId: turn.turnId },
-                    { acceptedTurnKind: 'steer', turnStartWitnessId: null },
-                ] }] : []),
-            ] },
+        where: { ...sessionTurnUserMessagesWhere(turn.sessionId, turn.turnId, anchoredInputs, terminal),
+            replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
         select: { localId: true },
     }) : [];
     const final = inputs.length > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'

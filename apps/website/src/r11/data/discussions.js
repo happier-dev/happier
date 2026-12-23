@@ -911,12 +911,12 @@ export default {
         },
         {
           title: 'Zero privilege mixing',
-          claim: 'Inviting an agent never grants Session, machine, or approval rights. Sensitive room changes require you live (blocking API tokens), and agent writes wait for your approval.',
-          body: 'Inviting an agent never grants Session, machine, or approval rights. Sensitive room changes require you live (blocking API tokens), and agent writes wait for your approval.',
+          claim: 'Inviting an agent never grants Session, machine, or approval rights. Sensitive room changes require you live (blocking API tokens). Agent writes follow your approval settings.',
+          body: 'Inviting an agent never grants Session, machine, or approval rights. Sensitive room changes require you live (blocking API tokens). Agent writes follow your approval settings.',
           specs: [
             ['Attribution', 'Via Agent markers, agents never post as the person who asked'],
             ['Human-only ops', 'Create, rename, archive, leave, owner transfer, file removal'],
-            ['Agent writes', 'Wait for human approval on create, post, reply, and invite'],
+            ['Agent writes', 'Approval follows your settings. In 0.3 development, completed answers to directly addressed questions from people post automatically by default.'],
             ['Authority', 'Re-checked on every Action; source links grant nothing'],
           ],
           code: TRUST_CODE,
