@@ -113,7 +113,6 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   beforeThreadResumeResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
   ignoreThreadRead?: boolean;
   turnIdForStart?: (occurrence: number) => string;
-  nativeToolMode?: 'code_mode_only' | 'direct';
   nativeMcpServers?: Readonly<Record<string, Readonly<{ enabled: boolean }>>>;
   runtimeAuthHost?: Pick<CodexAppServerRuntimeHost, 'nativeHome' | 'refreshRuntimeAuth'>;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1;
@@ -376,7 +375,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     withSpawnAdmission: admitTestExecSpawn,
     clients: { spawn: connectClient, connectJsonRpc: (request: { endpoint: { socketPath: string }; maxFrameBytes?: number; requestTimeoutMs?: number }, options?: { signal?: AbortSignal }) => connectManagedJsonRpcTestClient({ cwd: root, socketPath: request.endpoint.socketPath, maxFrameBytes: request.maxFrameBytes, requestTimeoutMs: request.requestTimeoutMs, signal: options?.signal }) },
     systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: '/fixture/codex' }) },
-    run: async () => ({ stdout: new TextEncoder().encode(JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: options.nativeToolMode === 'direct' ? undefined : 'code_mode_only' }, { slug: 'direct-model' }] })), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false, termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } }),
+    run: async () => ({ stdout: new TextEncoder().encode(JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] })), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false, termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } }),
   } as unknown as ExecService;
   const createClient = async (request?: { toolRestrictionRequired?: boolean; toolRestrictionAllowedMcpServerKeys?: readonly string[]; nativeHome?: AgentSessionNativeHomeService; configOverrides?: readonly string[]; disableUserMcpServers?: boolean; processEnv?: Readonly<Record<string, string | undefined>> }) => {
     if (options.clientStartFailure) throw options.clientStartFailure;
@@ -422,7 +421,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       return await connectClient(request);
     } },
     run: async (request: { args: readonly string[] }) => ({
-      stdout: new TextEncoder().encode(request.args.includes('--version') ? `codex-cli 0.162.1` : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: options.nativeToolMode === 'direct' ? undefined : 'code_mode_only' }, { slug: 'direct-model' }] }) : ''),
+      stdout: new TextEncoder().encode(request.args.includes('--version') ? `codex-cli 0.162.1` : request.args.includes('models') ? JSON.stringify({ models: [{ slug: 'fixture-model', tool_mode: 'code_mode_only' }, { slug: 'direct-model' }] }) : ''),
       stderr: new Uint8Array(),
       stdoutTruncated: false, stderrTruncated: false,
       termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } },

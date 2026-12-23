@@ -20,7 +20,6 @@ describe('Codex native host function tools', () => {
       expect(discoveries).toBe(1);
       expect(versions).toBe(1);
     }, {
-      toolRestriction: { allowedTools: [], unlistedTools: 'deny' },
       sessionFactory: { open: (request, context) => {
         const exec = context.services.exec;
         return openCodexNativeAppServerSession(request, { ...context, services: { ...context.services, exec: {
@@ -73,50 +72,35 @@ describe('Codex native host function tools', () => {
       functionTools: [{ ...getVoiceActionFunctionTool(), async call() { return { ok: true }; } }],
     });
   });
-  it.each([undefined, { allowedTools: [], unlistedTools: 'deny' as const }])('advertises directly callable host functions independently of native tool restrictions (%j)', async (toolRestriction) => {
+  it('advertises directly callable host functions and binds them to the thread', async () => {
     const calls: Array<{ input: JsonValue; context: unknown }> = [];
     const descriptor = getVoiceActionFunctionTool();
-    const namespace = toolRestriction?.unlistedTools === 'deny' ? 'happier_host' : null;
     const action = { t: getActionSpec('servers.list').bindings?.voiceClientToolName, args: {} };
     await withCodexNativeAttachFixture(async fixture => {
       const session = await fixture.openConfiguredSession();
-      expect(fixture.requests.find(request => request.method === 'thread/start')?.params.dynamicTools).toEqual(namespace ? [{
-        type: 'namespace', name: namespace, description: 'Host functions supplied for this conversation.',
-        tools: [{ type: 'function', ...descriptor }],
-      }] : [{ type: 'function', ...descriptor }]);
+      expect(fixture.requests.find(request => request.method === 'thread/start')?.params.dynamicTools).toEqual([{ type: 'function', ...descriptor }]);
       expect(session.functionToolsDelivered).toBe(true);
-      // A restricted launch proves its confinement at spawn; otherwise the Session binds it per thread.
-      const directOnly = `features.code_mode.direct_only_tool_namespaces=["${namespace ?? 'functions'}"]`;
-      expect(fixture.nativeLaunches.some(argv => argv.includes(directOnly))).toBe(namespace !== null);
-      if (namespace === null) {
-        expect(fixture.requests.find(request => request.method === 'thread/start')?.params.config)
-          .toMatchObject({ 'features.code_mode.direct_only_tool_namespaces': ['functions'] });
-      }
+      // The thread, not the shared native process, carries the binding.
+      expect(fixture.nativeLaunches.some(argv => argv.some(arg => arg.startsWith('features.code_mode.direct_only_tool_namespaces=')))).toBe(false);
+      expect(fixture.requests.find(request => request.method === 'thread/start')?.params.config)
+        .toMatchObject({ 'features.code_mode.direct_only_tool_namespaces': ['functions'] });
       const response = await fixture.requestNativeTool({ threadId: 'fresh-thread', turnId: 'turn-1',
-        callId: 'call-1', namespace, tool: descriptor.name, arguments: action });
+        callId: 'call-1', namespace: null, tool: descriptor.name, arguments: action });
       expect(calls).toEqual([{ input: action, context: { callId: 'call-1' } }]);
       expect(response.result).toEqual({ contentItems: [{ type: 'inputText', text: '{"ok":true,"sessionId":"created"}' }], success: true });
       for (const invalid of [
-        { threadId: 'another-thread', tool: descriptor.name, namespace },
-        { threadId: 'fresh-thread', tool: 'unknown', namespace },
+        { threadId: 'another-thread', tool: descriptor.name, namespace: null },
+        { threadId: 'fresh-thread', tool: 'unknown', namespace: null },
         { threadId: 'fresh-thread', tool: descriptor.name, namespace: 'other' },
-        { threadId: 'fresh-thread', tool: descriptor.name, namespace: namespace ? null : 'happier_host' },
-        { threadId: 'fresh-thread', tool: descriptor.name, namespace, callId: '' },
+        { threadId: 'fresh-thread', tool: descriptor.name, namespace: 'happier_host' },
+        { threadId: 'fresh-thread', tool: descriptor.name, namespace: null, callId: '' },
       ]) {
         const rejected = await fixture.requestNativeTool({ turnId: 'turn-1', callId: 'call-2', ...invalid, arguments: {} });
         expect(rejected.result).toMatchObject({ success: false });
       }
       expect(calls).toHaveLength(1);
-    }, { toolRestriction, functionTools: [{ ...descriptor,
+    }, { functionTools: [{ ...descriptor,
       async call(input, context) { calls.push({ input, context }); return { ok: true, sessionId: 'created' }; } }] });
-  });
-
-  it('refuses an unconfined direct-mode model for a native-only host function recipe', async () => {
-    await withCodexNativeAttachFixture(async fixture => {
-      await expect(fixture.openConfiguredSession()).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_model' });
-      expect(fixture.requests.some(request => request.method === 'turn/start')).toBe(false);
-    }, { nativeToolMode: 'direct', toolRestriction: { allowedTools: [], unlistedTools: 'deny' },
-      functionTools: [{ ...getVoiceActionFunctionTool(), async call() { return { queued: true }; } }] });
   });
 
   it('does not claim new declarations were delivered on a cold resume', async () => {

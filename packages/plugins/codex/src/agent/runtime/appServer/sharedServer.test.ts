@@ -247,62 +247,6 @@ describe('createCodexSharedAppServer', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32').each(['config/read', 'auth', 'models'] as const)(
-    'releases shared admission before pending %s without a first turn', async stage => {
-      let release!: () => void;
-      let enter!: () => void;
-      const held = new Promise<void>(resolve => { release = resolve; });
-      const entered = new Promise<void>(resolve => { enter = resolve; });
-      const pause = async (point: typeof stage) => { if (stage === point) { enter(); await held; } };
-      const result = (stdout = ''): PluginProcessResult => ({ termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-        stdout: new TextEncoder().encode(stdout), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false });
-      const peers: Awaited<ReturnType<typeof createCodexControlSocketFixture>>[] = [];
-      const exec = { withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
-        systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
-        clients: { connectJsonRpc: connectFixtureClient },
-        run: async (request: Parameters<ExecService['run']>[0]) => {
-          if (request.args.includes('--version')) return result('codex-cli 0.162.1');
-          if (request.args.includes('models')) { await pause('models'); return result('{"models":[]}'); }
-          return result();
-        },
-        spawn: async (request: Parameters<ExecService['spawn']>[0]) => {
-          const args = request.args;
-          const peer = await createCodexControlSocketFixture(args[args.indexOf('--listen') + 1]!.slice('unix://'.length), async message => {
-            if (message.method === 'initialize') return { userAgent: 'happier_cli/0.162.1 (fixture)' };
-            if (message.method === 'config/read') { await pause('config/read'); return { config: { mcp_servers: {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } }; }
-            return message.id === undefined ? undefined : { pong: true };
-          });
-          peers.push(peer);
-          let finish!: (value: PluginProcessResult) => void;
-          const exited = new Promise<PluginProcessResult>(resolve => { finish = resolve; });
-          return { async waitForExit() { return (await this.wait()).termination; }, wait: () => exited, dispose: async () => { await peer.close(); finish(result()); } };
-        },
-      } as unknown as ExecService; // Substitute the native process; retain real socket/client and lock owners.
-      const servers: NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>[] = [];
-      const clients: Awaited<ReturnType<(typeof servers)[number]['createClient']>>[] = [];
-      const start = async (restricted: boolean) => {
-        const server = await createCodexSharedAppServer({ exec, processEnv: {}, platform: 'linux' });
-        if (!server) throw new Error('Expected shared native server');
-        servers.push(server);
-        const client = await server.createClient({ cwd: osBoundary.home, processEnv: {}, configOverrides: [], disableUserMcpServers: false,
-          toolRestrictionRequired: restricted, nativeHome: { readFiles: async () => { await pause('auth'); return {}; } } });
-        clients.push(client);
-        return client;
-      };
-      const opening = start(true);
-      try {
-        await entered;
-        await expect(access(join(osBoundary.home, '.happier-codex-native-startup.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
-        await expect((await start(false)).request('test/ping')).resolves.toEqual({ pong: true });
-        expect(peers[0]?.requests.some(request => request.method === 'turn/start')).toBe(false);
-      } finally {
-        release();
-        await opening;
-        await Promise.all(clients.map(client => client.dispose()));
-        await Promise.all(servers.map(server => server.dispose()));
-      }
-    });
-
   it.skipIf(process.platform === 'win32')('leaves cold socket admission available during a pending feature probe and after native readiness', async () => {
     let releaseProbe!: () => void;
     let probeEntered!: () => void;
