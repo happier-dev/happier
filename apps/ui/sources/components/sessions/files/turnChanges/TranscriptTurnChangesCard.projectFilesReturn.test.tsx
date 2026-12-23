@@ -22,8 +22,8 @@ const { TranscriptTurnChangesCard } = await import('./TranscriptTurnChangesCard'
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { standardCleanup(); Modal.hideAll(); await fixture?.dispose(); });
 
-const reviewedFile = (path: string) => ({ path, changeKind: 'added', binary: false, generated: false, lockfile: false,
-    occurrences: [], evidence: { state: 'available', unifiedDiff: `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+new\n` } } as const);
+const reviewedFile = (path: string): SessionWorkspaceReturnPreviewV1['paths'][number]['files'][number] => ({ path, changeKind: 'added', binary: false, generated: false, lockfile: false,
+    occurrences: [], evidence: { state: 'available', unifiedDiff: `--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+new\n` } });
 
 /** Opens "Bring back…" on a copied Session's turn; the source Machine answers the review and each apply. */
 async function openReturn(paths: SessionWorkspaceReturnPreviewV1['paths'],
