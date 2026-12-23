@@ -4142,10 +4142,10 @@ export abstract class BasePermissionHandler {
             // silently settle a different mediated prompt outside that
             // source-owned request flow.
             if (pending.owner?.sourceAuthority) continue;
-            if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner)) continue;
+            if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner, pending.causalPermissionContext)) continue;
 
             const resolveCurrentPermissionDecision = (): PermissionResult | null => {
-                if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner)) return null;
+                if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner, pending.causalPermissionContext)) return null;
                 return pending.resolveCurrentPermissionDecision?.() ?? { decision: 'approved' };
             };
             const currentResult = resolveCurrentPermissionDecision();
@@ -4263,6 +4263,7 @@ export abstract class BasePermissionHandler {
         toolName: string,
         input: unknown,
         owner: PermissionRequestOwner | null | undefined,
+        _context?: AcpPermissionCallContext,
     ): boolean {
         const normalizedOwner = normalizePermissionRequestOwner(owner);
         const allowedIdentifiers = normalizedOwner

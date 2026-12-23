@@ -101,6 +101,21 @@ export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
   return mode === 'read-only' || mode === 'plan';
 }
 
+/**
+ * Whether an earlier answer for the whole Session may decide this call. Read only and Plan are the person's newer
+ * choice, so there it covers only calls known to read; anything else asks until the Session leaves the mode.
+ */
+export function sessionGrantCountsNow(
+  facts: Pick<ReturnType<typeof readToolPermissionFacts>, 'effective' | 'runMode'>, toolName: string, toolInput: unknown,
+): boolean {
+  if (!facts.effective.ok) return false;
+  const mode = facts.runMode?.ok ? facts.runMode.effectiveMode : facts.effective.effectiveMode;
+  if (!deniesHostMediatedFsWrites(mode)) return true;
+  const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
+  return command ? isReadOnlyWorkspaceShellCommand(command)
+    : isSharedPermissionSafeToolName(toolName) || isDefaultReadOnlyToolName(toolName);
+}
+
 /** The same immediate decision consumes the admitted facts in both lifetimes. */
 export function resolveImmediateToolPermission(input: Readonly<{
   toolName: string;

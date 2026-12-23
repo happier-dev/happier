@@ -7,6 +7,7 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import { ServerBoundPermissionRpcHandlerManager } from '../testkit/serverBoundPermissionRpcHandlerManager';
+import type { PermissionMediationRecordStore, PermissionMediationStoredRecord } from '../mediation/permissionMediationRecordStore';
 import { ProviderEnforcedPermissionHandler } from './handler';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 
@@ -118,6 +119,67 @@ describe('live MCP policy at the session permission owner', () => {
       expect(f.session.__getAgentState().requests?.guest).toBeDefined();
       await expect(ask('back')).resolves.toMatchObject({ decision: 'approved_for_session' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it.each([
+    ['Bash', { command: 'touch notes.txt' }, true], ['Patch', { path: 'notes.txt' }, true], ['extra_permissions', {}, true],
+    ['Bash', { command: 'git status' }, false], ['Read', { path: 'notes.txt' }, false],
+  ] as const)('lets a Session answer for %s %j wait while the Session is in Read only: %s', async (tool, input, waits) => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const ask = (id: string) => {
+      const result = f.handler.handleToolCall(id, tool, input);
+      void result.catch(() => {});
+      return result;
+    };
+    const asks = (id: string) => f.session.__getAgentState().requests?.[id] !== undefined;
+    try {
+      f.handler.setPermissionMode('read-only');
+      // Answered in Read only, the choice settles this request and none beside it that may write.
+      const answered = ask('answered');
+      void ask('beside');
+      await f.answer('answered', { decision: 'approved_for_session' });
+      await expect(answered).resolves.toMatchObject({ decision: 'approved_for_session' });
+      expect(asks('beside')).toBe(waits);
+      void ask('next');
+      expect(asks('next')).toBe(waits);
+      f.handler.setPermissionMode('default');
+      await expect(ask('default')).resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it("lets a chat person's Session answer wait while the Session is in Read only", async () => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const handler = new ProviderEnforcedPermissionHandler(f.session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow',
+      isMediatorPluginCurrent: () => true, isMediatorContributionCurrent: () => true });
+    // Home's stored answers are the boundary; the grant and its use stay real.
+    let stored: PermissionMediationStoredRecord | null = null;
+    Reflect.set(handler, 'mediationRecordStore', {
+      read: async () => stored ? { status: 'found', stored } : { status: 'absent' },
+      createExpectedAbsent: async ({ identity, kind, record }) => {
+        stored = { identity, kind, record, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMwAAAAE' };
+        return { status: 'created', stored };
+      },
+      list: async () => ({ status: 'ready', records: stored ? [stored] : [], nextCursor: null, hasNext: false }),
+      pruneInactive: async () => ({ status: 'unavailable' }), compareAndSet: async () => ({ status: 'conflict' }),
+    } satisfies PermissionMediationRecordStore);
+    const ask = (id: string) => {
+      const result = handler.handleToolCall(id, 'Bash', { command: 'touch notes.txt' }, { turnId: 'turn', causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority: { kind: 'mediatedExternal',
+          mediatorPluginId: 'happier.channels', sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42',
+          admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'session' } } });
+      void result.catch(() => {});
+      return result;
+    };
+    try {
+      const first = ask('first');
+      await expect(handler.respondToMediatedPendingPermission({ sessionId: f.session.sessionId, turnId: 'turn', requestId: 'first',
+        sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42', idempotencyKey: 'answer', actor: { namespace: 'discord', principalId: 'person' },
+        decision: 'allow', scope: 'session', mediator: { pluginId: 'happier.channels', contributionLocalId: 'discord' },
+      })).resolves.toMatchObject({ status: 'applied', effect: { kind: 'sessionGrant' } });
+      await first;
+      await expect(ask('default')).resolves.toMatchObject({ decision: 'approved' });
+      handler.setPermissionMode('read-only');
+      void ask('read-only');
+      expect(f.session.__getAgentState().requests?.['read-only']).toBeDefined();
+    } finally { await handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it('rereads Off at answer time and never applies the pending Allow', async () => {
     const f = fixture({ default: 'ask', overrides: {} });

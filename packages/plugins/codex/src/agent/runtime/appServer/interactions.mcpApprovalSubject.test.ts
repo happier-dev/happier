@@ -117,8 +117,16 @@ function createFixture(options: Readonly<{
   };
   return {
     session,
+    setPermissionMode: (mode: 'read-only' | 'plan') => permissionHandler.setPermissionMode(mode),
     stop: () => controller.abort(),
     publish,
+    fileChange(itemId: string) {
+      publish('item/started', { threadId: 'thread-1', turnId: 'turn-1', item: { id: itemId, type: 'fileChange', status: 'inProgress',
+        changes: [{ path: '/workspace/a.txt', kind: { type: 'add' }, diff: 'a' }] } });
+      const handler = requests.get('item/fileChange/requestApproval');
+      if (!handler) throw new Error('Missing file change approval handler');
+      return Promise.resolve(handler({ threadId: 'thread-1', turnId: 'turn-1', itemId }, { id: `rpc-${itemId}` }));
+    },
     command(itemId: string) {
       const handler = requests.get('item/commandExecution/requestApproval');
       if (!handler) throw new Error('Missing command approval handler');
@@ -560,6 +568,24 @@ describe('Codex MCP approval subjects through real session grants', () => {
     expect(pendingA.request.tool).toBe('mcp__deployment__create');
     await expect(fixture.request('call-a-again', { server: 'deployment', tool: 'create' })).resolves.toEqual(approvedAnswer);
     expect(Object.keys(fixture.session.state.requests ?? {})).toHaveLength(0);
+  });
+
+  it('asks for a file change in Read only and Plan after a Session answer', async () => {
+    const fixture = createFixture();
+    stops.push(fixture.stop);
+    const first = fixture.fileChange('change-first');
+    const pending = await fixture.pending();
+    expect(pending.request.tool).toBe('Patch');
+    await fixture.respond(pending.id, 'approved_for_session');
+    await expect(first).resolves.toEqual({ decision: 'acceptForSession' });
+
+    for (const mode of ['read-only', 'plan'] as const) {
+      fixture.setPermissionMode(mode);
+      const change = fixture.fileChange(`change-${mode}`);
+      const asked = await fixture.pending();
+      await fixture.respond(asked.id, 'denied');
+      await expect(change).resolves.toEqual({ decision: 'decline' });
+    }
   });
 
   it('gives approvals without an MCP item a distinct subject for each call', async () => {

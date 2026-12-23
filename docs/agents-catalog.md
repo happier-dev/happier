@@ -1420,8 +1420,8 @@ therefore applies to that server/tool rather than every `requestUserInput` appro
 without a correlated MCP item receive a unique per-call subject; completed items and turns
 release the correlation. The host permission handler remains the grant owner. It reapplies a grant
 through an Agent's own offered choices only for an exact MCP server and tool. A server in the MCP
-catalog must also resolve there at that moment; while it doesn't, the tool asks again. For a tool outside
-the catalog, such a grant doesn't count in Read only or Plan, and counts again afterwards. A server's request
+catalog must also resolve there at that moment; while it doesn't, the tool asks again. In Read only and
+Plan no Session grant counts, except for calls known to only read; it counts again after leaving the mode. A server's request
 to open a link is a new question each time: it offers no Session answer, and no grant or mode approves it. Other native
 prompts can ask for more under the same name, so the Agent's own memory decides whether they ask again.
 
