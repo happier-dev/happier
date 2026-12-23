@@ -31,7 +31,7 @@ import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsola
 import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -540,8 +540,15 @@ export function createAccountServerActionDeps(input: Readonly<{
       sideEffectClass,
     });
   };
-  const prepareApiTokenBody = async (actionId: 'account.apiTokens.create' | 'account.apiTokens.update', value: unknown,
-    context: ActionExecutorContext) => {
+  type ApiTokenBodyPreparation<Body> = Readonly<{ ok: true; body: Body; assertCurrent: () => Promise<void> }>
+    | Readonly<{ ok: false; errorCode: string; error: string }>;
+  // Each Action prepares its own request body, as in prepareApiTokenDeploymentAuthoring.
+  function prepareApiTokenBody(actionId: 'account.apiTokens.create', value: unknown, context: ActionExecutorContext):
+    Promise<ApiTokenBodyPreparation<AccountApiTokensCreateHttpInputV1>>;
+  function prepareApiTokenBody(actionId: 'account.apiTokens.update', value: unknown, context: ActionExecutorContext):
+    Promise<ApiTokenBodyPreparation<AccountApiTokensUpdateHttpInputV1>>;
+  async function prepareApiTokenBody(actionId: 'account.apiTokens.create' | 'account.apiTokens.update', value: unknown,
+    context: ActionExecutorContext): Promise<ApiTokenBodyPreparation<AccountApiTokensCreateHttpInputV1 | AccountApiTokensUpdateHttpInputV1>> {
     try {
       const authored = actionId === 'account.apiTokens.create' ? AccountApiTokensCreateActionInputV1Schema.parse(value)
         : AccountApiTokensUpdateActionInputV1Schema.parse(value);
@@ -593,7 +600,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'client_required';
       return { ok: false as const, errorCode: code, error: code };
     }
-  };
+  }
   const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const signed = context.externalActionExecutionAuthorization;
