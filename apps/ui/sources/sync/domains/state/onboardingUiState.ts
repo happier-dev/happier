@@ -61,12 +61,12 @@ const MethodIdSchema = z.string().check(z.minLength(1));
 /**
  * The catalog method id (`key_challenge`, `email_password`, `mtls`, an OAuth provider id) this device
  * last signed in with, so the returning Welcome can lead with it. Device history, never a setting:
- * the auth success owner writes it, and it survives logout like `onboardingAuthHistoryState`. Erasing an Account removes it.
+ * the auth success owner writes it, and it survives logout like `onboardingAuthHistoryState`. Erasing an Account or signing out everywhere removes it.
  */
 export const lastSignInMethodState = createPersistentUiState('last-sign-in-method-v1',
     value => z.catch(z.nullable(MethodIdSchema), null).parse(value));
 
-/** An erased Account must not be offered again as "like last time"; not being able to forget it never undoes the erasure. */
+/** An Account this device erased or forgot must not be offered again as "like last time"; not being able to forget it never undoes the erasure. */
 export function forgetLastSignInMethod(): void {
     try {
         lastSignInMethodState.remove('method');

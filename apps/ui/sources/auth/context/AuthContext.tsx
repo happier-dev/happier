@@ -3,7 +3,7 @@ import { getCurrentAuth, setCurrentAuth } from './currentAuth';
 export { getCurrentAuth, setCurrentAuth } from './currentAuth';
 import { readCredentialAuthorityKind, type CredentialAuthorityKind } from './credentialAuthority';
 import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
+import { forgetLastSignInMethod, lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -427,6 +427,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     if (scope) await removeRunnerCreatorCustodyForAccount(scope);
                 }),
             ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause));
+            // After the line above, so it reads what is stored now and not what this tab remembered.
+            forgetLastSignInMethod();
             if (options?.localOnly) {
                 fireAndForget(Promise.allSettled(signedInHomes.flatMap(pushTargetsFor).map(unregisterPushTokenForHomeBestEffort)),
                     { tag: 'AuthContext.logout.unregisterAllPushTokens' });

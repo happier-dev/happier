@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { getActionSpec } from './actionSpecs.js';
 import { projectKnownAccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
 
@@ -18,6 +19,12 @@ describe('known Account authority retirement receipts', () => {
     const details = actionId.endsWith('.delete') && status !== 'disabled_pending_completion' ? { unconfirmedExternalSteps: [] } : {};
     expect(projectKnownAccountAuthorityRetirementReceipt(getActionSpec(actionId), { ok: true, result: { status, ...details } }))
       .toEqual({ ok: true, result: { status } });
+  });
+
+  it('keeps the fixed scope code of signing out everywhere out of what the person reads', () => {
+    const { rows } = describeApprovalActionFields({ actionId: 'account.credentials.forgetAll', status: 'open',
+      actionArgs: { serverId: 'home', accountId: 'account', scope: 'all-credentials' } });
+    expect(rows.find(row => row.path === 'scope')).toMatchObject({ technical: true });
   });
 
   it('refuses cancellation, failed effects and unvalidated old-Account data', () => {

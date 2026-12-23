@@ -429,7 +429,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
-        : keyLoss !== null ? keyLoss
+        : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
         : spec.id === ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 ? t('settingsAccount.rotateRecoveryKeyConsequence')

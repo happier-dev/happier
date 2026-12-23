@@ -62,6 +62,19 @@ describe('the Usage body height memory (sweep 1110 N3)', () => {
     expect(drawn.getCurrent()!.style).toBeUndefined();
   });
 
+  it('forgets the room of a Home this device forgot', async () => {
+    const { forgetStoredAccounts } = await import('@/sync/domains/state/forgetStoredAccounts');
+    const drawn = (home: string) => renderHook(() => useUsageBodyHeightMemory(`${home}:costs`, { facts: true, settled: true }));
+    for (const home of ['srv_gone', 'srv_kept']) {
+      const body = await drawn(home);
+      await act(async () => { body.getCurrent()!.onLayout(layout(200)); });
+      await body.unmount();
+    }
+    await forgetStoredAccounts({ homeIds: ['srv_gone'] });
+    expect((await renderHook(() => useUsageBodyRememberedHeight('srv_gone:costs'))).getCurrent()).toBeNull();
+    expect((await renderHook(() => useUsageBodyRememberedHeight('srv_kept:costs'))).getCurrent()).toBe(200);
+  });
+
   it('settles an allowance-only body once its allowance reads answer, whatever the sources it never asked for say', () => {
     // Projections, Resets and Capacity never ask for work or session evidence; those sources stay "not loaded". Read as
     // outstanding, the body never settled: the floor held its tallest cold-load height forever and remembered it again

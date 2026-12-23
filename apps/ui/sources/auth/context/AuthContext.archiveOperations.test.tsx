@@ -96,6 +96,7 @@ describe('AuthContext archive operation retirement', () => {
         const { settingsParse } = await import('@/sync/domains/settings/settings');
         const { loadAccountSettings, loadPendingAccountSettings, saveAccountSettings, savePendingAccountSettings } =
             await import('@/sync/domains/state/accountSettingsPersistence');
+        const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
         const scopes = [createAccountSettingsScope(homeA.serverId, 'account-a')!, createAccountSettingsScope(homeB.serverId, 'account-b')!];
         const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
         try {
@@ -103,7 +104,9 @@ describe('AuthContext archive operation retirement', () => {
                 saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
                 savePendingAccountSettings(account, { useProfiles: true });
             }
+            lastSignInMethodState.set('method', 'email_password');
             await act(async () => { await getCurrentAuth()!.logout({ scope }); });
+            expect(lastSignInMethodState.read('method') ?? null).toBe(kept ? 'email_password' : null);
             for (const account of scopes) {
                 expect(loadAccountSettings(account).version).toBe(kept ? 3 : null);
                 expect(loadPendingAccountSettings(account)).toEqual(kept ? { useProfiles: true } : {});

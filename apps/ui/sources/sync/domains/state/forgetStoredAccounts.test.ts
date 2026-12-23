@@ -62,6 +62,17 @@ describe.each(['web', 'ios'] as const)('forgetting on %s', (os) => {
         expect(device.storage.getString('local-settings')).toBe('{}');
     });
 
+    it('removes the place a sign-in had reached at a Home whose id has capitals', async () => {
+        const device = await openDevice(os);
+        const { saveChangesCursor, loadChangesCursor } = await import('./persistence');
+        const scope = { serverScope: 'srv_Capital', instanceId: 'instance' };
+        saveChangesCursor('7', { ...scope, accountId: 'account-a' });
+        saveChangesCursor('8', { ...scope, accountId: 'account-b' });
+        await device.forgetStoredAccounts({ homeIds: ['srv_Capital'], accountId: 'account-a' });
+        expect(loadChangesCursor({ ...scope, accountId: 'account-a' })).toBeNull();
+        expect(loadChangesCursor({ ...scope, accountId: 'account-b' })).toBe('8');
+    });
+
     it('removes what waits for every Account of a forgotten Home', async () => {
         const device = await openDevice(os);
         await device.forgetStoredAccounts({ homeIds: ['srv_a'] });

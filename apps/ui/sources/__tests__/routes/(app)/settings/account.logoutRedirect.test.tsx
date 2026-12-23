@@ -243,6 +243,8 @@ describe('Settings → Account logout redirect', () => {
                 props: expect.objectContaining({ actionId }) })));
             const said = String((show.mock.lastCall![0] as { chrome?: { subtitle?: unknown } }).chrome?.subtitle ?? '');
             expect(said.match(/settingsAccount\.deviceSignIns\.logoutRemoves\w+/g), actionId).toEqual(keyLoss ? [keyLoss] : null);
+            expect(said).toContain(actionId === 'account.signOut'
+                ? 'settingsAccount.deviceSignIns.logoutConsequence' : 'settingsAccount.forgetAllCredentialsSubtitle');
         }
         expect(await storedCredential('focused')).toEqual(signedInWith);
     });

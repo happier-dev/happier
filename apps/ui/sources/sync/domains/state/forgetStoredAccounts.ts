@@ -23,7 +23,9 @@ export function storedHomeIds(serverId: string): string[] {
  * Call it once the Account's runtime has stopped; leaving an Account writes its waiting changes down.
  */
 export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
-    const matches = (key: string) => accounts.homeIds.some(serverId => storedKeyNamesAccount(key, serverId, accounts.accountId));
+    // The place reached in a Home's changes is filed under its id in lower case.
+    const homeIds = [...new Set(accounts.homeIds.flatMap(id => [id, id.toLowerCase()]))];
+    const matches = (key: string) => homeIds.some(serverId => storedKeyNamesAccount(key, serverId, accounts.accountId));
     const { forgetSessionDrafts } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     await forgetSessionDrafts(matches);
     const storage = getPersistenceStorage();

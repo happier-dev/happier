@@ -1,9 +1,8 @@
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import { MMKV } from 'react-native-mmkv';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 
@@ -13,16 +12,7 @@ import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
  * the facts land (sweep 1110: Sources +992/+1669, Plan fit +722, Used first +631, How you work +715). Observed geometry
  * only: device-local, never synced, harmless when stale (the body takes its drawn height once its reads settle).
  */
-let storage: MMKV | null = null;
-function store(): MMKV | null {
-  if (storage) return storage;
-  try {
-    storage = new MMKV({ id: scopedStorageId('usage-body-heights', readStorageScopeFromEnv()) });
-  } catch {
-    storage = null;
-  }
-  return storage;
-}
+const KEY_PREFIX = 'usage-body-height-v1:';
 
 /** A width class rather than the exact width: a few pixels of resize keep the same remembered room. */
 const WIDTH_STEP_PX = 40;
@@ -38,7 +28,7 @@ function useLayoutClass(): string {
 }
 
 function useHeightKey(occurrence: string): string {
-  return `h:${encodeURIComponent(occurrence)}:${useLayoutClass()}`;
+  return `${KEY_PREFIX}${encodeURIComponent(occurrence)}:${useLayoutClass()}`;
 }
 
 /** One Usage body occurrence: the body and the web host's loading fallback name it the same way. */
@@ -56,8 +46,8 @@ export function useUsageBodyRememberedHeight(occurrence: string): number | null 
 }
 
 function readHeight(key: string): number | null {
-  const value = store()?.getNumber(key);
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+  const value = Number(getPersistenceStorage().getString(key));
+  return Number.isFinite(value) && value > 0 ? value : null;
 }
 
 /**
@@ -91,7 +81,7 @@ export function useUsageBodyHeightMemory(occurrence: string, state: Readonly<{ f
     const height = Math.ceil(event.nativeEvent.layout.height);
     if (!(height > 0) || written.current.key === key && written.current.height === height) return;
     written.current = { key, height };
-    store()?.set(key, height);
+    getPersistenceStorage().set(key, String(height));
   }, [facts, key, opened]);
   return { style: remembered.style, onLayout };
 }
