@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol';
+import * as bugReportRedaction from '@happier-dev/protocol/bugs/reports/redaction';
 
 import type { PluginInvocationServicesSeed } from './types';
 import {
@@ -430,5 +431,31 @@ describe('stable invocation logger service', () => {
 
         expect(records).toHaveLength(1);
         expect(records[0]!.context.plugin.id).toBe(`acme.${'x'.repeat(40_000)}`);
+    });
+
+    it('defers context redaction until the first emitted log and caches it across logs', () => {
+        const redactSpy = vi.spyOn(bugReportRedaction, 'redactBugReportSensitiveText');
+        try {
+            const { records, sink } = capture();
+            const mutablePlugin = { id: 'acme.lazy', version: '1.0.0' };
+            const logger = createPluginInvocationLogger({
+                seed: seed({ plugin: mutablePlugin }),
+                sink,
+                now: () => 123,
+            });
+            expect(redactSpy).toHaveBeenCalledTimes(0);
+            mutablePlugin.id = 'mutated.after.construction';
+
+            logger.info('first');
+            const afterFirst = redactSpy.mock.calls.length;
+            expect(afterFirst).toBe(7);
+            expect(records[0]!.context.plugin.id).toBe('acme.lazy');
+
+            logger.info('second');
+            expect(redactSpy.mock.calls.length).toBe(afterFirst + 1);
+            expect(records[1]!.context).toBe(records[0]!.context);
+        } finally {
+            redactSpy.mockRestore();
+        }
     });
 });

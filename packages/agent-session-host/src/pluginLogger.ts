@@ -330,19 +330,27 @@ export function createPluginInvocationLogger(params: Readonly<{
     secretRedactor?: PluginInvocationSecretRedactor;
 }>): PluginLoggerService {
     let sequence = 0;
-    const context = Object.freeze({
+    const rawPluginId = params.seed.plugin.id;
+    const rawPluginVersion = params.seed.plugin.version;
+    const rawContributionId = params.seed.contribution.id;
+    const rawContributionQualifiedId = params.seed.contribution.qualifiedId;
+    const rawOccurrenceId = params.seed.occurrenceId;
+    const rawCorrelationId = params.seed.correlationId;
+    const rawSurface = params.seed.surface;
+    let cachedContext: PluginInvocationLogRecord['context'] | undefined;
+    const readContext = (): PluginInvocationLogRecord['context'] => (cachedContext ??= Object.freeze({
         plugin: Object.freeze({
-            id: redactText(params.seed.plugin.id),
-            version: redactText(params.seed.plugin.version),
+            id: redactText(rawPluginId),
+            version: redactText(rawPluginVersion),
         }),
         contribution: Object.freeze({
-            id: redactText(params.seed.contribution.id),
-            qualifiedId: redactText(params.seed.contribution.qualifiedId),
+            id: redactText(rawContributionId),
+            qualifiedId: redactText(rawContributionQualifiedId),
         }),
-        occurrenceId: redactText(params.seed.occurrenceId),
-        correlationId: redactText(params.seed.correlationId),
-        surface: params.seed.surface,
-    });
+        occurrenceId: redactText(rawOccurrenceId),
+        correlationId: redactText(rawCorrelationId),
+        surface: rawSurface,
+    }));
     const redactionScope = Object.freeze({
         pluginId: params.seed.plugin.id,
         occurrenceId: params.seed.occurrenceId,
@@ -378,7 +386,7 @@ export function createPluginInvocationLogger(params: Readonly<{
                 ...(message === undefined ? {} : { message }),
                 ...(fields === undefined ? {} : { fields }),
                 ...(diagnostic === undefined ? {} : { diagnostic }),
-                context,
+                context: readContext(),
                 occurredAtMs: params.now?.() ?? Date.now(),
                 sequence: nextSequence,
             });
