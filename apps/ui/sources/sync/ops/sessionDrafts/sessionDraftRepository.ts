@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { DocPassageRefV1Schema, type DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { omit } from 'zod/mini';
+import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseCanonicalSessionDraftAddressV2, SESSION_DRAFT_LIST_MAX_COUNT_V2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, NewSessionDraftDocumentV2Schema, DiscussionDraftDocumentV2Schema, SessionDraftAddressV2Schema, SessionDraftDocumentV2Schema, type AccountOwnedDraftAddressV2, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftListResponseV2, type SessionDraftListRequestV2, type SessionDraftMutateRequestV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -465,6 +466,11 @@ type PersistedReplica = {
     localRawDocument: SessionDraftDocumentV2 | null;
     documentRevision?: number;
     pendingFieldMutations: DraftFieldMutationV1[];
+    /**
+     * Field ids of the saves sent since `baseRevision` whose answer never arrived (null: the draft
+     * was removed). Finding one of them on the Home is this device's own save, not another device's edit.
+     */
+    unansweredFieldIds?: readonly (string | null)[];
     status: SessionDraftStatus;
     errorReason?: SessionDraftReplicaErrorReason;
     conflict: SessionDraftConflict | null;
@@ -982,7 +988,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
 }
 
 function normalizePreview(text: string): string {
-    return text.trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ') ?? '';
+    return projectInlineReferenceLabelsV1(text).trim().split(/\r?\n/, 1)[0]?.replace(/\s+/g, ' ') ?? '';
 }
 
 function isPersistedReplica(value: unknown): value is PersistedReplica {
@@ -1594,6 +1600,7 @@ export class SessionDraftRepository {
             localRawDocument: document,
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
+            unansweredFieldIds: existing?.unansweredFieldIds,
             status: !entryContext && this.isSyncEnabledForScope(scope) ? 'pending' : 'clean',
             conflict: existing?.conflict ?? null,
             createdAt: existing?.createdAt ?? now,
@@ -2364,8 +2371,6 @@ export class SessionDraftRepository {
         scoped?: Readonly<{ runtime: SessionDraftRepositoryScopedRuntime; isCurrent: () => boolean; onTransportError?: (error: unknown) => void }>,
     ): Promise<SessionDraftFlushResult> {
         if (this.storage.prepare) await this.storage.prepare();
-        // Preserve the pending recovery document before sending or clearing it.
-        if (this.storage.flush) await this.flushStorage(params.scope);
         const runtime = scoped?.runtime ?? this.syncRuntime(params.scope);
         if (!runtime) {
             if (this.runtime.syncEnabled) return { status: 'pending' };
@@ -2390,6 +2395,16 @@ export class SessionDraftRepository {
                 || (submittedDocument !== null
                     && !hasMeaningfulContent(submittedDocument, params.address)
                     && params.address.kind !== 'newSession');
+            // Stored before sending: a reload or a lost answer must still recognize this save as ours.
+            // Nothing shown changes, so no subscriber is told.
+            this.getScopeState(params.scope).replicas.set(canonicalSessionDraftAddressV2(params.address), {
+                ...replica,
+                unansweredFieldIds: [...new Set([...replica.unansweredFieldIds ?? [], ...(shouldTombstone ? [null]
+                    : listFieldPaths(submittedDocument!).map((path) => getField(submittedDocument, path)?.mutationId ?? null))])],
+            });
+            this.persist(params.scope);
+            // Preserve the pending recovery document before sending or clearing it.
+            if (this.storage.flush) await this.flushStorage(params.scope);
             let content: SessionDraftStoredContentEnvelopeV2 | null;
             try {
                 content = shouldTombstone ? null : await runtime.cipher.seal(params.address, submittedDocument!);
@@ -2446,9 +2461,7 @@ export class SessionDraftRepository {
                     const acknowledged = new Map(submittedMutations.map((mutation) => [pathKey(mutation.path), mutation.mutationId]));
                     const remaining = latest.pendingFieldMutations
                         .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
-                        .map((mutation) => acknowledged.has(pathKey(mutation.path))
-                            ? { ...mutation, baseMutationId: null }
-                            : mutation);
+                        .map((mutation) => ({ ...mutation, baseMutationId: null }));
                     if (!latest.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, params.address,
                         { localSupplement: latest.localSupplement })) {
                         this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
@@ -2459,6 +2472,7 @@ export class SessionDraftRepository {
                         baseRevision: response.record.revision,
                         baseRawDocument: null,
                         pendingFieldMutations: remaining,
+                        unansweredFieldIds: undefined,
                         status: remaining.length > 0 ? 'pending' : 'clean',
                         conflict: null,
                         createdAt: response.record.createdAt,
@@ -2473,17 +2487,17 @@ export class SessionDraftRepository {
                 const acknowledged = new Map(submittedMutations.map((mutation) => [pathKey(mutation.path), mutation.mutationId]));
                 const remaining = latest.pendingFieldMutations
                     .filter((mutation) => acknowledged.get(pathKey(mutation.path)) !== mutation.mutationId)
-                    .map((mutation) => acknowledged.has(pathKey(mutation.path))
-                        ? {
-                            ...mutation,
-                            baseMutationId: getField(submittedDocument, mutation.path)?.mutationId ?? null,
-                        }
-                        : mutation);
+                    // The save carried every field, so an edit made meanwhile now starts from that document.
+                    .map((mutation) => ({
+                        ...mutation,
+                        baseMutationId: getField(submittedDocument, mutation.path)?.mutationId ?? null,
+                    }));
                 this.writeReplica(params.scope, {
                     ...latest,
                     baseRevision: response.record.revision,
                     baseRawDocument: submittedDocument,
                     pendingFieldMutations: remaining,
+                    unansweredFieldIds: undefined,
                     status: remaining.length > 0 ? 'pending' : 'clean',
                     conflict: null,
                     createdAt: response.record.createdAt,
@@ -2539,7 +2553,8 @@ export class SessionDraftRepository {
         const conflicts: SessionDraftConflictField[] = [];
         for (const mutation of replica.pendingFieldMutations) {
             const remoteField = getField(remoteDocument, mutation.path);
-            if (remoteField?.mutationId === mutation.baseMutationId || (!remoteField && mutation.baseMutationId === null)) {
+            if ((remoteField?.mutationId ?? null) === mutation.baseMutationId
+                || replica.unansweredFieldIds?.includes(remoteField?.mutationId ?? null)) {
                 localDocument = setField(localDocument, mutation.path, mutation.field);
                 remaining.push(mutation);
                 continue;
@@ -2574,6 +2589,7 @@ export class SessionDraftRepository {
             localRawDocument: localDocument,
             documentRevision: (replica.documentRevision ?? 0) + (documentChanged ? 1 : 0),
             pendingFieldMutations: remaining,
+            unansweredFieldIds: undefined,
             status: conflicts.length > 0 ? 'conflict' : remaining.length > 0 ? 'pending' : 'clean',
             conflict: conflicts.length > 0 ? { fields: conflicts } : null,
             createdAt: remoteRecord?.createdAt ?? replica.createdAt,

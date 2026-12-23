@@ -1791,6 +1791,113 @@ describe('sessionDraftRepository', () => {
         expect(transport.mutate).toHaveBeenCalledTimes(2);
     });
 
+    describe('one device never conflicts with its own saves', () => {
+        const mention = { kind: 'attachment', ref: `attachment:${uuid(971)}`, start: 10, end: 20, label: 'note.txt' };
+        const address = sessionAddress;
+
+        /** One browser: its storage outlives a reload. `loseAnswers` commits a save and drops the reply. */
+        function createDevice() {
+            const cipher = plainCipher();
+            const storage = createMemoryStorage();
+            const remote = createRemote();
+            let next = 5000;
+            const network = { loseAnswers: false, hold: null as ReturnType<typeof createDeferred<void>> | null };
+            const transport: SessionDraftRepositoryTransport = { ...remote.transport, mutate: async (input) => {
+                const answer = await remote.transport.mutate(input);
+                await network.hold?.promise;
+                if (network.loseAnswers) throw new HappyError('connection lost', true, { status: 503 });
+                return answer;
+            } };
+            const open = () => createSessionDraftRepository({ storage, transport, cipher, syncEnabled: true,
+                randomUUID: () => uuid(next += 1), now: () => next });
+            const savedComposer = () => {
+                const content = remote.readCurrent()?.content;
+                return content?.t === 'plain' ? requireComposerDraftDocument(content.v.document).composer : null;
+            };
+            return { cipher, remote, network, open, savedComposer };
+        }
+        const write = (repository: ReturnType<typeof createSessionDraftRepository>,
+            patch: Parameters<typeof repository.writeExistingSessionDraft>[0]['patch']) =>
+            repository.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch });
+
+        it('keeps a file attached while the text was still being saved, across a reload', async () => {
+            const device = createDevice();
+            const page = device.open();
+            device.network.hold = createDeferred<void>();
+            write(page, { text: 'Read this ' });
+            const saving = page.flushSessionDraft({ scope, address });
+            await vi.waitFor(() => expect(device.savedComposer()?.text.value).toBe('Read this '));
+            write(page, { mentions: [mention] });
+            device.network.hold.resolve();
+            await saving;
+
+            const reloaded = device.open();
+            await reloaded.materializeExact(scope, address);
+            expect(reloaded.getSessionDraftSnapshot(scope, address)?.conflict).toBeNull();
+            expect(await reloaded.flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
+            expect(device.savedComposer()).toMatchObject({ text: { value: 'Read this ' }, mentions: { value: [mention] } });
+        });
+
+        it.each([{ reload: false }, { reload: true }])('keeps what was typed after a save whose answer was lost: %j', async ({ reload }) => {
+            const device = createDevice();
+            let page = device.open();
+            device.network.loseAnswers = true;
+            write(page, { text: 'Read' });
+            expect(await page.flushSessionDraft({ scope, address })).toMatchObject({ status: 'offline' });
+            write(page, { text: 'Read this', mentions: [mention] });
+            device.network.loseAnswers = false;
+            if (reload) {
+                page = device.open();
+                await page.materializeExact(scope, address);
+            }
+            expect(await page.flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
+            expect(page.getSessionDraftSnapshot(scope, address)?.conflict).toBeNull();
+            expect(device.savedComposer()).toMatchObject({ text: { value: 'Read this' }, mentions: { value: [mention] } });
+        });
+
+        it('keeps the next message when the answer to clearing the sent one was lost', async () => {
+            const device = createDevice();
+            const page = device.open();
+            write(page, { text: 'First' });
+            await page.flushSessionDraft({ scope, address });
+            device.network.loseAnswers = true;
+            await page.clearSessionDraftCurrentness({ scope, address, currentness: page.captureSessionDraftCurrentness({ scope, address })! });
+            expect(device.remote.readCurrent()?.content).toBeNull();
+            write(page, { text: 'Second' });
+            device.network.loseAnswers = false;
+            expect(await page.flushSessionDraft({ scope, address })).toEqual({ status: 'clean' });
+            expect(device.savedComposer()?.text.value).toBe('Second');
+        });
+
+        it('does not bring a sent message back when the answer to saving it was lost', async () => {
+            const device = createDevice();
+            const page = device.open();
+            device.network.loseAnswers = true;
+            write(page, { text: 'Sent' });
+            await page.flushSessionDraft({ scope, address });
+            device.network.loseAnswers = false;
+            await page.clearSessionDraftCurrentness({ scope, address, currentness: page.captureSessionDraftCurrentness({ scope, address })! });
+            expect(page.getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe('');
+            expect(device.remote.readCurrent()?.content).toBeNull();
+        });
+
+        it('still shows both versions when another device saved after the lost answer', async () => {
+            const device = createDevice();
+            const page = device.open();
+            device.network.loseAnswers = true;
+            write(page, { text: 'Read' });
+            await page.flushSessionDraft({ scope, address });
+            write(page, { text: 'Read this' });
+            device.network.loseAnswers = false;
+            device.remote.replaceCurrent({ revision: 1, createdAt: 1, updatedAt: 2,
+                content: await device.cipher.seal(address, createSessionDocument('From the phone', uuid(972))) });
+            expect(await page.flushSessionDraft({ scope, address })).toEqual({ status: 'conflict' });
+            expect(page.getSessionDraftSnapshot(scope, address)?.conflict).toMatchObject({
+                fields: [{ fieldId: 'composer.text', mine: 'Read this', synced: 'From the phone' }],
+            });
+        });
+    });
+
     it('retains same-field concurrent values as an explicit reload-durable conflict', async () => {
         const cipher = plainCipher();
         const baseDocument = createSessionDocument('base', uuid(20));
