@@ -30,7 +30,7 @@ import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { completeTrustedHomeQrPairingRequest } from '@/auth/pairing/completeTrustedHomeQrPairingRequest';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
-import { TokenStorage, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, TokenStorage, withAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderHook, renderScreen } from '@/dev/testkit';
@@ -42,6 +42,7 @@ import { useReversePairingSession, type ReversePairingPresentation } from '@/hoo
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { kvGet } from '@/sync/api/account/apiKv';
 import { pairingStart, pairingStatus } from '@/sync/api/account/apiPairingAuth';
+import { Modal } from '@/modal';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -97,6 +98,7 @@ import { db } from '../../../../../server/sources/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createMinimalCodexPetPackage, readMinimalAccountPetCreatePayload } from '../../../../../../packages/tests/src/testkit/pets/petPackageFixture';
 import { prepareAccountRecoveryKeyRotation } from './prepareAccountRecoveryKeyRotation';
+import { withLocalHomeRecoveryKey } from './useRecoveryKeyDisclosure';
 
 // Exercise the real Account rotation route before its rollout switch is removed.
 // Node lacks the browser image decoder. Decode the same atlas with the Home's image adapter.
@@ -235,25 +237,43 @@ async function newAccount() {
     return { accountId, credentials, backup };
 }
 
-async function rotate(account: Awaited<ReturnType<typeof newAccount>>) {
+/** The desktop App's own disclosure of the backup a replaced device holds only as stored credential fields. */
+async function readDeviceHeldBackup(credentials: AuthCredentials): Promise<string> {
+    if (!isLegacyAuthCredentials(credentials)) throw new Error('Expected device-held recovery key');
+    // The person's desktop confirmation is the interaction boundary; the stored-key read stays real.
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+    let backup: string | undefined;
+    try {
+        expect(await withLocalHomeRecoveryKey(credentials, key => { backup = key; }, () => true, new AbortController().signal)).toBe(true);
+    } finally { confirm.mockRestore(); }
+    if (!backup) throw new Error('Expected disclosed recovery key');
+    return backup;
+}
+
+/** Without `backup`, the second replacement reads it from this device like the App's Security screen. */
+async function rotate(account: Readonly<{ accountId: string; credentials: AuthCredentials; backup?: string }>) {
     const prepared = await prepareAccountRecoveryKeyRotation({
         request: requestFor(account.credentials), accountId: account.accountId, homeId, homeOrigin: homeUrl,
-        currentBackup: account.backup, password: null,
+        currentBackup: account.backup ?? await readDeviceHeldBackup(account.credentials), password: null,
     });
     expect(await prepared.commit()).toBe(true);
     expect(await homeAuth.verifyToken(account.credentials.token)).toBeNull();
-    const recovery = parseRecoveryKey(prepared.backup);
+    return await signInWithBackup(account.accountId, prepared.backup);
+}
+
+async function signInWithBackup(accountId: string, backup: string) {
+    const recovery = parseRecoveryKey(backup);
     if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
     const { bytes, locator } = recovery;
     const credentials = await (async () => {
         try {
             const bearer = await authGetTokenAtEndpoint({
                 endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-                expectedAccountId: account.accountId, requireExistingAccount: true, requireKeyChallengeV2: true,
+                expectedAccountId: accountId, requireExistingAccount: true, requireKeyChallengeV2: true,
                 secret: bytes, locator,
             });
             const legacyContentKey = await readOriginalRecoveryContentKey({
-                request: requestFor(bearer), homeId, accountId: account.accountId, locator, secret: bytes,
+                request: requestFor(bearer), homeId, accountId, locator, secret: bytes,
                 assertCurrent: () => {},
             });
             return withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
@@ -262,7 +282,7 @@ async function rotate(account: Awaited<ReturnType<typeof newAccount>>) {
             bytes.fill(0);
         }
     })();
-    expect(await homeAuth.verifyToken(credentials.token)).toMatchObject({ userId: account.accountId });
+    expect(await homeAuth.verifyToken(credentials.token)).toMatchObject({ userId: accountId });
     expect(await fetchAccountEncryptionCurrentness(credentials, { request: requestFor(credentials) })).toMatchObject({
         accountScopedWriteV2At: expect.any(Number), rotatedContentKeyFingerprint: expect.any(String),
     });
@@ -1175,4 +1195,54 @@ it('links a new device by Home QR from a device signed in after the recovery key
     } finally {
         vi.useRealTimers();
     }
+});
+
+it('restores, edits and cold-reopens Account Settings after two recovery-key replacements on this device', async () => {
+    const account = await newAccount();
+    const withMounted = async <T,>(credentials: AuthCredentials, run: () => Promise<T>) => {
+        const mounted = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, credentials,
+            configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness, request: requestRealHome });
+        try { return await run(); } finally {
+            await mounted.dispose();
+            setRuntimeFetch(requestRealHome);
+        }
+    };
+    const readSettings = async () => {
+        const reader = await captureLazyActionAccountContext(homeId);
+        try { return await reader.readRawSettingsSnapshot(); } finally { reader.dispose(); }
+    };
+    const edit = async (hideInactiveSessions: boolean) => {
+        const writer = await captureLazyActionAccountContext(homeId);
+        try {
+            expect(await writer.mutateRawSettings(raw => ({ ...raw, hideInactiveSessions }))).toMatchObject({ status: 'applied' });
+        } finally { writer.dispose(); }
+        return (await readSettings()).version;
+    };
+
+    const restorable = await withMounted(account.credentials, async () => {
+        const version = await edit(true);
+        await edit(false);
+        return version;
+    });
+    const first = await rotate(account);
+    // The second replacement has only the first replacement's stored backup on this device.
+    const second = await rotate({ accountId: account.accountId, credentials: first });
+
+    await withMounted(second, async () => {
+        // Read at once: these Settings are still sealed to the first key, before the App has re-sealed them.
+        const { version: expectedSettingsVersion } = await readSettings();
+        const restored = await createFrontDoorActionExecute().confirmed('settings.invoke', {
+            anchor: 'account.settingsHistory',
+            input: { kind: 'account_settings_history_restore', historyVersion: restorable, expectedSettingsVersion },
+        }, { surface: 'ui', serverId: homeId, expectedAccountId: account.accountId });
+        expect(restored, 'restore the earlier Settings revision').toMatchObject({ ok: true, result: { status: 'completed' } });
+        expect((await readSettings()).raw, 'restored private Settings reopen').toMatchObject({ hideInactiveSessions: true });
+        await edit(false);
+    });
+
+    // A peer signs in cold with the same device-held key and reopens the next edit.
+    const peer = await signInWithBackup(account.accountId, await readDeviceHeldBackup(second));
+    await withMounted(peer, async () => {
+        expect((await readSettings()).raw, 'peer cold reopen').toMatchObject({ hideInactiveSessions: false });
+    });
 });

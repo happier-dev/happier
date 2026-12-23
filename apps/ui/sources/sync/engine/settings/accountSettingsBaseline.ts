@@ -1,7 +1,7 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { HappyError } from '@/utils/errors/errors';
-import { openFetchedAccountSettingsStoredContent, type ReadAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
+import { createAccountSettingsStoredContentReader, type ReadAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
 import { AccountSettingsV2GetResponseSchema, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER,
     ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
@@ -109,11 +109,13 @@ export async function readAccountSettingsBaseline(params: Readonly<{
     readStoredContent?: ReadAccountSettingsStoredContent;
 }>): Promise<AccountSettingsBaselineContent> {
     const readAccountMode = () => typeof params.accountMode === 'function' ? params.accountMode() : params.accountMode;
-    const openStoredContent: ReadAccountSettingsStoredContent = params.readStoredContent
-        ?? (opening => openFetchedAccountSettingsStoredContent({ ...opening, encryption: params.encryption }));
+    // After a recovery-key replacement, Settings stay sealed to the previous key until this Account re-seals them.
+    const reader: Readonly<{ open: ReadAccountSettingsStoredContent; dispose(): void }> = params.readStoredContent
+        ? { open: params.readStoredContent, dispose() {} }
+        : createAccountSettingsStoredContentReader(params.encryption);
     try {
         const fetched = await fetchSettingsV2Content(params);
-        const opened = await openStoredContent({ content: fetched.content, expectedMode: await readAccountMode() });
+        const opened = await reader.open({ content: fetched.content, expectedMode: await readAccountMode() });
         return {
             api: 'v2',
             ...(fetched.remoteAlertPolicyWriteSupported ? { remoteAlertPolicyWriteSupported: true } : {}),
@@ -129,7 +131,7 @@ export async function readAccountSettingsBaseline(params: Readonly<{
             throw new Error('Settings v2 is required but not supported by this server');
         }
         const fetched = await fetchSettingsV1Content(params);
-        const opened = await openStoredContent({ content: fetched.content, expectedMode: 'e2ee' });
+        const opened = await reader.open({ content: fetched.content, expectedMode: 'e2ee' });
         return {
             api: 'v1',
             content: fetched.content,
@@ -137,5 +139,7 @@ export async function readAccountSettingsBaseline(params: Readonly<{
             raw: opened.raw,
             format: opened.format,
         };
+    } finally {
+        reader.dispose();
     }
 }
