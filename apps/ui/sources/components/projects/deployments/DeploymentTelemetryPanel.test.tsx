@@ -49,11 +49,17 @@ import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersist
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 950, scale: 1, fontScale: 1 }));
-vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
-    useWindowDimensions: () => viewport, Dimensions: { get: () => viewport },
-  }),
-);
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  const { createCapturingFlatListMock, createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+  return createReactNativeWebMock({
+    useWindowDimensions: () => viewport,
+    Dimensions: { get: () => viewport },
+    // The measured split uses a bounded platform list. Render its cells in the test viewport.
+    ...createCapturingFlatListMock().module,
+    ...createCapturingSectionListMock().module,
+  });
+});
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
