@@ -61,6 +61,7 @@ import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflo
 import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema, ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
 import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
+import { CrewRowPresetUnavailableV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 import { AccountRoleOverridesUnavailableReasonV1Schema } from '../../prompts/roles/roleOverrideRecordV1.js';
 
 /** A refusal offers choices, never credential material or permission to use a route. */
@@ -121,6 +122,10 @@ const ExecutionRunStartFailureReasonSchema = lazyZodSchema(() => z.union([
   ExecutionRunRefusalReasonSchema, ExecutionRunStartTargetUnavailableReasonSchema,
 ]));
 
+const ExecutionRunStartDetailsReasonSchema = lazyZodSchema(() => z.union([
+  ExecutionRunStartFailureReasonSchema, CrewRowPresetUnavailableV1Schema.shape.reason,
+]));
+
 const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));
 
 /**
@@ -138,7 +143,10 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
     issues: z.ZodMiniOptional<typeof ExecutionRunStartInputIssuesSchema>;
-    reason: z.ZodMiniOptional<typeof ExecutionRunStartFailureReasonSchema>;
+    code: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.code>;
+    reason: z.ZodMiniOptional<typeof ExecutionRunStartDetailsReasonSchema>;
+    presetId: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetId>;
+    presetName: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetName>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
@@ -148,7 +156,10 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
   issues: z.optional(ExecutionRunStartInputIssuesSchema),
-  reason: z.optional(ExecutionRunStartFailureReasonSchema),
+  code: z.optional(CrewRowPresetUnavailableV1Schema.shape.code),
+  reason: z.optional(ExecutionRunStartDetailsReasonSchema),
+  presetId: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetId),
+  presetName: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetName),
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -189,6 +200,7 @@ export function withExecutionRunStartFailureDetails(
   const preflight = ExecutionRunPreflightFailureV1Schema.safeParse(details && typeof details === 'object'
     && 'executionRunPreflight' in details ? details.executionRunPreflight : undefined);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
+  const crewRowPreset = CrewRowPresetUnavailableV1Schema.safeParse(details).data;
   const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
     && 'reason' in details ? details.reason : undefined);
   return {
@@ -201,7 +213,7 @@ export function withExecutionRunStartFailureDetails(
     ...(issues.success ? { issues: issues.data } : {}),
     ...(preflight.success ? { executionRunPreflight: preflight.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
-    ...(reason.success ? { reason: reason.data } : {}),
+    ...(crewRowPreset ?? (reason.success ? { reason: reason.data } : {})),
   };
 }
 

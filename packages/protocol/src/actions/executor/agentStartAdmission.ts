@@ -1,5 +1,5 @@
 import type { AiLaunchProfile } from '../../profiles/read.js';
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
@@ -40,6 +40,7 @@ import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js'
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
+import { executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
@@ -344,6 +345,11 @@ export async function openCrewRunStartV1(
     if (!chosen.ok) return { ok: false as const, error: chosen.refusal.code, errorCode: chosen.refusal.code,
         effectAttempted: false, details: chosen.refusal };
     const { fields } = chosen;
+    const permissionMode = input.permissionMode
+        ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
+    if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+        return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
+    }
     const { crewRowId: _selector, ...request } = input;
     const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
     const hasAuthoredModel = input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined;
@@ -361,7 +367,7 @@ export async function openCrewRunStartV1(
         ...(intent ? { intent, ...(input.kind !== undefined ? { kind: executionRunKindForIntent(intent) } : {}) } : {}),
         ...(model === null ? { modelSelection: null }
             : model ? projectSessionModelRefToExecutionModelSelection(model.ref) : {}),
-        ...(input.permissionMode === undefined && fields.permissionMode ? { permissionMode: fields.permissionMode } : {}),
+        ...(permissionMode === undefined ? {} : { permissionMode }),
         ...(input.approvalProfileId === undefined && fields.approvalProfileId !== undefined
             ? { approvalProfileId: fields.approvalProfileId } : {}),
         ...(credentials === undefined ? {} : { connectedServices: credentials }),

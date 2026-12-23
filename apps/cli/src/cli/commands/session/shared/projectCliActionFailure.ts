@@ -36,6 +36,10 @@ export function resolveActionFailureMessage(
 ): string | undefined {
   const settings = describeAccountRoleSettingsStartRefusalV1({ errorCode, details, failureCause, reviewStart: options?.reviewStart });
   if (settings) return settings.message;
+  if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
+    && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
+    return `The Preset “${details.presetName}” is unavailable. Choose another setup for this Crew member.`;
+  }
   if (errorCode === 'present_user_required' && message !== API_TOKEN_PRESENT_USER_REFUSAL) {
     // Account deletion names the app's own screen: the Home refused it, so there is no request to approve.
     if (isRecord(details) && isRecord(details.home) && typeof details.remedy === 'string') return details.remedy;

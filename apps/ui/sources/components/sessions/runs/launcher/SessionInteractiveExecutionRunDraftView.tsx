@@ -444,7 +444,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const crewRowId = readExecutionRunCrewRowId(intent, actionInput);
     const crewRow = useExecutionRunCrewRow({ crewRowId, session, serverId, scope: accountBinding?.scope ?? null,
         sessionAgentTitle: options.initialBackendChoice?.title ?? null });
-    const crewRowRefusal = crewRowId && error && typeof error !== 'string' ? describeCrewRowStartRefusal(error.errorCode) : null;
+    const crewRowRefusal = crewRowId && error && typeof error !== 'string' ? describeCrewRowStartRefusal(error.errorCode, error.details) : null;
     // An unconfirmed Start in a Session can be looked up: its Runs show it, and resuming the Session reaches its runner.
     // A Review asked only of people starts no Run, so it keeps the shared sentence.
     const startsRun = intent !== 'review' || reviewReviewerIdsForStartV1({

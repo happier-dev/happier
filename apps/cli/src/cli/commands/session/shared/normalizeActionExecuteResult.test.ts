@@ -20,6 +20,15 @@ it('carries the API token refusal from the Home to the terminal', () => {
   });
 });
 
+it('names the refused Crew row Preset and suggests choosing another setup', () => {
+  const failure = { errorCode: 'target_unavailable', errorMessage: 'target_unavailable',
+    details: { code: 'target_unavailable', reason: 'profile_unavailable', presetId: 'preset', presetName: 'Release checks' } };
+  const rendered = formatCliActionFailureText(undefined, failure);
+  expect(rendered).toContain('Release checks');
+  expect(rendered).toContain('Choose another setup');
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: failure.errorCode, details: failure.details });
+});
+
 it('guides only unfinished recipient enrollment to the existing recovery sign-in', () => {
   const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
     projectCliActionFailure(normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError(reason)).failure);

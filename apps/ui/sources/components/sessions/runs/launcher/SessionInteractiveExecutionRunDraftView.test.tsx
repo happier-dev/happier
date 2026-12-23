@@ -253,7 +253,7 @@ let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) 
 let loseReviewStartAcknowledgement = false;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
 let relayedCrewStarts: Array<Record<string, unknown>>;
-let crewStartRefusal: Readonly<{ ok: false; errorCode: string; error: string; effectAttempted: false }> | null = null;
+let crewStartRefusal: Readonly<{ ok: false; errorCode: string; error: string; details?: unknown; effectAttempted: false }> | null = null;
 let detachedInputs: Array<{ input: Record<string, unknown>; machineId: string }>;
 let outbound: Array<{ input: Extract<SessionMessageSendAuthoredInput, { message: string }>; machineId: string }>;
 let pluginProjection = false;
@@ -3606,12 +3606,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(relayedCrewStarts).toMatchObject([{ crewRowId: 'scout', instructions: 'Read the last run' }]);
             expect((relayedCrewStarts[0]!.backendTargetKeys as string[]).map(canonicalTargetKey)).toEqual([canonicalTargetKey('claude')]);
         });
-        it('says the row is gone, opens nothing and keeps the text when the Machine refuses it', async () => {
-            crewStartRefusal = { ok: false, errorCode: 'crew_row_unavailable', error: 'crew_row_unavailable', effectAttempted: false };
+        it.each([
+            { why: 'the row is gone', refusal: { errorCode: 'crew_row_unavailable', error: 'crew_row_unavailable' },
+                messages: () => [t('crews.memberGone')] },
+            { why: 'its Preset changed', refusal: { errorCode: 'target_unavailable', error: 'Choose another setup',
+                details: { code: 'target_unavailable', reason: 'profile_unavailable', presetId: 'preset', presetName: 'Release checks' } },
+                messages: () => [t('crews.memberPresetGone', { name: 'Release checks' }), t('crews.chooseSetup')] },
+        ])('says $why, opens nothing and keeps the text when the Machine refuses it', async ({ refusal, messages }) => {
+            crewStartRefusal = { ok: false, ...refusal, effectAttempted: false };
             const opened = vi.fn();
             await openRow(opened);
             await send('Read the last run');
-            expect(screen.getTextContent()).toContain(t('crews.memberGone'));
+            for (const message of messages()) expect(screen.getTextContent()).toContain(message);
             expect(opened).not.toHaveBeenCalled();
             expect(input().props.value).toBe('Read the last run');
         });

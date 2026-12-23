@@ -70,6 +70,13 @@ export const CrewRowSetupV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
   z.strictObject({ kind: z.literal('crew'), crewId: rowId, crewName: rowId }),
 ]));
 
+export const CrewRowPresetUnavailableV1Schema = lazyZodSchema(() => z.object({
+  code: z.literal('target_unavailable'),
+  reason: z.literal('profile_unavailable'),
+  presetId: rowId,
+  presetName: rowId,
+}));
+
 const rowFields = {
   parentRowId: z.optional(rowId),
   roleId: z.optional(rowId),

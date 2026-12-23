@@ -14,7 +14,8 @@ import { mergeSessionCapabilitySelectionsV1, setSessionCapabilitySelectionItemV1
   type SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import type { SessionStartRowV1 } from '../creation/resolveSessionStartV1.js';
 import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
-import type { CrewArtifactV1, CrewRowV1 } from './crewArtifactV1.js';
+import type { CrewArtifactV1, CrewRowPresetUnavailableV1Schema, CrewRowV1 } from './crewArtifactV1.js';
+import type { z } from '../../zodRuntimePolicy.js';
 
 type OpenedCrewV1 = Readonly<{ ok: true; crew: CrewArtifactV1; revision: ArtifactRevisionV1 }>;
 type OpenedPresetV1 = Readonly<{ ok: true; preset: AiLaunchProfile }>;
@@ -130,14 +131,25 @@ export async function openCrewStartDocumentsV1(
   if (recipientChoices.status === 'rejected') throw recipientChoices.reason;
   if (presetRead.status === 'rejected') throw presetRead.reason;
   const preset = presetRead.value;
-  if (preset && !preset.ok) return { ...preset, effectAttempted: false };
+  const presetUnavailable = ({ presetId, presetName }: Extract<NonNullable<CrewRowV1['setup']>, { kind: 'preset' }>) =>
+    refuse('target_unavailable', {
+      code: 'target_unavailable', reason: 'profile_unavailable', presetId, presetName,
+    } satisfies z.infer<typeof CrewRowPresetUnavailableV1Schema>);
+  if (preset && !preset.ok) {
+    const { details } = preset;
+    if (setup?.kind === 'preset' && preset.errorCode === 'target_unavailable'
+      && details && typeof details === 'object' && 'reason' in details && details.reason === 'profile_unavailable') {
+      return { ...presetUnavailable(setup), ...(preset.failureCause ? { failureCause: preset.failureCause } : {}) };
+    }
+    return { ...preset, effectAttempted: false };
+  }
 
   let row: SessionStartRowV1 | undefined;
   let rowPreset: LaunchProfileV2 | undefined;
   if (setup?.kind === 'custom') row = setup.setup;
   if (setup?.kind === 'preset' && preset) {
     if (!isCrewRowPresetEligibleV1(preset.preset, launchRow?.roleId)) {
-      return refuse('target_unavailable', { reason: 'profile_unavailable', presetId: setup.presetId });
+      return presetUnavailable(setup);
     }
     row = preset.preset;
     rowPreset = preset.preset;

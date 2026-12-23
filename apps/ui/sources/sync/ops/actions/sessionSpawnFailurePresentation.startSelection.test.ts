@@ -20,6 +20,15 @@ it.each([
   for (const placement of ['inline', 'details'] as const) expect(resolveSessionSpawnNewActionFailureMessage(failure, placement)).toBe(t(key));
 });
 
+it('names the refused Crew row Preset when a Session start is refused', () => {
+  const failure = { ok: false, errorCode: 'target_unavailable', error: 'Choose another setup', effectAttempted: false,
+    details: { code: 'target_unavailable', reason: 'profile_unavailable', presetId: 'preset', presetName: 'Release checks' } } as const;
+  const name = t('crews.memberPresetGone', { name: 'Release checks' });
+  const message = resolveSessionSpawnNewActionFailureMessage(failure);
+  expect(message).toContain(name);
+  expect(message).toContain(t('crews.chooseSetup'));
+});
+
 it('keeps the general sentence for a target refusal without a named choice', () => {
   expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, 'details'))
     .toBe(t('newSession.failedToStart'));

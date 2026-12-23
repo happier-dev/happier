@@ -6,6 +6,8 @@ import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.te
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { AiLaunchProfileV1Schema } from '../profiles/read.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { SessionSetupBodyV1Schema } from '../sessions/creation/sessionSetupBodyV1.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
@@ -307,6 +309,55 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
     });
 
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+    'starts a Crew row on its Preset’s permission through %s, and names the Preset once it no longer fits', async actionId => {
+      const starts: unknown[] = [];
+      const presetId = 'b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55';
+      const preset = { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Release checks', createdAt: 1, updatedAt: 1,
+        defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' } };
+      let saved: unknown = preset;
+      // The person's saved Presets and the Run host are the boundaries.
+      const executor = createActionExecutor({
+        profileActionExecute: async request => ({ ok: true, result: request.actionId === 'launch_profiles.read' && saved
+          ? { status: 'present', location: { kind: 'builtin' }, profile: AiLaunchProfileV1Schema.parse(saved) }
+          : { status: 'invalid', reason: 'profile-not-found', id: presetId } }),
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (_sessionId, request) => {
+          starts.push(request);
+          return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+        },
+      });
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const start = async (rowId: string, explicitPermission = false) => await executor.execute(actionId, { sessionId: source, crewRowId: rowId, instructions: 'Check the release',
+        ...(explicitPermission ? { permissionMode: 'read_only' } : {}),
+        ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}),
+      }, { ...agent, agentStartContext: { ...agentStartContext, availableAgentTargetKeys: [targetKey],
+        baseline: { ...agentStartContext.baseline, configuration: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check the release', setup: { kind: 'preset', presetId, presetName: 'Release checks' } },
+          { rowId: 'plain', label: 'Helper', as: 'subagent', job: 'Help' },
+        ] } } });
+
+      const control = await start('check', true);
+      expect(control, JSON.stringify(control)).toMatchObject({ ok: true });
+      starts.length = 0;
+      const started = await start('check');
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      expect(starts).toEqual([expect.objectContaining({ permissionMode: 'read_only' })]);
+
+      for (const changed of [{ ...preset, startsAs: { kind: 'role', roleId: 'builder' } }, { ...preset, enabled: false }, null]) {
+        saved = changed;
+        expect(await start('check')).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+          error: 'target_unavailable',
+          details: { reason: 'profile_unavailable', presetId, presetName: 'Release checks' } });
+      }
+      // A row that names no permission still has to be told which one, as before.
+      if (actionId === 'execution.run.start') expect(await start('plain')).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+        effectAttempted: false, details: { issues: [expect.objectContaining({ path: ['permissionMode'] })] } });
+      expect(starts).toHaveLength(1);
+    });
   it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
     const starts: unknown[] = [];
     const executor = createActionExecutor({
