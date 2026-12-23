@@ -485,19 +485,19 @@ const de: StoreTranslation = {
     agent: {
       title: "Agenten",
       description:
-        'Coding-Agents, die Happier auf deinen Maschinen ausführen kann, eingebaut oder aus einer Registry.',
+        'Coding-Agents, die Happier auf deinen Rechnern ausführen kann, eingebaut oder aus einer Registry.',
       search: 'Agents suchen',
     },
     provider: {
       title: 'Anbieter',
       description:
-        'Woher die Modelle deiner Agents kommen, gehostet oder auf deinen eigenen Maschinen.',
+        'Woher die Modelle deiner Agents kommen, gehostet oder auf deinen eigenen Rechnern.',
       search: 'Anbieter suchen',
     },
     plugin: {
       title: 'Plugins',
       description:
-        'Neue Seiten, Quellen und Aktionen für Happier. Plugins laufen als vertrauenswürdiger Code auf der Maschine deiner Wahl.',
+        'Neue Seiten, Quellen und Aktionen für Happier. Plugins laufen als vertrauenswürdiger Code auf dem Rechner deiner Wahl.',
       search: 'Plugins suchen',
     },
   },
@@ -520,7 +520,7 @@ const de: StoreTranslation = {
   picksDescription: 'Von Happier geprüft und aktuell gehalten.',
   fromSource: ({ source }) => `Aus ${source}`,
   builtIn: 'In Happier enthalten',
-  builtInDescription: 'Bereit zur Einrichtung auf jeder deiner Maschinen.',
+  builtInDescription: 'Bereit zur Einrichtung auf jedem deiner Rechner.',
   allCatalogs: 'Alle Kataloge',
   unnamedCatalog: 'Ein Katalog',
   pasteCompose: "Compose-Datei einfügen",
@@ -559,7 +559,7 @@ const de: StoreTranslation = {
   },
   discover: {
     title: 'Entdecken',
-    purpose: 'Apps für deine Maschinen sowie MCP-Server, Skills, Agenten, Modellanbieter und Plugins für deine Sitzungen.',
+    purpose: 'Apps für deine Rechner sowie MCP-Server, Skills, Agenten, Modellanbieter und Plugins für deine Sessions.',
     search: 'Apps, MCP-Server, Skills, Agenten, Anbieter und Plugins suchen',
     searchShort: 'Im Store suchen',
     featured: 'Empfohlen',

@@ -1600,7 +1600,7 @@ mod tests {
             }
             let row = serde_json::from_value(value).expect("a service row");
             let mut model = model_with(vec![row]);
-            model.labels = serde_json::from_value(json!({"sessions":"{count} Sitzungen"}))
+            model.labels = serde_json::from_value(json!({"sessions":"{count} Sessions"}))
                 .expect("localized labels");
             let entries = build_menu_entries(&model);
             let text = entries
@@ -1611,8 +1611,8 @@ mod tests {
                 })
                 .expect("service submenu");
             match count {
-                Some(count) => assert!(text.contains(&format!("{count} Sitzungen"))),
-                None => assert!(!text.contains("Sitzungen")),
+                Some(count) => assert!(text.contains(&format!("{count} Sessions"))),
+                None => assert!(!text.contains("Sessions")),
             }
         }
     }

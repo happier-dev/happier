@@ -268,7 +268,7 @@ export const mcpAddTranslations = {
       remoteBody: 'Streamable HTTP oder SSE mit Headern',
       nothingSaved: 'Erst beim Hinzufügen wird etwas gespeichert.',
       runsCommand: 'Läuft auf jedem Rechner mit seinem Befehl',
-      runsRemote: 'Jede Sitzung erreicht ihn über seine Adresse',
+      runsRemote: 'Jede Session erreicht ihn über seine Adresse',
       needsCommand: 'Gib zuerst den auszuführenden Befehl ein.',
       needsAddress: 'Gib zuerst eine vollständige https://-Adresse ein.',
       needsName: 'Verwende Kleinbuchstaben, Ziffern, - oder _ für den Namen.',

@@ -63,8 +63,7 @@ let cachedBundleRevision = -1;
 let cachedActiveBundle: LocaleBundle | undefined;
 let cachedDefaultBundle: LocaleBundle | undefined;
 let cachedResolutionCache: Map<string, unknown> | null = null;
-let cachedSentenceCommonNoun: string | null = null;
-let cachedSentenceCommonNounFirstChar = -1;
+let cachedSentenceNouns: readonly SentenceNoun[] | null = null;
 
 function isTranslationFunction(value: unknown): value is TranslationFunction {
     return typeof value === 'function';
@@ -155,8 +154,7 @@ function resolveRawTranslationValue(key: string): unknown {
         cachedActiveBundle = activeBundle;
         cachedDefaultBundle = defaultBundle;
         cachedResolutionCache = cache;
-        cachedSentenceCommonNoun = null;
-        cachedSentenceCommonNounFirstChar = -1;
+        cachedSentenceNouns = null;
         if (cache) {
             const cached = cache.get(key);
             if (cached !== undefined) {
@@ -278,36 +276,41 @@ export function areTranslationsReadyForSettings(value: unknown): boolean {
 }
 
 /**
- * Common nouns that stand in for a name inside sentences ("this machine" while a machine's details are
- * locked). Mid-sentence they keep the locale's lowercase; a sentence that starts with one capitalizes it.
+ * Common nouns that stand in for a name: a machine whose details are locked, and the Home this device uses while it
+ * has no name. A sentence that starts with one takes its opening form ("This Home isn't answering"); further in it
+ * takes the form that follows other words ("Sign out of this Home"; German puts that one in the dative).
  */
-const SENTENCE_COMMON_NOUN_KEYS = ['machine.thisMachineInSentence'] as const;
+type SentenceNoun = Readonly<{ opening: string; inside: string }>;
 
-function paramsContainValue(params: object, target: string): boolean {
-    const record = params as Record<string, unknown>;
-    for (const key in record) {
-        if (Object.prototype.hasOwnProperty.call(record, key) && record[key] === target) {
-            return true;
-        }
-    }
-    return false;
+function resolveSentenceNouns(): readonly SentenceNoun[] {
+    const machine = resolveStringValue('machine.thisMachineInSentence');
+    return [
+        { opening: machine.charAt(0).toLocaleUpperCase() + machine.slice(1), inside: machine },
+        { opening: resolveStringValue('settingsAccount.thisHomeTitle'), inside: resolveStringValue('settingsAccount.thisHome') },
+    ];
 }
 
-function capitalizeLeadingCommonNoun(text: string, params: unknown): string {
+/** The noun starts the text, a new sentence or a separate value ("Home: This Home"). */
+const NOUN_OPENS_TEXT = /(?:^|[.!?:·•→(]\s*|\n)$/u;
+
+function placeSentenceNouns(text: string, params: unknown): string {
     if (!params || typeof params !== 'object' || text.length === 0) return text;
-    let noun = cachedSentenceCommonNoun;
-    if (noun === null) {
-        noun = resolveStringValue(SENTENCE_COMMON_NOUN_KEYS[0]);
-        cachedSentenceCommonNoun = noun;
-        cachedSentenceCommonNounFirstChar = noun.length > 0 ? noun.charCodeAt(0) : -1;
-    }
-    if (
-        cachedSentenceCommonNounFirstChar !== -1
-        && text.charCodeAt(0) === cachedSentenceCommonNounFirstChar
-        && text.startsWith(noun)
-        && paramsContainValue(params, noun)
-    ) {
-        return noun.charAt(0).toLocaleUpperCase() + text.slice(1);
+    const nouns = cachedSentenceNouns ??= resolveSentenceNouns();
+    const record = params as Record<string, unknown>;
+    for (const key in record) {
+        const value = record[key];
+        if (typeof value !== 'string') continue;
+        for (const noun of nouns) {
+            if (value !== noun.opening && value !== noun.inside) continue;
+            let placed = '';
+            let from = 0;
+            for (let at = text.indexOf(value); at !== -1; at = text.indexOf(value, from)) {
+                placed += text.slice(from, at);
+                placed += NOUN_OPENS_TEXT.test(placed) ? noun.opening : noun.inside;
+                from = at + value.length;
+            }
+            return placed + text.slice(from);
+        }
     }
     return text;
 }
@@ -328,34 +331,14 @@ export function t(key: string, params?: unknown): string {
             if (typeof cached === 'string') return cached;
             if (cached === MISSING_TRANSLATION) return key;
             if (typeof cached === 'function') {
-                const text = (cached as TranslationFunction)(params as never);
-                if (
-                    params !== undefined
-                    && params !== null
-                    && typeof params === 'object'
-                    && text.length > 0
-                    && (cachedSentenceCommonNounFirstChar === -1 || text.charCodeAt(0) === cachedSentenceCommonNounFirstChar)
-                ) {
-                    return capitalizeLeadingCommonNoun(text, params);
-                }
-                return text;
+                return placeSentenceNouns((cached as TranslationFunction)(params as never), params);
             }
             return key;
         }
     }
     const value = resolveRawTranslationValue(key);
     if (typeof value === 'function') {
-        const text = (value as TranslationFunction)(params as never);
-        if (
-            params !== undefined
-            && params !== null
-            && typeof params === 'object'
-            && text.length > 0
-            && (cachedSentenceCommonNounFirstChar === -1 || text.charCodeAt(0) === cachedSentenceCommonNounFirstChar)
-        ) {
-            return capitalizeLeadingCommonNoun(text, params);
-        }
-        return text;
+        return placeSentenceNouns((value as TranslationFunction)(params as never), params);
     }
     return typeof value === 'string' ? value : key;
 }

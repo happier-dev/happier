@@ -18,7 +18,7 @@ const summary = {
 const software = {
     en: ['Install', 'Found', 'Missing', 'Not known yet. Waiting for the chosen Machine.'],
     fr: ['Installer', 'Trouvé', 'Manquant', 'État inconnu. En attente de la machine choisie.'],
-    de: ['Installieren', 'Gefunden', 'Fehlt', 'Noch unbekannt. Warten auf die gewählte Maschine.'],
+    de: ['Installieren', 'Gefunden', 'Fehlt', 'Noch unbekannt. Warten auf den gewählten Rechner.'],
     es: ['Instalar', 'Encontrado', 'Falta', 'Aún no se sabe. Esperando a la máquina elegida.'],
     it: ['Installa', 'Trovato', 'Mancante', 'Stato sconosciuto. In attesa della macchina scelta.'],
     pt: ['Instalar', 'Encontrado', 'Em falta', 'Ainda desconhecido. À espera da máquina escolhida.'],
@@ -33,7 +33,7 @@ const software = {
 const softwareCheck = {
     en: ['Checking software on the chosen Machine.', 'Couldn’t check software on the chosen Machine.'],
     fr: ['Vérification des logiciels sur la machine choisie.', 'Impossible de vérifier les logiciels sur la machine choisie.'],
-    de: ['Software auf der gewählten Maschine wird geprüft.', 'Software auf der gewählten Maschine konnte nicht geprüft werden.'],
+    de: ['Software auf dem gewählten Rechner wird geprüft.', 'Software auf dem gewählten Rechner konnte nicht geprüft werden.'],
     es: ['Comprobando el software en la máquina elegida.', 'No se pudo comprobar el software en la máquina elegida.'],
     it: ['Verifica del software sulla macchina scelta.', 'Impossibile verificare il software sulla macchina scelta.'],
     pt: ['A verificar o software na máquina escolhida.', 'Não foi possível verificar o software na máquina escolhida.'],

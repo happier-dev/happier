@@ -20,7 +20,7 @@ it('names each step of adding another machine in words, and offers the code to s
     </InjectedAuthProvider>);
     try {
         const text = screen.getTextContent();
-        const home = t('homeSetup.thisHome');
+        const home = t('settingsAccount.thisHome');
         // Three worded steps: what to do there, the link and what opening it does, and how it ends.
         for (const words of [
             t('homeSetup.pairingComputerStepInstallTitle'), t('homeSetup.pairingComputerStepInstallDetail'),

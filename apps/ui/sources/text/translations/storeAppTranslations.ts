@@ -3,7 +3,7 @@ import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registr
 export const storeAppTranslations = {
     en: {"title":"Apps","description":"Apps you can deploy to your Machines or a platform.","search":"Search apps","word":REGISTRY_KIND_WORDS_EN.app},
     ca: {"title":"Aplicacions","description":"Aplicacions que pots desplegar a les teves màquines o en una plataforma.","search":"Cerca aplicacions","word":"Aplicació"},
-    de: {"title":"Apps","description":"Apps für deine Maschinen oder eine Plattform.","search":"Apps suchen","word":"App"},
+    de: {"title":"Apps","description":"Apps für deine Rechner oder eine Plattform.","search":"Apps suchen","word":"App"},
     es: {"title":"Aplicaciones","description":"Aplicaciones para desplegar en tus máquinas o en una plataforma.","search":"Buscar aplicaciones","word":"Aplicación"},
     fr: {"title":"Applications","description":"Des applications à déployer sur vos machines ou une plateforme.","search":"Rechercher des applications","word":"Application"},
     it: {"title":"App","description":"App da distribuire sulle tue macchine o su una piattaforma.","search":"Cerca app","word":"App"},

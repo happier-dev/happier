@@ -38,7 +38,7 @@ export const botTemplatePageTranslations = {
         unchangedLinesOne: '1 modification d’une ligne que vous n’avez pas changée', unchangedLinesOther: '{count} modifications de lignes que vous n’avez pas changées', taken: 'Repris' }),
     de: copy({ noFirstTask: 'Keine erste Aufgabe', noFirstTaskHint: 'Sobald er dir gehört, frag ihn, was du willst.',
         needsNothing: 'Nichts zu installieren oder zu verbinden', needsNothingHint: 'Keine Software, Anmeldungen oder MCP-Server.',
-        yourCopy: 'Deine Kopie', checkingWhereItRuns: 'Agent auf dieser Maschine wird geprüft…',
+        yourCopy: 'Deine Kopie', checkingWhereItRuns: 'Agent auf diesem Rechner wird geprüft…',
         authorsTemplate: 'Vorlage von {author}', updateConsequence: 'Aktualisiert {name} auf v{version}. Sein Gedächtnis bleibt unverändert.',
         changedLinesYouEdited: 'Zeilen, die ihr beide geändert habt. Wähle, was dein Bot behält.',
         unchangedLinesOne: '1 Änderung an einer Zeile, die du nicht bearbeitet hast', unchangedLinesOther: '{count} Änderungen an Zeilen, die du nicht bearbeitet hast', taken: 'Übernommen' }),

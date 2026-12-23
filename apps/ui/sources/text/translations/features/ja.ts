@@ -10797,7 +10797,6 @@ const homeSetupTranslations = { ja: {
         connectComputerHint: 'マシンのターミナルに Happier が表示するコードにカメラを向けてください。',
         phoneAddMachineSubtitle: 'エージェントを実行するマシンや開発マシンを設定します。',
         phoneAddMachineAction: '追加',
-        thisHome: 'この Home',
         pairingPhoneStepInstall: 'スマートフォンに Happier をインストールします',
         pairingPhoneStepScan: 'Happier アプリでこのコードをスキャン',
         pairingPhoneStepInstallDetail: 'すでに入っていればスキップしてください。',

@@ -70,10 +70,10 @@ export const simulatorViewerTranslations = {
     inventoryUnavailable: 'Geräte konnten nicht aktualisiert werden. Die zuletzt bekannten Geräte werden angezeigt.',
     discoveryTitle: 'Gerät auswählen',
     discoveryDescription:
-      'Simulatoren und Emulatoren, die auf dieser Maschine laufen.',
+      'Simulatoren und Emulatoren, die auf diesem Rechner laufen.',
     emptyTitle: 'Kein Simulator läuft',
     emptyBody:
-      'Starte einen iOS-Simulator oder Android-Emulator auf dieser Maschine. Er erscheint hier, sobald er hochgefahren ist.',
+      'Starte einen iOS-Simulator oder Android-Emulator auf diesem Rechner. Er erscheint hier, sobald er hochgefahren ist.',
     opening: ({ device }: { device: string }) => `${device} wird geöffnet…`,
     connectingVideo: 'Verbindung zum Bildschirm…',
     reconnecting: 'Verbindung wird wiederhergestellt…',

@@ -48,7 +48,7 @@
   "plugins.triage.sourceSettings.configuration.alreadyConfigured": "Bereits in {product}.",
   "plugins.triage.sourceSettings.configuration.updated": "Konfiguration aktualisiert.",
   "plugins.triage.sourceSettings.configuration.restored": "In {product} wiederhergestellt.",
-  "plugins.triage.sourceSettings.configuration.removed": "Aus {product} entfernt. Die zugehörigen Einträge verschwinden aus der Liste; deine Pins und Sitzungslinks bleiben erhalten.",
+  "plugins.triage.sourceSettings.configuration.removed": "Aus {product} entfernt. Die zugehörigen Einträge verschwinden aus der Liste; deine Pins und Session-Links bleiben erhalten.",
   "plugins.triage.sourceSettings.configuration.conflict": "Du hast diesen Eintrag zuvor entfernt. Diese Seite kann ihn derzeit noch nicht wiederherstellen.",
   "plugins.triage.sourceSettings.configuration.atMaximum": "Du hast so viele Quellen konfiguriert, wie {product} aufnehmen kann. Entferne eine nicht mehr benötigte Quelle.",
   "plugins.triage.sourceSettings.configuration.sourceNotAdmitted": "{source} ist für dieses Konto nicht mehr als Quelle für {product} zugelassen.",

@@ -116,7 +116,7 @@ function isRenewableExpiry(expiresAtMs: number): boolean {
 function readHomeName(targetProfileId: string | null | undefined): string {
     const profileId = targetProfileId ?? getActiveServerSnapshot().serverId;
     const profile = profileId ? getServerProfileById(profileId) : null;
-    return resolveHomeDisplayName(profile) ?? t('homeSetup.thisHome');
+    return resolveHomeDisplayName(profile) ?? t('settingsAccount.thisHome');
 }
 
 /**

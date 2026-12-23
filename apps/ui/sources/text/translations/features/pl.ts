@@ -10870,7 +10870,6 @@ const homeSetupTranslations = { pl: {
         connectComputerHint: 'Skieruj aparat na kod, który Happier pokazuje w terminalu maszyny.',
         phoneAddMachineSubtitle: 'Skonfiguruj maszynę lub maszynę deweloperską dla agentów.',
         phoneAddMachineAction: 'Dodaj',
-        thisHome: 'tego Home',
         pairingPhoneStepInstall: 'Zainstaluj Happier na telefonie',
         pairingPhoneStepScan: 'Zeskanuj ten kod w aplikacji Happier',
         pairingPhoneStepInstallDetail: 'Pomiń ten krok, jeśli aplikacja już tam jest.',

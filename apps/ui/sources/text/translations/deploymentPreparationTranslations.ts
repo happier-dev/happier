@@ -578,10 +578,10 @@ export const deploymentPreparationTranslations: Record<SupportedLanguage, Prepar
   de: {
     railpack: railpackTranslations.de,
     framework: "Framework", runtime: "Laufzeit", listeningPort: "Lauschport", healthPath: "Pfad der Zustandsprüfung", filePresent: "Gefunden", fileAbsent: "Fehlt",
-    resultTitle: "Vorbereitungssitzung",
-    operationsTitle: "Vorgänge der Sitzung",
+    resultTitle: "Vorbereitungs-Session",
+    operationsTitle: "Vorgänge der Session",
     unverified: "Nicht verifiziert",
-    unverifiedHint: "Die Validierung dieses Pull-Request-Stands wurde nicht bestätigt. Prüfe die Vorgänge der Sitzung und die Deployment-Ergebnisse.",
+    unverifiedHint: "Die Validierung dieses Pull-Request-Stands wurde nicht bestätigt. Prüfe die Vorgänge der Session und die Deployment-Ergebnisse.",
     needsSetupLead: 'Damit die App läuft, braucht das Repository Dateien, die Build und Start beschreiben. Ein Agent kann sie schreiben und einen Pull Request öffnen. Nichts wird deployt, bis du ihn zusammenführst.',
     adds: 'Der Pull Request fügt hinzu',
     recognized: 'Was Happier erkannt hat',

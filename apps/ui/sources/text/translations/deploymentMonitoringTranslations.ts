@@ -281,8 +281,8 @@ export const deploymentMonitoringTranslations = {
       ? `Eine Prüfung von ${name} konnte nicht verifiziert werden, daher sind ihre Ergebnisse ausgeblendet. Erneutes Speichern behebt das.`
       : `${count} Prüfungen von ${name} konnten nicht verifiziert werden, daher sind ihre Ergebnisse ausgeblendet. Erneutes Speichern behebt das.`,
     sharedWatcherUnreachable: ({ name, count }: PersonChecks) => count === 1
-      ? `Die Machine, die eine Prüfung von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald sie wieder da ist.`
-      : `Die Machine, die ${count} Prüfungen von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald sie wieder da ist.`,
+      ? `Der Rechner, der eine Prüfung von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald er wieder da ist.`
+      : `Der Rechner, der ${count} Prüfungen von ${name} ausführt, ist nicht erreichbar. Die Ergebnisse kommen zurück, sobald er wieder da ist.`,
     sharedChecksFailed: ({ name, count, reason }: PersonChecks & { reason: string }) => count === 1
       ? `Eine Prüfung von ${name} konnte nicht gelesen werden. ${reason}`
       : `${count} Prüfungen von ${name} konnten nicht gelesen werden. ${reason}`,

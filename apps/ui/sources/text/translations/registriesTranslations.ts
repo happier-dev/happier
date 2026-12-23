@@ -970,7 +970,7 @@ const deSkillAdd: SkillAddTranslation = {
   noMatch: ({ query }) => `Keine Skills passen zu „${query}“`,
   emptyTitle: 'Noch keine Skills zu entdecken',
   emptyBody:
-    'Die Registries, die Sie nutzen, listen derzeit keine Skills. Fügen Sie über das Menü oben eine Registry hinzu oder schreiben Sie selbst einen Skill.',
+    'Die Registries, die du nutzt, listen derzeit keine Skills. Füge über das Menü oben eine Registry hinzu oder schreib selbst einen Skill.',
   clear: 'Leeren',
   add: 'Hinzufügen',
   inLibrary: 'In deiner Bibliothek',
@@ -987,22 +987,22 @@ const deSkillAdd: SkillAddTranslation = {
   detail: {
     whereTitle: 'Wo er an ist',
     whereBody:
-      'Auf jeder Maschine und bei jedem Agenten, außer du beschränkst ihn jetzt.',
+      'Auf jedem Rechner und bei jedem Agenten, außer du beschränkst ihn jetzt.',
     installsTitle: 'Was installiert wird',
     runsScriptsBody: ({ count }) =>
-      `${count === 1 ? 'Ein Skript' : `${count} Skripte`}. Beim Hinzufügen läuft nichts; ein Agent kann sie ausführen, wenn er den Skill nutzt, mit den Rechten der Sitzung.`,
+      `${count === 1 ? 'Ein Skript' : `${count} Skripte`}. Beim Hinzufügen läuft nichts; ein Agent kann sie ausführen, wenn er den Skill nutzt, mit den Rechten der Session.`,
     hasFilesBody: ({ count }) =>
       `${count === 1 ? 'Eine Datei' : `${count} Dateien`} neben den Anweisungen. Nichts davon wird ausgeführt.`,
     textOnlyBody: 'Nur Anweisungen. Nichts davon wird ausgeführt.',
     tokensWhenUsed: ({ count }) => `Etwa ${count} Tokens bei Nutzung`,
     alwaysOnBody: ({ count }) =>
-      `${count} Tokens in jeder Sitzung für die Beschreibung, damit Agenten wissen, dass er da ist.`,
+      `${count} Tokens in jeder Session für die Beschreibung, damit Agenten wissen, dass er da ist.`,
     sourceBody: ({ source, ref }) =>
       `Gefunden auf ${source} · angeheftet an ${ref} · Änderungen warten auf deine Prüfung`,
     nextTitle: 'Was dann passiert',
     next1: 'Er wird Ende-zu-Ende-verschlüsselt in deiner Bibliothek gespeichert.',
     next2:
-      'Die nächste Sitzung auf jeder Maschine bekommt ihn. Laufende Sitzungen ändern sich nicht.',
+      'Die nächste Session auf jedem Rechner bekommt ihn. Laufende Sessions ändern sich nicht.',
     next3: 'Deine eigenen Skill-Ordner bleiben unberührt.',
     filesTitle: ({ count }) => (count === 1 ? 'Eine Datei' : `${count} Dateien`),
     problemTooLarge:
@@ -1049,7 +1049,7 @@ const deSkillAdd: SkillAddTranslation = {
     neverRuns: 'Uploads werden hier geprüft und nie ausgeführt.',
     reading: 'Wird gelesen…',
     invalidName: ({ file }) =>
-      `„${file}“ hat einen Namen, der nicht auf jeder Maschine gespeichert werden kann. Benenne sie um und versuche es erneut.`,
+      `„${file}“ hat einen Namen, der nicht auf jedem Rechner gespeichert werden kann. Benenne sie um und versuche es erneut.`,
     found: ({ count }) =>
       count === 1
         ? 'Ein Skill in diesem Upload'

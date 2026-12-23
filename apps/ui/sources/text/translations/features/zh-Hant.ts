@@ -10757,7 +10757,6 @@ const homeSetupTranslations = { 'zh-Hant': {
         connectComputerHint: '將相機對準 Happier 在機器終端機中顯示的 QR 碼。',
         phoneAddMachineSubtitle: '設定一台機器或開發機來執行你的代理。',
         phoneAddMachineAction: '新增',
-        thisHome: '此 Home',
         pairingPhoneStepInstall: '在手機上安裝 Happier',
         pairingPhoneStepScan: '用 Happier 應用程式掃描此 QR 碼',
         pairingPhoneStepInstallDetail: '如果已經安裝，可略過這一步。',

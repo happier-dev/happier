@@ -448,7 +448,7 @@
       "localizations": {
         "en": { "variations": { "plural": { "one": { "stringUnit": { "state": "translated", "value": "%lld more needs you" } }, "other": { "stringUnit": { "state": "translated", "value": "%lld more need you" } } } } },
         "ca": { "stringUnit": { "state": "translated", "value": "Més sessions et necessiten (%lld)" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Weitere Sitzungen brauchen dich (%lld)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weitere Sessions brauchen dich (%lld)" } },
         "es": { "stringUnit": { "state": "translated", "value": "Más sesiones te necesitan (%lld)" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Autres sessions à traiter (%lld)" } },
         "it": { "stringUnit": { "state": "translated", "value": "Altre sessioni da seguire (%lld)" } },
@@ -669,7 +669,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "A Session needs your permission" } },
         "ca": { "stringUnit": { "state": "translated", "value": "Una sessió necessita el teu permís" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung braucht deine Erlaubnis" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Session braucht deine Erlaubnis" } },
         "es": { "stringUnit": { "state": "translated", "value": "Una sesión necesita tu permiso" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Une session demande votre autorisation" } },
         "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha bisogno del tuo permesso" } },
@@ -686,7 +686,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "A Session has a question for you" } },
         "ca": { "stringUnit": { "state": "translated", "value": "Una sessió et vol preguntar una cosa" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung hat eine Frage an dich" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Session hat eine Frage an dich" } },
         "es": { "stringUnit": { "state": "translated", "value": "Una sesión tiene una pregunta para ti" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Une session a une question pour vous" } },
         "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha una domanda per te" } },
@@ -703,7 +703,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "A Session needs you" } },
         "ca": { "stringUnit": { "state": "translated", "value": "Una sessió et necessita" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Eine Sitzung braucht dich" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Session braucht dich" } },
         "es": { "stringUnit": { "state": "translated", "value": "Una sesión te necesita" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Une session vous sollicite" } },
         "it": { "stringUnit": { "state": "translated", "value": "Una sessione ha bisogno di te" } },
@@ -907,7 +907,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Sessions" } },
         "ca": { "stringUnit": { "state": "translated", "value": "Sessions" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sitzungen" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sessions" } },
         "es": { "stringUnit": { "state": "translated", "value": "Sesiones" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Sessions" } },
         "it": { "stringUnit": { "state": "translated", "value": "Sessioni" } },
@@ -924,7 +924,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "See what your Sessions need from you." } },
         "ca": { "stringUnit": { "state": "translated", "value": "Mira què necessiten de tu les teves sessions." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sieh, was deine Sitzungen von dir brauchen." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sieh, was deine Sessions von dir brauchen." } },
         "es": { "stringUnit": { "state": "translated", "value": "Mira qué necesitan de ti tus sesiones." } },
         "fr": { "stringUnit": { "state": "translated", "value": "Voyez ce que vos sessions attendent de vous." } },
         "it": { "stringUnit": { "state": "translated", "value": "Vedi cosa ti chiedono le tue sessioni." } },
@@ -941,7 +941,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Session" } },
         "ca": { "stringUnit": { "state": "translated", "value": "Sessió" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sitzung" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Session" } },
         "es": { "stringUnit": { "state": "translated", "value": "Sesión" } },
         "fr": { "stringUnit": { "state": "translated", "value": "Session" } },
         "it": { "stringUnit": { "state": "translated", "value": "Sessione" } },
@@ -1077,7 +1077,7 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "A check, CI or a Machine: up or down, and since when." } },
         "ca": { "stringUnit": { "state": "translated", "value": "Una comprovació, CI o una màquina: amunt o avall, i des de quan." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Ein Check, CI oder eine Maschine: läuft oder nicht, und seit wann." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ein Check, CI oder ein Rechner: läuft oder nicht, und seit wann." } },
         "es": { "stringUnit": { "state": "translated", "value": "Una comprobación, CI o una máquina: si funciona y desde cuándo." } },
         "fr": { "stringUnit": { "state": "translated", "value": "Une vérification, la CI ou une machine : en service ou non, et depuis quand." } },
         "it": { "stringUnit": { "state": "translated", "value": "Un controllo, la CI o una macchina: attivo o no, e da quando." } },

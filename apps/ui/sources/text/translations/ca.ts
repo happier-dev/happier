@@ -16157,7 +16157,7 @@ settingsSession: {
         accountIdCopy: "Copia l’ID del compte",
         accountIdLabel: "ID del compte",
         accountServiceBenefitFindHomes: "Els teus Homes, trobats",
-        thisHome: "aquest Home",
+        thisHome: "“Home sense nom”",
         thisHomeTitle: "Aquest Home",
         shareUsageData: "Comparteix dades d’ús anònimes",
         shareUsageDataDescription: "Les analítiques són anònimes i ajuden a millorar Happier.",

@@ -14,7 +14,7 @@ export const connectAssistant = createConnectAssistantTranslations({
         tailscaleTitle: "Das ist eine Tailscale-Adresse",
         tailscaleBody: "Claude, ChatGPT und Grok Bot erreichen sie nur, wenn Tailscale Funnel an ist.",
         open: "Öffentliche Adresse einrichten",
-        askAdministrator: "Wer {home} betreibt, kann eine öffentliche Adresse einrichten.",
+        askAdministrator: "Wer sich um den Betrieb von {home} kümmert, kann eine öffentliche Adresse einrichten.",
         needsPublic: "Braucht eine öffentliche Adresse",
     },
     problem: {
@@ -65,6 +65,6 @@ export const connectAssistant = createConnectAssistantTranslations({
         pasteAddress: "Adresse oben in die App einfügen",
         pasteAddressBody: "Bietet sie eine Anmeldung an, bestätige sie hier. Fragt sie nach einem Token, erstelle eins.",
         tryIt: "Ausprobieren",
-        tryItBody: "Frag „Woran arbeiten meine Happier-Sitzungen gerade?“",
+        tryItBody: "Frag „Woran arbeiten meine Happier-Sessions gerade?“",
     },
 });

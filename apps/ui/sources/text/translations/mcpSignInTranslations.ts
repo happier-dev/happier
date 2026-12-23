@@ -282,7 +282,7 @@ const de: McpSignInTranslation = {
   title: 'Anmeldung',
   notConnectedTitle: ({ name }) => `Bei ${name} anmelden`,
   notConnectedBody: ({ name }) =>
-    `${name} bittet dich, den Zugriff einmalig zu genehmigen. Danach funktioniert er auf jeder Maschine und in jeder Sitzung.`,
+    `${name} bittet dich, den Zugriff einmalig zu genehmigen. Danach funktioniert er auf jedem Rechner und in jeder Session.`,
   signIn: 'Anmelden',
   chooseScopes: "OAuth-Berechtigungen auswählen",
   chooseScopesBody: "Trenne die Berechtigungen durch Leerzeichen. Lass das Feld leer, um die Vorgaben des Dienstes zu verwenden.",
@@ -308,25 +308,25 @@ const de: McpSignInTranslation = {
   finishingTitle: ({ machine }) =>
     `Anmeldung auf ${machine} wird abgeschlossen`,
   finishingBody: ({ name, machine }) =>
-    `In ${name} genehmigt. ${machine} schließt die Anmeldung für deinen Account ab; gleich kann jede Maschine sie nutzen.`,
+    `In ${name} genehmigt. ${machine} schließt die Anmeldung für deinen Account ab; gleich kann jeder Rechner sie nutzen.`,
   connectedAs: ({ identity }) => `Verbunden als ${identity}`,
   connected: 'Verbunden',
-  connectedBody: 'Funktioniert auf jeder Maschine.',
+  connectedBody: 'Funktioniert auf jedem Rechner.',
   connectedSince: ({ date }) =>
-    `Funktioniert auf jeder Maschine · angemeldet ${date}`,
+    `Funktioniert auf jedem Rechner · angemeldet ${date}`,
   signOut: 'Abmelden',
   signOutTitle: ({ name }) => `Von ${name} abmelden?`,
   signOutBody: ({ name }) =>
-    `Sitzungen starten ohne die Tools von ${name}, bis du dich wieder anmeldest. Deine Einrichtung bleibt erhalten.`,
+    `Sessions starten ohne die Tools von ${name}, bis du dich wieder anmeldest. Deine Einrichtung bleibt erhalten.`,
   signOutFailed:
-    'Abmelden nicht möglich. Versuche es erneut, wenn eine Maschine online ist.',
+    'Abmelden nicht möglich. Versuche es erneut, wenn ein Rechner online ist.',
   moreAccessChip: 'Braucht mehr Zugriff',
   moreAccessBody: ({ name }) =>
     `Ein Tool hat bei ${name} Zugriff angefragt, den du nicht erteilt hast. Genehmige ihn einmal, dann kann der Aufruf laufen.`,
   grantAccess: 'Zugriff erteilen',
   expiredChip: 'Anmeldung abgelaufen',
   expiredBody: ({ name }) =>
-    `${name} akzeptiert sie nicht mehr. Sitzungen starten ohne die Tools, bis du dich neu verbindest.`,
+    `${name} akzeptiert sie nicht mehr. Sessions starten ohne die Tools, bis du dich neu verbindest.`,
   addressChangedChip: 'Adresse geändert',
   addressChangedBody:
     'Die Adresse des Servers hat sich seit deiner Anmeldung geändert. Melde dich erneut an, um ihn zu nutzen.',
@@ -340,9 +340,9 @@ const de: McpSignInTranslation = {
   didNotFinishBody:
     'Die Anmeldung ist nicht abgeschlossen. Versuche es erneut, wenn du bereit bist.',
   tryAgain: 'Erneut versuchen',
-  noMachineTitle: 'Für die Anmeldung muss eine Maschine online sein',
+  noMachineTitle: 'Für die Anmeldung muss ein Rechner online sein',
   noMachineBody:
-    'Eine Maschine schließt die Anmeldung für dich ab. Keine deiner Maschinen ist gerade online.',
+    'Ein Rechner schließt die Anmeldung für dich ab. Keiner deiner Rechner ist gerade online.',
   clientRefusedTitle: ({ name }) => `${name} erlaubt Happier keine Anmeldung`,
   clientRefusedBody:
     'Apps dürfen sich dort nicht für die Anmeldung registrieren. Nutze einen API-Schlüssel, falls angeboten.',

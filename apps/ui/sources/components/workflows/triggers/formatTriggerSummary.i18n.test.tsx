@@ -57,6 +57,6 @@ describe('formatTriggerSummary attention labels', () => {
             events: ['userActionRequired'],
             filter,
         });
-        expect(summary).toBe('Wenn die Sitzung dich braucht · Stellt eine Frage oder Ist blockiert');
+        expect(summary).toBe('Wenn die Session dich braucht · Stellt eine Frage oder Ist blockiert');
     });
 });

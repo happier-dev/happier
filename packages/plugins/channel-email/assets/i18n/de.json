@@ -18,7 +18,7 @@
   "channels.email.setup.never": "Behalten",
   "channels.email.setup.text": "Nur Text",
   "channels.email.trust.missing": "Internen E-Mails fehlen die erforderlichen Vertrauensmerkmale.",
-  "channels.email.setup.description": "Verbinde ein Postfach, damit Leute deinen Sitzungen schreiben können. Happier liest neue Mails und antwortet im selben Thread.",
+  "channels.email.setup.description": "Verbinde ein Postfach, damit Leute deinen Sessions schreiben können. Happier liest neue Mails und antwortet im selben Thread.",
   "channels.email.setup.accountDescription": "Die Postfach-Anmeldung, mit der Happier Mails liest und sendet. Füge eine unter Verbundene Dienste hinzu.",
   "channels.email.setup.trustDescription": "Wie Happier prüft, dass ein Absender ist, wer er vorgibt zu sein, bevor ein Agent die Mail liest.",
   "channels.email.setup.exchangeDescription": "Den Absenderprüfungen deiner Exchange-Organisation vertrauen.",

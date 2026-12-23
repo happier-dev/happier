@@ -669,7 +669,7 @@ const de: StoreCommunityTranslation = {
     exactContent: 'Genauer öffentlicher Inhalt',
     useCopies: 'Speichert deine eigene Kopie. Der Eintrag ändert sich nicht.',
     useAddsPack: 'Fügt das Paket deiner Emoji- und Sticker-Auswahl hinzu.',
-    useWorkflowCaution: 'Speichert deine eigene Kopie. Sie läuft mit deinen eigenen Verbindungen und Machines, lies also zuerst jeden Schritt.',
+    useWorkflowCaution: 'Speichert deine eigene Kopie. Sie läuft mit deinen eigenen Verbindungen und Rechnern, lies also zuerst jeden Schritt.',
     like: 'Gefällt mir',
   },
 };

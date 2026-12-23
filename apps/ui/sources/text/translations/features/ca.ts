@@ -10840,7 +10840,6 @@ const homeSetupTranslations = { ca: {
         connectComputerHint: 'Apunta la càmera al codi que Happier mostra al terminal de la màquina.',
         phoneAddMachineSubtitle: 'Configura una màquina o un equip de desenvolupament per als teus agents.',
         phoneAddMachineAction: 'Afegeix',
-        thisHome: 'aquest Home',
         pairingPhoneStepInstall: 'Instal·la Happier al telèfon',
         pairingPhoneStepScan: 'Escaneja aquest codi amb l’app Happier',
         pairingPhoneStepInstallDetail: 'Omet-ho si ja hi és.',

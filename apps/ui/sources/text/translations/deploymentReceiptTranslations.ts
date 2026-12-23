@@ -267,7 +267,7 @@ export const deploymentReceiptTranslations = {
     cleanupWarningBody: ({ machines }) => `Auf ${machines} sind Bereitstellungsartefakte verblieben. Prüfe den Speicher der betroffenen Rechner.`,
     homeStorageUnavailable: "Dieses Home ist vorübergehend nicht verfügbar.",
     platformDomainRequired: "Füge in der Umgebung eine Domain hinzu, um dieses Deployment zu erreichen.",
-    restoreAmcheckCreateDenied: "Die Sicherung enthält die PostgreSQL-Erweiterung amcheck. Die Rolle dieser Datenbank darf sie nicht erstellen. Stellen Sie die Sicherung in einer PostgreSQL-Datenbank wieder her, in der ein Administrator amcheck installieren kann, oder bitten Sie Ihren Administrator um die erforderlichen Berechtigungen.",
+    restoreAmcheckCreateDenied: "Die Sicherung enthält die PostgreSQL-Erweiterung amcheck. Die Rolle dieser Datenbank darf sie nicht erstellen. Stelle die Sicherung in einer PostgreSQL-Datenbank wieder her, in der ein Administrator amcheck installieren kann, oder bitten Sie Ihren Administrator um die erforderlichen Berechtigungen.",
     restoreSnapshotIncompleteTitle: "Wiederherstellung prüfen",
     restoreSnapshotIncompleteReason: "Das Sicherungsarchiv wurde eingespielt. Objekte, die nach der Sicherung erstellt wurden, können noch in der Datenbank vorhanden sein.",
     restoreInspectManagedDatabase: "Prüfe die Datenbank, bevor du Schreibvorgänge fortsetzt.",

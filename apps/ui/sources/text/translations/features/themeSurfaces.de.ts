@@ -2,7 +2,7 @@
 export const themeSurfaces = {
   themeSurfaceLabels: {
     sidebar: "Seitenleiste",
-    sessionRow: "Sitzungsliste",
+    sessionRow: "Session-Liste",
     userBubble: "deine Nachrichten",
     assistantText: "Assistentennachrichten",
     codeBlock: "Codeblöcke",

@@ -414,7 +414,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         }
     }, [respondSsh, sshPrompt]);
     return {
-        serverId, homeName: resolveHomeDisplayName(profile) ?? t('homeSetup.thisHome'), paths, path: draft.path,
+        serverId, homeName: resolveHomeDisplayName(profile) ?? t('settingsAccount.thisHome'), paths, path: draft.path,
         choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress, commandUnavailableLinkJoins,
         ssh: { draft: draft.sshDraft, setDraft, ready: isSshCredentialsDraftReady(draft.sshDraft) && sshActions.ready,
             hostError: taskError && ['connection-failed', 'network-captive-portal'].includes(taskError.code) ? t('machineAdd.cannotReachHost') : null,

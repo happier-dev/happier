@@ -43,7 +43,7 @@ async function selectLanguage(language: SupportedLanguage): Promise<void> {
 
 const countPhrases = {
     ca: ['1 sessió', '3 sessions'],
-    de: ['1 Sitzung', '3 Sitzungen'],
+    de: ['1 Session', '3 Sessions'],
     en: ['1 Session', '3 Sessions'],
     es: ['1 sesión', '3 sesiones'],
     fr: ['1 session', '3 sessions'],

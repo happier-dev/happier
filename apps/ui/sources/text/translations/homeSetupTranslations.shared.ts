@@ -15,7 +15,6 @@ export type HomeSetupTranslation = Readonly<{
     connectComputerHint: string;
     phoneAddMachineSubtitle: string;
     phoneAddMachineAction: string;
-    thisHome: string;
     pairingPhoneStepInstall: string;
     pairingPhoneStepScan: string;
     pairingPhoneStepInstallDetail: string;
@@ -84,7 +83,6 @@ export const homeSetupTranslationsEnglish = { en: {
         connectComputerHint: 'Point the camera at the code Happier shows in your machine’s terminal.',
         phoneAddMachineSubtitle: 'Set up a machine or dev box to run your agents.',
         phoneAddMachineAction: 'Add',
-        thisHome: 'this Home',
         pairingPhoneStepInstall: 'Get Happier on your phone',
         pairingPhoneStepScan: 'Scan this with the Happier app',
         pairingPhoneStepInstallDetail: 'Skip this if it’s already there.',
