@@ -401,6 +401,27 @@ test('rejects an ordinary command when the token belongs to a different GitHub i
   assert.doesNotMatch(`${res.stdout}\n${res.stderr}`, new RegExp(token));
 });
 
+for (const [reason, stderr, expected] of [
+  ['a rejected token', 'gh: Bad credentials (HTTP 401)', /GitHub rejected the bot token.*Bad credentials/s],
+  ['a used-up hourly limit', 'gh: API rate limit exceeded for user ID 1. (HTTP 403)', /could not confirm the bot identity.*rate limit exceeded/is],
+  ['no answer from GitHub', '', /could not confirm the bot identity/i],
+]) {
+  test(`names ${reason} instead of blaming the token`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'happier-ghops-identity-error-'));
+    const fakeGh = join(dir, 'fake-gh');
+    writeFileSync(fakeGh, `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify(stderr)} + ' ' + process.env.GH_TOKEN);\nprocess.exit(1);\n`, 'utf8');
+    chmodSync(fakeGh, 0o755);
+    const token = 'identity-error-secret';
+    const res = runGhop(['api', 'user'], {
+      HAPPIER_GITHUB_BOT_TOKEN: token, HAPPIER_GHOPS_GH_PATH: fakeGh, HAPPIER_GHOPS_CONFIG_DIR: join(dir, 'config'),
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, expected);
+    if (!stderr.includes('401')) assert.doesNotMatch(res.stderr, /rejected/);
+    assert.ok(!`${res.stdout}${res.stderr}`.includes(token));
+  });
+}
+
 test('forwards args and forces gh auth via HAPPIER_GITHUB_BOT_TOKEN', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ghops-test-'));
   const fakeGh = join(dir, 'fake-gh');

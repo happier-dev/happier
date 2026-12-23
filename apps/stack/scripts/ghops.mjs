@@ -300,7 +300,11 @@ function validateBotIdentity({ ghPath, token, configDir }) {
     env: buildGhEnvironment(token, configDir),
   });
   if (result.error || result.status !== 0) {
-    throw new Error('GitHub rejected the provided bot token.');
+    // Only 401 is about the token; a used-up hourly limit or a network fault fails this check too.
+    const detail = String(result.error?.message ?? result.stderr ?? '').replaceAll(token, '[token]').trim() || 'no answer';
+    throw new Error(/HTTP 401/.test(detail)
+      ? `GitHub rejected the bot token: ${detail}`
+      : `Could not confirm the bot identity with GitHub: ${detail}`);
   }
   const login = String(result.stdout ?? '').trim();
   if (login !== BOT_LOGIN) {
