@@ -19,6 +19,13 @@
 //! those workers also serve daemon logging, heartbeat and request admission.
 //! Deferred promises return results on the JS thread without a second runtime.
 
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod older_glibc;
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
