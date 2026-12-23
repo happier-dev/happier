@@ -595,7 +595,8 @@ describe('FX model selection through the public ACP owner', () => {
           transitionModelSelectionBeforePrompt: async (selection, runWithActiveSelection, restartRuntime) => {
             const result = await coordinator.submit(selection, { source: 'prompt', runWithActiveSelection, restartRuntime });
             // Prompt custody stays on the host. Exercise the closed reader with the transport fields.
-            const { promptInputRejectedBeforeDispatch: _hostCustody, ...transportResult } = result;
+            const transportResult: Record<string, unknown> = { ...result };
+            delete transportResult.promptInputRejectedBeforeDispatch;
             transition = SessionModelTransitionResultV1Schema.parse(JSON.parse(JSON.stringify(transportResult)));
             return result;
           },

@@ -2,8 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import type { AgentExecutionRunRuntimeContextV1, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentExecutionRunConversationFactory, type AgentExecutionRunRuntimeContextV1, type AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
@@ -48,9 +49,8 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
     const sdk = createSdkExecFixture();
     const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
     const promptRows = (process: (typeof sdk.processes)[number]) => process.written.flatMap(record =>
-        record !== null && typeof record === 'object' && 'type' in record && record.type === 'user'
-            // These are vendor JSON records written to the SDK process.
-            ? [(record as { message: { content: string } }).message.content] : []);
+        isRecord(record) && record.type === 'user' && isRecord(record.message) && typeof record.message.content === 'string'
+            ? [record.message.content] : []);
     // The vendor file follow can lag its stdout. Publish its accepted prompt on drain.
     vi.mocked(boundary.agentRuntime.transcripts.fileFollow.follow).mockImplementation(async input => ({
         id: 'claude-run-quota-source', close: async () => {},
@@ -548,8 +548,7 @@ it.each([
         services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
         protocols: {}, signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    if (!runtime.sessions) throw new Error('Expected Claude Session runtime');
-    const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: runtime.sessions.executionRunContextV1,
+    const host = createNativeAgentExecutionRunHostRuntime({ runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(runtime.sessions),
         lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
             occurrenceId: 'claude-text-occurrence', isCurrent: () => true },
         options: { cwd: directory, runId, scope: 'detached', backendId: 'claude', permissionMode: 'read_only',

@@ -53,7 +53,7 @@ it('holds the wait for the dispatched turn or the autonomous turn that preempted
         expectedSessionId: 'session',
         directFacets: {
             context: { session: { services: {} }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
-            cwd: '/', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'] },
+            cwd: '/', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
             cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
         },
     });

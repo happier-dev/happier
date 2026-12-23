@@ -17,7 +17,7 @@ type PromptPlanArgs = NonNullable<Parameters<SessionPromptPlanResolver>[0]>;
 
 export function resolveEmptyLifecyclePromptPlan(args: PromptPlanArgs & { includeAdmittedInventory: true }): Promise<SessionPromptPlanWithAdmittedInventory>;
 export function resolveEmptyLifecyclePromptPlan(args?: PromptPlanArgs): Promise<string>;
-export async function resolveEmptyLifecyclePromptPlan(args?: PromptPlanArgs & { includeAdmittedInventory?: boolean }) {
+export async function resolveEmptyLifecyclePromptPlan(args?: PromptPlanArgs & { includeAdmittedInventory?: boolean }): Promise<string | SessionPromptPlanWithAdmittedInventory> {
   return args?.includeAdmittedInventory ? { text: '', admittedEntries: [] } : '';
 }
 

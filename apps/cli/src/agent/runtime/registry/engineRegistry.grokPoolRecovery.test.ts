@@ -233,6 +233,9 @@ it.each(['session', 'run'] as const)('uses the backup Grok account in the origin
               }).bindCurrentSession,
               mcpServers: {}, getPermissionMode: () => 'default', permissionHandler,
               memoryRecallGuidanceEnabled: false, strictNativeResumeIdentity: resume !== undefined,
+              runnerProcessIdentity: null, startupModelSelection: null,
+              runWithTerminalModelSelection: async effect => ({ status: 'completed', value: await effect(null,
+                async localEffect => ({ status: 'completed', value: await localEffect() })) }),
             });
             try {
               if (!nativeRuntime) throw new Error('Missing Grok native Session hooks');

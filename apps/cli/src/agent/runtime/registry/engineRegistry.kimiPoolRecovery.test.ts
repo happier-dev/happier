@@ -223,6 +223,9 @@ describe('Kimi pool recovery through the Session runtime', () => {
               currentSessionPresentation: createCurrentSessionPresentationHost({ session, signal: new AbortController().signal }).bindCurrentSession,
               messageBuffer, mcpServers: {}, getPermissionMode: () => 'default', permissionHandler,
               memoryRecallGuidanceEnabled: false, strictNativeResumeIdentity: resume !== undefined,
+              runnerProcessIdentity: null, startupModelSelection: null,
+              runWithTerminalModelSelection: async effect => ({ status: 'completed', value: await effect(null,
+                async localEffect => ({ status: 'completed', value: await localEffect() })) }),
             });
             const runtime = created.operations;
             try {

@@ -87,7 +87,7 @@ describe.skipIf(!holderAvailable)('PTY terminal host: held terminal Agent', () =
         const adapter = createPtyTerminalHostAdapter({ sessionTarget: null,
           terminals: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig(process.env).sessionManager }) });
         const launch = { sessionName: 'held-pty-renewal', workingDirectory: directory,
-          spawnArgv: [process.execPath, '-e', script, ready, saved], spawnEnv: {}, gracefulRootExitGraceMs: 3_000 };
+          spawnArgv: [process.execPath, '-e', script, ready, saved], spawnEnv: {}, isolatedEnv: false, gracefulRootExitGraceMs: 3_000 };
         const handle = await adapter.createOrAttachHost(launch);
         try {
           await expect.poll(() => readFile(ready, 'utf8')).toBe('ready');
