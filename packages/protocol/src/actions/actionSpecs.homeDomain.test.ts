@@ -26,9 +26,11 @@ import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
+import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1 } from './actionIds.js';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from './actionSettings.js';
@@ -878,31 +880,42 @@ describe('Home and Teams Action family', () => {
   });
 
   /**
-   * Referral and delivery preparation require a person in the app. Hosted
-   * invalidation is a plugin operation. The internal invitation
+   * Delivery preparation and the private webhook credential write require a
+   * person in the app. Closing a supporter ask is offered to the app and
+   * Agents, not the CLI. Hosted invalidation and the preferred Automation slot
+   * are plugin operations. The internal invitation
    * preparation row is covered separately above.
    */
   it('preserves the declared UI, CLI and plugin exposure for Home Actions', () => {
-    const appOnly = new Set<string>([
+    const withoutCli = new Set<string>([
       HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
+      PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1,
+      SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
     ]);
     const pluginOnly = new Set<string>([
       HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,
+      AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
     ]);
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       if (actionId === 'teams.invitations.accept.prepareApproval') continue;
       const surfaces = getActionSpec(actionId).surfaces;
       expect({ ui: surfaces.ui, cli: surfaces.cli, plugin: surfaces.plugin }, actionId).toEqual({
         ui: !pluginOnly.has(actionId),
-        cli: !pluginOnly.has(actionId) && !appOnly.has(actionId),
+        cli: !pluginOnly.has(actionId) && !withoutCli.has(actionId),
         plugin: PluginInvocableActionIdSchema.safeParse(actionId).success,
       });
     }
     for (const actionId of LANE_01_ACTION_IDS) {
       const surfaces = getActionSpec(actionId).surfaces;
       const humanMint = actionId === 'teams.invitations.create' || actionId === 'teams.invitations.reissue';
-      expect(surfaces.api, actionId).toBe(!humanMint);
-      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(!humanMint);
+      // The API lists every intent; a token is still refused where only a person may mint a bearer.
+      expect(surfaces.api, actionId).toBe(true);
+      expect(PublicActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
+      if (humanMint) {
+        expect(resolveCredentialActionAdmissionV1({ spec: getActionSpec(actionId), authority: 'account_automation',
+          grant: null, surface: 'api', hasExternalCredential: true }), actionId)
+          .toEqual({ ok: false, errorCode: 'present_user_required' });
+      }
       expect(PluginInvocableActionIdSchema.safeParse(actionId).success, actionId).toBe(true);
       expect(surfaces.agent, actionId).toBe(true);
     }
