@@ -3890,8 +3890,9 @@ export function createOpenCodeServerRuntime(params: {
       const legacyBusy = legacyBackground && type === 'session.status' && asRecord(eventRecord?.status)?.type === 'busy';
       if (child.background && (eventRecord?.executionStarted === true || legacyBusy)) {
         activeNativeChildren.add(child);
-        if (!child.runId && typeof eventRecord.executionStartedAt === 'number') {
-          child.executionStartedAt = eventRecord.executionStartedAt;
+        const startedAt = eventRecord?.executionStartedAt;
+        if (!child.runId && typeof startedAt === 'number') {
+          child.executionStartedAt = startedAt;
         }
         startNativeChildRun(child);
         return;
