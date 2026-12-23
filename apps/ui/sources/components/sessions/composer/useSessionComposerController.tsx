@@ -8605,6 +8605,7 @@ export function useSessionComposerController({
                                         // Automatic or a refused model (plan 04 §4.6); the outgoing record owns that choice.
                                         allowedModels: embedded?.allowedModels ?? null,
                                         allowedPermissionModes: embedded?.permissionModePicker ?? null,
+                                        inheritSessionExecutionOptions: embedded?.inheritSessionExecutionOptions,
                                         text: outbound.text,
                                         displayText: outbound.displayText,
                                         metaOverrides: steerWithoutConfigMetaOverrides
@@ -8908,6 +8909,7 @@ export function useSessionComposerController({
                                     // Automatic or a refused model (plan 04 §4.6); the outgoing record owns that choice.
                                     allowedModels: embedded?.allowedModels ?? null,
                                     allowedPermissionModes: embedded?.permissionModePicker ?? null,
+                                    inheritSessionExecutionOptions: embedded?.inheritSessionExecutionOptions,
                                     text: outbound.text,
                                     displayText: outbound.displayText,
                                     metaOverrides: steerWithoutConfigMetaOverrides

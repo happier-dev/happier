@@ -6,8 +6,7 @@ import { type ProviderBoundModelRef,
 import {
     EmbedCredentialV1Schema, EmbedErrorCodeV1Schema, EmbedUiOverridesV1Schema,
     type EmbedCredentialV1, type EmbedCredentialRequestV1, type EmbedErrorCodeV1,
-    type ComposerOptionsInputV1, type EmbedUiOverridesV1,
-    projectComposerOptionsInputV1,
+    type EmbedUiOverridesV1,
 } from '@happier-dev/protocol/embed';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { EmbeddedNewSessionDraft, EmbeddedSessionNewChatCreation } from '@/components/sessions/shell/embedded/embeddedSessionTarget';
@@ -124,13 +123,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
             if (!current(target)) { controller.abort(); return; }
             const expiry = Math.min(Date.parse(credential.expiresAt), self.expiresAt === null ? Infinity : Date.parse(self.expiresAt));
             if (expiry <= Date.now()) throw new Error('credential_rejected');
-            let composerOptionsInput: ComposerOptionsInputV1 | null = null;
-            if (credential.sessionOptions !== undefined && target.sessionId !== null) {
-                const opened = input.encryption.openSessionOptions(target.sessionId, credential.sessionOptions);
-                if (!opened.ok) throw new Error('session_key_invalid');
-                composerOptionsInput = projectComposerOptionsInputV1(opened.composerOptionsInput, self.grant);
-            }
-            if (self.accountEncryptionMode === 'plain' && (credential.sessionKey !== undefined || credential.sessionOptions !== undefined)) {
+            if (self.accountEncryptionMode === 'plain' && credential.sessionKey !== undefined) {
                 throw new Error('credential_rejected');
             }
             admittedScope = { intent: target, controller, request, self, token: credential.token };
@@ -212,7 +205,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     scope: { kind: 'embedSession', sessionId: target.sessionId }, endpointUrl: input.endpointUrl,
                     accountId: self.accountId, accountMode: self.accountEncryptionMode,
                     approvalGranted: self.grant.approve,
-                    sessionKey: credential.sessionKey ?? null, composerOptionsInput, composerOptionsGrant: self.grant,
+                    sessionKey: credential.sessionKey ?? null, composerOptionsGrant: self.grant,
                     isCurrent: () => current(target) && scope === admittedScope && !controller.signal.aborted,
                     onCredentialRejected: () => { void requestCredential('rejected'); },
                 });

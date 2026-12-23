@@ -144,6 +144,14 @@ describe('trusted token UI encryption lifecycle', () => {
         unavailable.controller.retire();
     }, 180_000);
 
+    it('keeps Account encryption unreadable while a restored Home has no identity', async () => {
+        const { controller, requests } = await harness({ mode: 'plain', omitHomeIdentity: true });
+        await controller.refreshEncryptionAvailability();
+        expect(controller.getState().encryptionAvailability).toBe('unreadable');
+        expect(requests.some(entry => entry.path === '/v1/account/encryption/currentness')).toBe(false);
+        controller.retire();
+    }, 180_000);
+
     it('seals an Account token label for the current Account and opens only the returned reader projection', async () => {
         const { controller, requests, scope } = await harness({ mode: 'e2ee' });
         controller.setCreateDraft({ label: 'Private deployment', expiryPreset: '90d', encryptionAccess: false });
@@ -315,7 +323,7 @@ describe('trusted token UI encryption lifecycle', () => {
             expect(await openApiTokenEncryptionAccessV2({
                 context: { ...context, accountXWingPublicKey: parsed!.accountXWingPublicKey! }, wrappingSecret, encryptionAccess,
             })).toEqual({ contentPrivateKey: encryption!.getContentPrivateKey(), contentRoot: await encryption!.copyCurrentAccountContentRoot() });
-        } else {
+        } else if (encryptionAccess.v === 1) {
             expect(parsed!.accountXWingPublicKey).toBeUndefined();
             expect(openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess })).toEqual(encryption!.getContentPrivateKey());
         }

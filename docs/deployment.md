@@ -4298,10 +4298,11 @@ In 0.3 development, `happier actions get deployments.deploy --github-actions
 array. Generation checks the selected Home's current Account mode and repository
 Environment through the existing Action readers. Stored definitions refuse with
 `needs_repository`; unverifiable Account mode refuses with `client_required`.
-An end-to-end encrypted Account gets the same step: the binary's in-process SDK
-seals the request when `HAPPIER_TOKEN` is an encryption-capable `hapc_v1`
-credential, and a plain `hap_v1` bearer is refused at the controller with
-`client_required` and `details.requiredFact: 'api_token_encryption_access'`.
+On an end-to-end encrypted Account the binary's in-process SDK seals the request
+only when `HAPPIER_TOKEN` carries an Account key. The Environment-only token carries
+none, so a CI deploy is refused at the controller with `client_required` and
+`details.requiredFact: 'api_token_encryption_access'`. The App's Deploy from CI sheet
+says so before it creates a token.
 The step uses the installed `happier` binary, the selected Home's canonical URL,
 `secrets.HAPPIER_TOKEN`, the event SHA and the run id/attempt as its request key.
 It does not embed a token value or select a deployment Machine.

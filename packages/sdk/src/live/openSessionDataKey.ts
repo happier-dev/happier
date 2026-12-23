@@ -29,10 +29,8 @@ type SessionDataKeyMaterial = Readonly<{
 /** Opens the viewer envelope with the credential admitted for that projection. */
 export async function openSessionDataKey(
   envelope: unknown, material: SessionDataKeyMaterial, signal?: AbortSignal,
-  embed?: Readonly<{ recipient: XWingDraft11Recipient; context: Uint8Array }>,
 ): Promise<Uint8Array> {
   signal?.throwIfAborted();
-  const locked = () => new HappierTransportError('The Session data key could not be opened.', { code: 'session_content_locked' });
   const bytes = typeof envelope === 'string' ? decodeEncryptedDataKeyEnvelopeV1Base64(envelope) : null;
   if (!bytes) throw locked();
 
@@ -41,10 +39,6 @@ export async function openSessionDataKey(
   let key: Uint8Array | null;
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, recipientSecretKeyOrSeed: material.machineKey });
-  } else if (embed) {
-    if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) throw locked();
-    const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-    key = openEncryptedDataKeyEnvelopeV1({ envelope: bytes, ...embed, purpose: 'session', kem: await loadXWingDraft11() });
   } else {
     if (!contentRoot) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, {
       code: 'api_token_content_reissue_required',
@@ -53,12 +47,35 @@ export async function openSessionDataKey(
       ? openEncryptedDataKeyEnvelopeV1({ envelope: bytes, contentRoot, purpose: 'session' })
       : await openAccountRecipientDataKeyEnvelope(bytes, contentRoot, 'session', signal);
   }
+  return requireSessionDataKey(key, signal);
+}
+
+const locked = () => new HappierTransportError('The Session data key could not be opened.', { code: 'session_content_locked' });
+
+function requireSessionDataKey(key: Uint8Array | null, signal?: AbortSignal): Uint8Array {
   if (signal?.aborted) {
     key?.fill(0);
     signal.throwIfAborted();
   }
   if (!key) throw locked();
   return key;
+}
+
+/** Opens the copy sealed to one Embed for one Session. Any other envelope means the owner has delivered none. */
+export async function openEmbedSessionDataKey(
+  envelope: unknown,
+  embed: Readonly<{ recipient: XWingDraft11Recipient; serverIdentityId: string; accountId: string; tokenId: string; sessionId: string }>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  signal?.throwIfAborted();
+  const bytes = typeof envelope === 'string' ? decodeEncryptedDataKeyEnvelopeV1Base64(envelope) : null;
+  if (bytes?.[0] !== ENCRYPTED_DATA_KEY_OTHER_TAG) throw locked();
+  const [{ loadXWingDraft11 }, { createSessionEmbedRecipientContextV1 }] = await Promise.all([
+    import('@happier-dev/protocol/crypto/xWingDraft11'),
+    import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes'),
+  ]);
+  return requireSessionDataKey(openEncryptedDataKeyEnvelopeV1({ envelope: bytes, recipient: embed.recipient,
+    context: createSessionEmbedRecipientContextV1(embed), purpose: 'session', kem: await loadXWingDraft11() }), signal);
 }
 
 export async function openSharedMachineDataKey(

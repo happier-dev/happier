@@ -95,9 +95,10 @@ import {
   createLightSqliteHarness,
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import {
   preparePlainAccountApiTokenLabel,
+  prepareCurrentE2eeAccountApiTokenLabel,
   prepareE2eeAccountApiTokenLabel,
 } from '@/testkit/privateLabelFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -140,6 +141,24 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
   afterAll(async () => {
     await harness.close();
   });
+
+  function ciDeploymentGrant(environmentId: string) {
+    // The product's Deploy from CI preset: exact Actions, one Environment, no approval.
+    return ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1,
+      actions: {
+        families: [],
+        ids: ['deployments.deploy', 'action.operations.get'],
+      },
+      targets: {
+        sessions: [],
+        machines: [],
+        environments: [environmentId],
+      },
+      approve: false,
+      create: null,
+    });
+  }
 
   async function fixture(mode: 'plain' | 'e2ee') {
     const serverId = await getOrCreateServerIdentityId();
@@ -277,21 +296,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       where: { id: environment.environmentId }, data: { runtimeTargetLinkId: target.id }, select: { revision: true },
     });
     const tokenId = crypto.randomUUID();
-    // The product's Deploy from CI preset: exact Actions, one Environment, no approval.
-    const grant = ApiTokenGrantV1Schema.parse({
-      ...API_TOKEN_FULL_GRANT_V1,
-      actions: {
-        families: [],
-        ids: ['deployments.deploy', 'action.operations.get'],
-      },
-      targets: {
-        sessions: [],
-        machines: [],
-        environments: [environment.environmentId],
-      },
-      approve: false,
-      create: null,
-    });
+    const grant = ciDeploymentGrant(environment.environmentId);
     const label =
       mode === 'plain'
         ? await preparePlainAccountApiTokenLabel(account.id, 'Staging CI')
@@ -574,15 +579,42 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
     }
   }
 
-  it.each([['plain', 'registry'], ['e2ee', 'registry'], ['plain', 'build'], ['e2ee', 'build']] as const)(
+  it('refuses an Account key on a limited CI credential', async () => {
+    const serverId = await getOrCreateServerIdentityId();
+    const account = await createEnrolledE2eeFixtureAccount();
+    const contentKeys = account.content;
+    const environmentId = crypto.randomUUID();
+    const tokenId = crypto.randomUUID();
+    const wrappingSecret = nacl.randomBytes(32);
+    try {
+      await expect(auth.createApiToken({
+        accountId: account.id, tokenId,
+        label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Staging CI'),
+        grant: ciDeploymentGrant(environmentId),
+        deployment: { serverId, environmentId, deployApproval: 'automatic' },
+        encryption: { access: wrapApiTokenEncryptionAccessV1({
+          context: { serverIdentityId: serverId, accountId: account.id, tokenId,
+            contentPublicKey: privacyKit.encodeBase64(contentKeys.publicKey) },
+          contentPrivateKey: contentKeys.secretKey, wrappingSecret, randomBytes: nacl.randomBytes,
+        }) },
+      })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      expect(await db.accountApiToken.count({ where: { id: tokenId } })).toBe(0);
+    } finally {
+      wrappingSecret.fill(0);
+      contentKeys.secretKey.fill(0);
+    }
+  });
+
+  it.each([['plain', 'registry'], ['plain', 'build']] as const)(
     'activates a %s exact-SHA scoped CI Deploy from a %s image on the admitted installation',
     (mode, source) => exerciseCiActivate(mode, source), 120_000);
 
   it('settles a failed receipt without native effects when Home refuses the local Activate child',
     () => exerciseCiActivate('plain', 'registry', true), 120_000);
 
-  it.each(['plain', 'e2ee'] as const)('admits and settles a %s exact-SHA CI deploy without granting a wider read', async (mode) => {
-    const f = await fixture(mode);
+  it('admits and settles a plain exact-SHA CI deploy without granting a wider read', async () => {
+    const mode: string = 'plain';
+    const f = await fixture('plain');
     const forwarded: unknown[] = [];
     const statuses: Array<{ path: string; status: number }> = [];
     let origin: string;

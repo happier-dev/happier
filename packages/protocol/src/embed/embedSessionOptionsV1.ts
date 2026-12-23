@@ -78,12 +78,3 @@ export function applyComposerControlAcknowledgementV1(input: Readonly<{
     const { modelOverrideV1: _legacyOverride, modelSelectionIntentV2: _previousIntent, ...options } = input.options;
     return ComposerOptionsInputV1Schema.parse({ ...options, modelSelectionIntentV1: { v: 1, selection, updatedAt } });
 }
-
-/** Closed V1 frame projection. Session binding is checked again after authenticated opening. */
-export const EmbedSessionOptionsV1Schema = lazyZodSchema(() => z.strictObject({
-    v: z.literal(1),
-    sessionId: z.string().check(z.trim(), z.minLength(1)),
-    owner: ComposerOptionsInputV1Schema,
-}));
-
-export type EmbedSessionOptionsV1 = z.infer<typeof EmbedSessionOptionsV1Schema>;

@@ -142,7 +142,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 embedPublicKey: encodeBase64(frame.publicKey, 'base64url') });
             const bridge = projectEmbedCredentialV1(issuedChild);
             expect(bridge.sessionKey).toBeUndefined();
-            expect(bridge.sessionOptions).toBeUndefined();
+            expect('sessionOptions' in bridge).toBe(false);
             const reopened = await app.inject({ method: 'GET', url: '/v2/sessions/' + sessionId,
                 headers: { ...bearer(bridge.token), origin, ...contentHeaders } });
             expect(reopened.statusCode).toBe(200);
@@ -261,8 +261,8 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const { seq: oldCursor } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
             const unshared = await createSession(signed, { suite: 'self', contentRoot: rotatedRoot });
             const current = await createSession(signed, { suite: 'self', contentRoot: rotatedRoot });
-            const issue = async (mode: 'current-sdk' | 'embed' | 'legacy-embed') => {
-                const embed = mode !== 'current-sdk';
+            const issue = async (mode: 'current-sdk' | 'embed') => {
+                const embed = mode === 'embed';
                 const tokenId = randomUUID();
                 const wrappingSecret = randomBytes(32);
                 keys.push(wrappingSecret);
@@ -276,14 +276,14 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     send: false, approve: false, changeModel: false, models: null,
                     permissionModes: null, sites: ['https://embed.test'], create: null,
                 }, embedConfig);
-                const embedRecipient = mode === 'embed' ? await createApiTokenEmbedSessionRecipientV1(wrappingSecret) : null;
+                const embedRecipient = embed ? await createApiTokenEmbedSessionRecipientV1(wrappingSecret) : null;
                 if (embedRecipient) keys.push(embedRecipient.secretKey);
-                const access = embed
-                    ? { ...wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: retiredContent.secretKey, randomBytes }),
-                        ...(embedRecipient ? { embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'),
-                            embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot: rotatedRoot, randomBytes, target: {
-                                homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: { sessions: [legacy], machines: [] },
-                                recipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url') } }) } : {}) }
+                const access = embedRecipient
+                    ? { v: 3 as const, serverIdentityId, contentPublicKey: context.contentPublicKey,
+                        embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'),
+                        embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot: rotatedRoot, randomBytes, target: {
+                            homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: { sessions: [legacy], machines: [] },
+                            recipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url') } }) }
                     : await wrapApiTokenEncryptionAccessV2({ context: currentContext, wrappingSecret,
                         contentPrivateKey: retiredContent.secretKey, contentRoot: rotatedRoot, randomBytes });
                 const issued = await app.inject({
@@ -291,8 +291,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     payload: {
                         tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Synthetic integration grant'),
                         encryption: { access },
-                        ...(embed ? { embedConfig, grant: mode === 'embed'
-                            ? { ...grant, targets: { sessions: [legacy], machines: [] } } : grant } : {}),
+                        ...(embed ? { embedConfig, grant: { ...grant, targets: { sessions: [legacy], machines: [] } } } : {}),
                     },
                 });
                 expect(issued.statusCode, 'Settings can issue the restricted Session recipient').toBe(200);
@@ -337,6 +336,19 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             expect(unproven.json()).toEqual({ error: 'embed_session_binding_required' });
             expect((await updateScope([legacy, current])).statusCode).toBe(200);
             await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_pending' });
+
+            const layout0 = await createSession(signed, { suite: 'self', contentRoot: rotatedRoot });
+            // Preserve a real owner envelope while projecting the retained layout.
+            await db.session.update({ where: { id: layout0 }, data: { metadataLayoutVersion: 0, ownerMetadata: null } });
+            expect((await updateScope([legacy, current, layout0])).statusCode).toBe(200);
+            const retainedDetail = await app.inject({
+                method: 'GET', url: '/v2/sessions/' + layout0,
+                headers: { ...bearer(embedBearer), ...contentHeaders, [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' },
+            });
+            expect(retainedDetail.statusCode).toBe(200);
+            expect(V2SessionByIdResponseSchema.parse(retainedDetail.json()).session.metadataLayoutVersion).toBe(0);
+            expect((await updateScope([legacy, current])).statusCode).toBe(200);
+
             await pruneAgedAccountChangesOnce({ cutoff: new Date(), batchSize: 1_000, dryRun: false });
             const oldChanges = await app.inject({ method: 'GET', url: `/v2/changes?after=${oldCursor}`, headers: bearer(signed) });
             expect(oldChanges.statusCode).toBe(410);
@@ -348,7 +360,10 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             };
             const { items, embeds, nextCursor } = await readDue();
             const recipient = { kind: 'embed', embedTokenId: embedParentId, recipientPublicKey: encodeBase64(recipientPublicKey, 'base64url') };
-            expect(items).toEqual([{ sessionId: current, recipient }]);
+            expect(items).toHaveLength(2);
+            expect(items, 'an older owner copy waits for a delivery like any other').toEqual(expect.arrayContaining([
+                { sessionId: legacy, recipient }, { sessionId: current, recipient },
+            ]));
             expect(nextCursor).toBeNull();
             expect(embeds).toHaveLength(1);
             expect(embeds[0]).toMatchObject({ embedTokenId: embedParentId, targets: { sessions: [legacy, current], machines: [] } });
@@ -356,27 +371,32 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 expected: proofTarget([legacy, current]) }), 'the Home returns the owner’s proof unchanged').toBe(true);
             const pending = items[0]?.recipient;
             if (pending?.kind !== 'embed') throw new Error('Recovery omitted the active Embed recipient');
-            const target = await app.inject({ method: 'GET', url: '/v2/sessions/' + current,
-                headers: { ...bearer(signed), ...contentHeaders } });
-            expect(target.statusCode).toBe(200);
-            const ownerSession = V2SessionByIdResponseSchema.parse(target.json()).session;
-            const currentKey = openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(SessionDataKeyEnvelopeBytesV1Schema.parse(ownerSession.dataEncryptionKey)),
-                contentRoot: rotatedRoot, purpose: 'session',
-            });
-            if (!currentKey) throw new Error('Current Session could not be opened by its owner');
-            keys.push(currentKey);
-            const { encryptedDataKey } = await sealSessionEmbedRecipientEnvelopeV1({
-                ...pending, serverIdentityId, accountId, sessionId: current, sessionDataKey: currentKey, randomBytes,
-            });
-            const publish = (sessionId: string) => app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/data-key/envelopes`,
-                headers: bearer(signed), payload: { delivery: pending, encryptedDataKey } });
+            const sealToEmbed = async (sessionId: string, openOwnerCopy: (envelope: Uint8Array) => Uint8Array | null) => {
+                const target = await app.inject({ method: 'GET', url: '/v2/sessions/' + sessionId,
+                    headers: { ...bearer(signed), ...contentHeaders } });
+                expect(target.statusCode).toBe(200);
+                const ownerSession = V2SessionByIdResponseSchema.parse(target.json()).session;
+                const sessionDataKey = openOwnerCopy(decodeBase64(SessionDataKeyEnvelopeBytesV1Schema.parse(ownerSession.dataEncryptionKey)));
+                if (!sessionDataKey) throw new Error('The owner could not open the Session');
+                keys.push(sessionDataKey);
+                return (await sealSessionEmbedRecipientEnvelopeV1({
+                    ...pending, serverIdentityId, accountId, sessionId, sessionDataKey, randomBytes,
+                })).encryptedDataKey;
+            };
+            const encryptedDataKey = await sealToEmbed(current, envelope =>
+                openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot: rotatedRoot, purpose: 'session' }));
+            const publish = (sessionId: string, sealed = encryptedDataKey) => app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/data-key/envelopes`,
+                headers: bearer(signed), payload: { delivery: pending, encryptedDataKey: sealed } });
             const outside = await publish(unshared);
             expect(outside.statusCode).toBe(409);
             expect(outside.json()).toEqual({ error: 'recipient_changed' });
             const shared = await publish(current);
             expect(shared.statusCode, 'the shared envelope collection accepts the selected recipient').toBe(200);
             expect(PatchSessionDataKeyEnvelopesResultV1Schema.parse(shared.json())).toEqual({ appliedCount: 1 });
+            await expect(embed.embed.createCredential({ ...frameInput, sessionId: legacy })).rejects.toMatchObject({ code: 'session_key_pending' });
+            expect((await readDue()).items).toEqual([{ sessionId: legacy, recipient }]);
+            expect((await publish(legacy, await sealToEmbed(legacy, envelope =>
+                openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: retiredContent.secretKey })))).statusCode).toBe(200);
             expect(await readDue()).toEqual({ items: [], embeds: [], nextCursor: null });
             const recipientDetail = await app.inject({
                 method: 'GET', url: '/v2/sessions/' + current,
@@ -395,7 +415,6 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 expect(credential.tokenId, reason).not.toBe(previousTokenId);
                 previousTokenId = credential.tokenId;
                 const bridge = projectEmbedCredentialV1(credential);
-                expect(bridge.sessionOptions).toBeUndefined();
                 const frameKey = openEncryptedDataKeyEnvelopeV1({
                     envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(bridge.sessionKey)),
                     recipientSecretKeyOrSeed: frame.secretKey,
@@ -413,19 +432,21 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             await expect(embed.embed.createCredential({ ...frameInput, sessionId: legacy })).resolves.toMatchObject({
                 sessionKey: expect.any(String),
             });
-            // A V1 wrapper persisted before the exact-recipient field existed still opens its original Session.
-            const { client: retainedEmbed } = await issue('legacy-embed');
-            await expect(retainedEmbed.embed.createCredential({ ...frameInput, sessionId: legacy })).resolves.toMatchObject({
-                sessionKey: expect.any(String),
-            });
+            const fullFormatTokenId = randomUUID();
+            const encryptionAccess = wrapApiTokenEncryptionAccessV1({ wrappingSecret: randomBytes(32), randomBytes, contentPrivateKey: retiredContent.secretKey,
+                context: { tokenId: fullFormatTokenId, accountId, serverIdentityId, contentPublicKey: encodeBase64(retiredContent.publicKey, 'base64') } });
+            const withAccountKey = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed), payload: {
+                tokenId: fullFormatTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, fullFormatTokenId, 'Synthetic integration grant'),
+                encryption: { access: encryptionAccess }, grant,
+                embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null } } });
+            expect(withAccountKey.json().error, 'an Embed never receives an Account key').toBe('credential_scope_denied');
             expect((await updateScope([legacy])).statusCode).toBe(200);
             await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'api_token_child_invalid' });
             const narrowed = await publish(current);
             expect(narrowed.statusCode).toBe(409);
             expect(narrowed.json()).toEqual({ error: 'recipient_changed' });
 
-            // The owner refreshes their own copy of the old-format Session after replacing the recovery key. The Embed opened
-            // that copy itself, so it now waits for a key of its own.
+            // The owner refreshes their own copy after replacing the recovery key. The Embed keeps the copy it received.
             const readOwned = async () => {
                 const response = await app.inject({ method: 'GET', url: '/v2/sessions/' + legacy, headers: { ...bearer(signed), ...contentHeaders } });
                 expect(response.statusCode, response.body).toBe(200);
@@ -451,9 +472,9 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     return { appliedRecipientAccountIds: [accountId], skippedRecipientAccountIds: [] };
                 },
             });
-            expect((await readOwned()).dataEncryptionKey).toBe(refreshedCopy);
-            await expect(embed.embed.createCredential({ ...frameInput, sessionId: legacy })).rejects.toMatchObject({ code: 'session_key_pending' });
-            expect((await readDue()).items).toEqual([{ sessionId: legacy, recipient }]);
+            expect((await readOwned()).dataEncryptionKey === refreshedCopy).toBe(true);
+            expect(Boolean((await embed.embed.createCredential({ ...frameInput, sessionId: legacy })).sessionKey)).toBe(true);
+            expect(await readDue()).toEqual({ items: [], embeds: [], nextCursor: null });
 
             // A managed guest seals the owner's copy to the owner's public recipient at birth.
             const managedKey = new Uint8Array(randomBytes(32));

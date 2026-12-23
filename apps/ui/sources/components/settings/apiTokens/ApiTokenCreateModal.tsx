@@ -26,7 +26,6 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
 import {
-    canMintDeploymentCiToken,
     resolveApiTokenExpiryInstant,
     type ApiTokenSettingsController,
 } from './apiTokenSettingsController';
@@ -161,8 +160,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     const pickerOpen = onAccessStage && grantPicker.picker !== null;
     const pickerFills = pickerOpen && !deployment && doesApiTokenGrantPickerFill(grantPicker.picker, grant);
     const labelReady = draft.label.trim().length > 0;
-    // A deployment token is minted on a plain Account and, with encryption access, on an E2EE one (CI-E2EE-176).
-    const deploymentReady = !deployment || canMintDeploymentCiToken(state.encryptionAvailability);
+    const deploymentReady = !deployment || state.encryptionAvailability === 'plain';
     const canSubmit = labelReady && !state.createPending && !state.recoveryTokenId
         && deploymentReady && (!restricted || isApiTokenGrantDraftSendable(grant));
 
@@ -339,11 +337,11 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             />
                         </ItemGroup>
                         {!deployment ? <ItemGroup>
-                            {state.encryptionAvailability === 'ready' ? (
+                            {!restricted && state.encryptionAvailability === 'ready' ? (
                                 <Item
                                     title={t('settingsApiTokens.encryption.choice')}
-                                    // Only a full grant on a switched Account receives the content root (v2); otherwise the original content key (v1).
-                                    subtitle={t(!restricted && state.encryptionIssuesContentRoot
+                                    // A switched Account issues its content root (v2); before that, the original content key (v1).
+                                    subtitle={t(state.encryptionIssuesContentRoot
                                         ? 'settingsApiTokens.encryption.consequence'
                                         : 'settingsApiTokens.encryption.originalKeyConsequence')}
                                     subtitleLines={0}
@@ -372,10 +370,8 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             />
                         </ItemGroup> : null}
                         {deployment && !deploymentReady ? (
-                            <ItemGroup><Item testID="settings-api-tokens-deployment-client-required"
-                                title={state.encryptionAvailability === 'unchecked' || state.encryptionAvailability === 'checking'
-                                    ? t('common.loading') : state.encryptionAvailability === 'unreadable' ? t('common.error')
-                                    : t(state.encryptionAvailability === 'stale' ? 'settingsApiTokens.encryption.stale' : 'settingsApiTokens.encryption.notReady')}
+                            <ItemGroup><Item testID="settings-api-tokens-deployment-checking"
+                                title={t(state.encryptionAvailability === 'unreadable' ? 'common.error' : 'common.loading')}
                                 showChevron={false} mode="info" />
                                 <RoundButton size="normal" display="inverted" title={t('common.retry')} action={props.controller.refreshEncryptionAvailability} />
                             </ItemGroup>

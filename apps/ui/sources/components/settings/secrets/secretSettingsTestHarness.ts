@@ -106,7 +106,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     accountId?: string;
     /** Provenance-bearing credential for composed CLI/daemon/app Account ingress. */
     token?: string;
-    serverIdentityId?: string;
+    serverIdentityId?: string | null;
     serverUrl?: string;
     features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
     mode?: 'plain' | 'e2ee';
@@ -137,7 +137,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const serverUrl = options.serverUrl ?? `https://secrets-${crypto.randomUUID()}.example.test`;
     const serverIdentityId = options.serverIdentityId ?? `srv_secret_${crypto.randomUUID()}`;
     const features = options.features ?? createRootLayoutFeaturesResponse({ capabilities: {
-        serverIdentity: { serverIdentityId },
+        ...(options.serverIdentityId === null ? {} : { serverIdentity: { serverIdentityId } }),
     } });
     if (options.voiceEnabled !== undefined && !tryWriteServerEnabledBitInPlace(features, 'voice', options.voiceEnabled)) {
         throw new Error('Voice feature fixture is not writable');
@@ -379,7 +379,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     }) : null;
     const connection = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, request,
-        serverIdentityId,
+        serverIdentityId: options.serverIdentityId === null ? undefined : serverIdentityId,
         credentialScope: 'restored-home',
     });
     const { sync } = await import('@/sync/sync');

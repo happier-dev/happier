@@ -29,17 +29,16 @@ separately from your signed-in sessions.
 1. Open **Settings → Account → Sign-in & security → API tokens**.
 2. Choose **Create token**, give it a label you will recognize, and select its
    expiry (30 days, 90 days, one year, or no expiry).
-   On an E2EE account, you can also enable **Encryption access** from a trusted
-   signed-in device. Happier verifies the current Account content key before it
+   On an E2EE account, you can also enable **Encryption access** for a full-access
+   token from a trusted signed-in device. Happier verifies the current Account content key before it
    creates the token; it never exports your recovery or signing key.
    After the Account switches to its current encryption format, a newly issued
    token with full access and Encryption access can decrypt all encrypted content
    in that Account, including content created later. Tokens issued before the
-   switch keep the original content key. Limited API tokens can open content
-   saved with their original key. A current Embed key can also receive standalone
-   keys for compatible Sessions covered by its grant. For other content encrypted
-   with the current Account key, use a full-access token with Encryption access
-   or open the content in the signed-in Happier app.
+   switch keep the original content key. A limited token never carries an
+   Account key, so it can't read or change encrypted content; use a full-access
+   token with Encryption access or the signed-in Happier app for that. An Embed
+   key receives only the keys of the Sessions you allow for it.
    A token without Encryption access that asks for an Action needing encrypted
    content, such as attaching a Setup document to a Source, fails with
    `client_required` before any approval reaches your Inbox.
@@ -126,14 +125,10 @@ an exact commit and read its own operation; it does not grant general computer
 access. Before each deploy it reads which computer currently runs that
 Environment, and nothing else about it.
 
-If your Account uses end-to-end encryption, create the token with **Encryption
-access** and store the complete `hapc_v1` credential as `HAPPIER_TOKEN`. A token
-without encryption access can't read or change your encrypted content: it is
-refused with `client_required` and a note naming the missing encryption access. If your Account has switched to the v2 Account
-encryption format, this limited-token setup cannot run an encrypted deploy.
-The Environment grant gives the token permission to deploy, while **Encryption
-access** on a limited token does not carry the v2 Account content root that
-the deploy needs.
+CI can't deploy for an account that uses end-to-end encryption: a deployment token
+is limited and carries no Account key, and the deploy needs one. Deploy from the app,
+with the Happier CLI on your own computer, or on a schedule. The **Deploy from CI**
+sheet says this before it creates a token.
 
 A token that can start Sessions or Workflows can reach what they read. Give it
 only the Actions it needs.

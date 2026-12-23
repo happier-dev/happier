@@ -14,7 +14,7 @@ const context = { serverIdentityId: 'srv_token-test', accountId: 'account-a', to
 const issuanceScope = { ...context, serverId: 'home', serverUrl: 'https://home.invalid' };
 
 describe('trusted API token encryption preparation', () => {
-    it('wraps the current root for unrestricted tokens after switch-on and keeps limited tokens on v1', async () => {
+    it('wraps the current root for full-access tokens after switch-on', async () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         const root = deriveAccountContentRootV2(new Uint8Array(32).fill(7));
         const accountXWingPublicKey = encodeBase64((await encryption.readOwnAccountXWingPublicKey())!, 'base64url');
@@ -36,8 +36,6 @@ describe('trusted API token encryption preparation', () => {
                 wrappingSecret: prepared.wrappingSecret, encryptionAccess: prepared.encryptionAccess,
             })).toEqual({ contentPrivateKey: encryption.getContentPrivateKey(), contentRoot: root });
         }
-        const limited = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope, restricted: true });
-        expect(limited.encryptionAccess.v).toBe(1);
     });
 
     it('prepares exact Embed custody and standalone SDK access for an enrolled Account before switch-on', async () => {
@@ -53,10 +51,11 @@ describe('trusted API token encryption preparation', () => {
             contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey),
             recipientEnvelopeReadiness: { status: 'available' as const },
         };
-        const prepared = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope, restricted: true, embed: { targets } });
+        const prepared = await prepareApiTokenEncryptionAccess({ credentials, currentness, ...issuanceScope, embed: { targets } });
         try {
             const access = prepared.encryptionAccess;
-            if (access.v !== 1 || !access.embedSessionRecipientPublicKey) throw new Error('Expected an Embed key');
+            if (access.v !== 3) throw new Error('Expected an Embed key');
+            expect(access).not.toHaveProperty('wrappedContentPrivateKey');
             expect(verifyEmbedSessionRecipientBindingV1({ binding: access.embedSessionRecipientBinding,
                 contentRoot: deriveAccountContentRootV2(recoverySecret), expected: { homeId: issuanceScope.serverIdentityId, accountId: issuanceScope.accountId,
                     embedTokenId: issuanceScope.tokenId, recipientPublicKey: access.embedSessionRecipientPublicKey, targets } })).toBe(true);

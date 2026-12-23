@@ -15,7 +15,7 @@ import { nowServerMs } from '@/sync/runtime/time';
 import type { RawRecord } from "@happier-dev/session-core/raw";
 import type { SessionMessageHostAdmissionOrigin } from '@/sync/domains/session/input/types';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, stripSessionInputProtectedMeta } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { projectSessionMessageModelSelectionToLegacyModelV1, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import { projectSessionMessageModelSelectionToLegacyModelV1, SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
@@ -125,6 +125,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     allowedModels?: readonly ProviderBoundModelRef[] | null;
     /** Per-input permission grant; absent/null retains the unrestricted sender's policy. */
     allowedPermissionModes?: readonly PermissionMode[] | null;
+    inheritSessionExecutionOptions?: boolean;
 }>): RawRecord {
     if (typeof params.hostAdmissionOrigin === 'object') {
         return buildProtectedSessionInputTextRecordV1({ text: params.text,
@@ -132,7 +133,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
             meta: stripOutgoingUserMessageProtectedMeta(params.metaOverrides) });
     }
     const modelContext = resolveOutgoingModelContext(params.session, params.agentId);
-    const structuredModelSelection = constrainOutgoingModelSelection(
+    const structuredModelSelection = params.inheritSessionExecutionOptions ? null : constrainOutgoingModelSelection(
         modelContext.selection,
         params.allowedModels,
         modelContext.agentTargetKey,
@@ -152,7 +153,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
         session: params.session,
         metaOverrides: callerMeta as Partial<MessageMeta>,
     });
-    if (params.allowedPermissionModes) {
+    if (params.allowedPermissionModes && !params.inheritSessionExecutionOptions) {
         const effectiveMode = resolveEffectiveApiTokenPermissionModeV1(
             { permissionModes: [...params.allowedPermissionModes] },
             mergedMeta.permissionMode ?? params.permissionMode,
@@ -164,6 +165,12 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
         ...stripOutgoingUserMessageProtectedMeta(mergedMeta),
         ...buildHostAdmissionMeta(params.hostAdmissionOrigin),
     };
+    if (params.inheritSessionExecutionOptions) {
+        delete meta.permissionMode;
+        delete meta.model;
+        delete meta.fallbackModel;
+        delete meta[SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY];
+    }
     return {
         role: 'user',
         content: {

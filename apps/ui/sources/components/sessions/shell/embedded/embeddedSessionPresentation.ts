@@ -48,6 +48,8 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     allowedModels?: readonly ProviderBoundModelRef[] | null;
     /** Default `null`: permission mode is a label. With two or more modes, only those are offered. */
     permissionModePicker?: readonly PermissionMode[] | null;
+    /** Let the Session's computer use its current model and permission mode when they are private to the owner. */
+    inheritSessionExecutionOptions?: boolean;
     /** Which reason a non-actionable prompt gives. Default `'openSession'`. */
     readOnlyNotice?: 'openSession' | 'readOnly';
     /** One quiet line under the composer, saying where replies go (the peek). */

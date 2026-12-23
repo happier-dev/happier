@@ -77,12 +77,9 @@ export type ApiTokenSettingsDestructiveTarget = ActiveServerAccountScopeLifetime
  */
 export type ApiTokenEncryptionAvailability = 'unchecked' | 'checking' | 'plain' | 'ready' | 'unavailable' | 'stale' | 'unreadable';
 
-/**
- * Whether a deployment CI token can be minted for this Account (plan 40 P40-R38, CI-E2EE-176): a plain Account takes an
- * ordinary bearer; an E2EE Account takes one with encryption access (`hapc_v1`). Any other state is the prerequisite.
- */
-export function canMintDeploymentCiToken(availability: ApiTokenEncryptionAvailability): boolean {
-    return availability === 'plain' || availability === 'ready';
+/** A deployment CI token is limited, so it carries no Account key and can't deploy for an encrypted Account. */
+export function isEncryptedAccountAvailability(availability: ApiTokenEncryptionAvailability): boolean {
+    return availability === 'ready' || availability === 'unavailable' || availability === 'stale';
 }
 
 /**
@@ -707,7 +704,6 @@ export function createApiTokenSettingsController(
                 // Optional encrypted creation stays hidden; ordinary creation remains usable.
                 if (lifetime.isCurrent() && !pending.signal.aborted) {
                     publishEncryptionAvailability(error instanceof AccountEncryptionCurrentnessReadinessError
-                        || (error instanceof Error && error.message === 'api_token_encryption_not_ready')
                         ? 'unavailable'
                         : 'unreadable');
                 }
@@ -741,7 +737,9 @@ export function createApiTokenSettingsController(
                 cancelled: false,
                 dismissed: false,
                 tokenId: randomUUID(),
-                encrypted: draft.encryptionAccess === true,
+                // Only full access carries the Account's key. An Embed gets a key of its own.
+                encrypted: draft.encryptionAccess === true
+                    && (grant === null || !isApiTokenGrantRestrictedV1(grant) || draft.embedConfig !== undefined),
             };
             creation = attempt;
             // A mutation is admitted: the optional availability read no longer
@@ -763,7 +761,6 @@ export function createApiTokenSettingsController(
                     activeRequest = pending;
                     const context = await readEncryptionContext(lifetime, pending.signal);
                     prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
-                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant),
                         ...(draft.embedConfig ? { embed: { targets: grant?.targets ?? null } } : {}), signal: pending.signal });
                     binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId };
                     if (activeRequest === pending) activeRequest = null;
@@ -830,7 +827,9 @@ export function createApiTokenSettingsController(
                     createError: code,
                     // A refused encrypted attempt says why this device cannot hold the key, until rechecked.
                     ...(code === 'api_token_encryption_stale' ? { encryptionAvailability: 'stale' as const }
-                        : code === 'api_token_encryption_not_ready' ? { encryptionAvailability: 'unavailable' as const } : {}),
+                        : code === 'api_token_encryption_not_ready' ? {
+                            encryptionAvailability: error instanceof AccountEncryptionCurrentnessReadinessError ? 'unavailable' as const : 'unreadable' as const,
+                        } : {}),
                     recoveryTokenId: null });
             } finally {
                 prepared?.wrappingSecret.fill(0);

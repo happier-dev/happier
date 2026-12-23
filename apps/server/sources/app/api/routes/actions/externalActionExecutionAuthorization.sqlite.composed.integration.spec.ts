@@ -90,7 +90,6 @@ import {
     type ExternalActionRequestEnvelopeV1,
     type ExternalActionServerPrincipalV1,
     type ExternalActionDaemonDispatchRequest,
-    type ExternalActionEncryptionBindingV2,
     type ExternalActionExecutionAuthorizationV1,
     type ExternalActionMachineRpcExecutionV1,
 } from "@happier-dev/protocol/actions";
@@ -116,10 +115,7 @@ import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } fro
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
-import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { buildWorkspaceSyncDestinationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -24123,99 +24119,6 @@ describe("external Action execution authorization", () => {
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding.target)
                 .toEqual({ kind: 'session', sessionId: 'S1' });
         } finally { await app.close(); }
-    });
-
-    it('admits an SDK E2EE parent create built by Settings through the real server route', async () => {
-        const fixture = await createFixture({ qualifiedPat: false });
-        const serverIdentityId = await getOrCreateServerIdentityId();
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const contentPublicKey = Uint8Array.from(content.publicKey);
-        const material = { type: 'dataKey' as const, machineKey: content.secretKey };
-        await db.account.update({ where: { id: fixture.account.id }, data: {
-            encryptionMode: 'e2ee', publicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey,
-            contentPublicKeySig: signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey,
-            }),
-        } });
-        const machineKey = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: contentPublicKey,
-            randomBytes: tweetnacl.randomBytes });
-        const machineMetadataNonce = tweetnacl.randomBytes(SESSION_DATA_KEY_NONCE_BYTES);
-        const machineMetadataCipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, machineMetadataNonce);
-        const machineMetadataCiphertext = Buffer.concat([
-            machineMetadataCipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))),
-            machineMetadataCipher.final(),
-        ]);
-        await db.machine.update({ where: { id: fixture.machine.id }, data: {
-            active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-            metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundleV0({ nonce: machineMetadataNonce,
-                ciphertext: machineMetadataCiphertext, authTag: machineMetadataCipher.getAuthTag() }))),
-            dataEncryptionKey: Uint8Array.from(machineKey.dataEncryptionKey),
-        } });
-        const embedConfig = { v: 1 as const, ui: { attachments: true }, newChat: { enabled: true as const },
-            organization: { folderId: 'leads', tagIds: ['inbound'] }, style: null };
-        const grant = buildEmbedParentGrantV1({
-            send: true, approve: true, changeModel: false, models: null, permissionModes: ['default'],
-            sites: ['http://127.0.0.1:5199'], create: {
-                machineId: fixture.machine.id, agentTargetKey: 'agent:happier.agent.codex/codex',
-                directory: 'managed', placement: embedConfig.organization,
-            },
-        }, embedConfig);
-        const tokenId = crypto.randomUUID();
-        const wrappingSecret = new Uint8Array(32).fill(17);
-        const encryptionAccess = wrapApiTokenEncryptionAccessV1({
-            context: { serverIdentityId, accountId: fixture.account.id, tokenId,
-                contentPublicKey: encodeBase64(contentPublicKey) },
-            wrappingSecret, contentPrivateKey: content.secretKey,
-            randomBytes: length => new Uint8Array(length).fill(19),
-        });
-        const parent = await auth.createApiToken({ accountId: fixture.account.id, tokenId,
-            label: await prepareE2eeAccountApiTokenLabel(fixture.account.id, tokenId, 'Settings-built E2EE embed parent'), grant, embedConfig, encryption: { access: encryptionAccess } });
-        const credential = formatAccountApiTokenCredentialV1({ bearer: parent.token, serverIdentityId,
-            accountId: fixture.account.id, contentPublicKey: encodeBase64(contentPublicKey),
-            wrappingSecret: Buffer.from(wrappingSecret).toString('base64url') });
-        const forwarded: ExternalActionDaemonDispatchRequest[] = [];
-        const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
-            forwardRpc: async ({ callParams }) => {
-                const request = callParams as ExternalActionDaemonDispatchRequest;
-                forwarded.push(request);
-                const authorization = request.executionAuthorization;
-                if (!authorization || request.envelope.v !== 2) throw new Error('Expected protected authorized spawn');
-                const execution = { ok: true as const, result: projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1Schema.parse({
-                    type: 'success', disposition: 'created', sessionId: 'settings-embed-session',
-                    executionTarget: { serverId: serverIdentityId, machineId: fixture.machine.id },
-                    organizationPlacement: { folderId: 'leads', tagIds: ['inbound'] },
-                    initialInput: { status: 'notRequested' },
-                })) };
-                const binding: ExternalActionEncryptionBindingV2 = {
-                    serverIdentityId: authorization.binding.serverIdentityId,
-                    accountId: authorization.binding.accountId,
-                    credentialId: authorization.binding.credentialId,
-                    actionId: authorization.binding.actionId,
-                    requestId: authorization.binding.requestId,
-                    target: authorization.binding.target,
-                };
-                const prepared = prepareExternalActionResponseV2({ binding,
-                    request: request.envelope, executedMachineId: fixture.machine.id, execution, material,
-                    randomBytes: length => new Uint8Array(length).fill(23) });
-                return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
-            } });
-        const { app } = await createApp(fixture.team.id, false, undefined, dispatch, false,
-            routes => registerAccountApiTokenManagementRoutes(routes));
-        const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
-        const { connect } = await importTestModule<{
-            connect(options: Readonly<{ endpoint: string; token: string }>): Readonly<{
-                embed: Readonly<{ createSession(input?: unknown, options?: Readonly<{ requestId?: string }>): Promise<Readonly<{ id: string }>> }>;
-                close(): Promise<void>;
-            }>;
-        }>('../../../../../../../packages/sdk/src/connect');
-        const client = connect({ endpoint, token: credential });
-        try {
-            await expect(client.embed.createSession({ title: 'Verdant' }, { requestId: 'settings-e2ee-create' }))
-                .resolves.toMatchObject({ id: 'settings-embed-session' });
-            expect(forwarded).toHaveLength(1);
-        } finally { await client.close(); await app.close(); }
     });
 
     it("refuses an ungranted relay Session before transport and attenuates verified machine membership without rewriting grants", async () => {

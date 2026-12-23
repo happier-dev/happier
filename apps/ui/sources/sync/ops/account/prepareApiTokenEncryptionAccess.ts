@@ -13,15 +13,14 @@ import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 
-/** Whether a token issued now also receives the Account's current content root (v2), not only its original content key (v1). */
+/** Whether a full-access token issued now also receives the Account's current content root (v2), not only its original content key (v1). */
 export function issuesApiTokenContentRoot(params: Readonly<{
     currentness: AccountEncryptionCurrentnessResponse;
-    restricted?: boolean;
 }>): boolean {
-    return !params.restricted && (params.currentness.signedXWingRecipient !== undefined || admitAccountWritePolicy({
+    return params.currentness.signedXWingRecipient !== undefined || admitAccountWritePolicy({
         mode: 'e2ee',
         accountScopedWriteV2At: params.currentness.accountScopedWriteV2At ?? null,
-    }).writeRule === 'current');
+    }).writeRule === 'current';
 }
 
 export async function prepareApiTokenEncryptionAccess(params: Readonly<{
@@ -32,8 +31,7 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     serverIdentityId: string;
     accountId: string;
     tokenId: string;
-    restricted?: boolean;
-    /** A new Embed's targets; its key is made and proven for exactly these. */
+    /** A new Embed's targets; its key is made and proven for exactly these. Without it, the token has full access. */
     embed?: Readonly<{ targets: EmbedSessionTargetsV1 }>;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array }>> {
@@ -44,7 +42,7 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
         || !params.currentness.contentKeyFingerprint) {
         throw new Error('api_token_encryption_not_ready');
     }
-    const writeV2 = issuesApiTokenContentRoot(params);
+    const writeV2 = !params.embed && issuesApiTokenContentRoot(params);
     const rotatedFingerprint = writeV2 || params.embed ? params.currentness.rotatedContentKeyFingerprint : undefined;
     const encryption = await (rotatedFingerprint
         ? resolveScopedAccountEncryption({
@@ -78,7 +76,21 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             contentPublicKey: encodeBase64(contentPublicKey),
         };
         let encryptionAccess: AccountApiTokenEncryptionAccess;
-        if (writeV2) {
+        if (params.embed) {
+            // The website's backend holds this credential, so it carries no Account key.
+            const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+            try {
+                // Without the content root nobody could prove this key later, so no Embed is made here.
+                contentRoot = await encryption.copyCurrentAccountContentRoot();
+                if (!contentRoot) throw new Error('api_token_encryption_not_ready');
+                const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+                encryptionAccess = { v: 3, serverIdentityId: context.serverIdentityId, contentPublicKey: context.contentPublicKey,
+                    embedSessionRecipientPublicKey: recipientPublicKey,
+                    embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
+                        target: { homeId: params.serverIdentityId, accountId: params.accountId, embedTokenId: params.tokenId,
+                            recipientPublicKey, targets: params.embed.targets } }) };
+            } finally { recipient.secretKey.fill(0); }
+        } else if (writeV2) {
             contentRoot = await encryption.copyCurrentAccountContentRoot();
             const recipient = await encryption.readOwnAccountXWingPublicKey();
             if (!contentRoot || !recipient) throw new Error('api_token_encryption_not_ready');
@@ -98,19 +110,6 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             }
         } else {
             encryptionAccess = wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey, randomBytes: getRandomBytes });
-            if (params.embed) {
-                const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
-                try {
-                    // Without the content root nobody could prove this key later, so no Embed is made here.
-                    contentRoot = await encryption.copyCurrentAccountContentRoot();
-                    if (!contentRoot) throw new Error('api_token_encryption_not_ready');
-                    const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
-                    encryptionAccess = { ...encryptionAccess, embedSessionRecipientPublicKey: recipientPublicKey,
-                        embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
-                            target: { homeId: params.serverIdentityId, accountId: params.accountId, embedTokenId: params.tokenId,
-                                recipientPublicKey, targets: params.embed.targets } }) };
-                } finally { recipient.secretKey.fill(0); }
-            }
             const opened = openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess });
             try {
                 if (!opened || !tweetnacl.verify(opened, contentPrivateKey)) throw new Error('api_token_encryption_not_ready');

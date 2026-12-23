@@ -52,14 +52,16 @@ The host callback receives `sessionId` when opening a Session, the frame's
 check it against the child associated with that signed-in host user before using
 it as `requireCreatedBy`. It is an attribution claim, not a browser credential.
 Keep the SDK result's `tokenId` on the backend for this association. Return only
-the bridge credential fields (`token`, `expiresAt`, and optional `sessionKey` and
-`sessionOptions`) to `getCredential`; its strict schema rejects extra fields.
+the bridge credential fields (`token`, `expiresAt`, and optional `sessionKey`)
+to `getCredential`; its strict schema rejects extra fields.
 
 The SDK helpers are thin compositions over existing token, spawn and listing
 owners. Creation keeps the incumbent request identity across retries. Folder/tag
 listing uses saved organization unless explicit folder/tag overrides are supplied,
 and requires a resolved filter; tags match ANY. A host must still apply its own
-per-user visibility rules to the results.
+per-user visibility rules to the results. On an encrypted Account,
+`embed.createSession` and `embed.listSessions` return `client_required`. Start the
+Session in Happier, then allow it for the Embed.
 
 ## Frame and bridge boundary
 
@@ -123,12 +125,13 @@ validation, separate from source-level server tests.
 
 ## Encryption and host trust
 
-Plain Sessions carry no transcript key. The SDK opens the standalone key for an
-E2EE Session and verifies it against the Session’s layout-1 shared metadata.
+Plain Sessions carry no transcript key. An Embed key carries no Account key.
+The SDK opens the Session key sealed to that Embed and verifies it against the
+Session’s layout-1 shared metadata.
 Account-secret-keyed Sessions and those with layout-0 metadata return
 `session_key_not_transferable`.
 
-The owner's signed-in Happier app delivers current Session keys to an Embed when it
+The owner's signed-in Happier app delivers Session keys to an Embed when it
 starts, reconnects, or saves the Embed. It does so only for a key and targets the owner
 proved ([encryption](encryption-sharing.md#embed-key-handoff-development)). An in-scope Session
 awaiting its key returns `session_key_pending`: the owner has to open Happier.
@@ -139,35 +142,24 @@ record names the Session being delivered. A Session without that binding can
 still be selected by its Session ID. Switching through plaintext drops the
 binding and keeps the rest of the owner record.
 
-An Embed key made before these proofs, or before the owner replaced their recovery key,
-still opens supported retained Sessions but receives no current Session keys, however
-long it waits. The Embed's settings page asks for a new key. Changing an Embed's targets
-needs the app or a computer that holds the Account's keys; elsewhere it is refused with
-`embed_session_binding_required`. A direct SDK credential with current Account material
-opens current Session envelopes. It reports `session_content_locked` when the
-Session remains protected by an unavailable predecessor root.
+An Embed key made before the owner replaced their recovery key keeps the Session
+keys it already received. Its settings page asks for a new key to receive any
+further delivery. Changing an Embed's targets needs the App or a computer that
+holds the Account's keys. Other clients receive `embed_session_binding_required`.
 
-The E2EE frame generates an X25519 pair in memory. The backend SDK opens the
-Session DEK with the parent credential's content access and seals it to that frame
-key using the canonical 105-byte `EncryptedDataKeyEnvelopeV1`. It separately seals
-the bounded composer-options projection. In the normal handoff, the host page
-transports opaque blobs without receiving the DEK or opened owner metadata. Session hydration
-and model/config options still use their existing canonical owners.
+The frame generates an X25519 pair in memory. The backend SDK opens the Session
+key with the Embed's recipient and seals it to the frame's public key in the
+105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports that
+opaque envelope without reading the key.
 
-The current permission mode is disclosed only when the child grant allows
-`session.permission_mode.set`; the current model is disclosed only when it allows
-`session.model.set`. These controls use a grant-filtered snapshot refreshed at
-credential minting. The frame shows its own validated, acknowledged changes;
-changes made by another client become visible at credential renewal or reload.
+On a Plain Account the child grant controls whether the frame offers the model
+and permission selectors. On an encrypted Account the selectors stay in Happier,
+where the owner can read the Session's metadata.
 
-Both the credential-serving backend and active host-page code are trusted. The
-backend’s `hapc` can open compatible Session content within its grant. The
-opaque handoff avoids plaintext disclosure during ordinary pass-through, but the
-credential endpoint accepts the recipient public key from the host page. An
-authorized hostile host script can supply its own key and open the returned
-Session key and options. The handoff does not authenticate the recipient as a
-Happier frame or protect against a compromised host page. Use a dedicated Account
-whose content you trust the dashboard backend and page code to access.
+The credential-serving backend and active host-page code are trusted. The backend
+can open the Sessions delivered to its Embed. The credential endpoint accepts
+the recipient public key from the host page. Allow only Sessions whose content
+you trust the dashboard backend and page code to access.
 Revocation ends future credential access and cascades to
 children; it cannot recall keys or content already disclosed.
 

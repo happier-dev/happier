@@ -1492,7 +1492,8 @@ class Sync {
         anonID!: string;
         private credentials: AuthCredentials | null = null;
         private appliedServerTarget: SyncServerTarget | null = null;
-        private embedSessionScope: (Omit<SyncEmbedSessionOptions, 'composerOptionsInput'> & {
+        private embedSessionScope: (SyncEmbedSessionOptions & {
+            /** The last control change this frame made. The Session's own options arrive with its owner metadata. */
             composerOptionsInput?: ComposerOptionsInputV1 | null;
             fullSnapshot?: Promise<'applied' | 'superseded' | 'stopped'>;
         } & Readonly<{
@@ -17360,7 +17361,6 @@ export type SyncEmbedSessionOptions = Readonly<{
     approvalGranted: boolean;
     accountMode?: 'plain' | 'e2ee';
     sessionKey?: string | null;
-    composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
     isCurrent: () => boolean;
     onCredentialRejected?: () => void;

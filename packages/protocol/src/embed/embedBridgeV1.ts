@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AccountApiTokenSummaryV1Schema, SESSION_EMBED_KEY_PENDING_ERROR } from '../auth/accountApiTokens.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { SessionIdSchema as CanonicalSessionIdSchema } from '../sessions/idsV1.js';
@@ -25,7 +25,6 @@ function isCanonicalBase64Url(value: string, acceptsLength: (length: number) => 
 
 export const EmbedPublicKeyV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => isCanonicalBase64Url(value, (length) => length === BOX_BUNDLE_PUBLIC_KEY_BYTES), 'Expected canonical base64url of a 32-byte public key')));
 export const EmbedSessionKeyV1Schema = lazyZodSchema(() => SessionDataKeyEnvelopeBytesV1Schema.check(zMini.refine((value) => decodeBase64(value)[0] === ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE, 'Unsupported session data-key envelope version')));
-export const EmbedSealedSessionOptionsV1Schema = lazyZodSchema(() => z.string().check(z.refine((value) => isCanonicalBase64Url(value, (length) => length >= BOX_BUNDLE_MIN_BYTES), 'Expected canonical base64url of a sealed box bundle')));
 const SessionIdSchema = asProtocolZod(CanonicalSessionIdSchema);
 
 export const EmbedErrorCodeV1Schema = lazyZodSchema(() => z.enum([
@@ -45,7 +44,6 @@ export const EmbedCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   token: z.string().check(z.minLength(1)),
   expiresAt: z.string().check(z.iso.datetime({ offset: true })),
   sessionKey: zMini.optional(EmbedSessionKeyV1Schema),
-  sessionOptions: z.optional(EmbedSealedSessionOptionsV1Schema),
 }));
 export type EmbedCredentialV1 = z.infer<typeof EmbedCredentialV1Schema>;
 
@@ -64,7 +62,6 @@ export function projectEmbedCredentialV1(value: unknown): EmbedCredentialV1 {
     token: parsed.token,
     expiresAt: parsed.expiresAt,
     ...(parsed.sessionKey === undefined ? {} : { sessionKey: parsed.sessionKey }),
-    ...(parsed.sessionOptions === undefined ? {} : { sessionOptions: parsed.sessionOptions }),
   };
 }
 

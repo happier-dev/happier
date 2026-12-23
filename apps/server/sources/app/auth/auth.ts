@@ -425,7 +425,7 @@ async function matchesApiTokenEncryptionBinding(
     serverIdentityId: string,
 ): Promise<boolean> {
     if (!matchesApiTokenClassicalEncryptionBinding(readApiTokenAccountContentBinding(account), access, serverIdentityId)) return false;
-    if (access.v === 1) return true;
+    if (access.v !== 2) return true;
     const enrolled = await readAccountPqRecipientEnrollmentInTx(tx, accountId);
     return enrolled?.binding.xWingDraft11Pk === access.accountXWingPublicKey;
 }
@@ -612,11 +612,20 @@ function selectApiTokenSummary(now: Date) {
     } satisfies Prisma.AccountApiTokenSelect;
 }
 
-/** An Embed's own key for current Sessions and its owner's proof; null for every other credential. */
-function readStoredEmbedSessionRecipient(encryptionAccess: unknown): EmbedSessionRecipientStateV1 | null {
-    const access = AccountApiTokenEncryptionAccessSchema.safeParse(encryptionAccess);
-    if (!access.success || access.data.v !== 1 || !access.data.embedSessionRecipientPublicKey) return null;
-    const { embedSessionRecipientPublicKey: publicKey, embedSessionRecipientBinding: binding } = access.data;
+/** The only token formats that may carry encryption access for this grant. */
+function admitsApiTokenEncryptionAccess(
+    access: AccountApiTokenEncryptionAccess,
+    grant: ApiTokenGrantV1,
+    embedConfig: EmbedConfigV1 | null,
+): boolean {
+    const embed = access.v === 3;
+    return grant.oauth === undefined && (embedConfig !== null) === embed && isApiTokenGrantRestrictedV1(grant) === embed;
+}
+
+/** An Embed's own key for current Sessions and its owner's proof. */
+function projectEmbedSessionRecipient(access: AccountApiTokenEncryptionAccess | null | undefined): EmbedSessionRecipientStateV1 | null {
+    if (access?.v !== 3) return null;
+    const { embedSessionRecipientPublicKey: publicKey, embedSessionRecipientBinding: binding } = access;
     return { publicKey, ...(binding ? { binding } : {}) };
 }
 
@@ -627,7 +636,10 @@ function projectApiTokenSummary(
 ): ApiTokenSummary {
     const grant = readApiTokenGrant(row.accessGrant);
     const labelSource = grant.oauth?.labelSource;
-    const embedSessionRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+    const embedConfig = readApiTokenEmbedConfig(row.embedConfig);
+    const access = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+    const encryptionAccess = access.success && admitsApiTokenEncryptionAccess(access.data, grant, embedConfig) ? access.data : null;
+    const embedSessionRecipient = projectEmbedSessionRecipient(encryptionAccess);
     return {
         tokenId: row.id,
         ...(labelSource === undefined ? {} : { labelSource }),
@@ -636,12 +648,12 @@ function projectApiTokenSummary(
         createdAt: row.createdAt,
         lastUsedAt: row.lastUsedAt,
         expiresAt: row.expiresAt,
-        hasEncryptionAccess: row.encryptionAccess != null,
+        hasEncryptionAccess: encryptionAccess !== null,
         hasUnattendedTeamAccess: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence) !== null,
         grant,
         parentTokenId: row.parentTokenId,
         activeChildCount: row._count.children,
-        embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+        embedConfig,
         ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
     };
 }
@@ -2212,16 +2224,11 @@ class AuthModule {
             }
             if (encryption) {
                 if (child) throw new ApiTokenOperationError("api_token_child_invalid");
-                if (encryption.access.v === 1 && encryption.access.embedSessionRecipientPublicKey !== undefined
-                    && (embedConfig === null || !isApiTokenGrantRestrictedV1(grant) || grant.oauth !== undefined)) {
+                if (!admitsApiTokenEncryptionAccess(encryption.access, grant, embedConfig)) {
                     throw new ApiTokenOperationError("credential_scope_denied");
                 }
-                if (encryption.access.v === 1 && (encryption.access.embedSessionRecipientPublicKey === undefined)
-                    !== (encryption.access.embedSessionRecipientBinding === undefined)) {
+                if (encryption.access.v === 3 && encryption.access.embedSessionRecipientBinding === undefined) {
                     throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
-                }
-                if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
-                    throw new ApiTokenOperationError("credential_scope_denied");
                 }
                 const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: {
                     publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
@@ -2275,7 +2282,7 @@ class AuthModule {
             throw error;
         });
 
-        const embedSessionRecipient = readStoredEmbedSessionRecipient(encryption?.access);
+        const embedSessionRecipient = projectEmbedSessionRecipient(encryption?.access);
         return {
             tokenId: created.row.id,
             token: createApiTokenBearer(tokenId, secret),
@@ -2409,7 +2416,8 @@ class AuthModule {
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
             // The owner's proof names the targets, so new targets need a new one. This Home can't check it.
-            const embedRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+            const storedAccess = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
+            const embedRecipient = projectEmbedSessionRecipient(storedAccess.success ? storedAccess.data : null);
             if (params.embedSessionRecipientBinding === undefined
                 ? embedRecipient?.binding !== undefined && grant !== undefined && !isDeepStrictEqual(grant.targets, storedGrant.targets)
                 : embedRecipient === null) {
@@ -2494,15 +2502,16 @@ class AuthModule {
         const contentPublicKey = readApiTokenAccountContentBinding(account);
         if (!contentPublicKey) return parents;
         for (const row of rows) {
-            if (!StoredEmbedConfigV1Schema.safeParse(row.embedConfig).success) continue;
+            const embedConfig = readApiTokenEmbedConfig(row.embedConfig);
+            if (embedConfig === null) continue;
             const grant = StoredApiTokenGrantV1Schema.safeParse(row.accessGrant);
-            if (!grant.success || !isApiTokenGrantRestrictedV1(grant.data) || grant.data.oauth) continue;
             const access = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
-            const recipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
             // An Embed without the owner's proof isn't waiting for a key.
-            if (!access.success || access.data.v !== 1 || !recipient?.binding
+            if (!grant.success || !access.success || access.data.v !== 3 || !access.data.embedSessionRecipientBinding
+                || !admitsApiTokenEncryptionAccess(access.data, grant.data, embedConfig)
                 || !matchesApiTokenClassicalEncryptionBinding(contentPublicKey, access.data, input.serverIdentityId)) continue;
-            parents.set(row.id, { grant: grant.data, recipientPublicKey: recipient.publicKey, binding: recipient.binding });
+            parents.set(row.id, { grant: grant.data, recipientPublicKey: access.data.embedSessionRecipientPublicKey,
+                binding: access.data.embedSessionRecipientBinding });
         }
         return parents;
     }
@@ -2520,7 +2529,7 @@ class AuthModule {
         return await inReadSnapshot(async (tx) => {
             const row = await tx.accountApiToken.findFirst({
                 where: { id: principal.credentialId, accountId: principal.accountId },
-                select: { parentTokenId: true, encryptionAccess: true, accessGrant: true, expiresAt: true, Account: { select: {
+                select: { parentTokenId: true, encryptionAccess: true, accessGrant: true, embedConfig: true, expiresAt: true, Account: { select: {
                     status: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
                 } } },
             });
@@ -2528,7 +2537,9 @@ class AuthModule {
             if (row.parentTokenId !== null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
             if (row.encryptionAccess == null) throw new ApiTokenOperationError("api_token_encryption_unavailable");
             const parsed = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
-            if (parsed.success && parsed.data.v === 2 && isApiTokenGrantRestrictedV1(readApiTokenGrant(row.accessGrant))) {
+            if (parsed.success && !admitsApiTokenEncryptionAccess(
+                parsed.data, readApiTokenGrant(row.accessGrant), readApiTokenEmbedConfig(row.embedConfig),
+            )) {
                 throw new ApiTokenOperationError("api_token_encryption_unavailable");
             }
             if (!parsed.success || !await matchesApiTokenEncryptionBinding(tx, principal.accountId, row.Account, parsed.data, serverIdentityId)) {

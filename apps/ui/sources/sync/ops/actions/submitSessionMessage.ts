@@ -67,6 +67,7 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
                 modelMode: options.session.modelMode, agentId: readSessionPresentationAgentId(options.session),
                 settings: settings ?? options.resumeCapabilityOptions.accountSettings ?? {}, metaOverrides: options.metaOverrides,
                 allowedModels: options.allowedModels, allowedPermissionModes: options.allowedPermissionModes,
+                inheritSessionExecutionOptions: options.inheritSessionExecutionOptions,
                 ...(options.hostAdmissionOrigin ? { hostAdmissionOrigin: options.hostAdmissionOrigin } : {}) });
             const selection = readSessionMessageModelSelectionV1(record.meta);
             if (selection.status === 'invalid') throw new HappyError('Invalid model selection', false, { code: 'invalid_parameters' });

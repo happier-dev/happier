@@ -28,7 +28,7 @@ describe('embed bridge V1', () => {
     expect(EmbedInitV1Schema.safeParse({ kind: 'init', identity, credential, allowApprove: true }).success).toBe(false);
   });
 
-  it('validates canonical fixed-format key envelopes and sealed options without accepting lenient base64', () => {
+  it('validates canonical fixed-format key envelopes without accepting lenient base64', () => {
     const envelope = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES);
     envelope[0] = ENCRYPTED_DATA_KEY_ENVELOPE_V1_VERSION_BYTE;
     const wrongVersion = envelope.slice();
@@ -37,8 +37,6 @@ describe('embed bridge V1', () => {
     for (const sessionKey of [encodeBase64(envelope.slice(1)), encodeBase64(wrongVersion), 'not-a-key', `${encodeBase64(envelope)}\n`]) {
       expect(EmbedCredentialV1Schema.safeParse({ ...credential, sessionKey }).success).toBe(false);
     }
-    expect(EmbedCredentialV1Schema.safeParse({ ...credential, sessionOptions: encodeBase64(new Uint8Array(72), 'base64url') }).success).toBe(true);
-    expect(EmbedCredentialV1Schema.safeParse({ ...credential, sessionOptions: encodeBase64(new Uint8Array(71), 'base64url') }).success).toBe(false);
     expect(EmbedCredentialV1Schema.safeParse({ ...credential, expiresAt: 'tomorrow' }).success).toBe(false);
   });
 

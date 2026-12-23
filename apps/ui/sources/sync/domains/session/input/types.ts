@@ -148,6 +148,7 @@ export type SubmitSessionUserMessageOptions = Readonly<{
      */
     allowedModels?: readonly ProviderBoundModelRef[] | null;
     allowedPermissionModes?: readonly SessionPermissionMode[] | null;
+    inheritSessionExecutionOptions?: boolean;
     nowMs?: number;
     agentTargetKey?: string | null;
     currentRunnerProcessIdentity?: CurrentSessionRunnerProcessIdentity | null;

@@ -13683,14 +13683,12 @@ Task response still uses its existing reasons. The released 0.2 clients have
 no Task resource list contract.
 
 In unreleased 0.3, the Session envelope due page and existing envelope PATCH
-carry Account-recipient and Embed-parent delivery. A matching App and Home
-issue the optional Embed recipient in the V1 encryption-access wrapper. The
-Home detail request can opt into the scoped envelope, and `session_key_pending`
-means the admitted key holder still owes delivery. Existing V1 wrappers without
-the new recipient still open supported retained Session envelopes. Earlier
-strict Homes reject the new field on issuance. An earlier Home can ignore the
-scoped detail header, which preserves supported retained reads. Upgrade Home
-and App before issuing a key for current Session delivery.
+carry Account-recipient and Embed-parent delivery. Matching Home, App and SDK
+versions use the Embed-only `v: 3` encryption-access record and its dedicated
+Session copy. `session_key_pending` applies to the Embed owner's layout-1
+Sessions while delivery is outstanding. Full-access credentials keep their
+`v: 1` and `v: 2` Account-key wrappers. Reissue older development Embed keys
+after upgrading Home, App and the backend SDK.
 
 In unreleased 0.3, the original-input reply read accepts `?wait=settled` and
 answers the new `SessionMessageReplyWaitResultV1` (`settled: 'reply' |

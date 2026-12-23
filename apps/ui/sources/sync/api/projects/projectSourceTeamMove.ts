@@ -11,7 +11,6 @@ import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protoc
 import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
     AccountApiTokensRevokeActionOutputV1Schema, formatAccountApiTokenCredentialV1,
     type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { encodeBase64 } from '@/encryption/base64';
@@ -208,7 +207,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                         serverIdentityId: account.serverIdentityId,
                                         accountId: account.accountId,
                                         tokenId: newTokenId,
-                                        restricted: isApiTokenGrantRestrictedV1(token.grant),
+                                        ...(token.embedConfig ? { embed: { targets: token.grant?.targets ?? null } } : {}),
                                         signal: context.signal,
                                     });
                                 } catch {

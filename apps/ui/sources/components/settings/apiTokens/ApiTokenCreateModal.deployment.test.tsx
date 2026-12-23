@@ -1,6 +1,5 @@
-// @vitest-environment jsdom
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createApiTokenSettingsControllerHarness, disposeApiTokenSettingsControllerHarnesses } from './apiTokenSettingsControllerTestHarness';
@@ -14,7 +13,14 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-afterEach(async () => { await standardCleanup(); await disposeApiTokenSettingsControllerHarnesses(); });
+beforeAll(async () => {
+    await import('@/sync/domains/state/storageStore');
+    await import('@/sync/ops/actions/defaultActionExecutor');
+}, 600_000);
+afterEach(async () => {
+    await standardCleanup();
+    await disposeApiTokenSettingsControllerHarnesses();
+});
 
 // The platform shell owns chrome. Render its published footer without feeding
 // mocked layout objects back into the content, as in the token owner's tests.
@@ -56,24 +62,27 @@ it('creates only the selected Environment deployment grant while allowing its sa
     expect(request?.body.authorizeUnattendedTeamAccess).not.toBe(true);
 });
 
-it('mints a deployment token with encryption access on an encrypted Account, as on a plain one (CI-E2EE-176)', async () => {
-    const { controller, requests } = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
-    ({ ApiTokenCreateModal } = await import('./ApiTokenCreateModal'));
-    await controller.refreshEncryptionAvailability();
-    // The CI sheet's preset asks for encryption access; the owner keeps it where the Account can mint it.
-    controller.setCreateDraft({ label: 'Production CI', expiryPreset: '90d', access: 'limited', encryptionAccess: true, grant: {
-        ...API_TOKEN_FULL_GRANT_V1,
-        actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
-        targets: { sessions: [], machines: [], environments: ['env-production'] },
-    } });
-    const { screen, footer } = await renderDeploymentModal(controller, 'Production');
-    expect(controller.getState().encryptionAvailability).toBe('ready');
-    expect(screen.findByTestId('settings-api-tokens-deployment-client-required')).toBeNull();
-    expect((await footer()).findByTestId('settings-api-tokens-create-continue')?.props.disabled).toBe(false);
-    await (await footer()).pressByTestIdAsync('settings-api-tokens-create-continue');
-    await (await footer()).pressByTestIdAsync('settings-api-tokens-create-submit');
-    await waitForTestEvent(controller.subscribe, () => { expect(controller.getState().reveal?.token).toBeTruthy(); });
-    expect(requests.find(row => row.path.endsWith('/create'))?.body.encryption).toBeDefined();
+it('says before creating a token that CI cannot deploy for an encrypted Account', async () => {
+    const { controller, requests, scope, lifetime } = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+    const { DeploymentCiSheet } = await import('@/components/projects/deployments/DeploymentCiToken');
+    const { createApiTokenModalLifecycle } = await import('./showApiTokenCreateModal');
+    const { Modal } = await import('@/modal');
+    const lifecycle = createApiTokenModalLifecycle(controller, Modal, controller.retire);
+    const setChrome = vi.fn<(chrome: CustomModalChromeConfig | null) => void>();
+    const screen = await renderScreen(<DeploymentCiSheet controller={controller} onClose={lifecycle.onHostUnmount} setChrome={setChrome}
+        input={{ environmentId: 'env-production', name: 'Production', protection: 'production',
+            serverIdentityId: scope.serverId, serverApiUrl: 'https://home.example.test', scope, lifetime }} />);
+    await React.act(async () => {
+        await waitForTestEvent(controller.subscribe, controller.getState, state =>
+            state.phase === 'ready' && state.encryptionAvailability === 'ready');
+    });
+    expect(screen.findByTestId('project-deployments.environment.ci.encrypted-account')).not.toBeNull();
+    expect(screen.findByTestId('settings-api-tokens-create-label')).toBeNull();
+    expect(screen.findByTestId('project-deployments.environment.ci.step')).toBeNull();
+    const chrome = setChrome.mock.calls.at(-1)?.[0];
+    if (chrome?.kind !== 'card') throw new Error('Expected the CI sheet chrome');
+    expect((await renderScreen(<>{chrome.footer}</>)).getTextContent()).not.toContain('settingsApiTokens.create.submit');
+    expect(requests.some(row => row.path.endsWith('/create'))).toBe(false);
 });
 
 it('reopens an existing Environment token as its nonsecret summary and CI step', async () => {

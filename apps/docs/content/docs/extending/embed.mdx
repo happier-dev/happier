@@ -24,8 +24,8 @@ tool cards and approvals inside an iframe.
   handoff does not protect content against a compromised host page.
 - An allowed host origin and a reachable Happier UI origin. The dashboard should
   enforce its own framing policy, as described below.
-- For E2EE, an encryption-capable parent credential and a standalone Session-key
-  envelope. Use a dedicated Account whose content you trust your backend to read.
+- On an account with end-to-end encryption, an embed key created in the Happier app.
+  Allow only Sessions whose content you trust your backend to read.
 
 ## Connect a host and a conversation
 
@@ -52,8 +52,8 @@ iframe title. Credentials travel through the validated frame bridge, not in the
 iframe URL or persistent browser storage.
 
 `getCredential` receives the frame's `embedPublicKey`, an optional `sessionId`
-and a refresh `reason`. Your backend returns `token`, `expiresAt` and, for E2EE,
-the optional sealed `sessionKey` and `sessionOptions`. Keep the SDK result's
+and a refresh `reason`. Your backend returns `token`, `expiresAt` and, for an
+encrypted Session, the sealed `sessionKey`. Keep the SDK result's
 `tokenId` on the backend; do not forward it as an extra credential field because
 the bridge validates a strict schema.
 
@@ -76,11 +76,10 @@ retry. `embed.listSessions` uses the configured folder/tag filter unless you pas
 explicit overrides (tags match ANY) and refuses an empty resolved filter; your
 app still filters what each user may see.
 
-On an E2EE Account, listing uses the creation grant's machine by default. When
-creation is disabled, supply an admitted machine explicitly:
-`client.embed.listSessions({}, { target: { kind: 'machine', machineId } })`.
-This routes the encrypted read without granting creation. Plain Accounts can
-list without a target.
+On an account with end-to-end encryption, `embed.createSession` and
+`embed.listSessions` are refused with `client_required`. Start the Session in
+Happier, then allow it for the embed. Your backend passes that Session's ID to
+`embed.createCredential`.
 
 ## Allowed sites and dashboard framing
 
@@ -113,29 +112,25 @@ parent and child credentials out of URLs and logs.
 
 ## Encryption and backend trust
 
-Plain Sessions need no Account encryption material. E2EE Sessions need a standalone
-Session-key envelope: the backend SDK opens the key and seals it to an ephemeral
-public key generated inside the Happier frame. A separate sealed projection
-supplies the permitted composer options. In the normal handoff, your page
-transports opaque blobs without receiving the opened Session key or owner metadata.
+An embed key never contains your account's key. For an encrypted Session, Happier seals
+that Session's own key to the embed. The backend SDK opens it and seals it to a public
+key generated inside the Happier frame. In the normal handoff, your page passes the
+sealed key on without receiving the opened one.
 
 <Callout type="warn">
   Both the credential-serving backend and active host-page code are trusted.
-  An encryption-capable Embed key gives the backend access to compatible
-  Sessions within its grant. The opaque handoff avoids ordinary pass-through disclosure,
-  but an authorized hostile host script can send its own public key to the
-  credential endpoint and open the returned Session key and options. The endpoint
-  does not authenticate that key as belonging to a Happier frame. Use a dedicated
-  Account whose content you trust your application's backend and page code to access.
+  The embed key gives the backend access to the encrypted Sessions you allow for the
+  embed, and your page passes the frame's public key to the credential endpoint, which
+  does not check that it belongs to a Happier frame. Allow only Sessions whose content
+  you trust your application's backend and page code to access.
 </Callout>
 
 In 0.3 development, your Happier app gives an embed the key of each encrypted Session
 you allow. It does this when the app starts, reconnects, or saves the embed. Until then the
 SDK answers `session_key_pending`; forward it so your user can see that the Session isn't ready.
 
-If you replaced your recovery key, or the embed was made with an earlier version, the embed
-can't open new encrypted Sessions and waiting doesn't help. Its settings page says so and
-offers **Create a new key**.
+After you replace your recovery key, the embed needs a new key before it can open
+more encrypted Sessions. Choose **Create a new key** on its settings page.
 
 Sessions encrypted directly with the Account secret or stored with layout-0
 metadata return `session_key_not_transferable`. Encrypted New chat returns the
@@ -161,7 +156,9 @@ Model and permission-mode restrictions are enforced, not just hidden. Attachment
 upload, preview and retry use the Session-bound transfer path; arbitrary workspace
 and generated-file downloads are outside v1.
 
-The frame can show the current permission mode only when its child grant allows
+On an account with end-to-end encryption, the frame offers no model or permission-mode
+control: the Session keeps what you chose in Happier. Otherwise, the
+frame can show the current permission mode only when its child grant allows
 `session.permission_mode.set`, and the current model only when it allows
 `session.model.set`. It shows its own acknowledged changes. Changes made in
 another client appear when the credential is renewed or the frame reloads.
@@ -187,6 +184,7 @@ new-chat flow. Runtime style updates must preserve the current conversation.
 | `credential_rejected` | Check expiry, revocation and the host user's authorization before minting again. |
 | `session_key_pending` | Open Happier on a device signed in to the embed's account. If it stays, check the embed's settings page for **Create a new key**. |
 | `embed_session_binding_required` | Change the embed's Sessions in the Happier app, or on a computer signed in with your recovery key. |
+| `client_required` | On an account with end-to-end encryption, start the Session in Happier, then allow it for the embed. |
 | `session_key_not_transferable` | Choose a compatible existing Session with a standalone key. |
 | `create_not_granted` | Enable and bind creation in the parent's grant, or provide an existing Session. |
 | `listing_filter_required` | Configure a folder or tags before listing through the embed helper. |

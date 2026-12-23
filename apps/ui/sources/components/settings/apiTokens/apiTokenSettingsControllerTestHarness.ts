@@ -28,6 +28,7 @@ export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     /** Holds the encryption currentness read. */
     holdCurrentness?: Promise<void>;
     mode?: 'plain' | 'e2ee';
+    omitHomeIdentity?: true;
     accountScopedWriteV2At?: number;
     readiness?: 'available' | 'unavailable';
     /** Token rows the Home already holds, as its list returns them. */
@@ -64,8 +65,10 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
     let listAvailable = true;
     const homeId = `srv_${String(++nextHome).padStart(32, '0')}`;
     const account = await createSecretSettingsTestHarness({
-        mode: options.mode ?? 'e2ee', sharedEnabled: false, serverIdentityId: homeId,
+        mode: options.mode ?? 'e2ee', sharedEnabled: false, serverIdentityId: options.omitHomeIdentity ? null : homeId,
         accountScopedWriteV2At: options.accountScopedWriteV2At,
+        // A fresh Home has no legacy Settings catalogs to upgrade before opening the sheet.
+        rawSettings: {},
         async handleRequest(path, init) {
             if (path !== ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return null;
             requests.push({ path, body: init?.body ? JSON.parse(String(init.body)) : {} });

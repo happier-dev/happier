@@ -16,7 +16,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
-    needsSessionEmbedRecipientEnvelope, writeSessionEmbedRecipientEnvelopeInTx,
+    writeSessionEmbedRecipientEnvelopeInTx,
     writeSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -492,7 +492,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
         const page = rows.slice(0, remaining);
         for (const row of page) {
             const bytes = row.dataKeyEnvelopes[0]?.encryptedDataKey;
-            if (!bytes || !needsSessionEmbedRecipientEnvelope(toBytes(bytes))) continue;
+            if (!bytes || !parseEncryptedDataKeyEnvelopeV1(toBytes(bytes))) continue;
             accessRows.set(row.id, row);
             candidates.push({ sessionId: row.id, embedTokenId, ...recipient });
         }
@@ -677,8 +677,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
 
         if (embed && embedDelivery) {
             const { embedTokenId, recipientPublicKey } = embed.delivery;
-            if (authorization.ownerAccountId !== input.actorAccountId || authorization.metadataLayoutVersion !== 1
-                || !needsSessionEmbedRecipientEnvelope(toBytes(callerEnvelope.encryptedDataKey))) {
+            if (authorization.ownerAccountId !== input.actorAccountId || authorization.metadataLayoutVersion !== 1) {
                 return { ok: false, error: 'recipient_changed' };
             }
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {

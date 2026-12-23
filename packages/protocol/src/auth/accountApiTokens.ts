@@ -30,8 +30,6 @@ export const AccountApiTokenEncryptionAccessV1Schema = lazyZodSchema(() => z.str
   serverIdentityId: ApiTokenHomeIdentitySchema,
   contentPublicKey: ApiTokenContentPublicKeySchema,
   wrappedContentPrivateKey: accountApiTokenCanonicalBytesSchema(72, 'base64url'),
-  embedSessionRecipientPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
-  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingV1Schema),
 }));
 export type AccountApiTokenEncryptionAccessV1 = z.infer<typeof AccountApiTokenEncryptionAccessV1Schema>;
 
@@ -44,9 +42,20 @@ export const AccountApiTokenEncryptionAccessV2Schema = lazyZodSchema(() => z.str
 }));
 export type AccountApiTokenEncryptionAccessV2 = z.infer<typeof AccountApiTokenEncryptionAccessV2Schema>;
 
+/** An Embed carries no Account key. Its own recipient receives the key of each Session the owner allows. */
+export const AccountApiTokenEmbedEncryptionAccessSchema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(3),
+  serverIdentityId: ApiTokenHomeIdentitySchema,
+  contentPublicKey: ApiTokenContentPublicKeySchema,
+  embedSessionRecipientPublicKey: ApiTokenXWingContentPublicKeySchema,
+  /** Absent once a scope change dropped a proof its owner couldn't renew. */
+  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingV1Schema),
+}));
+
 export const AccountApiTokenEncryptionAccessSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
   AccountApiTokenEncryptionAccessV1Schema,
   AccountApiTokenEncryptionAccessV2Schema,
+  AccountApiTokenEmbedEncryptionAccessSchema,
 ]));
 export type AccountApiTokenEncryptionAccess = z.infer<typeof AccountApiTokenEncryptionAccessSchema>;
 

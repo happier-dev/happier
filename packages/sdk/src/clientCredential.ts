@@ -5,14 +5,20 @@ import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import type { ProtectedActionMaterial } from './machines.js';
 import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 
-type EmbedSessionRecipient = Readonly<{
+export const EMBED_ENCRYPTED_ACCOUNT_REFUSAL =
+  'An Embed can’t do this on an encrypted Account. Start the Session in Happier, then allow it for the Embed.';
+
+export type EmbedSessionRecipient = Readonly<{
   recipient: XWingDraft11Recipient;
   serverIdentityId: string;
   accountId: string;
   tokenId: string;
 }>;
 
-export type ClientAccountMaterial = ProtectedActionMaterial & Readonly<{ embedSessionRecipient?: EmbedSessionRecipient }>;
+/** An ordinary encrypted credential opens Account content. An Embed's opens only the Session keys sealed to it. */
+type OpenedCredential =
+  | Readonly<{ kind: 'account'; material: ProtectedActionMaterial }>
+  | Readonly<{ kind: 'embed'; recipient: EmbedSessionRecipient }>;
 
 export type ClientMachineMaterial =
   | Readonly<{ kind: 'plain' }>
@@ -33,8 +39,8 @@ export function createClientCredential(token: string) {
     contentPublicKey: parsed.contentPublicKey, tokenId: identity.tokenId };
   const wrappingSecret = decodeBase64(parsed.wrappingSecret, 'base64url');
   const accountXWingPublicKey = parsed.accountXWingPublicKey;
-  let material: ClientAccountMaterial | undefined;
-  let initialization: Promise<NonNullable<typeof material>> | undefined;
+  let credential: OpenedCredential | undefined;
+  let initialization: Promise<OpenedCredential> | undefined;
   /**
    * Per-credential target material cache (scoped strictly to this root client's
    * endpoint and credential identity, cleared on disposal). Retains:
@@ -51,9 +57,9 @@ export function createClientCredential(token: string) {
   let rotatedContentKeyFingerprintPromise: Promise<string | undefined> | undefined;
   let disposed = false;
 
-  const getMaterial = (retrieve: () => Promise<unknown>) => {
+  const openCredential = (retrieve: () => Promise<unknown>) => {
     if (disposed) return Promise.reject(new HappierClientClosedError());
-    if (material) return Promise.resolve(material);
+    if (credential) return Promise.resolve(credential);
     initialization ??= (async () => {
       try {
         const [{ AccountApiTokenEncryptionAccessResponseV1Schema }, { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2 }, rawResponse] = await Promise.all([
@@ -73,23 +79,15 @@ export function createClientCredential(token: string) {
             });
           } else if (!accountXWingPublicKey && encryptionAccess.v === 1) {
             const contentPrivateKey = openApiTokenEncryptionAccessV1({ context: pins, wrappingSecret, encryptionAccess });
-            if (contentPrivateKey) {
-              opened = { contentPrivateKey };
-              const publicKey = encryptionAccess.embedSessionRecipientPublicKey;
-              if (publicKey) {
-                try {
-                  const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
-                  if (encodeBase64(recipient.publicKey, 'base64url') !== publicKey) {
-                    recipient.secretKey.fill(0);
-                    throw new HappierTransportError('The Embed recipient does not match this credential.', { code: 'invalid_encrypted_envelope' });
-                  }
-                  embedSessionRecipient = { recipient, serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, tokenId: pins.tokenId };
-                } catch (error) {
-                  contentPrivateKey.fill(0);
-                  throw error;
-                }
-              }
+            if (contentPrivateKey) opened = { contentPrivateKey };
+          } else if (!accountXWingPublicKey && encryptionAccess.v === 3 && encryptionAccess.serverIdentityId === pins.serverIdentityId
+            && encryptionAccess.contentPublicKey === pins.contentPublicKey) {
+            const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+            if (encodeBase64(recipient.publicKey, 'base64url') !== encryptionAccess.embedSessionRecipientPublicKey) {
+              recipient.secretKey.fill(0);
+              throw new HappierTransportError('The Embed recipient does not match this credential.', { code: 'invalid_encrypted_envelope' });
             }
+            embedSessionRecipient = { recipient, serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, tokenId: pins.tokenId };
           }
         }
         if (disposed) {
@@ -98,19 +96,32 @@ export function createClientCredential(token: string) {
           embedSessionRecipient?.recipient.secretKey.fill(0);
           throw new HappierClientClosedError();
         }
+        if (embedSessionRecipient) {
+          credential = { kind: 'embed', recipient: embedSessionRecipient };
+          return credential;
+        }
         if (!opened) throw new HappierTransportError('The API credential encryption material could not be opened.', {
           code: 'invalid_encrypted_envelope',
         });
-        material = { type: 'dataKey', machineKey: opened.contentPrivateKey,
-          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}),
-          ...(embedSessionRecipient ? { embedSessionRecipient } : {}) };
-        return material;
+        credential = { kind: 'account', material: { type: 'dataKey', machineKey: opened.contentPrivateKey,
+          ...(opened.contentRoot ? { contentRoot: opened.contentRoot } : {}) } };
+        return credential;
       } catch (error) {
         initialization = undefined;
         throw error;
       }
     })();
     return initialization;
+  };
+  /** Account content and calls made in the owner's name need an Account key, which an Embed never has. */
+  const getMaterial = async (retrieve: () => Promise<unknown>): Promise<ProtectedActionMaterial> => {
+    const opened = await openCredential(retrieve);
+    if (opened.kind === 'embed') throw new HappierTransportError(EMBED_ENCRYPTED_ACCOUNT_REFUSAL, { code: 'client_required' });
+    return opened.material;
+  };
+  const getEmbedSessionRecipient = async (retrieve: () => Promise<unknown>): Promise<EmbedSessionRecipient | null> => {
+    const opened = await openCredential(retrieve);
+    return opened.kind === 'embed' ? opened.recipient : null;
   };
   const getMachineMaterial = (
     machineId: string,
@@ -165,7 +176,7 @@ export function createClientCredential(token: string) {
   };
   return {
     bearer,
-    encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
+    encryption: { pins, getMaterial, getEmbedSessionRecipient, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
       /** The v2 wrapping secret is eligible only inside a request sealed under this Account's current root. */
       apiTokenContentAccess: (usesCurrentAccountFrame: boolean) => {
         if (disposed) throw new HappierClientClosedError();
@@ -176,9 +187,10 @@ export function createClientCredential(token: string) {
     dispose: () => {
       disposed = true;
       wrappingSecret.fill(0);
-      material?.machineKey.fill(0);
-      material?.contentRoot?.fill(0);
-      material?.embedSessionRecipient?.recipient.secretKey.fill(0);
+      if (credential?.kind === 'account') {
+        credential.material.machineKey.fill(0);
+        credential.material.contentRoot?.fill(0);
+      } else credential?.recipient.recipient.secretKey.fill(0);
       for (const pending of machineMaterial.values()) {
         void pending.then((resolved) => {
           if (resolved.kind !== 'plain') resolved.material.machineKey.fill(0);
@@ -187,7 +199,7 @@ export function createClientCredential(token: string) {
       for (const resolved of activeSharedMaterial.keys()) resolved.machineKey.fill(0);
       activeSharedMaterial.clear();
       machineMaterial.clear();
-      material = undefined;
+      credential = undefined;
       initialization = undefined;
       rotatedContentKeyFingerprintPromise = undefined;
     },

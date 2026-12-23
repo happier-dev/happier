@@ -137,6 +137,28 @@ describe('session user message send', () => {
     expect(handleUserMessage).toHaveBeenCalledOnce();
   });
 
+  it('admits a message with the Session’s read-only mode and current model when the caller leaves them unset', async () => {
+    const { handlers, registrar } = createHarness();
+    const handleUserMessage = vi.fn(async () => ({ handled: true as const, result: { ok: true } }));
+    const currentModel = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-b' };
+    registerSessionUserMessageSendHandler(registrar, {
+      workingDirectory: process.cwd(),
+      sessionRuntimeControls: {
+        handleUserMessage,
+        readEffectiveInputConfiguration: () => ({ permissionMode: 'read-only', modelSelection: currentModel }),
+      },
+    });
+    const handler = handlers.get(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND)!;
+    const signal = new AbortController().signal;
+    await expect(handler({ text: 'Continue', localId: 'read-only-input', meta: {} }, {
+      signal, callerInputConstraints: { models: [currentModel], permissionModes: ['default', 'read-only'] },
+    })).resolves.toEqual({ ok: true });
+    await expect(handler({ text: 'Continue', localId: 'default-only-input', meta: {} }, {
+      signal, callerInputConstraints: { models: [currentModel], permissionModes: ['default'] },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+    expect(handleUserMessage).toHaveBeenCalledOnce();
+  });
+
   it('forwards a selected r1.0 composer attachment to the shared pre-persistence admission path', async () => {
     const { handlers, registrar } = createHarness();
     const enqueueSessionUserMessage = vi.fn();

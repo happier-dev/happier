@@ -1732,8 +1732,8 @@ function createClient(
       readSession: (sessionId, signal, readEmbedRecipient) => requestJson({
         path: `v2/sessions/${encodeURIComponent(sessionId)}`, method: 'GET', signal, readEmbedRecipient,
       }),
-      getAccountMaterial: encryption === undefined ? undefined : (signal) => waitForClientMaterial(
-        encryption.getMaterial(async () => {
+      getEmbedSessionRecipient: encryption === undefined ? undefined : (signal) => waitForClientMaterial(
+        encryption.getEmbedSessionRecipient(async () => {
           const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
           return requestJson({
             path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}',

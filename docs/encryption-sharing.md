@@ -1336,25 +1336,28 @@ Embedding is an unreleased 0.3 Developer Preview contract; source-level key chec
 do not certify the composed browser flow. See [Embedded sessions](embed.md) for
 the authority, browser-origin and host-backend trust boundaries.
 
-The embed frame generates an in-memory X25519 keypair. For an E2EE Session, the
-host backend's SDK opens the standalone Session DEK and seals it to the frame's
-public key with the canonical 105-byte `EncryptedDataKeyEnvelopeV1`. A separate
-sealed box carries only the bounded composer-options projection. The host page
-transports opaque blobs without receiving the opened DEK or owner metadata during
-the normal handoff.
-Plain Sessions carry no key material. Missing or invalid E2EE material fails
-closed and never becomes plaintext or an Account-key fallback.
+The Embed frame generates an in-memory X25519 keypair. For an E2EE Session, the
+backend SDK opens only the Session copy addressed to that Embed. The recipient
+address leaves the sealer's identity unverified. The SDK seals the key to the
+frame with the 105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports
+the opaque envelope without reading the Session key. Plain Sessions carry no
+key material.
 
 The SDK verifies the opened Session key against its layout-1 shared metadata
 before resealing it to the frame. Account-secret-keyed Sessions and layout-0
 Sessions return `session_key_not_transferable`. An E2EE backend without content
 access returns `encryption_credential_required`.
 
-The signed-in key holder seals current Session keys within the parent grant’s
-scope. Home stores an opaque envelope for the exact Session and Embed parent and
-serves it to that parent on an admitted detail read. An in-scope Session
-awaiting delivery returns `session_key_pending`. Older Embed keys can still open
-supported retained Session envelopes.
+Only a full-access API token can receive an Account key. An Embed's
+`encryptionAccess` (`v: 3`) contains the Embed's X-Wing public key and the owner's
+target binding. Its private recipient key derives from the `hapc` wrapping
+secret. Home serves the opaque copy for the admitted Session and Embed parent,
+regardless of the key format of the owner's copy. An in-scope layout-1 Session
+owned by the Embed's Account returns `session_key_pending` while delivery is outstanding.
+
+On an encrypted Account, `embed.createSession` and `embed.listSessions` return
+`client_required`. Start the Session in Happier, then allow it for the Embed.
+Model and permission selectors stay in Happier.
 
 Delivery requires the owner's proof. When the owner creates an Embed key or changes
 its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
@@ -1362,22 +1365,18 @@ its targets, the App or a computer holding the Account content root seals `embed
 public key and targets, in a `self` envelope with its own purpose. The Home stores
 it beside the key, returns it unchanged and refuses new targets without a new one
 (`embed_session_binding_required`). Before the App's pass seals a key it checks the
-binding and that the Session is in the proven targets. For a Machine target it reads
-the Session's Machine ID from the owner metadata, which only the Account can seal.
+binding and that the Session is in the proven targets. For a Machine target, that
+Session's sealed owner metadata must name both the Machine and the Session.
+The owner can still allow a Session by its ID when that proof is unavailable.
 
-An Embed without a binding is not listed and doesn't answer `session_key_pending`.
-A binding from before a recovery-key replacement no longer counts, because the
-replacement retires the root it was sealed with. Such an Embed keeps what it already received
-and needs a new key for anything else; its settings page says so.
+When the owner replaces the recovery key, bindings sealed to the retired root
+stop receiving new keys. The Embed keeps the keys it already received. Its
+settings page asks for a new key for further delivery.
 
-Both the credential-serving backend and active host-page code are trusted. The
-backend holding the Embed’s encryption-capable parent credential (`hapc`) can open
-compatible Session content within its grant. The opaque handoff avoids ordinary pass-through
-disclosure, but the host supplies the recipient public key to the credential
-endpoint. An authorized hostile host script can substitute its own key and open
-the returned Session key and options. The handoff does not authenticate that key
-as belonging to a Happier frame. Use a dedicated Account whose content the
-dashboard backend and page code are trusted to access.
+The credential-serving backend and active host-page code are trusted. The
+backend holding the Embed's `hapc` can open the Sessions delivered to it. The
+host page supplies the recipient public key to the credential endpoint. Allow
+only Sessions whose content you trust the dashboard backend and page code to access.
 Revocation stops future credential access; it cannot erase keys or plaintext
 already disclosed. An in-frame E2EE new-chat request returns
 `session_key_not_transferable` before the SDK issues a child credential.

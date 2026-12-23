@@ -675,7 +675,7 @@ async function fetchAndApplySessionByIdWithHistory(
   let encryptionMode: 'e2ee' | 'plain';
   try {
     encryptionMode = admitReportedSessionMode({ reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-      dataEncryptionKey: row.dataEncryptionKey,
+      dataEncryptionKey: params.sessionKey ?? row.dataEncryptionKey,
       // Only a reported `plain` can be refused; an E2EE row needs no reader lookup.
       admittedE2ee: row.encryptionMode === 'plain' && (params.getExistingSession?.(sessionId)?.encryptionMode === 'e2ee'
         || params.encryption.getSessionEncryption(sessionId) !== null) });

@@ -2,13 +2,11 @@ import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { EmbedConfigV1, EmbedCredentialV1 } from '@happier-dev/protocol/embed';
 import type { HappierApiTokens } from '../connect.js';
-import type { ClientAccountMaterial } from '../clientCredential.js';
+import { EMBED_ENCRYPTED_ACCOUNT_REFUSAL, type EmbedSessionRecipient } from '../clientCredential.js';
 import { HappierTransportError } from '../errors.js';
 import type { ActionExecutionOptions } from '../types.js';
 import type { HappierMachineSessions, HappierSessionListInput, HappierSessions } from './sessions.js';
 import type { PublicActionResultById } from '../actions/generated.js';
-
-const utf8Encoder = new TextEncoder();
 
 /** Routing and creation bounds come only from the parent API-token grant. */
 export type HappierEmbedActionOptions = Readonly<Omit<ActionExecutionOptions, 'target'>>;
@@ -46,8 +44,13 @@ type EmbedParams = Readonly<{
   sessions: HappierSessions;
   readSession: (sessionId: string, signal?: AbortSignal, embedRecipient?: boolean) => Promise<unknown>;
   requireSessionId: (sessionId: string) => string;
-  getAccountMaterial?: (signal?: AbortSignal) => Promise<ClientAccountMaterial>;
+  getEmbedSessionRecipient?: (signal?: AbortSignal) => Promise<EmbedSessionRecipient | null>;
 }>;
+
+/** Starting or listing Sessions acts in the owner's name, which an Embed can't prove on an encrypted Account. */
+function refuseOnEncryptedAccount(accountMode: 'plain' | 'e2ee'): void {
+  if (accountMode === 'e2ee') throw new HappierTransportError(EMBED_ENCRYPTED_ACCOUNT_REFUSAL, { code: 'client_required' });
+}
 
 function refuse(code: string): never {
   throw new HappierTransportError(`The embed operation was refused: ${code}.`, { code });
@@ -80,8 +83,9 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
   const embed: HappierEmbed = {
     async get(options) { return (await readParent(options)).config; },
     async createSession(input = {}, options) {
-      const { grant } = await readParent(options);
+      const { grant, accountMode } = await readParent(options);
       if (grant.create === null) refuse('create_not_granted');
+      refuseOnEncryptedAccount(accountMode);
       const [
         { isApiTokenGrantCreationMachineCoveredV1, isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 },
         permissionModes,
@@ -113,18 +117,13 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       }, { signal: options?.signal, requestId: options?.requestId });
     },
     async listSessions(input = {}, options) {
-      const { grant, config, accountMode } = await readParent(options);
+      const { config, accountMode } = await readParent(options);
       const folderId = input.folderId === undefined ? config.organization.folderId : input.folderId;
       const tagIds = input.tagIds === undefined ? config.organization.tagIds : [...input.tagIds];
       if (!folderId && tagIds.length === 0) refuse('listing_filter_required');
+      refuseOnEncryptedAccount(accountMode);
       const { folderId: _folderId, tagIds: _tagIds, ...query } = input;
-      // `session.list` is Account-placed, so Plain transport needs no target.
-      // E2EE reads need an explicit carrier independently of creation authority.
-      // Reuse the configured creation Machine only when no carrier was supplied.
-      const sessions = accountMode === 'e2ee' && options?.target === undefined && grant.create !== null
-        ? params.machineSessions(grant.create.machineId)
-        : params.sessions;
-      return sessions.list({ ...query, folderIds: folderId ? [folderId] : [], tagIds },
+      return params.sessions.list({ ...query, folderIds: folderId ? [folderId] : [], tagIds },
         options);
     },
     async createCredential(input, options) {
@@ -188,31 +187,24 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       // Session mode owns transcript encryption; Account mode independently owns owner metadata.
       const keyFormat = session.encryptionMode === 'e2ee' && session.dataEncryptionKey !== null
         ? readEncryptedDataKeyEnvelopeV1Base64Tag(session.dataEncryptionKey) : null;
-      if (session.encryptionMode === 'e2ee' && keyFormat === null) refuse('session_key_not_transferable');
+      if (session.encryptionMode === 'e2ee' && (session.metadataLayoutVersion !== 1 || keyFormat === null)) {
+        refuse('session_key_not_transferable');
+      }
       if (session.encryptionMode === 'plain' && session.dataEncryptionKey !== null) refuse('account_mode_mismatch');
-      const material = await params.getAccountMaterial?.(options?.signal);
-      if (material === undefined) refuse('encryption_credential_required');
-      const { embedSessionRecipient: embedRecipient } = material;
+      // A plain Session on an encrypted Account carries no key. Its model and permission controls stay with the owner.
+      if (session.encryptionMode === 'plain') return credential;
+      const recipient = await params.getEmbedSessionRecipient?.(options?.signal);
+      if (recipient === undefined) refuse('encryption_credential_required');
+      if (recipient === null) refuse('not_an_embed_key');
       const [
-        { openSessionDataKey, createSessionContentEncryption },
+        { openEmbedSessionDataKey, createSessionContentEncryption },
         { readSessionKeyBoundSharedMetadataV1 },
         { sealEncryptedDataKeyEnvelopeV1 },
-        ownerMetadataMods,
       ] = await Promise.all([
         import('../live/openSessionDataKey.js'),
         import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1'),
         import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'),
-        session.ownerMetadata !== undefined
-          ? Promise.all([
-            import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1'),
-            import('@happier-dev/protocol/embed/embedSessionOptionsV1'),
-            import('@happier-dev/protocol/crypto/boxBundle'),
-          ])
-          : Promise.resolve(null),
       ]);
-      // The shared credential owns its root key; zeroize only operation-local copies.
-      const accountKey = new Uint8Array(material.machineKey);
-      const accountMaterial = { ...material, machineKey: accountKey };
       const ephemeralSecrets: Uint8Array[] = [];
       const randomBytes = (length: number) => {
         const bytes = globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -220,50 +212,20 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
         return bytes;
       };
       let dataKey: Uint8Array | undefined;
-      let plaintext: Uint8Array | undefined;
       try {
-        if (session.encryptionMode === 'e2ee') {
-          const scoped = embedRecipient ? {
-            recipient: embedRecipient.recipient,
-            context: (await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes'))
-              .createSessionEmbedRecipientContextV1({ ...embedRecipient, sessionId }),
-          } : undefined;
-          dataKey = await openSessionDataKey(session.dataEncryptionKey, accountMaterial, options?.signal, scoped);
-          const decryptedMetadata = await createSessionContentEncryption(dataKey).decryptRaw(session.metadata);
-          options?.signal?.throwIfAborted();
-          if (!readSessionKeyBoundSharedMetadataV1({ metadataLayoutVersion: session.metadataLayoutVersion, decryptedMetadata })) {
-            refuse('session_key_not_transferable');
-          }
+        dataKey = await openEmbedSessionDataKey(session.dataEncryptionKey, { ...recipient, sessionId }, options?.signal);
+        const decryptedMetadata = await createSessionContentEncryption(dataKey).decryptRaw(session.metadata);
+        options?.signal?.throwIfAborted();
+        if (!readSessionKeyBoundSharedMetadataV1({ metadataLayoutVersion: session.metadataLayoutVersion, decryptedMetadata })) {
+          refuse('session_key_not_transferable');
         }
-        let sessionOptions: string | undefined;
-        // Shared recipients may have no owner projection. A present envelope must open.
-        if (session.ownerMetadata !== undefined && ownerMetadataMods !== null) {
-          const [
-            { openSessionOwnerMetadataEnvelopeV1 },
-            { EmbedSessionOptionsV1Schema, projectComposerOptionsInputV1 },
-            { sealBoxBundle },
-          ] = ownerMetadataMods;
-          const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: session.ownerMetadata,
-            material: accountMaterial });
-          if (!owner.ok) refuse('session_options_unavailable');
-          // Current controls are a grant-filtered snapshot, refreshed by each credential mint.
-          // The frame applies acknowledged changes of its own; changes made elsewhere become
-          // visible at the next renewal or reload, not through a second polling/read path.
-          const projection = EmbedSessionOptionsV1Schema.parse({ v: 1, sessionId,
-            owner: projectComposerOptionsInputV1(owner.ownerMetadata.runtime, childGrant) });
-          plaintext = utf8Encoder.encode(JSON.stringify(projection));
-          sessionOptions = encodeBase64(sealBoxBundle({ plaintext, recipientPublicKey: publicKey, randomBytes }), 'base64url');
-        }
-        const sessionKey = dataKey === undefined ? undefined : encodeBase64(
+        const sessionKey = encodeBase64(
           sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }), 'base64');
         return { ...EmbedCredentialV1Schema.parse({ token: credential.token, expiresAt: credential.expiresAt,
-          ...(sessionKey === undefined ? {} : { sessionKey }),
-          ...(sessionOptions === undefined ? {} : { sessionOptions }) }),
+          sessionKey }),
           tokenId: credential.tokenId };
       } finally {
-        accountKey.fill(0);
         dataKey?.fill(0);
-        plaintext?.fill(0);
         for (const secret of ephemeralSecrets) secret.fill(0);
       }
       } catch (error) {

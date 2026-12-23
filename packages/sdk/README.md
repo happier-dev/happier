@@ -532,18 +532,9 @@ Listing defaults to the configuration's folder and tags. Tags match ANY of the
 chosen tags; an empty resolved folder/tag filter throws
 `listing_filter_required` before an account-wide request can run.
 
-For an E2EE Account, listing needs a Machine to open the encrypted Action. When
-creation is granted, its configured Machine is the default. For existing-only
-embeds, pass the carrier explicitly without enabling creation:
-
-```ts
-const sessions = await client.embed.listSessions({}, {
-  target: { kind: 'machine', machineId: 'your-machine-id' },
-});
-```
-
-The carrier must be admitted by the parent grant. Plain Accounts can list without
-a target.
+On an E2EE Account `createSession` and `listSessions` throw `client_required`,
+because an Embed key carries no Account key. The owner starts the Session in Happier
+and allows it for the Embed; the backend then mints credentials for that Session.
 
 For a Plain Account, omitting `sessionId` mints a spawn-only child when new chats
 are enabled and the grant covers the configured creation Machine. An E2EE Account
@@ -555,13 +546,11 @@ attribution while minting the Session child. The helper does not revoke the
 spawn-only child, since revocation removes attribution. Session children have
 neither creation nor listing authority.
 
-Plain Accounts carry no encryption material. For an E2EE Account, the backend
-requires the encryption-capable `hapc_v1` credential and seals a bounded
-composer-options projection to the frame's ephemeral public key. An E2EE Session
-requires a standalone Session-key envelope and layout-1 shared metadata. The
-SDK verifies the key against the metadata before sealing it to the frame. A
-plain Session in an E2EE Account can carry sealed options. Create a new Embed
-key to receive current Session keys. A covered Session awaiting delivery returns
+Plain Accounts carry no encryption material. For an encrypted Session, the backend
+requires the Embed's complete `hapc_v1` credential. It opens only the Session keys the
+owner's app sealed to that Embed, and never the Account's own content. The Session needs
+a standalone key and layout-1 shared metadata; the SDK verifies the key against the
+metadata before sealing it to the frame. A covered Session awaiting delivery returns
 `session_key_pending` until the owner opens Happier. Carry the code through the host
 credential callback. A key made before the owner replaced their recovery key receives none;
 the Embed's settings page asks for a new one.
@@ -569,12 +558,11 @@ An E2EE Account with a bearer-only backend key throws
 `encryption_credential_required`.
 
 Both the credential-serving backend and active host-page code are trusted. The
-E2EE parent key gives your backend access to compatible Sessions in its scope. During the normal
+E2EE parent key gives your backend access to the Sessions delivered to it. During the normal
 handoff the host page passes sealed blobs and the frame keeps opened material in
 memory. The SDK seals to the supplied `embedPublicKey`; it does not authenticate
-that key as belonging to a Happier frame. An authorized hostile host script can
-supply its own key and open the returned Session key and options. Use a dedicated
-Account whose content you trust your host app's backend and page code to access.
+that key as belonging to a Happier frame. Allow only Sessions whose content you trust
+your host app's backend and page code to access.
 Revocation stops future token use; it cannot recall keys or content already disclosed.
 Customize its appearance through
 the embed theme-token contract; raw CSS and generated class names are not an API.

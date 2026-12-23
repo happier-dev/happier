@@ -55,7 +55,7 @@ import { getOrCreateServerIdentityId, initializeServerIdentityCache } from "@/ap
 import { resolveCurrentSessionPublishersFromServer } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { getAccountSessionSocketRoom } from "@/app/api/socketRooms";
-import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -1052,8 +1052,23 @@ describe("authRoutes (API-token management) (integration)", () => {
                 expect(partial.statusCode).toBe(400);
                 expect(partial.json()).toEqual({ error: "invalid_request" });
             }
+            const limitedGrant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [SESSION_TRANSCRIPT_GET_ACTION_ID_V1] } };
+            const limitedTokenId = randomUUID();
+            const limited = await app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signed),
+                payload: { tokenId: limitedTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, limitedTokenId, 'Limited SDK'),
+                    grant: limitedGrant, encryption: { access: encryptionAccess } } });
+            expect(limited.json().error, 'only full access carries an Account key').toBe('credential_scope_denied');
             const fetch = (token: string, payload = {}) => app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, headers: bearer(token), payload });
             expect((await fetch(body.token)).json()).toEqual({ v: 1, accountId: account.id, tokenId, encryptionAccess });
+            const updateGrant = (grant: typeof limitedGrant | typeof API_TOKEN_FULL_GRANT_V1) => app.inject({
+                method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers: bearer(signed),
+                payload: { tokenId, grant },
+            });
+            const limitedUpdate = await updateGrant(limitedGrant);
+            expect(limitedUpdate.statusCode).toBe(200);
+            expect((await fetch(body.token)).json()).toEqual({ error: 'api_token_encryption_unavailable' });
+            expect(limitedUpdate.json().apiToken).toMatchObject({ tokenId, hasEncryptionAccess: false });
+            expect((await updateGrant(API_TOKEN_FULL_GRANT_V1)).statusCode).toBe(200);
             expect((await app.inject({ method: "POST", url: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, payload: {} })).statusCode).toBe(401);
             expect((await fetch(signed)).json()).toEqual({ error: 'api_token_required' });
             expect((await fetch(body.token, { tokenId: randomUUID() })).statusCode).toBe(400);

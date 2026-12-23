@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { AccountApiTokenSelfV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { buildEmbedParentGrantV1, type EmbedAccessV1 } from '@happier-dev/protocol/embed';
 
+import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
+
 import { buildEmbedSessionPresentation } from './embedSessionPresentation';
 
 const CONFIG = { v: 1, ui: { attachments: true }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null } satisfies NonNullable<AccountApiTokenSelfV1['embedConfig']>;
@@ -45,5 +48,26 @@ describe('embed session presentation', () => {
             .toMatchObject({ modelPicker: true, modelSelectionGranted: true });
         expect(buildEmbedSessionPresentation({ phase: 'ready', self: selfWith({ send: true, changeModel: false }), ui: {} }).modelSelectionGranted)
             .toBe(false);
+    });
+
+    it('leaves mode and model to the Session when both default and read-only are granted', () => {
+        const access = {
+            changeModel: true, permissionModes: ['default', 'read-only'],
+            models: [{ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'owner-granted-model' }],
+        } satisfies Partial<EmbedAccessV1>;
+        expect(buildEmbedSessionPresentation({ phase: 'ready', self: selfWith(access), ui: {} }))
+            .toMatchObject({ modelPicker: true, modelSelectionGranted: true, permissionModePicker: ['default', 'read-only'] });
+
+        const presentation = buildEmbedSessionPresentation({ phase: 'ready',
+            self: { ...selfWith(access), accountEncryptionMode: 'e2ee' }, ui: {} });
+        const record = buildOutgoingUserTextRecord({
+            text: 'Continue', agentId: 'codex', permissionMode: 'default', settings: {}, session: {},
+            allowedModels: presentation.allowedModels, allowedPermissionModes: presentation.permissionModePicker,
+            inheritSessionExecutionOptions: presentation.inheritSessionExecutionOptions,
+        });
+        expect(record.meta).not.toHaveProperty('permissionMode');
+        expect(record.meta).not.toHaveProperty('model');
+        expect(readSessionMessageModelSelectionV1(record.meta).status).toBe('absent');
+        expect(presentation).toMatchObject({ modelPicker: false, modelSelectionGranted: false, permissionModePicker: null });
     });
 });
