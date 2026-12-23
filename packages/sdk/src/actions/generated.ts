@@ -230,6 +230,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "connectedServices.quota.refresh",
   "connectedServices.quota.reset",
   "connectedServices.subscription.price.set",
+  "crews.create",
+  "crews.delete",
+  "crews.update",
   "daemon.filesystem.copy",
   "daemon.filesystem.createDirectory",
   "daemon.filesystem.delete",
@@ -1011,6 +1014,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "skills.rules.set",
   "skills.update",
   "skills.updates.apply",
+  "store.adopt",
   "store.creator.follow",
   "store.listing.appeal",
   "store.listing.like",
@@ -1868,6 +1872,13 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["search.settings.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"search.settings.get">>;
       readonly set: (input: PublicActionInputById["search.settings.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"search.settings.set">>;
     }> ;
+  }> ;
+  readonly crews: Readonly<{
+    readonly create: (input: PublicActionInputById["crews.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"crews.create">>;
+    readonly delete: (input: PublicActionInputById["crews.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"crews.delete">>;
+    readonly get: (input: PublicActionInputById["crews.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"crews.get">>;
+    readonly list: (input: PublicActionInputById["crews.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"crews.list">>;
+    readonly update: (input: PublicActionInputById["crews.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"crews.update">>;
   }> ;
   readonly daemon: Readonly<{
     readonly filesystem: Readonly<{
@@ -3451,6 +3462,9 @@ export type GeneratedActions = Readonly<{
     readonly import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.import">>;
     readonly newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.new_round">>;
     readonly prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.prepare_round">>;
+    readonly publication: Readonly<{
+      readonly preview: (input: PublicActionInputById["review.publication.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.publication.preview">>;
+    }> ;
     readonly reviewers: Readonly<{
       readonly set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.reviewers.set">>;
     }> ;
@@ -4177,6 +4191,7 @@ export type GeneratedActions = Readonly<{
     }> ;
   }> ;
   readonly store: Readonly<{
+    readonly adopt: (input: PublicActionInputById["store.adopt"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.adopt">>;
     readonly creator: Readonly<{
       readonly follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.creator.follow">>;
     }> ;
@@ -4186,6 +4201,8 @@ export type GeneratedActions = Readonly<{
         readonly read: (input: PublicActionInputById["store.listing.engagement.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.engagement.read">>;
       }> ;
       readonly like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.like">>;
+      readonly mine: (input: PublicActionInputById["store.listing.mine"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.mine">>;
+      readonly publisherPreview: (input: PublicActionInputById["store.listing.publisher_preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.publisher_preview">>;
       readonly publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.publish_version">>;
       readonly report: (input: PublicActionInputById["store.listing.report"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.report">>;
       readonly updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.update_metadata">>;
@@ -5493,6 +5510,15 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           set: (input: PublicActionInputById["search.settings.set"], options?: ActionExecutionOptions) => execute("search.settings.set", input, options),
         },
       }) as GeneratedActions["conversationSearch"];
+    },
+    get crews() {
+      return (namespaces["crews"] ??= {
+        create: (input: PublicActionInputById["crews.create"], options?: ActionExecutionOptions) => execute("crews.create", input, options),
+        delete: (input: PublicActionInputById["crews.delete"], options?: ActionExecutionOptions) => execute("crews.delete", input, options),
+        get: (input: PublicActionInputById["crews.get"], options?: ActionExecutionOptions) => execute("crews.get", input, options),
+        list: (input: PublicActionInputById["crews.list"], options?: ActionExecutionOptions) => execute("crews.list", input, options),
+        update: (input: PublicActionInputById["crews.update"], options?: ActionExecutionOptions) => execute("crews.update", input, options),
+      }) as GeneratedActions["crews"];
     },
     get daemon() {
       return (namespaces["daemon"] ??= {
@@ -7169,6 +7195,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         import: (input: PublicActionInputById["review.import"], options?: ActionExecutionOptions) => execute("review.import", input, options),
         newRound: (input: PublicActionInputById["review.new_round"], options?: ActionExecutionOptions) => execute("review.new_round", input, options),
         prepareRound: (input: PublicActionInputById["review.prepare_round"], options?: ActionExecutionOptions) => execute("review.prepare_round", input, options),
+        publication: {
+          preview: (input: PublicActionInputById["review.publication.preview"], options?: ActionExecutionOptions) => execute("review.publication.preview", input, options),
+        },
         reviewers: {
           set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
         },
@@ -7921,6 +7950,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     },
     get store() {
       return (namespaces["store"] ??= {
+        adopt: (input: PublicActionInputById["store.adopt"], options?: ActionExecutionOptions) => execute("store.adopt", input, options),
         creator: {
           follow: (input: PublicActionInputById["store.creator.follow"], options?: ActionExecutionOptions) => execute("store.creator.follow", input, options),
         },
@@ -7930,6 +7960,8 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             read: (input: PublicActionInputById["store.listing.engagement.read"], options?: ActionExecutionOptions) => execute("store.listing.engagement.read", input, options),
           },
           like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => execute("store.listing.like", input, options),
+          mine: (input: PublicActionInputById["store.listing.mine"], options?: ActionExecutionOptions) => execute("store.listing.mine", input, options),
+          publisherPreview: (input: PublicActionInputById["store.listing.publisher_preview"], options?: ActionExecutionOptions) => execute("store.listing.publisher_preview", input, options),
           publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => execute("store.listing.publish_version", input, options),
           report: (input: PublicActionInputById["store.listing.report"], options?: ActionExecutionOptions) => execute("store.listing.report", input, options),
           updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => execute("store.listing.update_metadata", input, options),

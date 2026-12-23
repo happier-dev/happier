@@ -435,6 +435,7 @@ export type PlansActionResultById = {
         opened: true;
         checkoutId?: string | undefined;
         storePurchaseCompleted?: true | undefined;
+        storeRedemptionPending?: true | undefined;
     };
     readonly "billing.plan.change": {
         status: 'changed' | 'unchanged';

@@ -86,8 +86,8 @@ export type ConnectedServicesConfigurationActionInputById = {
     readonly "connectedServices.subscription.price.set": {
         account: ActionDtoShape_8d1c121da3206070;
         price: null | {
-            currency: string;
             amount: number;
+            currency: string;
         };
     };
     readonly "connectedServices.configuration.get": {

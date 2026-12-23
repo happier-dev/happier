@@ -36,7 +36,7 @@ export type ComputerControlActionInputById = {
             x: number;
             y: number;
             button?: 'left' | 'middle' | 'right' | undefined;
-            clickCount?: 2 | undefined;
+            clickCount?: 1 | 2 | undefined;
             modifiers?: ('alt' | 'control' | 'fn' | 'meta' | 'shift')[] | undefined;
         } | {
             kind: 'drag';

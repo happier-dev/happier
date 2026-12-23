@@ -57,8 +57,15 @@ export type BundledPluginTranslationKey =
     | 'channels.telegram.setup.credential'
     | 'channels.telegram.setup.credential.description'
     | 'channels.telegram.setup.description'
+    | 'channels.telegram.setup.directChat'
+    | 'channels.telegram.setup.directChat.description'
+    | 'channels.telegram.setup.statusNoticeToken'
+    | 'channels.telegram.setup.statusNoticeToken.placeholder'
     | 'channels.telegram.setup.submit'
     | 'channels.telegram.setup.title'
+    | 'channels.telegram.setup.transport'
+    | 'channels.telegram.setup.transport.poll'
+    | 'channels.telegram.setup.transport.webhooks'
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
     | 'connectedServices.accountStatusConsent.googleAccountServiceNotice'
     | 'discord.automation.messageSource.setup.channel'
@@ -395,6 +402,15 @@ export type BundledPluginTranslationKey =
     | 'newSession.factoryCloud.title'
     | 'newSession.factoryCloud.waiting'
     | 'newSession.factoryCloud.workspaceRequired'
+    | 'plugins.agent.cursor.actions.cloud-environments'
+    | 'plugins.analytics-views.actions.board-place'
+    | 'plugins.analytics-views.actions.create'
+    | 'plugins.analytics-views.actions.hosted-consent'
+    | 'plugins.analytics-views.actions.list'
+    | 'plugins.analytics-views.actions.open-view'
+    | 'plugins.analytics-views.actions.read'
+    | 'plugins.analytics-views.actions.read-series'
+    | 'plugins.analytics-views.actions.update'
     | 'plugins.appContext.annotation.note'
     | 'plugins.appContext.annotation.refused'
     | 'plugins.appContext.annotation.save'
@@ -775,6 +791,35 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.tabs.comments'
     | 'plugins.bitbucket.ui.tabs.diff'
     | 'plugins.bitbucket.ui.tabs.overview'
+    | 'plugins.channel.discord.actions.discord.choose-channel'
+    | 'plugins.channel.discord.actions.discord.inspect-connection'
+    | 'plugins.channel.discord.actions.discord.prepare-bot'
+    | 'plugins.channel.discord.actions.discord.resolve-user'
+    | 'plugins.channel.discord.actions.notifications.setup'
+    | 'plugins.channel.email.actions.channel.connection-test-v1'
+    | 'plugins.channel.email.actions.channel.endpoint-resolve-v1'
+    | 'plugins.channel.email.actions.channel.principal-resolve-v1'
+    | 'plugins.channel.email.actions.channel.setup-v1'
+    | 'plugins.channel.email.actions.notifications.setup'
+    | 'plugins.channel.slack.actions.notifications.setup'
+    | 'plugins.channel.slack.actions.slack.choose-channel'
+    | 'plugins.channel.slack.actions.slack.inspect-connection'
+    | 'plugins.channel.slack.actions.slack.prepare-bot'
+    | 'plugins.channel.slack.actions.slack.resolve-user'
+    | 'plugins.channel.telegram.actions.notifications.setup'
+    | 'plugins.channel.telegram.actions.telegram.choose-chat'
+    | 'plugins.channel.telegram.actions.telegram.inspect-connection'
+    | 'plugins.channel.telegram.actions.telegram.prepare-bot'
+    | 'plugins.channel.telegram.actions.telegram.remove-webhook'
+    | 'plugins.channels.actions.binding.list-v1'
+    | 'plugins.channels.actions.connection.list-v1'
+    | 'plugins.channels.actions.connection.pairing-read-v1'
+    | 'plugins.channels.actions.delivery.attention-v1'
+    | 'plugins.channels.actions.delivery.read-v1'
+    | 'plugins.channels.actions.ingress.attention-v1'
+    | 'plugins.channels.actions.session-pull-request-binding-v1'
+    | 'plugins.channels.actions.session-pull-request-relations-v1'
+    | 'plugins.channels.actions.session-pull-request-watch-v1'
     | 'plugins.channels.column.botNeedsYou'
     | 'plugins.channels.column.botsAndConnections'
     | 'plugins.channels.column.empty'
@@ -1726,6 +1771,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.access.setByEnvironment'
     | 'plugins.database.access.title'
     | 'plugins.database.access.unavailable'
+    | 'plugins.database.actions.connections.migrate'
+    | 'plugins.database.actions.connections.read-personal-secret'
+    | 'plugins.database.actions.connections.save-for-team'
+    | 'plugins.database.actions.connections.share-read-only'
+    | 'plugins.database.actions.connections.unshare'
+    | 'plugins.database.actions.queries.deprecate'
+    | 'plugins.database.actions.queries.list'
+    | 'plugins.database.actions.queries.read'
+    | 'plugins.database.actions.queries.save'
+    | 'plugins.database.actions.queries.share'
+    | 'plugins.database.actions.queries.verify'
+    | 'plugins.database.actions.read-access.attach'
+    | 'plugins.database.actions.read-access.create'
+    | 'plugins.database.actions.ui.open'
     | 'plugins.database.activity.aborted'
     | 'plugins.database.activity.blocking'
     | 'plugins.database.activity.blockingOne'
@@ -1799,7 +1858,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.capture.checking'
     | 'plugins.database.capture.clear'
     | 'plugins.database.capture.cleared'
-    | 'plugins.database.capture.exampleRequest'
+    | 'plugins.database.capture.databaseTime'
     | 'plugins.database.capture.executions'
     | 'plugins.database.capture.executionsInRequest'
     | 'plugins.database.capture.incomplete'
@@ -2138,6 +2197,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.unusedIndexes'
     | 'plugins.database.insights.unusedIndexesLine'
     | 'plugins.database.insights.workflowUnavailable'
+    | 'plugins.database.machineOffline.body'
+    | 'plugins.database.machineOffline.title'
+    | 'plugins.database.machineOffline.titleUnnamed'
     | 'plugins.database.mode.data'
     | 'plugins.database.mode.definition'
     | 'plugins.database.mode.label'
@@ -2183,6 +2245,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.readSetup.nativeReader'
     | 'plugins.database.readSetup.nativeUnavailable'
     | 'plugins.database.readSetup.pending'
+    | 'plugins.database.readSetup.providerReadNext'
+    | 'plugins.database.readSetup.providerReadRefusal'
     | 'plugins.database.readSetup.review'
     | 'plugins.database.readSetup.reviewDescription'
     | 'plugins.database.readSetup.savedSecret'
@@ -2293,6 +2357,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.notNow'
     | 'plugins.database.savedQuery.oneStatement'
     | 'plugins.database.savedQuery.onlyYou'
+    | 'plugins.database.savedQuery.openViewToEdit'
+    | 'plugins.database.savedQuery.openingViewParameters'
     | 'plugins.database.savedQuery.parameters'
     | 'plugins.database.savedQuery.pending'
     | 'plugins.database.savedQuery.periodColumn'
@@ -2303,6 +2369,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.saveLead'
     | 'plugins.database.savedQuery.saveTitle'
     | 'plugins.database.savedQuery.saveView'
+    | 'plugins.database.savedQuery.saveViewChanges'
     | 'plugins.database.savedQuery.savedAs'
     | 'plugins.database.savedQuery.share'
     | 'plugins.database.savedQuery.shareConsequence'
@@ -2321,9 +2388,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.viewCreated'
     | 'plugins.database.savedQuery.viewMappedColumnsMissing'
     | 'plugins.database.savedQuery.viewMeasureNotNumeric'
+    | 'plugins.database.savedQuery.viewParametersUnavailable'
     | 'plugins.database.savedQuery.viewPeriodStartUnaligned'
     | 'plugins.database.savedQuery.viewPresentation'
     | 'plugins.database.savedQuery.viewTable'
+    | 'plugins.database.savedQuery.viewUpdated'
     | 'plugins.database.savedQuery.week'
     | 'plugins.database.savedSecretUnavailable.body'
     | 'plugins.database.savedSecretUnavailable.title'
@@ -2366,6 +2435,85 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.time.hoursAgo'
     | 'plugins.database.time.justNow'
     | 'plugins.database.time.minutesAgo'
+    | 'plugins.design.actions.assets.add'
+    | 'plugins.design.actions.assets.import'
+    | 'plugins.design.actions.assets.import-repo-folder'
+    | 'plugins.design.actions.assets.remove-background'
+    | 'plugins.design.actions.code.read'
+    | 'plugins.design.actions.comments.ask-agent'
+    | 'plugins.design.actions.comments.list'
+    | 'plugins.design.actions.comments.reply'
+    | 'plugins.design.actions.export.code'
+    | 'plugins.design.actions.export.tokens'
+    | 'plugins.design.actions.fonts.add'
+    | 'plugins.design.actions.frame.put'
+    | 'plugins.design.actions.guide'
+    | 'plugins.design.actions.import.figma'
+    | 'plugins.design.actions.layers.edit'
+    | 'plugins.design.actions.layers.find'
+    | 'plugins.design.actions.layers.read'
+    | 'plugins.design.actions.layout.update'
+    | 'plugins.design.actions.lint'
+    | 'plugins.design.actions.mix.apply'
+    | 'plugins.design.actions.mix.handoff'
+    | 'plugins.design.actions.modes.update'
+    | 'plugins.design.actions.pages.update'
+    | 'plugins.design.actions.panel.judge-candidates'
+    | 'plugins.design.actions.panel.start'
+    | 'plugins.design.actions.panel.summary'
+    | 'plugins.design.actions.preview.list'
+    | 'plugins.design.actions.preview.publish'
+    | 'plugins.design.actions.proposals.create'
+    | 'plugins.design.actions.proposals.decide'
+    | 'plugins.design.actions.screenshot'
+    | 'plugins.design.actions.selection.read'
+    | 'plugins.design.actions.settings.read'
+    | 'plugins.design.actions.settings.update'
+    | 'plugins.design.actions.sources.extract'
+    | 'plugins.design.actions.sources.extract-checkout'
+    | 'plugins.design.actions.store.adopt'
+    | 'plugins.design.actions.styles.read'
+    | 'plugins.design.actions.system.attach'
+    | 'plugins.design.actions.system.blend'
+    | 'plugins.design.actions.system.blocks.delete'
+    | 'plugins.design.actions.system.blocks.list'
+    | 'plugins.design.actions.system.blocks.put'
+    | 'plugins.design.actions.system.list'
+    | 'plugins.design.actions.template.apply'
+    | 'plugins.design.actions.tokens.read'
+    | 'plugins.design.actions.tokens.set'
+    | 'plugins.design.actions.turn.restore'
+    | 'plugins.design.actions.viewports.update'
+    | 'plugins.design.actions.work.copy-to-account'
+    | 'plugins.design.actions.work.copy-to-repo'
+    | 'plugins.design.actions.work.create'
+    | 'plugins.design.actions.work.duplicate'
+    | 'plugins.design.actions.work.insert-block'
+    | 'plugins.design.actions.work.insert-image'
+    | 'plugins.design.actions.work.list'
+    | 'plugins.design.actions.work.list-repo'
+    | 'plugins.design.actions.work.read'
+    | 'plugins.design.actions.work.refresh-block'
+    | 'plugins.design.actions.work.update'
+    | 'plugins.devcontainer.actions.acquire'
+    | 'plugins.devcontainer.actions.bootstrap'
+    | 'plugins.devcontainer.actions.check'
+    | 'plugins.devcontainer.actions.destroy'
+    | 'plugins.devcontainer.actions.exec'
+    | 'plugins.devcontainer.actions.inspect'
+    | 'plugins.devcontainer.actions.install-cli'
+    | 'plugins.devcontainer.actions.install-runtime'
+    | 'plugins.devcontainer.actions.options'
+    | 'plugins.devcontainer.actions.power'
+    | 'plugins.devcontainer.actions.prepare-build'
+    | 'plugins.devcontainer.actions.prepare-destroy'
+    | 'plugins.devcontainer.actions.prepare-inspect'
+    | 'plugins.devcontainer.actions.put-file'
+    | 'plugins.devcontainer.actions.rebuild'
+    | 'plugins.devcontainer.actions.reconcile'
+    | 'plugins.devcontainer.actions.resize'
+    | 'plugins.devcontainer.actions.runtime-install-docs'
+    | 'plugins.devcontainer.actions.stream'
     | 'plugins.documentPreviews.archive'
     | 'plugins.documentPreviews.archiveContents'
     | 'plugins.documentPreviews.cancelled'
@@ -2525,6 +2673,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.deploymentReview.viewRun'
     | 'plugins.github.deploymentReview.waitUntil'
     | 'plugins.github.deploymentReview.whoCanApprove'
+    | 'plugins.github.hosting.repository.create.description'
+    | 'plugins.github.hosting.repository.create.title'
+    | 'plugins.github.hosting.repository.get.description'
+    | 'plugins.github.hosting.repository.get.title'
     | 'plugins.github.localRun.act.guide'
     | 'plugins.github.localRun.act.missing'
     | 'plugins.github.localRun.act.missingBody'
@@ -3468,6 +3620,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.actions.issueReopen.confirm.body'
     | 'plugins.gitlab.actions.issueReopen.confirm.label'
     | 'plugins.gitlab.actions.issueReopen.confirm.title'
+    | 'plugins.gitlab.actions.listActivityEvents'
+    | 'plugins.gitlab.actions.listChangedFiles'
+    | 'plugins.gitlab.actions.listDeployments'
+    | 'plugins.gitlab.actions.listDiscussions'
+    | 'plugins.gitlab.actions.listNotes'
+    | 'plugins.gitlab.actions.listPipelines'
+    | 'plugins.gitlab.actions.listProjects'
     | 'plugins.gitlab.actions.mergeRequestClose.confirm.body'
     | 'plugins.gitlab.actions.mergeRequestClose.confirm.label'
     | 'plugins.gitlab.actions.mergeRequestClose.confirm.title'
@@ -3480,6 +3639,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.actions.mergeRequestReopen.confirm.body'
     | 'plugins.gitlab.actions.mergeRequestReopen.confirm.label'
     | 'plugins.gitlab.actions.mergeRequestReopen.confirm.title'
+    | 'plugins.gitlab.actions.prepareReviewWorkspace'
+    | 'plugins.gitlab.actions.readApprovals'
+    | 'plugins.gitlab.actions.readMergeRequestOrIssue'
+    | 'plugins.gitlab.actions.readMergeRequestStatus'
+    | 'plugins.gitlab.actions.readRawDiff'
+    | 'plugins.gitlab.actions.refreshOverview'
     | 'plugins.gitlab.actions.reviewCommentCreate.confirm.body'
     | 'plugins.gitlab.actions.reviewCommentCreate.confirm.label'
     | 'plugins.gitlab.actions.reviewCommentCreate.confirm.title'
@@ -3763,6 +3928,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.inspector.surface.showActionsContext'
     | 'plugins.inspector.surface.surfaceHealth'
     | 'plugins.inspector.title'
+    | 'plugins.jira.actions.issues.comment'
+    | 'plugins.jira.actions.issues.create'
+    | 'plugins.jira.actions.issues.edit'
+    | 'plugins.jira.actions.issues.list-subjects'
+    | 'plugins.jira.actions.issues.transition'
     | 'plugins.jira.detail.loading'
     | 'plugins.jira.detail.noDescription'
     | 'plugins.jira.detail.retry'
@@ -3786,6 +3956,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.jira.settings.typeNone'
     | 'plugins.jira.settings.typesLoading'
     | 'plugins.jira.settings.typesUnavailable'
+    | 'plugins.linear.actions.linear.list-issue-subjects'
     | 'plugins.linear.activity.commented'
     | 'plugins.linear.activity.empty'
     | 'plugins.linear.activity.empty.description'
@@ -3813,6 +3984,276 @@ export type BundledPluginTranslationKey =
     | 'plugins.linear.settings.mine'
     | 'plugins.linear.settings.save'
     | 'plugins.linear.settings.subscribed'
+    | 'plugins.machine.agent37.actions.acquire'
+    | 'plugins.machine.agent37.actions.bootstrap'
+    | 'plugins.machine.agent37.actions.check'
+    | 'plugins.machine.agent37.actions.destroy'
+    | 'plugins.machine.agent37.actions.exec'
+    | 'plugins.machine.agent37.actions.inspect'
+    | 'plugins.machine.agent37.actions.options'
+    | 'plugins.machine.agent37.actions.power'
+    | 'plugins.machine.agent37.actions.prepare-build'
+    | 'plugins.machine.agent37.actions.prepare-destroy'
+    | 'plugins.machine.agent37.actions.prepare-inspect'
+    | 'plugins.machine.agent37.actions.put-file'
+    | 'plugins.machine.agent37.actions.reconcile'
+    | 'plugins.machine.coder.actions.install-cli'
+    | 'plugins.machine.crabbox.actions.install'
+    | 'plugins.machine.cua.actions.byoc-acquire'
+    | 'plugins.machine.cua.actions.byoc-bootstrap'
+    | 'plugins.machine.cua.actions.byoc-check'
+    | 'plugins.machine.cua.actions.byoc-destroy'
+    | 'plugins.machine.cua.actions.byoc-exec'
+    | 'plugins.machine.cua.actions.byoc-inspect'
+    | 'plugins.machine.cua.actions.byoc-options'
+    | 'plugins.machine.cua.actions.byoc-power'
+    | 'plugins.machine.cua.actions.byoc-put-file'
+    | 'plugins.machine.cua.actions.byoc-reconcile'
+    | 'plugins.machine.cua.actions.install'
+    | 'plugins.machine.cua.actions.local-acquire'
+    | 'plugins.machine.cua.actions.local-bootstrap'
+    | 'plugins.machine.cua.actions.local-check'
+    | 'plugins.machine.cua.actions.local-destroy'
+    | 'plugins.machine.cua.actions.local-exec'
+    | 'plugins.machine.cua.actions.local-inspect'
+    | 'plugins.machine.cua.actions.local-options'
+    | 'plugins.machine.cua.actions.local-power'
+    | 'plugins.machine.cua.actions.local-prepare-build'
+    | 'plugins.machine.cua.actions.local-prepare-destroy'
+    | 'plugins.machine.cua.actions.local-prepare-inspect'
+    | 'plugins.machine.cua.actions.local-put-file'
+    | 'plugins.machine.cua.actions.local-reconcile'
+    | 'plugins.machine.cua.actions.local-stream'
+    | 'plugins.machine.daytona.actions.acquire'
+    | 'plugins.machine.daytona.actions.bootstrap'
+    | 'plugins.machine.daytona.actions.check'
+    | 'plugins.machine.daytona.actions.destroy'
+    | 'plugins.machine.daytona.actions.exec'
+    | 'plugins.machine.daytona.actions.inspect'
+    | 'plugins.machine.daytona.actions.observe-cleanup'
+    | 'plugins.machine.daytona.actions.options'
+    | 'plugins.machine.daytona.actions.power'
+    | 'plugins.machine.daytona.actions.prepare-build'
+    | 'plugins.machine.daytona.actions.prepare-destroy'
+    | 'plugins.machine.daytona.actions.prepare-inspect'
+    | 'plugins.machine.daytona.actions.put-file'
+    | 'plugins.machine.daytona.actions.reconcile'
+    | 'plugins.machine.daytona.actions.renew'
+    | 'plugins.machine.digitalocean.actions.acquire'
+    | 'plugins.machine.digitalocean.actions.bootstrap'
+    | 'plugins.machine.digitalocean.actions.check'
+    | 'plugins.machine.digitalocean.actions.destroy'
+    | 'plugins.machine.digitalocean.actions.inspect'
+    | 'plugins.machine.digitalocean.actions.options'
+    | 'plugins.machine.digitalocean.actions.power'
+    | 'plugins.machine.digitalocean.actions.prepare-build'
+    | 'plugins.machine.digitalocean.actions.prepare-destroy'
+    | 'plugins.machine.digitalocean.actions.prepare-inspect'
+    | 'plugins.machine.digitalocean.actions.reconcile'
+    | 'plugins.machine.digitalocean.actions.snapshot'
+    | 'plugins.machine.docker-sandboxes.actions.acquire'
+    | 'plugins.machine.docker-sandboxes.actions.bootstrap'
+    | 'plugins.machine.docker-sandboxes.actions.check'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-acquire'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-bootstrap'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-check'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-destroy'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-exec'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-inspect'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-options'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-power'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-prepare-build'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-prepare-destroy'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-prepare-inspect'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-put-file'
+    | 'plugins.machine.docker-sandboxes.actions.cloud-reconcile'
+    | 'plugins.machine.docker-sandboxes.actions.destroy'
+    | 'plugins.machine.docker-sandboxes.actions.exec'
+    | 'plugins.machine.docker-sandboxes.actions.inspect'
+    | 'plugins.machine.docker-sandboxes.actions.install-runtime'
+    | 'plugins.machine.docker-sandboxes.actions.options'
+    | 'plugins.machine.docker-sandboxes.actions.power'
+    | 'plugins.machine.docker-sandboxes.actions.prepare-build'
+    | 'plugins.machine.docker-sandboxes.actions.prepare-destroy'
+    | 'plugins.machine.docker-sandboxes.actions.prepare-inspect'
+    | 'plugins.machine.docker-sandboxes.actions.put-file'
+    | 'plugins.machine.docker-sandboxes.actions.reconcile'
+    | 'plugins.machine.docker-sandboxes.actions.sign-in'
+    | 'plugins.machine.docker-sandboxes.actions.sign-out'
+    | 'plugins.machine.docker-sandboxes.actions.stream'
+    | 'plugins.machine.e2b.actions.acquire'
+    | 'plugins.machine.e2b.actions.bootstrap'
+    | 'plugins.machine.e2b.actions.check'
+    | 'plugins.machine.e2b.actions.destroy'
+    | 'plugins.machine.e2b.actions.exec'
+    | 'plugins.machine.e2b.actions.inspect'
+    | 'plugins.machine.e2b.actions.options'
+    | 'plugins.machine.e2b.actions.power'
+    | 'plugins.machine.e2b.actions.prepare-build'
+    | 'plugins.machine.e2b.actions.prepare-destroy'
+    | 'plugins.machine.e2b.actions.prepare-inspect'
+    | 'plugins.machine.e2b.actions.put-file'
+    | 'plugins.machine.e2b.actions.reconcile'
+    | 'plugins.machine.fly.actions.acquire'
+    | 'plugins.machine.fly.actions.bootstrap'
+    | 'plugins.machine.fly.actions.check'
+    | 'plugins.machine.fly.actions.destroy'
+    | 'plugins.machine.fly.actions.exec'
+    | 'plugins.machine.fly.actions.inspect'
+    | 'plugins.machine.fly.actions.observe-cleanup'
+    | 'plugins.machine.fly.actions.options'
+    | 'plugins.machine.fly.actions.power'
+    | 'plugins.machine.fly.actions.prepare-build'
+    | 'plugins.machine.fly.actions.prepare-destroy'
+    | 'plugins.machine.fly.actions.prepare-inspect'
+    | 'plugins.machine.fly.actions.put-file'
+    | 'plugins.machine.fly.actions.reconcile'
+    | 'plugins.machine.freestyle.actions.acquire'
+    | 'plugins.machine.freestyle.actions.bootstrap'
+    | 'plugins.machine.freestyle.actions.check'
+    | 'plugins.machine.freestyle.actions.destroy'
+    | 'plugins.machine.freestyle.actions.exec'
+    | 'plugins.machine.freestyle.actions.inspect'
+    | 'plugins.machine.freestyle.actions.options'
+    | 'plugins.machine.freestyle.actions.power'
+    | 'plugins.machine.freestyle.actions.prepare-build'
+    | 'plugins.machine.freestyle.actions.prepare-destroy'
+    | 'plugins.machine.freestyle.actions.prepare-inspect'
+    | 'plugins.machine.freestyle.actions.put-file'
+    | 'plugins.machine.freestyle.actions.reconcile'
+    | 'plugins.machine.hetzner.actions.acquire'
+    | 'plugins.machine.hetzner.actions.bootstrap'
+    | 'plugins.machine.hetzner.actions.check'
+    | 'plugins.machine.hetzner.actions.destroy'
+    | 'plugins.machine.hetzner.actions.inspect'
+    | 'plugins.machine.hetzner.actions.options'
+    | 'plugins.machine.hetzner.actions.power'
+    | 'plugins.machine.hetzner.actions.prepare-build'
+    | 'plugins.machine.hetzner.actions.prepare-destroy'
+    | 'plugins.machine.hetzner.actions.prepare-inspect'
+    | 'plugins.machine.hetzner.actions.reconcile'
+    | 'plugins.machine.hetzner.actions.snapshot'
+    | 'plugins.machine.lima.actions.acquire'
+    | 'plugins.machine.lima.actions.bootstrap'
+    | 'plugins.machine.lima.actions.check'
+    | 'plugins.machine.lima.actions.destroy'
+    | 'plugins.machine.lima.actions.exec'
+    | 'plugins.machine.lima.actions.inspect'
+    | 'plugins.machine.lima.actions.install'
+    | 'plugins.machine.lima.actions.options'
+    | 'plugins.machine.lima.actions.power'
+    | 'plugins.machine.lima.actions.prepare-build'
+    | 'plugins.machine.lima.actions.prepare-destroy'
+    | 'plugins.machine.lima.actions.prepare-inspect'
+    | 'plugins.machine.lima.actions.put-file'
+    | 'plugins.machine.lima.actions.reconcile'
+    | 'plugins.machine.lima.actions.resize'
+    | 'plugins.machine.lima.actions.stream'
+    | 'plugins.machine.lume.actions.acquire'
+    | 'plugins.machine.lume.actions.bootstrap'
+    | 'plugins.machine.lume.actions.check'
+    | 'plugins.machine.lume.actions.destroy'
+    | 'plugins.machine.lume.actions.inspect'
+    | 'plugins.machine.lume.actions.install'
+    | 'plugins.machine.lume.actions.options'
+    | 'plugins.machine.lume.actions.power'
+    | 'plugins.machine.lume.actions.prepare-build'
+    | 'plugins.machine.lume.actions.prepare-destroy'
+    | 'plugins.machine.lume.actions.prepare-inspect'
+    | 'plugins.machine.lume.actions.reconcile'
+    | 'plugins.machine.maritime.actions.acquire'
+    | 'plugins.machine.maritime.actions.bootstrap'
+    | 'plugins.machine.maritime.actions.check'
+    | 'plugins.machine.maritime.actions.destroy'
+    | 'plugins.machine.maritime.actions.exec'
+    | 'plugins.machine.maritime.actions.inspect'
+    | 'plugins.machine.maritime.actions.options'
+    | 'plugins.machine.maritime.actions.power'
+    | 'plugins.machine.maritime.actions.prepare-build'
+    | 'plugins.machine.maritime.actions.prepare-destroy'
+    | 'plugins.machine.maritime.actions.prepare-inspect'
+    | 'plugins.machine.maritime.actions.put-file'
+    | 'plugins.machine.maritime.actions.reconcile'
+    | 'plugins.machine.maritime.actions.sandbox-acquire'
+    | 'plugins.machine.maritime.actions.sandbox-bootstrap'
+    | 'plugins.machine.maritime.actions.sandbox-destroy'
+    | 'plugins.machine.maritime.actions.sandbox-exec'
+    | 'plugins.machine.maritime.actions.sandbox-inspect'
+    | 'plugins.machine.maritime.actions.sandbox-options'
+    | 'plugins.machine.maritime.actions.sandbox-power'
+    | 'plugins.machine.maritime.actions.sandbox-put-file'
+    | 'plugins.machine.maritime.actions.sandbox-reconcile'
+    | 'plugins.machine.modal.actions.acquire'
+    | 'plugins.machine.modal.actions.bootstrap'
+    | 'plugins.machine.modal.actions.check'
+    | 'plugins.machine.modal.actions.destroy'
+    | 'plugins.machine.modal.actions.exec'
+    | 'plugins.machine.modal.actions.inspect'
+    | 'plugins.machine.modal.actions.options'
+    | 'plugins.machine.modal.actions.prepare-build'
+    | 'plugins.machine.modal.actions.prepare-destroy'
+    | 'plugins.machine.modal.actions.prepare-inspect'
+    | 'plugins.machine.modal.actions.put-file'
+    | 'plugins.machine.modal.actions.reconcile'
+    | 'plugins.machine.railway.actions.acquire'
+    | 'plugins.machine.railway.actions.bootstrap'
+    | 'plugins.machine.railway.actions.check'
+    | 'plugins.machine.railway.actions.destroy'
+    | 'plugins.machine.railway.actions.exec'
+    | 'plugins.machine.railway.actions.inspect'
+    | 'plugins.machine.railway.actions.observe-cleanup'
+    | 'plugins.machine.railway.actions.options'
+    | 'plugins.machine.railway.actions.power'
+    | 'plugins.machine.railway.actions.prepare-build'
+    | 'plugins.machine.railway.actions.prepare-destroy'
+    | 'plugins.machine.railway.actions.prepare-inspect'
+    | 'plugins.machine.railway.actions.put-file'
+    | 'plugins.machine.railway.actions.reconcile'
+    | 'plugins.machine.services.actions.health.certificate'
+    | 'plugins.machine.services.actions.health.dns'
+    | 'plugins.machine.services.actions.health.environment.read'
+    | 'plugins.machine.services.actions.health.gatus'
+    | 'plugins.machine.services.actions.health.heartbeat'
+    | 'plugins.machine.services.actions.health.heartbeat.manage'
+    | 'plugins.machine.services.actions.health.http'
+    | 'plugins.machine.services.actions.health.kinds'
+    | 'plugins.machine.services.actions.health.remove'
+    | 'plugins.machine.services.actions.health.results'
+    | 'plugins.machine.services.actions.health.source'
+    | 'plugins.machine.services.actions.health.tcp'
+    | 'plugins.machine.services.actions.health.uptime-kuma'
+    | 'plugins.machine.services.actions.http.request'
+    | 'plugins.machine.services.actions.saved-check.run'
+    | 'plugins.machine.superserve.actions.acquire'
+    | 'plugins.machine.superserve.actions.bootstrap'
+    | 'plugins.machine.superserve.actions.check'
+    | 'plugins.machine.superserve.actions.destroy'
+    | 'plugins.machine.superserve.actions.exec'
+    | 'plugins.machine.superserve.actions.inspect'
+    | 'plugins.machine.superserve.actions.options'
+    | 'plugins.machine.superserve.actions.power'
+    | 'plugins.machine.superserve.actions.prepare-build'
+    | 'plugins.machine.superserve.actions.prepare-destroy'
+    | 'plugins.machine.superserve.actions.prepare-inspect'
+    | 'plugins.machine.superserve.actions.put-file'
+    | 'plugins.machine.superserve.actions.reconcile'
+    | 'plugins.machine.upstash-box.actions.acquire'
+    | 'plugins.machine.upstash-box.actions.bootstrap'
+    | 'plugins.machine.upstash-box.actions.check'
+    | 'plugins.machine.upstash-box.actions.destroy'
+    | 'plugins.machine.upstash-box.actions.exec'
+    | 'plugins.machine.upstash-box.actions.inspect'
+    | 'plugins.machine.upstash-box.actions.observe-cleanup'
+    | 'plugins.machine.upstash-box.actions.options'
+    | 'plugins.machine.upstash-box.actions.power'
+    | 'plugins.machine.upstash-box.actions.prepare-build'
+    | 'plugins.machine.upstash-box.actions.prepare-destroy'
+    | 'plugins.machine.upstash-box.actions.prepare-inspect'
+    | 'plugins.machine.upstash-box.actions.put-file'
+    | 'plugins.machine.upstash-box.actions.reconcile'
+    | 'plugins.machine.vercel.actions.prepare-build'
+    | 'plugins.machine.vercel.actions.prepare-destroy'
+    | 'plugins.machine.vercel.actions.prepare-inspect'
     | 'plugins.posthog.account.description'
     | 'plugins.posthog.account.title'
     | 'plugins.posthog.auth.origin.description'
@@ -3963,6 +4404,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.railway.picker.environmentNamePlaceholder'
     | 'plugins.railway.picker.projectNamePlaceholder'
     | 'plugins.railway.scopeDelete.confirm.body'
+    | 'plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace'
+    | 'plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace'
+    | 'plugins.scm.forge.github.actions.github.choose-thread'
+    | 'plugins.scm.forge.github.actions.github.inspect-connection'
+    | 'plugins.scm.forge.github.actions.github.inspect-principal'
+    | 'plugins.scm.forge.github.actions.github.prepare-repository'
+    | 'plugins.scm.forge.github.actions.triage.list-github-scope-units'
+    | 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace'
+    | 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1'
     | 'plugins.sentry.account.description'
     | 'plugins.sentry.account.title'
     | 'plugins.sentry.auth.cloud.title'
@@ -4337,6 +4787,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.filter.state'
     | 'plugins.social.filter.state.scheduled'
     | 'plugins.social.loading'
+    | 'plugins.social.loadingAccounts'
     | 'plugins.social.metric.bookmarks'
     | 'plugins.social.metric.impressions'
     | 'plugins.social.metric.likes'
@@ -4486,6 +4937,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.when.date'
     | 'plugins.social.when.today'
     | 'plugins.social.when.tomorrow'
+    | 'plugins.telemetry.actions.capture.regressions.settle-incidents'
+    | 'plugins.telemetry.actions.events.delete-actor'
+    | 'plugins.telemetry.actions.events.referral-channels'
+    | 'plugins.telemetry.actions.events.web-vitals'
+    | 'plugins.telemetry.actions.exceptions.get-v1'
+    | 'plugins.telemetry.actions.exceptions.list-instances-v1'
+    | 'plugins.telemetry.actions.exceptions.scan-v1'
+    | 'plugins.telemetry.actions.funnel.set'
     | 'plugins.telemetry.capture.costNotReported'
     | 'plugins.telemetry.capture.endpoints'
     | 'plugins.telemetry.capture.errorRate'
@@ -4576,6 +5035,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.trackerLink.open'
     | 'plugins.telemetry.exceptions.trackerLink.unavailable'
     | 'plugins.telemetry.exceptions.trendLabel'
+    | 'plugins.telemetry.exceptions.trendPartial'
     | 'plugins.telemetry.exceptions.trendWindow'
     | 'plugins.telemetry.exceptions.verification.historyUnavailable'
     | 'plugins.telemetry.exceptions.verification.inconclusive'
@@ -5309,6 +5769,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.tab.overview'
     | 'plugins.triage.surface.detail.tab.session'
     | 'plugins.triage.surface.detail.tabs'
+    | 'plugins.triage.surface.detail.taskDeleted'
     | 'plugins.triage.surface.detail.type'
     | 'plugins.triage.surface.detail.via'
     | 'plugins.triage.surface.drop.linkSession'
@@ -6067,8 +6528,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.telegram.setup.credential",
   "channels.telegram.setup.credential.description",
   "channels.telegram.setup.description",
+  "channels.telegram.setup.directChat",
+  "channels.telegram.setup.directChat.description",
+  "channels.telegram.setup.statusNoticeToken",
+  "channels.telegram.setup.statusNoticeToken.placeholder",
   "channels.telegram.setup.submit",
   "channels.telegram.setup.title",
+  "channels.telegram.setup.transport",
+  "channels.telegram.setup.transport.poll",
+  "channels.telegram.setup.transport.webhooks",
   "connectedServices.accountStatusConsent.devinNoticeBody",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice",
   "discord.automation.messageSource.setup.channel",
@@ -6405,6 +6873,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "newSession.factoryCloud.title",
   "newSession.factoryCloud.waiting",
   "newSession.factoryCloud.workspaceRequired",
+  "plugins.agent.cursor.actions.cloud-environments",
+  "plugins.analytics-views.actions.board-place",
+  "plugins.analytics-views.actions.create",
+  "plugins.analytics-views.actions.hosted-consent",
+  "plugins.analytics-views.actions.list",
+  "plugins.analytics-views.actions.open-view",
+  "plugins.analytics-views.actions.read",
+  "plugins.analytics-views.actions.read-series",
+  "plugins.analytics-views.actions.update",
   "plugins.appContext.annotation.note",
   "plugins.appContext.annotation.refused",
   "plugins.appContext.annotation.save",
@@ -6785,6 +7262,35 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.tabs.comments",
   "plugins.bitbucket.ui.tabs.diff",
   "plugins.bitbucket.ui.tabs.overview",
+  "plugins.channel.discord.actions.discord.choose-channel",
+  "plugins.channel.discord.actions.discord.inspect-connection",
+  "plugins.channel.discord.actions.discord.prepare-bot",
+  "plugins.channel.discord.actions.discord.resolve-user",
+  "plugins.channel.discord.actions.notifications.setup",
+  "plugins.channel.email.actions.channel.connection-test-v1",
+  "plugins.channel.email.actions.channel.endpoint-resolve-v1",
+  "plugins.channel.email.actions.channel.principal-resolve-v1",
+  "plugins.channel.email.actions.channel.setup-v1",
+  "plugins.channel.email.actions.notifications.setup",
+  "plugins.channel.slack.actions.notifications.setup",
+  "plugins.channel.slack.actions.slack.choose-channel",
+  "plugins.channel.slack.actions.slack.inspect-connection",
+  "plugins.channel.slack.actions.slack.prepare-bot",
+  "plugins.channel.slack.actions.slack.resolve-user",
+  "plugins.channel.telegram.actions.notifications.setup",
+  "plugins.channel.telegram.actions.telegram.choose-chat",
+  "plugins.channel.telegram.actions.telegram.inspect-connection",
+  "plugins.channel.telegram.actions.telegram.prepare-bot",
+  "plugins.channel.telegram.actions.telegram.remove-webhook",
+  "plugins.channels.actions.binding.list-v1",
+  "plugins.channels.actions.connection.list-v1",
+  "plugins.channels.actions.connection.pairing-read-v1",
+  "plugins.channels.actions.delivery.attention-v1",
+  "plugins.channels.actions.delivery.read-v1",
+  "plugins.channels.actions.ingress.attention-v1",
+  "plugins.channels.actions.session-pull-request-binding-v1",
+  "plugins.channels.actions.session-pull-request-relations-v1",
+  "plugins.channels.actions.session-pull-request-watch-v1",
   "plugins.channels.column.botNeedsYou",
   "plugins.channels.column.botsAndConnections",
   "plugins.channels.column.empty",
@@ -7736,6 +8242,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.access.setByEnvironment",
   "plugins.database.access.title",
   "plugins.database.access.unavailable",
+  "plugins.database.actions.connections.migrate",
+  "plugins.database.actions.connections.read-personal-secret",
+  "plugins.database.actions.connections.save-for-team",
+  "plugins.database.actions.connections.share-read-only",
+  "plugins.database.actions.connections.unshare",
+  "plugins.database.actions.queries.deprecate",
+  "plugins.database.actions.queries.list",
+  "plugins.database.actions.queries.read",
+  "plugins.database.actions.queries.save",
+  "plugins.database.actions.queries.share",
+  "plugins.database.actions.queries.verify",
+  "plugins.database.actions.read-access.attach",
+  "plugins.database.actions.read-access.create",
+  "plugins.database.actions.ui.open",
   "plugins.database.activity.aborted",
   "plugins.database.activity.blocking",
   "plugins.database.activity.blockingOne",
@@ -7809,7 +8329,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.capture.checking",
   "plugins.database.capture.clear",
   "plugins.database.capture.cleared",
-  "plugins.database.capture.exampleRequest",
+  "plugins.database.capture.databaseTime",
   "plugins.database.capture.executions",
   "plugins.database.capture.executionsInRequest",
   "plugins.database.capture.incomplete",
@@ -8148,6 +8668,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.unusedIndexes",
   "plugins.database.insights.unusedIndexesLine",
   "plugins.database.insights.workflowUnavailable",
+  "plugins.database.machineOffline.body",
+  "plugins.database.machineOffline.title",
+  "plugins.database.machineOffline.titleUnnamed",
   "plugins.database.mode.data",
   "plugins.database.mode.definition",
   "plugins.database.mode.label",
@@ -8193,6 +8716,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.readSetup.nativeReader",
   "plugins.database.readSetup.nativeUnavailable",
   "plugins.database.readSetup.pending",
+  "plugins.database.readSetup.providerReadNext",
+  "plugins.database.readSetup.providerReadRefusal",
   "plugins.database.readSetup.review",
   "plugins.database.readSetup.reviewDescription",
   "plugins.database.readSetup.savedSecret",
@@ -8303,6 +8828,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.notNow",
   "plugins.database.savedQuery.oneStatement",
   "plugins.database.savedQuery.onlyYou",
+  "plugins.database.savedQuery.openViewToEdit",
+  "plugins.database.savedQuery.openingViewParameters",
   "plugins.database.savedQuery.parameters",
   "plugins.database.savedQuery.pending",
   "plugins.database.savedQuery.periodColumn",
@@ -8313,6 +8840,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.saveLead",
   "plugins.database.savedQuery.saveTitle",
   "plugins.database.savedQuery.saveView",
+  "plugins.database.savedQuery.saveViewChanges",
   "plugins.database.savedQuery.savedAs",
   "plugins.database.savedQuery.share",
   "plugins.database.savedQuery.shareConsequence",
@@ -8331,9 +8859,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.viewCreated",
   "plugins.database.savedQuery.viewMappedColumnsMissing",
   "plugins.database.savedQuery.viewMeasureNotNumeric",
+  "plugins.database.savedQuery.viewParametersUnavailable",
   "plugins.database.savedQuery.viewPeriodStartUnaligned",
   "plugins.database.savedQuery.viewPresentation",
   "plugins.database.savedQuery.viewTable",
+  "plugins.database.savedQuery.viewUpdated",
   "plugins.database.savedQuery.week",
   "plugins.database.savedSecretUnavailable.body",
   "plugins.database.savedSecretUnavailable.title",
@@ -8376,6 +8906,85 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.time.hoursAgo",
   "plugins.database.time.justNow",
   "plugins.database.time.minutesAgo",
+  "plugins.design.actions.assets.add",
+  "plugins.design.actions.assets.import",
+  "plugins.design.actions.assets.import-repo-folder",
+  "plugins.design.actions.assets.remove-background",
+  "plugins.design.actions.code.read",
+  "plugins.design.actions.comments.ask-agent",
+  "plugins.design.actions.comments.list",
+  "plugins.design.actions.comments.reply",
+  "plugins.design.actions.export.code",
+  "plugins.design.actions.export.tokens",
+  "plugins.design.actions.fonts.add",
+  "plugins.design.actions.frame.put",
+  "plugins.design.actions.guide",
+  "plugins.design.actions.import.figma",
+  "plugins.design.actions.layers.edit",
+  "plugins.design.actions.layers.find",
+  "plugins.design.actions.layers.read",
+  "plugins.design.actions.layout.update",
+  "plugins.design.actions.lint",
+  "plugins.design.actions.mix.apply",
+  "plugins.design.actions.mix.handoff",
+  "plugins.design.actions.modes.update",
+  "plugins.design.actions.pages.update",
+  "plugins.design.actions.panel.judge-candidates",
+  "plugins.design.actions.panel.start",
+  "plugins.design.actions.panel.summary",
+  "plugins.design.actions.preview.list",
+  "plugins.design.actions.preview.publish",
+  "plugins.design.actions.proposals.create",
+  "plugins.design.actions.proposals.decide",
+  "plugins.design.actions.screenshot",
+  "plugins.design.actions.selection.read",
+  "plugins.design.actions.settings.read",
+  "plugins.design.actions.settings.update",
+  "plugins.design.actions.sources.extract",
+  "plugins.design.actions.sources.extract-checkout",
+  "plugins.design.actions.store.adopt",
+  "plugins.design.actions.styles.read",
+  "plugins.design.actions.system.attach",
+  "plugins.design.actions.system.blend",
+  "plugins.design.actions.system.blocks.delete",
+  "plugins.design.actions.system.blocks.list",
+  "plugins.design.actions.system.blocks.put",
+  "plugins.design.actions.system.list",
+  "plugins.design.actions.template.apply",
+  "plugins.design.actions.tokens.read",
+  "plugins.design.actions.tokens.set",
+  "plugins.design.actions.turn.restore",
+  "plugins.design.actions.viewports.update",
+  "plugins.design.actions.work.copy-to-account",
+  "plugins.design.actions.work.copy-to-repo",
+  "plugins.design.actions.work.create",
+  "plugins.design.actions.work.duplicate",
+  "plugins.design.actions.work.insert-block",
+  "plugins.design.actions.work.insert-image",
+  "plugins.design.actions.work.list",
+  "plugins.design.actions.work.list-repo",
+  "plugins.design.actions.work.read",
+  "plugins.design.actions.work.refresh-block",
+  "plugins.design.actions.work.update",
+  "plugins.devcontainer.actions.acquire",
+  "plugins.devcontainer.actions.bootstrap",
+  "plugins.devcontainer.actions.check",
+  "plugins.devcontainer.actions.destroy",
+  "plugins.devcontainer.actions.exec",
+  "plugins.devcontainer.actions.inspect",
+  "plugins.devcontainer.actions.install-cli",
+  "plugins.devcontainer.actions.install-runtime",
+  "plugins.devcontainer.actions.options",
+  "plugins.devcontainer.actions.power",
+  "plugins.devcontainer.actions.prepare-build",
+  "plugins.devcontainer.actions.prepare-destroy",
+  "plugins.devcontainer.actions.prepare-inspect",
+  "plugins.devcontainer.actions.put-file",
+  "plugins.devcontainer.actions.rebuild",
+  "plugins.devcontainer.actions.reconcile",
+  "plugins.devcontainer.actions.resize",
+  "plugins.devcontainer.actions.runtime-install-docs",
+  "plugins.devcontainer.actions.stream",
   "plugins.documentPreviews.archive",
   "plugins.documentPreviews.archiveContents",
   "plugins.documentPreviews.cancelled",
@@ -8535,6 +9144,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.deploymentReview.viewRun",
   "plugins.github.deploymentReview.waitUntil",
   "plugins.github.deploymentReview.whoCanApprove",
+  "plugins.github.hosting.repository.create.description",
+  "plugins.github.hosting.repository.create.title",
+  "plugins.github.hosting.repository.get.description",
+  "plugins.github.hosting.repository.get.title",
   "plugins.github.localRun.act.guide",
   "plugins.github.localRun.act.missing",
   "plugins.github.localRun.act.missingBody",
@@ -9478,6 +10091,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.actions.issueReopen.confirm.body",
   "plugins.gitlab.actions.issueReopen.confirm.label",
   "plugins.gitlab.actions.issueReopen.confirm.title",
+  "plugins.gitlab.actions.listActivityEvents",
+  "plugins.gitlab.actions.listChangedFiles",
+  "plugins.gitlab.actions.listDeployments",
+  "plugins.gitlab.actions.listDiscussions",
+  "plugins.gitlab.actions.listNotes",
+  "plugins.gitlab.actions.listPipelines",
+  "plugins.gitlab.actions.listProjects",
   "plugins.gitlab.actions.mergeRequestClose.confirm.body",
   "plugins.gitlab.actions.mergeRequestClose.confirm.label",
   "plugins.gitlab.actions.mergeRequestClose.confirm.title",
@@ -9490,6 +10110,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.actions.mergeRequestReopen.confirm.body",
   "plugins.gitlab.actions.mergeRequestReopen.confirm.label",
   "plugins.gitlab.actions.mergeRequestReopen.confirm.title",
+  "plugins.gitlab.actions.prepareReviewWorkspace",
+  "plugins.gitlab.actions.readApprovals",
+  "plugins.gitlab.actions.readMergeRequestOrIssue",
+  "plugins.gitlab.actions.readMergeRequestStatus",
+  "plugins.gitlab.actions.readRawDiff",
+  "plugins.gitlab.actions.refreshOverview",
   "plugins.gitlab.actions.reviewCommentCreate.confirm.body",
   "plugins.gitlab.actions.reviewCommentCreate.confirm.label",
   "plugins.gitlab.actions.reviewCommentCreate.confirm.title",
@@ -9773,6 +10399,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.inspector.surface.showActionsContext",
   "plugins.inspector.surface.surfaceHealth",
   "plugins.inspector.title",
+  "plugins.jira.actions.issues.comment",
+  "plugins.jira.actions.issues.create",
+  "plugins.jira.actions.issues.edit",
+  "plugins.jira.actions.issues.list-subjects",
+  "plugins.jira.actions.issues.transition",
   "plugins.jira.detail.loading",
   "plugins.jira.detail.noDescription",
   "plugins.jira.detail.retry",
@@ -9796,6 +10427,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.jira.settings.typeNone",
   "plugins.jira.settings.typesLoading",
   "plugins.jira.settings.typesUnavailable",
+  "plugins.linear.actions.linear.list-issue-subjects",
   "plugins.linear.activity.commented",
   "plugins.linear.activity.empty",
   "plugins.linear.activity.empty.description",
@@ -9823,6 +10455,276 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.linear.settings.mine",
   "plugins.linear.settings.save",
   "plugins.linear.settings.subscribed",
+  "plugins.machine.agent37.actions.acquire",
+  "plugins.machine.agent37.actions.bootstrap",
+  "plugins.machine.agent37.actions.check",
+  "plugins.machine.agent37.actions.destroy",
+  "plugins.machine.agent37.actions.exec",
+  "plugins.machine.agent37.actions.inspect",
+  "plugins.machine.agent37.actions.options",
+  "plugins.machine.agent37.actions.power",
+  "plugins.machine.agent37.actions.prepare-build",
+  "plugins.machine.agent37.actions.prepare-destroy",
+  "plugins.machine.agent37.actions.prepare-inspect",
+  "plugins.machine.agent37.actions.put-file",
+  "plugins.machine.agent37.actions.reconcile",
+  "plugins.machine.coder.actions.install-cli",
+  "plugins.machine.crabbox.actions.install",
+  "plugins.machine.cua.actions.byoc-acquire",
+  "plugins.machine.cua.actions.byoc-bootstrap",
+  "plugins.machine.cua.actions.byoc-check",
+  "plugins.machine.cua.actions.byoc-destroy",
+  "plugins.machine.cua.actions.byoc-exec",
+  "plugins.machine.cua.actions.byoc-inspect",
+  "plugins.machine.cua.actions.byoc-options",
+  "plugins.machine.cua.actions.byoc-power",
+  "plugins.machine.cua.actions.byoc-put-file",
+  "plugins.machine.cua.actions.byoc-reconcile",
+  "plugins.machine.cua.actions.install",
+  "plugins.machine.cua.actions.local-acquire",
+  "plugins.machine.cua.actions.local-bootstrap",
+  "plugins.machine.cua.actions.local-check",
+  "plugins.machine.cua.actions.local-destroy",
+  "plugins.machine.cua.actions.local-exec",
+  "plugins.machine.cua.actions.local-inspect",
+  "plugins.machine.cua.actions.local-options",
+  "plugins.machine.cua.actions.local-power",
+  "plugins.machine.cua.actions.local-prepare-build",
+  "plugins.machine.cua.actions.local-prepare-destroy",
+  "plugins.machine.cua.actions.local-prepare-inspect",
+  "plugins.machine.cua.actions.local-put-file",
+  "plugins.machine.cua.actions.local-reconcile",
+  "plugins.machine.cua.actions.local-stream",
+  "plugins.machine.daytona.actions.acquire",
+  "plugins.machine.daytona.actions.bootstrap",
+  "plugins.machine.daytona.actions.check",
+  "plugins.machine.daytona.actions.destroy",
+  "plugins.machine.daytona.actions.exec",
+  "plugins.machine.daytona.actions.inspect",
+  "plugins.machine.daytona.actions.observe-cleanup",
+  "plugins.machine.daytona.actions.options",
+  "plugins.machine.daytona.actions.power",
+  "plugins.machine.daytona.actions.prepare-build",
+  "plugins.machine.daytona.actions.prepare-destroy",
+  "plugins.machine.daytona.actions.prepare-inspect",
+  "plugins.machine.daytona.actions.put-file",
+  "plugins.machine.daytona.actions.reconcile",
+  "plugins.machine.daytona.actions.renew",
+  "plugins.machine.digitalocean.actions.acquire",
+  "plugins.machine.digitalocean.actions.bootstrap",
+  "plugins.machine.digitalocean.actions.check",
+  "plugins.machine.digitalocean.actions.destroy",
+  "plugins.machine.digitalocean.actions.inspect",
+  "plugins.machine.digitalocean.actions.options",
+  "plugins.machine.digitalocean.actions.power",
+  "plugins.machine.digitalocean.actions.prepare-build",
+  "plugins.machine.digitalocean.actions.prepare-destroy",
+  "plugins.machine.digitalocean.actions.prepare-inspect",
+  "plugins.machine.digitalocean.actions.reconcile",
+  "plugins.machine.digitalocean.actions.snapshot",
+  "plugins.machine.docker-sandboxes.actions.acquire",
+  "plugins.machine.docker-sandboxes.actions.bootstrap",
+  "plugins.machine.docker-sandboxes.actions.check",
+  "plugins.machine.docker-sandboxes.actions.cloud-acquire",
+  "plugins.machine.docker-sandboxes.actions.cloud-bootstrap",
+  "plugins.machine.docker-sandboxes.actions.cloud-check",
+  "plugins.machine.docker-sandboxes.actions.cloud-destroy",
+  "plugins.machine.docker-sandboxes.actions.cloud-exec",
+  "plugins.machine.docker-sandboxes.actions.cloud-inspect",
+  "plugins.machine.docker-sandboxes.actions.cloud-options",
+  "plugins.machine.docker-sandboxes.actions.cloud-power",
+  "plugins.machine.docker-sandboxes.actions.cloud-prepare-build",
+  "plugins.machine.docker-sandboxes.actions.cloud-prepare-destroy",
+  "plugins.machine.docker-sandboxes.actions.cloud-prepare-inspect",
+  "plugins.machine.docker-sandboxes.actions.cloud-put-file",
+  "plugins.machine.docker-sandboxes.actions.cloud-reconcile",
+  "plugins.machine.docker-sandboxes.actions.destroy",
+  "plugins.machine.docker-sandboxes.actions.exec",
+  "plugins.machine.docker-sandboxes.actions.inspect",
+  "plugins.machine.docker-sandboxes.actions.install-runtime",
+  "plugins.machine.docker-sandboxes.actions.options",
+  "plugins.machine.docker-sandboxes.actions.power",
+  "plugins.machine.docker-sandboxes.actions.prepare-build",
+  "plugins.machine.docker-sandboxes.actions.prepare-destroy",
+  "plugins.machine.docker-sandboxes.actions.prepare-inspect",
+  "plugins.machine.docker-sandboxes.actions.put-file",
+  "plugins.machine.docker-sandboxes.actions.reconcile",
+  "plugins.machine.docker-sandboxes.actions.sign-in",
+  "plugins.machine.docker-sandboxes.actions.sign-out",
+  "plugins.machine.docker-sandboxes.actions.stream",
+  "plugins.machine.e2b.actions.acquire",
+  "plugins.machine.e2b.actions.bootstrap",
+  "plugins.machine.e2b.actions.check",
+  "plugins.machine.e2b.actions.destroy",
+  "plugins.machine.e2b.actions.exec",
+  "plugins.machine.e2b.actions.inspect",
+  "plugins.machine.e2b.actions.options",
+  "plugins.machine.e2b.actions.power",
+  "plugins.machine.e2b.actions.prepare-build",
+  "plugins.machine.e2b.actions.prepare-destroy",
+  "plugins.machine.e2b.actions.prepare-inspect",
+  "plugins.machine.e2b.actions.put-file",
+  "plugins.machine.e2b.actions.reconcile",
+  "plugins.machine.fly.actions.acquire",
+  "plugins.machine.fly.actions.bootstrap",
+  "plugins.machine.fly.actions.check",
+  "plugins.machine.fly.actions.destroy",
+  "plugins.machine.fly.actions.exec",
+  "plugins.machine.fly.actions.inspect",
+  "plugins.machine.fly.actions.observe-cleanup",
+  "plugins.machine.fly.actions.options",
+  "plugins.machine.fly.actions.power",
+  "plugins.machine.fly.actions.prepare-build",
+  "plugins.machine.fly.actions.prepare-destroy",
+  "plugins.machine.fly.actions.prepare-inspect",
+  "plugins.machine.fly.actions.put-file",
+  "plugins.machine.fly.actions.reconcile",
+  "plugins.machine.freestyle.actions.acquire",
+  "plugins.machine.freestyle.actions.bootstrap",
+  "plugins.machine.freestyle.actions.check",
+  "plugins.machine.freestyle.actions.destroy",
+  "plugins.machine.freestyle.actions.exec",
+  "plugins.machine.freestyle.actions.inspect",
+  "plugins.machine.freestyle.actions.options",
+  "plugins.machine.freestyle.actions.power",
+  "plugins.machine.freestyle.actions.prepare-build",
+  "plugins.machine.freestyle.actions.prepare-destroy",
+  "plugins.machine.freestyle.actions.prepare-inspect",
+  "plugins.machine.freestyle.actions.put-file",
+  "plugins.machine.freestyle.actions.reconcile",
+  "plugins.machine.hetzner.actions.acquire",
+  "plugins.machine.hetzner.actions.bootstrap",
+  "plugins.machine.hetzner.actions.check",
+  "plugins.machine.hetzner.actions.destroy",
+  "plugins.machine.hetzner.actions.inspect",
+  "plugins.machine.hetzner.actions.options",
+  "plugins.machine.hetzner.actions.power",
+  "plugins.machine.hetzner.actions.prepare-build",
+  "plugins.machine.hetzner.actions.prepare-destroy",
+  "plugins.machine.hetzner.actions.prepare-inspect",
+  "plugins.machine.hetzner.actions.reconcile",
+  "plugins.machine.hetzner.actions.snapshot",
+  "plugins.machine.lima.actions.acquire",
+  "plugins.machine.lima.actions.bootstrap",
+  "plugins.machine.lima.actions.check",
+  "plugins.machine.lima.actions.destroy",
+  "plugins.machine.lima.actions.exec",
+  "plugins.machine.lima.actions.inspect",
+  "plugins.machine.lima.actions.install",
+  "plugins.machine.lima.actions.options",
+  "plugins.machine.lima.actions.power",
+  "plugins.machine.lima.actions.prepare-build",
+  "plugins.machine.lima.actions.prepare-destroy",
+  "plugins.machine.lima.actions.prepare-inspect",
+  "plugins.machine.lima.actions.put-file",
+  "plugins.machine.lima.actions.reconcile",
+  "plugins.machine.lima.actions.resize",
+  "plugins.machine.lima.actions.stream",
+  "plugins.machine.lume.actions.acquire",
+  "plugins.machine.lume.actions.bootstrap",
+  "plugins.machine.lume.actions.check",
+  "plugins.machine.lume.actions.destroy",
+  "plugins.machine.lume.actions.inspect",
+  "plugins.machine.lume.actions.install",
+  "plugins.machine.lume.actions.options",
+  "plugins.machine.lume.actions.power",
+  "plugins.machine.lume.actions.prepare-build",
+  "plugins.machine.lume.actions.prepare-destroy",
+  "plugins.machine.lume.actions.prepare-inspect",
+  "plugins.machine.lume.actions.reconcile",
+  "plugins.machine.maritime.actions.acquire",
+  "plugins.machine.maritime.actions.bootstrap",
+  "plugins.machine.maritime.actions.check",
+  "plugins.machine.maritime.actions.destroy",
+  "plugins.machine.maritime.actions.exec",
+  "plugins.machine.maritime.actions.inspect",
+  "plugins.machine.maritime.actions.options",
+  "plugins.machine.maritime.actions.power",
+  "plugins.machine.maritime.actions.prepare-build",
+  "plugins.machine.maritime.actions.prepare-destroy",
+  "plugins.machine.maritime.actions.prepare-inspect",
+  "plugins.machine.maritime.actions.put-file",
+  "plugins.machine.maritime.actions.reconcile",
+  "plugins.machine.maritime.actions.sandbox-acquire",
+  "plugins.machine.maritime.actions.sandbox-bootstrap",
+  "plugins.machine.maritime.actions.sandbox-destroy",
+  "plugins.machine.maritime.actions.sandbox-exec",
+  "plugins.machine.maritime.actions.sandbox-inspect",
+  "plugins.machine.maritime.actions.sandbox-options",
+  "plugins.machine.maritime.actions.sandbox-power",
+  "plugins.machine.maritime.actions.sandbox-put-file",
+  "plugins.machine.maritime.actions.sandbox-reconcile",
+  "plugins.machine.modal.actions.acquire",
+  "plugins.machine.modal.actions.bootstrap",
+  "plugins.machine.modal.actions.check",
+  "plugins.machine.modal.actions.destroy",
+  "plugins.machine.modal.actions.exec",
+  "plugins.machine.modal.actions.inspect",
+  "plugins.machine.modal.actions.options",
+  "plugins.machine.modal.actions.prepare-build",
+  "plugins.machine.modal.actions.prepare-destroy",
+  "plugins.machine.modal.actions.prepare-inspect",
+  "plugins.machine.modal.actions.put-file",
+  "plugins.machine.modal.actions.reconcile",
+  "plugins.machine.railway.actions.acquire",
+  "plugins.machine.railway.actions.bootstrap",
+  "plugins.machine.railway.actions.check",
+  "plugins.machine.railway.actions.destroy",
+  "plugins.machine.railway.actions.exec",
+  "plugins.machine.railway.actions.inspect",
+  "plugins.machine.railway.actions.observe-cleanup",
+  "plugins.machine.railway.actions.options",
+  "plugins.machine.railway.actions.power",
+  "plugins.machine.railway.actions.prepare-build",
+  "plugins.machine.railway.actions.prepare-destroy",
+  "plugins.machine.railway.actions.prepare-inspect",
+  "plugins.machine.railway.actions.put-file",
+  "plugins.machine.railway.actions.reconcile",
+  "plugins.machine.services.actions.health.certificate",
+  "plugins.machine.services.actions.health.dns",
+  "plugins.machine.services.actions.health.environment.read",
+  "plugins.machine.services.actions.health.gatus",
+  "plugins.machine.services.actions.health.heartbeat",
+  "plugins.machine.services.actions.health.heartbeat.manage",
+  "plugins.machine.services.actions.health.http",
+  "plugins.machine.services.actions.health.kinds",
+  "plugins.machine.services.actions.health.remove",
+  "plugins.machine.services.actions.health.results",
+  "plugins.machine.services.actions.health.source",
+  "plugins.machine.services.actions.health.tcp",
+  "plugins.machine.services.actions.health.uptime-kuma",
+  "plugins.machine.services.actions.http.request",
+  "plugins.machine.services.actions.saved-check.run",
+  "plugins.machine.superserve.actions.acquire",
+  "plugins.machine.superserve.actions.bootstrap",
+  "plugins.machine.superserve.actions.check",
+  "plugins.machine.superserve.actions.destroy",
+  "plugins.machine.superserve.actions.exec",
+  "plugins.machine.superserve.actions.inspect",
+  "plugins.machine.superserve.actions.options",
+  "plugins.machine.superserve.actions.power",
+  "plugins.machine.superserve.actions.prepare-build",
+  "plugins.machine.superserve.actions.prepare-destroy",
+  "plugins.machine.superserve.actions.prepare-inspect",
+  "plugins.machine.superserve.actions.put-file",
+  "plugins.machine.superserve.actions.reconcile",
+  "plugins.machine.upstash-box.actions.acquire",
+  "plugins.machine.upstash-box.actions.bootstrap",
+  "plugins.machine.upstash-box.actions.check",
+  "plugins.machine.upstash-box.actions.destroy",
+  "plugins.machine.upstash-box.actions.exec",
+  "plugins.machine.upstash-box.actions.inspect",
+  "plugins.machine.upstash-box.actions.observe-cleanup",
+  "plugins.machine.upstash-box.actions.options",
+  "plugins.machine.upstash-box.actions.power",
+  "plugins.machine.upstash-box.actions.prepare-build",
+  "plugins.machine.upstash-box.actions.prepare-destroy",
+  "plugins.machine.upstash-box.actions.prepare-inspect",
+  "plugins.machine.upstash-box.actions.put-file",
+  "plugins.machine.upstash-box.actions.reconcile",
+  "plugins.machine.vercel.actions.prepare-build",
+  "plugins.machine.vercel.actions.prepare-destroy",
+  "plugins.machine.vercel.actions.prepare-inspect",
   "plugins.posthog.account.description",
   "plugins.posthog.account.title",
   "plugins.posthog.auth.origin.description",
@@ -9973,6 +10875,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.railway.picker.environmentNamePlaceholder",
   "plugins.railway.picker.projectNamePlaceholder",
   "plugins.railway.scopeDelete.confirm.body",
+  "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace",
+  "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace",
+  "plugins.scm.forge.github.actions.github.choose-thread",
+  "plugins.scm.forge.github.actions.github.inspect-connection",
+  "plugins.scm.forge.github.actions.github.inspect-principal",
+  "plugins.scm.forge.github.actions.github.prepare-repository",
+  "plugins.scm.forge.github.actions.triage.list-github-scope-units",
+  "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace",
+  "plugins.scm.forge.github.actions.wait.pull-request-checks-v1",
   "plugins.sentry.account.description",
   "plugins.sentry.account.title",
   "plugins.sentry.auth.cloud.title",
@@ -10347,6 +11258,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.filter.state",
   "plugins.social.filter.state.scheduled",
   "plugins.social.loading",
+  "plugins.social.loadingAccounts",
   "plugins.social.metric.bookmarks",
   "plugins.social.metric.impressions",
   "plugins.social.metric.likes",
@@ -10496,6 +11408,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.when.date",
   "plugins.social.when.today",
   "plugins.social.when.tomorrow",
+  "plugins.telemetry.actions.capture.regressions.settle-incidents",
+  "plugins.telemetry.actions.events.delete-actor",
+  "plugins.telemetry.actions.events.referral-channels",
+  "plugins.telemetry.actions.events.web-vitals",
+  "plugins.telemetry.actions.exceptions.get-v1",
+  "plugins.telemetry.actions.exceptions.list-instances-v1",
+  "plugins.telemetry.actions.exceptions.scan-v1",
+  "plugins.telemetry.actions.funnel.set",
   "plugins.telemetry.capture.costNotReported",
   "plugins.telemetry.capture.endpoints",
   "plugins.telemetry.capture.errorRate",
@@ -10586,6 +11506,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.trackerLink.open",
   "plugins.telemetry.exceptions.trackerLink.unavailable",
   "plugins.telemetry.exceptions.trendLabel",
+  "plugins.telemetry.exceptions.trendPartial",
   "plugins.telemetry.exceptions.trendWindow",
   "plugins.telemetry.exceptions.verification.historyUnavailable",
   "plugins.telemetry.exceptions.verification.inconclusive",
@@ -11319,6 +12240,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.tab.overview",
   "plugins.triage.surface.detail.tab.session",
   "plugins.triage.surface.detail.tabs",
+  "plugins.triage.surface.detail.taskDeleted",
   "plugins.triage.surface.detail.type",
   "plugins.triage.surface.detail.via",
   "plugins.triage.surface.drop.linkSession",

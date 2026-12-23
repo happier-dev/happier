@@ -46,6 +46,7 @@ import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS
 import { COMMUNITY_INDEX_ACTION_SPECS_V1 } from './specs/communityIndex.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { COPIED_STOCK_MEDIA_ACTION_SPECS_V1 } from './specs/copiedStockMedia.js';
+import { CREW_ACTION_SPECS_V1 } from './specs/crews.js';
 import { DEPLOYMENT_ACTION_SPECS_V1 } from './specs/deployments.js';
 import { DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 } from './specs/deploySuggestions.js';
 import { DESKTOP_SHELL_ACTION_SPECS } from './specs/desktopShell.js';
@@ -216,6 +217,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => BOT_TEMPLATE_ACTION_SPECS_V1,
   () => PROFILE_PUBLICATION_ACTION_SPECS,
   () => ROLE_ACTION_SPECS,
+  () => CREW_ACTION_SPECS_V1,
   () => PLUGIN_DEV_LOOP_ACTION_IDS_V1.map(createPluginDevLoopActionSpec),
   () => NPM_REGISTRY_PROFILE_ACTION_SPECS_V1,
   () => PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_SPECS,
@@ -405,7 +407,8 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["template.draft", "template.release", "template.open", "template.preview", "template.export_file", "template.instantiate", "template.updates.diff", "template.updates.apply", "template.updates.skip", "template.follow.stop"],
   ["launch_profiles.publish"],
   ["session.role.set", "session.roles.override.set", "session.roles.override.clear", "session.roles.add", "session.roles.remove", "session.notes.set", "session.roles.apply_to_reports", "roles.list", "roles.get", "roles.create", "roles.update", "roles.delete", "roles.override.set", "roles.override.reset"],
-  ["plugins.scaffold", "plugins.install", "plugins.git.preview", "plugins.uninstall", "plugins.enable", "plugins.disable", "plugins.rollback", "plugins.trust.forget", "plugins.update_policy.set", "plugins.dev.submit", "plugins.dev.unregister", "plugins.dev.install", "plugins.dev.typecheck", "plugins.dev.build", "plugins.dev.test", "plugins.dev.publication.inspect", "plugins.dev.publication.prepare", "plugins.dev.publish", "plugins.dev.publication.status", "plugins.doctor", "plugins.pack", "plugins.reload", "plugins.list", "plugins.change.status", "plugins.logs.read"],
+  ["crews.list", "crews.get", "crews.create", "crews.update", "crews.delete"],
+  ["plugins.scaffold", "plugins.install", "plugins.git.preview", "plugins.uninstall", "plugins.enable", "plugins.disable", "plugins.rollback", "plugins.trust.forget", "plugins.update_policy.set", "plugins.dev.submit", "plugins.dev.unregister", "plugins.dev.install", "plugins.dev.typecheck", "plugins.dev.build", "plugins.dev.test", "plugins.dev.publication.inspect", "plugins.dev.publication.prepare", "plugins.dev.publish", "plugins.dev.publication.status", "plugins.doctor", "plugins.pack", "plugins.reload", "plugins.list", "plugins.change.status", "plugins.change.decline", "plugins.logs.read"],
   ["plugins.npm_registry_profiles.list", "plugins.npm_registry_profiles.add", "plugins.npm_registry_profiles.update", "plugins.npm_registry_profiles.remove", "plugins.npm_registry_profiles.login", "plugins.npm_registry_profiles.logout", "plugins.npm_registry_profiles.test"],
   ["plugins.account.release.select", "plugins.account.hosting.set", "plugins.account.hosting.remove", "plugins.account.cache.clear", "account.plugins.availability.intent.set", "account.plugins.availability.intent.read"],
   ["plugins.collections.shared.list", "plugins.collections.shared.get", "plugins.collections.shared.put", "plugins.collections.shared.grants.list", "plugins.collections.shared.grants.set", "plugins.collections.shared.grants.revoke"],
@@ -424,7 +427,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["usage.history.read", "usage.recap.deliver", "usage.recap.private.deliver", "usage.prices.get", "usage.prices.refresh", "usage.sources.importCoverage", "usage.calendar.export", "usage.recap.export", "usage.recap.private.export", "usage.recap.compose", "usage.recap.private.compose", "usage.query", "usage.export"],
   ["usage.coach.apply", "usage.coach.undo", "usage.coach.dismiss", "usage.coach.snooze"],
   ["home.public_profiles.restrict", "home.public_profiles.restore", "home.public_profiles.handle_reclaim", "home.search.rebuild", "home.governance.get", "home.governance.eligibility.get", "home.emptiness.get", "home.governance.claim", "home.accounts.list", "home.billing.people.list", "home.billing.people.get", "home.economics.overview.read", "home.economics.csv.export", "home.economics.analysis.read", "home.economics.period.read", "home.economics.rates.read", "home.economics.rates.apply", "home.economics.fixedCosts.read", "home.economics.fixedCosts.apply", "home.plans.editor.read", "home.plans.editor.preview", "home.plans.editor.apply", "home.billing.queue.list", "home.billing.plan.set", "home.billing.plan.cancel", "home.billing.credits.adjust", "home.billing.resync", "home.billing.reset.grant", "home.billing.reset.token.issue", "home.billing.bulk.preview", "home.billing.bulk.apply", "home.accounts.search", "home.accounts.get", "home.accounts.role.set", "home.accounts.disable", "home.accounts.enable", "home.accounts.delete", "home.accounts.signOutEverywhere", "home.policy.set", "home.settings.get", "home.settings.set", "home.mailDelivery.get", "home.mailDelivery.test", "home.mtls.test", "home.audit.list", "home.reachability.get", "home.reachability.iroh.set", "home.retention.dryRun"],
-  ["store.publish", "store.listing.publish_version", "store.listing.update_metadata", "store.withdraw", "store.use", "store.listing.like", "store.creator.follow", "store.listing.engagement.read", "community.following.list", "store.listing.report", "store.listing.appeal", "operator.community_index.reports.list", "operator.community_index.listing.restrict", "operator.community_index.listing.restore", "operator.community_index.listing.purge", "operator.community_index.report.dismiss"],
+  ["store.adopt", "store.publish", "store.listing.publish_version", "store.listing.update_metadata", "store.withdraw", "store.use", "store.listing.like", "store.creator.follow", "store.listing.engagement.read", "store.listing.mine", "store.listing.publisher_preview", "community.following.list", "store.listing.report", "store.listing.appeal", "operator.community_index.reports.list", "operator.community_index.listing.restrict", "operator.community_index.listing.restore", "operator.community_index.listing.purge", "operator.community_index.report.dismiss"],
   ["account.profile.get", "account.name.set", "account.avatar.set", "account.avatar.remove", "account.username.set", "account.username.check", "account.username.release", "account.public_profile.get", "account.public_profile.preview", "account.public_profile.publish", "account.public_profile.resume", "account.public_profile.update", "account.public_profile.refresh", "account.public_profile.pause", "account.public_profile.unpublish", "account.public_profile.report.get", "account.public_profile.embed.get"],
   ["friends.add", "friends.remove"],
   ["account.signOut", "account.credentials.forgetAll", "account.delete", "account.recoveryKey.rotate"],
@@ -492,7 +495,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["notifications.notify_me"],
   ["reports.board.digest"],
   ["action.options.resolve", "action.invoke"],
-  ["review.human.get", "review.reviewers.set", "review.verdict.submit", "review.prepare_round", "review.settle_round", "review.new_round", "reviews.list", "review.get", "review.history.list", "review.creation_audience.preview", "review.start", "review.import", "review.apply", "review.walkthrough", "review.explain_findings"],
+  ["review.human.get", "review.reviewers.set", "review.verdict.submit", "review.prepare_round", "review.settle_round", "review.new_round", "reviews.list", "review.get", "review.publication.preview", "review.history.list", "review.creation_audience.preview", "review.start", "review.import", "review.apply", "review.walkthrough", "review.explain_findings"],
   ["subagents.side_question.start", "subagents.plan.start", "subagents.delegate.start", "voice_agent.start", "sessions.subagents.list", "sessions.subagents.get", "sessions.subagents.control", "sessions.subagents.watch", "sessions.subagents.upsert", "sessions.subagents.updateStatus", "sessions.subagents.complete"],
   ["execution.run.start", "execution.run.list", "execution.run.get", "execution.run.send", "execution.run.ensure", "execution.run.ensure_or_start", "execution.run.stream.start", "execution.run.stream.read", "execution.run.stream.cancel", "execution.run.stop", "execution.run.cancel_turn", "execution.run.action", "execution.run.permission.respond", "execution.run.wait"],
   ["session.workspace.return.capture", "session.workspace.return.prepare", "session.workspace.return.apply", "session.open", "session.fork", "session.continue_with_replay", "session.rollback", "session.checkpoint_code_rollback", "session.checkpoint", "session.restore", "session.handoff", "session.handoff.prepare_target", "session.handoff.prepare_target_result.get", "session.handoff.prepare_target.resume", "session.handoff.commit", "session.handoff.abort", "session.handoff.status.get"],
@@ -944,6 +947,11 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["roles_delete", "roles.delete"],
   ["roles_override_set", "roles.override.set"],
   ["roles_override_reset", "roles.override.reset"],
+  ["crews_list", "crews.list"],
+  ["crews_get", "crews.get"],
+  ["crews_create", "crews.create"],
+  ["crews_update", "crews.update"],
+  ["crews_delete", "crews.delete"],
   ["plugins_scaffold", "plugins.scaffold"],
   ["plugins_install", "plugins.install"],
   ["plugins_git_preview", "plugins.git.preview"],
@@ -968,6 +976,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["plugins_reload", "plugins.reload"],
   ["plugins_list", "plugins.list"],
   ["plugins_change_status", "plugins.change.status"],
+  ["plugins_change_decline", "plugins.change.decline"],
   ["plugins_logs_read", "plugins.logs.read"],
   ["plugins_npm_registry_profiles_list", "plugins.npm_registry_profiles.list"],
   ["plugins_npm_registry_profiles_add", "plugins.npm_registry_profiles.add"],
@@ -1085,6 +1094,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["home_settings_get", "home.settings.get"],
   ["home_settings_set", "home.settings.set"],
   ["home_mtls_test", "home.mtls.test"],
+  ["store_adopt", "store.adopt"],
   ["store_publish", "store.publish"],
   ["store_listing_publish_version", "store.listing.publish_version"],
   ["store_listing_update_metadata", "store.listing.update_metadata"],
@@ -1093,6 +1103,8 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["store_listing_like", "store.listing.like"],
   ["store_creator_follow", "store.creator.follow"],
   ["store_listing_engagement_read", "store.listing.engagement.read"],
+  ["store_listing_mine", "store.listing.mine"],
+  ["store_listing_publisher_preview", "store.listing.publisher_preview"],
   ["community_following_list", "community.following.list"],
   ["store_listing_appeal", "store.listing.appeal"],
   ["operator_community_index_reports_list", "operator.community_index.reports.list"],
@@ -1747,6 +1759,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["review_new_round", "review.new_round"],
   ["reviews_list", "reviews.list"],
   ["review_get", "review.get"],
+  ["review_publication_preview", "review.publication.preview"],
   ["review_history_list", "review.history.list"],
   ["review_creation_audience_preview", "review.creation_audience.preview"],
   ["review_start", "review.start"],

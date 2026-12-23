@@ -40,6 +40,7 @@ export type { ComposerIngressActionInputById, ComposerIngressActionResultById } 
 export type { ComputerControlActionInputById, ComputerControlActionResultById } from './computerControlActionDtos.generated.js';
 export type { ConnectedServicesConfigurationActionInputById, ConnectedServicesConfigurationActionResultById } from './connectedServicesConfigurationActionDtos.generated.js';
 export type { CopiedStockMediaActionInputById, CopiedStockMediaActionResultById } from './copiedStockMediaActionDtos.generated.js';
+export type { CrewsActionInputById, CrewsActionResultById } from './crewsActionDtos.generated.js';
 export type { DaemonAdminActionInputById, DaemonAdminActionResultById } from './daemonAdminActionDtos.generated.js';
 export type { DeploymentsActionInputById, DeploymentsActionResultById } from './deploymentsActionDtos.generated.js';
 export type { DeploymentSuggestionsActionInputById, DeploymentSuggestionsActionResultById } from './deploymentSuggestionsActionDtos.generated.js';
