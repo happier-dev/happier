@@ -20142,7 +20142,8 @@ and its payload. The Store displays the current description as plain text.
 A Registry source for a Community Index keeps the item kinds it held when it was
 added. The shared kind check treats an Index as serving every kind it publishes,
 so a kind the Index gains later lists and opens after a refresh without removing
-and adding the source again. Other formats keep their recorded kinds.
+and adding the source again. Another catalog's new kinds are recorded when the
+person refreshes that source.
 
 ## Community Index owned-listing detail (unreleased 0.3)
 
