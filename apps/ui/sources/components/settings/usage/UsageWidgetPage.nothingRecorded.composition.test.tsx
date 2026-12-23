@@ -117,6 +117,9 @@ describe('a period with nothing recorded', () => {
     const credentials = (await TokenStorage.getCredentialsForServerUrl(
       server.serverUrl,
     ))!;
+    // A card draws its body from code fetched on first use, and the page reads nothing before its bodies ask.
+    // Loading that code is this machine's work, not the page's: finish it first.
+    await import('./widgets/UsageWidgetBody');
     const screen = await renderScreen(
       <InjectedAuthProvider credentials={credentials}>
         <MainAppTabStateProvider>
