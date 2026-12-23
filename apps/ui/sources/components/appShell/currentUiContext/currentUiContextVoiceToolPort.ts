@@ -42,7 +42,7 @@ import {
     type PluginUiProjectionModel,
     type PluginUiActionProjection,
 } from '@/sync/domains/plugins/ui/projection';
-import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { prepareCurrentAppShellMachineAction, readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection, type AppShellPluginUiProjectionRead } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { projectedActionToDefinition } from './contributedActionDefinition';
 import { machinePluginActionSchemasRead } from '@/sync/ops/machineContributionRegistryProjection';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -766,7 +766,7 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
     canExecute?: () => boolean;
     execute: PluginSurfaceHostActionExecute;
 }>) {
-    return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+    const receive = async (params: unknown, context: Readonly<{ signal: AbortSignal }> | undefined, holdUntilSettled: (release: () => void) => void) => {
         const {
             UiContributedActionExecuteRequestV1Schema,
             UiContributedActionExecuteResponseV1Schema,
@@ -793,10 +793,22 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             const scope = input.accountId ? { serverId: input.serverId, accountId: input.accountId } : undefined;
             const readProjection = scope
                 ? () => input.readProjection({ scope, declarationsOnly: true }) : input.readProjection;
-            const resolved = await acquireCurrentContributedAction({
+            const acquire = () => acquireCurrentContributedAction({
                 readProjection, identity: request.action, admission: readCommittedAppShellClientActionAdmission(),
                 scope, signal: context?.signal, isCurrent,
             });
+            let resolved = await acquire();
+            if (!resolved && scope && isCurrent()) {
+                // Nothing on screen presents this plugin, so AppShell never read it. The calling Machine declares it.
+                const prepared = await prepareCurrentAppShellMachineAction({ scope, machineId: input.machineId,
+                    pluginId: request.action.pluginId, ...(context?.signal ? { signal: context.signal } : {}) });
+                if (prepared && 'reasonCode' in prepared) return { ok: false, errorCode: prepared.reasonCode,
+                    error: prepared.reasonCode, actionHandlerInvocation: 'notStarted' };
+                if (prepared) {
+                    holdUntilSettled(prepared.release);
+                    resolved = await acquire();
+                }
+            }
             if (!isCurrent() || !resolved || resolved.action.execution.target !== 'client'
                 || resolved.action.occurrenceId !== request.expectedContributorOccurrenceId) return unavailable();
             if (resolved.kind === 'account') {
@@ -851,6 +863,11 @@ export function createCurrentUiContributedActionRpcHandler(input: Readonly<{
             // Once admitted, a lost or malformed settlement never proves the effect did not run.
         }
         return { ok: false, errorCode: PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, error: PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE };
+    };
+    return async (params: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+        let release: (() => void) | undefined;
+        try { return await receive(params, context, held => { release = held; }); }
+        finally { release?.(); }
     };
 }
 

@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates } from './committedPluginUiProjection';
 import type { AppShellPluginUiProjectionRead } from './committedPluginUiProjection';
 import { PluginUiProjectionMachineObservers } from './PluginUiProjectionMachineObservers';
-import { prepareAppShellWidgetDeclarations } from './appShellWidgetDeclarations';
+import { prepareAppShellMachineAction, prepareAppShellWidgetDeclarations } from './appShellWidgetDeclarations';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import {
     createAppShellPluginUiProjectionPublication,
@@ -331,7 +331,7 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
     declarationReady?: boolean;
     publication?: Pick<AppShellPluginUiProjectionPublication, 'getSnapshot' | 'subscribe'>
         & Partial<Pick<AppShellPluginUiProjectionPublication, 'publishMountedActions' | 'acquireExecutionOriginDemand'
-            | 'readExecutionOriginCandidates' | 'isAccountUiProjectionPending'>>;
+            | 'readExecutionOriginCandidates' | 'isAccountUiProjectionPending' | 'prepareExecutionOriginSelection'>>;
     children: React.ReactNode;
 }>): React.ReactElement {
     // Subscribe to the fields a consumer uses. Machine/source reports must not
@@ -482,6 +482,7 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
         // Withdrawing it before replacement would notify readers twice.
         const publication = props.publication;
         const acquireOrigin = publication?.acquireExecutionOriginDemand;
+        const prepareOriginSelection = publication?.prepareExecutionOriginSelection;
         committedProjectionCleanup.current = publishCommittedAppShellPluginUiProjection(read, readCandidates,
             publication ? listener => publication.subscribe(listener, 'committed') : undefined, translationRuntime,
             providerId => valueRef.current.getVoiceProviderActivation?.(providerId) ?? null, readRegistrySourcesPending,
@@ -491,7 +492,10 @@ export function AppShellPluginUiProjectionValueProvider(props: Readonly<{
                 return () => { releaseOrigin(); releaseAvailability?.(); };
             } : undefined, readExecutionOriginSelectionPending, readDeclarationsPending,
             createAppShellClientActionAdmissionSource(valueSubscription),
-            publication && lifetime ? (request, signal) => prepareAppShellWidgetDeclarations(publication, lifetime, request, signal) : undefined);
+            publication && lifetime ? (request, signal) => prepareAppShellWidgetDeclarations(publication, lifetime, request, signal) : undefined,
+            publication && lifetime && prepareOriginSelection ? (request, signal) => prepareAppShellMachineAction(
+                { getSnapshot: publication.getSnapshot, subscribe: publication.subscribe, prepareExecutionOriginSelection: prepareOriginSelection },
+                lifetime, request, signal) : undefined);
     }, [lifetime, props.publication, standaloneProjection, standalonePhase, standaloneDeclarationReady, standaloneCandidates, standaloneSkills, translationRuntime, valueSubscription]);
     React.useLayoutEffect(() => () => {
         committedProjectionCleanup.current?.();

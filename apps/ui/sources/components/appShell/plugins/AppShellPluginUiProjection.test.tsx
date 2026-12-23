@@ -16,7 +16,8 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActio
     PluginAvailabilityIntentsListActionOutputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import type { DaemonPluginUiArtifactBytesReadResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import {
@@ -2506,6 +2507,92 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await act(async () => projectionRefreshState.publish());
         await flushHookEffects();
         expect(replies).toHaveLength(afterChange);
+    });
+
+    it('runs a Machine client Action an agent calls while no surface presents its plugin', async () => {
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { createCurrentUiContributedActionRpcHandler } =
+            await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const { resolveCurrentContributedAction } = await import('@/components/appShell/currentUiContext/contributedActionInvocation');
+        storageState.machines = [createLiveMachine('machine-1')];
+        persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
+        const fixture = await createAppShellClientActionFixture({ pluginId: 'acme.agent-open', machineId: 'machine-1' });
+        const identity = { pluginId: fixture.pluginId, localId: fixture.actionId };
+        const key = `${fixture.pluginId}/${fixture.actionId}`;
+        const bundleKey = `reactNativeBundle:${fixture.pluginId}:${fixture.actionId}`;
+        const action = fixture.appProjection.actionsById[key]!;
+        const frames = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'e'.repeat(64),
+            projection: PluginProjectionV2Schema.parse({ ...fixture.appProjection,
+            actionsById: { [key]: { ...action, scopes: ['global'], surfaces: ['ui', 'agent'] } },
+            familiesById: { pluginUi: { family: 'pluginUi',
+                entriesById: { [bundleKey]: fixture.appProjection.familiesById.pluginUi?.entriesById[bundleKey] } } },
+        }) });
+        const demands: (readonly string[] | undefined)[] = [];
+        deferredProjectionDescribe.mockImplementation(params => {
+            const asked = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            if (asked.selection !== undefined) throw new Error('Expected the shared projection');
+            if (asked.sectionRead) return frames.read(asked.sectionRead.digest, asked.sectionRead.offset, asked.sectionRead.includeDigests);
+            demands.push(asked.sectionDemand);
+            return frames.describe(asked.sectionDemand);
+        });
+        appShellClientExecutableRuntimeState.loaderBackend = { backendId: 'commonJs', available: true,
+            loadInstalledBundle: vi.fn(async () => (api: PluginClientApi) => { api.actions.register(fixture.actionId, async () => 'opened'); }) };
+        pluginExecutableHostState.override = getInstalledPluginUiExecutableModuleHost();
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        onTestFinished(() => screen.unmount());
+        await flushHookEffects({ cycles: 6 });
+        // A mounted Session presents no database page and no open Search, so the Machine was never asked.
+        expect(deferredProjectionDescribe).not.toHaveBeenCalled();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const execute = vi.fn(async () => {
+            // The mounted dispatcher reads this published value, so declaration and origin stay held while the Action runs.
+            const published = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection;
+            expect(resolveCurrentContributedAction(() => published, identity)).not.toBeNull();
+            return { ok: true as const, result: 'opened' };
+        });
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: 'machine-1', serverId: lifetime.scope.serverId,
+            accountId: lifetime.scope.accountId, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: () => lifetime.isCurrent(), execute });
+        const request = { v: 1, action: identity, input: {}, surface: 'agent', expectedContributorOccurrenceId: action.occurrenceId };
+        let reply: unknown;
+        await act(async () => { reply = await receive(request); });
+        expect(reply).toEqual({ ok: true, result: 'opened' });
+        expect(execute).toHaveBeenCalledTimes(1);
+        // One read when the call arrives, for this plugin alone.
+        expect(demands).toHaveLength(1);
+        expect(demands[0]).toContain(`actionsById#${fixture.pluginId}`);
+        expect(demands[0]?.filter(section => section.startsWith('actionsById') && !section.endsWith(`#${fixture.pluginId}`))).toEqual([]);
+        const reads = deferredProjectionDescribe.mock.calls.length;
+        // Another occurrence is still refused before anything runs.
+        await act(async () => { reply = await receive({ ...request, expectedContributorOccurrenceId: 'retired-occurrence' }); });
+        expect(reply).toMatchObject({ ok: false, errorCode: 'contributed_action_unavailable', actionHandlerInvocation: 'notStarted' });
+        expect(execute).toHaveBeenCalledTimes(1);
+        expect(deferredProjectionDescribe).toHaveBeenCalledTimes(reads);
+    });
+
+    it.each([
+        ['machine_offline', { errorCode: 'target_unavailable',
+            details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }],
+        ['access-denied', { errorCode: RPC_ERROR_CODES.FORBIDDEN }],
+    ] as const)('tells an agent the Machine\'s own reason when its Action read answers %s', async (reason, refusal) => {
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { createCurrentUiContributedActionRpcHandler } =
+            await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        storageState.machines = [createLiveMachine('machine-1')];
+        persistentStorage.setState({ settingsScope: { serverId: APP_SCOPE_FIXTURE.serverIdentityId, accountId: APP_SCOPE_FIXTURE.accountId } });
+        const fixture = await createAppShellClientActionFixture({ pluginId: 'acme.agent-refused', machineId: 'machine-1' });
+        deferredProjectionDescribe.mockImplementation(() => { throw createRpcCallError({ error: 'Machine refused', ...refusal }); });
+        const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        onTestFinished(() => screen.unmount());
+        await flushHookEffects({ cycles: 6 });
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+        const receive = createCurrentUiContributedActionRpcHandler({ machineId: 'machine-1', serverId: lifetime.scope.serverId,
+            accountId: lifetime.scope.accountId, readProjection: readCurrentAppShellPluginUiProjection, isCurrent: () => lifetime.isCurrent(), execute });
+        let reply: unknown;
+        await act(async () => { reply = await receive({ v: 1, action: { pluginId: fixture.pluginId, localId: fixture.actionId }, input: {},
+            surface: 'agent', expectedContributorOccurrenceId: fixture.baseClientAction.occurrenceId }); });
+        expect(reply).toEqual({ ok: false, errorCode: reason, error: reason, actionHandlerInvocation: 'notStarted' });
+        expect(execute).not.toHaveBeenCalled();
     });
 
     it.each([
