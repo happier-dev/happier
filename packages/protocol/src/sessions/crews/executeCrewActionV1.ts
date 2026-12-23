@@ -89,7 +89,7 @@ export async function executeCrewActionV1(
   // The key-holding Artifact transport checks write access and the exact revision.
   if (actionId === 'crews.update') {
     const { sessionId } = input;
-    const acknowledgement = sessionId ? prepareAcknowledgement?.({ sessionId, crewId }, context) : undefined;
+    const acknowledgement = sessionId ? await prepareAcknowledgement?.({ sessionId, crewId }, context) : undefined;
     if (sessionId && !acknowledgement) {
       return { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', effectAttempted: false };
     }

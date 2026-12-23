@@ -4492,8 +4492,8 @@ export type ActionExecutorDeps = Readonly<{
   ) => Promise<ActionExecuteResult | undefined>;
 
   prepareCrewUpdateAcknowledgement?: (input: Readonly<{ sessionId: string; crewId: string }>, context: ActionExecutorContext) =>
-    | Readonly<{ ok: true; acknowledge: (input: Parameters<typeof import('../../prompts/roles/sessionRolesSnapshot.js').acknowledgeSessionCrewUpdateV1>[1]) => Promise<void> }>
-    | ActionExecuteFailure;
+    Promise<Readonly<{ ok: true; acknowledge: (input: Parameters<typeof import('../../prompts/roles/sessionRolesSnapshot.js').acknowledgeSessionCrewUpdateV1>[1]) => Promise<void> }>
+      | ActionExecuteFailure>;
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{

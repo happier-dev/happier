@@ -37,7 +37,6 @@ export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW
     id, title, description, executionPlacement: 'account',
     ...(id === 'crews.update' ? {
       executionPlacements: ['account', 'session'] as const,
-      originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
       executionPlacementForInput: (input: unknown) =>
         CrewActionInputSchemasV1['crews.update'].safeParse(input).data?.sessionId ? 'session' as const : 'account' as const,
       sessionTarget: { field: 'sessionId', cardinality: 'one' as const },

@@ -201,6 +201,7 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (code === 'session_crew_unavailable') return t('crews.sessionEditUnavailable');
     if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
         && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
         return t('errors.heartbeatPluginWebhooksDisabled');

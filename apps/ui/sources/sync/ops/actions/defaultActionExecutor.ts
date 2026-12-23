@@ -199,8 +199,8 @@ import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInC
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
-import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
-import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
+import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { isRoleActionIdV1, isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readUiPluginRoleSources } from '@/sync/ops/roles/roleSources';
 import { isPresentUserHostInvocation, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -584,7 +584,7 @@ import {
   createDefaultRuntimeActionExecutor,
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createUiActionExecutionOriginContextPreparer } from './prepareActionExecutionOriginContext';
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
@@ -1619,6 +1619,18 @@ function deferActionPort<T>(create: () => T): () => T {
     return result;
   };
 
+  const readOwnedSessionForCrewEdit = async (account: LazyActionAccountContext, sessionId: string, context: ActionExecutorContext) => {
+    assertExpectedActionAccount(account, context);
+    const opened = await readAccountSessionControlTarget(account, sessionId, context.signal).catch(error => {
+      if (!(error instanceof SessionSnapshotReadError) || error.httpStatus !== 403 && error.httpStatus !== 404) throw error;
+      return null;
+    });
+    const session = opened?.session;
+    return session && isSessionAccessOwner(session.access, session.accessLevel) ? session : null;
+  };
+  const crewSessionUnavailable = { ok: false, errorCode: 'session_crew_unavailable',
+    error: 'session_crew_unavailable', effectAttempted: false } as const;
+
   const deliverSessionMessage = createSessionMessageDelivery({ account: accountContext,
     composerSubmission: opts?.sessionMessageComposerSubmission,
     authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
@@ -2363,6 +2375,14 @@ function deferActionPort<T>(create: () => T): () => T {
         // The Account socket authenticates a present user; autonomous callers
         // retain the Session host's authenticated provenance path.
         if (args.context.authority !== 'present_user') return { ok: false, errorCode: 'role_rpc_origin_unavailable', error: 'role_rpc_origin_unavailable' };
+        if (isSessionCrewRowActionIdV1(args.actionId)) {
+          const edit = RoleActionInputSchemasV1[args.actionId].parse(args.input);
+          if (!await readOwnedSessionForCrewEdit(accountContext, edit.sessionId, args.context)) return crewSessionUnavailable;
+          await sync.patchSessionMetadataWithRetry(edit.sessionId, prepareSessionCrewRowMetadataEditV1(edit, randomUUID), {
+            accountLifetime: accountContext.accountLifetime, shouldContinue: () => !args.context.signal?.aborted,
+          });
+          return { updated: true };
+        }
         const invoke = () => actionSessionRpc<unknown, typeof input>({
           serverId: accountContext.serverId, sessionId: input.sessionId, method: args.actionId,
           payload: input, signal: args.context.signal,
@@ -2754,6 +2774,15 @@ function deferActionPort<T>(create: () => T): () => T {
     automationConversationAction: async (args) => args.context
       ? await executeMachineOwnedAction({ actionId: args.actionId, input: args.input, context: args.context })
       : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
+    prepareCrewUpdateAcknowledgement: accountContext ? async ({ sessionId, crewId }, context) => {
+      if (context.authority !== 'present_user') return crewSessionUnavailable;
+      const session = await readOwnedSessionForCrewEdit(accountContext, sessionId, context);
+      if (!session || !hasSessionCrewUpdateSourceV1(readSessionOwnerMetadataView(session), sessionId, crewId)) return crewSessionUnavailable;
+      return { ok: true, acknowledge: saved => sync.patchSessionMetadataWithRetry(sessionId,
+        metadata => acknowledgeSessionCrewUpdateV1(metadata, saved), {
+          accountLifetime: accountContext.accountLifetime, shouldContinue: () => !context.signal?.aborted,
+        }) };
+    } : undefined,
     get artifactAction() { return readArtifactAction(); },
     get cloudSocialPostAction() { return readCloudSocialPostAction(); },
     get botTemplateAction() { return readBotTemplateAction?.(); },

@@ -5,7 +5,8 @@ import { readSessionCrewRowTitleV1, type SessionCrewRowV1 } from '@happier-dev/p
 import { readAuthoredCrewRowV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
-import { settleSessionRoleWrite } from '@/components/roles/session/sessionRole';
+import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { CrewEditField } from '@/components/settings/crews/CrewEditField';
 import { acceptsCrewRole } from '@/components/settings/crews/CrewRosterRow';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
@@ -50,9 +51,15 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
     const needsName = !row.roleId || (row.roleId !== existing?.roleId && props.usedRoleIds.includes(row.roleId));
     const write = async (result: ReturnType<typeof roleActions.setSessionCrewRow>) => {
         setSaving(true);
-        const saved = await settleSessionRoleWrite(await result);
+        const saved = await result;
         setSaving(false);
-        if (saved) props.onClose();
+        if (saved.ok) {
+            props.onClose();
+        } else {
+            const title = t('crews.saveFailed');
+            const reason = presentActionExecutionFailure(saved, title).reason;
+            await Modal.alertAsync(title, reason === title ? undefined : reason);
+        }
     };
     const save = () => {
         // The Session allocates a new row's id when it admits the edit.

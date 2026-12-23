@@ -12,3 +12,7 @@ export type RoleActionIdV1 = typeof ROLE_ACTION_IDS_V1[number];
 export function isRoleActionIdV1(value: string): value is RoleActionIdV1 {
   return (ROLE_ACTION_IDS_V1 as readonly string[]).includes(value);
 }
+
+export function isSessionCrewRowActionIdV1(value: string): value is 'session.roles.add' | 'session.roles.remove' {
+  return value === 'session.roles.add' || value === 'session.roles.remove';
+}

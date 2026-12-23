@@ -229,6 +229,12 @@ export function applySessionCrewRowEditV1<TMetadata extends Record<string, unkno
   return { ...metadata, work: { ...work, sessionRolesV1: { ...current, crew: parsed.data } } };
 }
 
+/** An Update can acknowledge only this Session's edits of this exact Crew. */
+export function hasSessionCrewUpdateSourceV1(metadata: unknown, sessionId: string, crewId: string): boolean {
+  const source = readSessionRolesV1(metadata)?.crew?.source;
+  return source?.kind === 'session_edit' && source.sessionId === sessionId && source.crew?.crewId === crewId;
+}
+
 /** Acknowledge the exact authored rows already saved by the Artifact owner. */
 export function acknowledgeSessionCrewUpdateV1<TMetadata extends Record<string, unknown>>(
   metadata: TMetadata,

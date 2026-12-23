@@ -207,8 +207,7 @@ import { createSessionListActionDeps } from './sessionListActionDependency';
 import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
 import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { stageSessionCrewUpdateAcknowledgement } from '@/session/roles/sessionRoleEdit';
+import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
 import { dispatchOriginalAccountAction, readAdmittedBotTemplateParentActionIdV1,
   resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -1347,7 +1346,34 @@ export function createCliActionDeps(params: CliActionDepsParams,
       },
     })
     : undefined;
-  const rolesDeps = createCliRolesActionDeps(params, { artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
+  const openSessionCrewMetadata = async (sessionId: string, context: ActionExecutorContext) => {
+    const credentials = params.credentials;
+    const root = context.externalActionExecutionAuthorization;
+    if (!credentials || context.externalActionCredential && !root
+      || root && (root.binding.target.kind !== 'session' || root.binding.target.sessionId !== sessionId
+        || readRequesterAccountActionTransportContext(root)?.credentials.token !== credentials.token)) {
+      throw new RoleActionRefusalV1('session_crew_unavailable');
+    }
+    const resolved = await resolveTransportForSession(sessionId, context.signal);
+    if (!resolved.ok || resolved.sessionId !== sessionId || resolved.rawSession.effectiveAccess?.level !== 'owner') {
+      throw new RoleActionRefusalV1('session_crew_unavailable');
+    }
+    return {
+      metadata: () => readTransportSessionOwnerMetadata(resolved),
+      update: async (updater: Parameters<typeof import('@/session/metadata/updateSessionMetadataWithRetry').updateSessionMetadataWithRetry>[0]['updater']) => {
+        const { updateSessionMetadataWithRetry } = await import('@/session/metadata/updateSessionMetadataWithRetry');
+        await withProjectHome(() => updateSessionMetadataWithRetry({
+          credentials, token: credentials.token, sessionId,
+          rawSession: resolved.rawSession, accountEncryptionCurrentness: resolved.accountEncryptionCurrentness,
+          updater, currentness: { signal: context.signal, ...(root?.requesterHttpProjection
+            ? { verifyCurrent: root.requesterHttpProjection.isCurrent } : {}) },
+        }));
+      },
+    };
+  };
+  const rolesDeps = createCliRolesActionDeps(params, {
+    updateSessionCrewMetadata: async (sessionId, context, update) => (await openSessionCrewMetadata(sessionId, context)).update(update),
+    artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
   const { sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow, sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit } = createCliUsageLimitRecoveryActionDeps(params, { callMachineAction, callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession, sessionRpcAuthority });
   const promptsDeps = createCliPromptsActionDeps(params, { approvalsStore, callMachineAction, callSessionActionRpc, notSupported, projectHomeId, promptLibraryStoreForContext, skillRulesForContext, readCurrentMachineControlIdentity, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveTransportForSession,
     readRegistryAppEnvironment: readOpenedDeploymentEnvironment,
@@ -2168,7 +2194,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     } } : {}),
     forwardCrewUpdateToSession: async (input, context) => {
       const sessionId = input.sessionId;
-      if (!sessionId || sessionId === readCliActionBoundSessionId(params.sessionId)) return undefined;
+      // Agent approval replays keep their authenticated Session origin. An ordinary
+      // owner invocation writes its saved metadata directly, even when the Agent is asleep.
+      if (!sessionId || sessionId === readCliActionBoundSessionId(params.sessionId)
+        || context.authority === 'present_user' && !context.externalActionExecutionAuthorization
+          && context.actionCaller?.kind !== 'session' && context.actionCaller?.kind !== 'workflowRun') return undefined;
       const actionId = CREW_UPDATE_ACTION_ID_V1;
       const unavailable = (code = 'session_target_unavailable') => (
         { ok: false as const, errorCode: code, error: code, effectAttempted: false });
@@ -2190,17 +2220,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return output.success ? { ok: true, result: output.data }
         : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     },
-    prepareCrewUpdateAcknowledgement: ({ sessionId, crewId }, context) => {
-      const stageSessionStateMutation = params.stageSessionStateMutation;
-      const metadata = sessionId === readCliActionBoundSessionId(params.sessionId) ? params.getCurrentSessionMetadata?.() : null;
-      const source = metadata && readSessionRolesV1(metadata)?.crew?.source;
-      if (!stageSessionStateMutation || !metadata || source?.kind !== 'session_edit'
-        || source.sessionId !== sessionId || source.crew?.crewId !== crewId) {
-        return { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable', effectAttempted: false };
-      }
-      return { ok: true, acknowledge: saved => stageSessionCrewUpdateAcknowledgement({
-        ...saved, metadata, source: context.surface === 'ui' ? 'ui' : 'runtime', stageSessionStateMutation,
-      }) };
+    prepareCrewUpdateAcknowledgement: async ({ sessionId, crewId }, context) => {
+      const unavailable = { ok: false, errorCode: 'session_crew_unavailable', error: 'session_crew_unavailable', effectAttempted: false } as const;
+      const owner = await openSessionCrewMetadata(sessionId, context).catch(error => {
+        if (error instanceof RoleActionRefusalV1 && error.code === unavailable.errorCode) return null;
+        throw error;
+      });
+      if (!owner || !hasSessionCrewUpdateSourceV1(owner.metadata(), sessionId, crewId)) return unavailable;
+      return { ok: true, acknowledge: saved => owner.update(metadata => acknowledgeSessionCrewUpdateV1(metadata, saved)) };
     },
     cloudSocialPostAction: createCliCloudSocialPostAction({ home: todoHomeBaseUrl,
       admit: context => admitAccountStorage(projectHomeId, context),

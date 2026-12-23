@@ -34,6 +34,7 @@ export const enCrews = {
     loadFailed: 'Could not open Crews',
     draftUnavailable: 'This crew draft is no longer available',
     saveFailed: 'Could not save this change',
+    sessionEditUnavailable: 'Could not change this session’s crew.',
     conflict: 'Someone else changed this crew',
     keepMine: 'Keep mine',
     showTheirs: 'Show theirs',

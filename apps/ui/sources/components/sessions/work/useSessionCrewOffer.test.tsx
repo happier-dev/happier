@@ -14,7 +14,8 @@ import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machin
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionCreationActionHttpBoundary } from '@/dev/testkit/harness/sessionCreationActionHttpBoundary';
 import { readCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -192,16 +193,10 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(openedDraft()?.members).toEqual([builder, scout]);
     });
 
-    it('sends the reviewed edits to the Session’s Machine, which saves the Crew and clears them', async () => {
+    it('saves the reviewed edits and acknowledges them while the Session is asleep', async () => {
         const roles = startedRoles(scout);
-        const updates: unknown[] = [];
-        const { serverId } = await serveLead({ shown: roles, stored: roles, crewStore: crewStore('owner'),
-            receive: account => createExternalActionAccountHttpBoundary({ serverUrl: account.endpointUrl, serverIdentityId: 'srv_crew_start',
-                accountId: 'account', machineId: 'machine-1', sessionId: 'lead-session', actionId: 'crews.update', tokenEpoch: 0, requesterInvocation: 'optional',
-                execute: input => {
-                    updates.push(input);
-                    return { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 2 }, sessionEditAcknowledged: true };
-                } }) });
+        const store = crewStore('owner');
+        const { serverId, readLead, creations } = await serveLead({ shown: roles, stored: roles, crewStore: store, active: false });
         const onUpdated = vi.fn();
         const source = roles.crew!.source;
         if (source.kind !== 'session_edit' || !source.crew) throw new Error('Expected an edited Crew list');
@@ -212,8 +207,18 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect([sheet.findByTestId('session-crew-update-failed') !== null, onUpdated.mock.calls.length > 0]).not.toEqual([false, false]));
         expect(sheet.findByTestId('session-crew-update-failed'), sheet.getTextContent()).toBeNull();
         expect(onUpdated).toHaveBeenCalledExactlyOnceWith(crew.name, true);
-        expect(updates).toEqual([expect.objectContaining({ crewId: 'release', expectedRevision: revision, sessionId: 'lead-session',
-            editedRowIds: ['scout'], crew: expect.objectContaining({ members: [builder, scout] }) })]);
+        expect(store.list()).toMatchObject([{ id: 'release', bodyVersion: 2 }]);
+        const saved = readLead();
+        expect(saved.active).toBe(false);
+        const owner = saved.ownerMetadata;
+        if (!owner || owner.t !== 'plain') throw new Error('Expected the saved Session owner metadata');
+        const savedRoles = readSessionRolesV1(projectSessionOwnerCompatibilityViewV1({
+            sharedMetadata: JSON.parse(saved.metadata ?? 'null'), ownerMetadata: owner.v,
+        }));
+        expect(savedRoles?.crew).toMatchObject({
+            rows: [builder, scout], editedRowIds: [], source: { crew: { revision: { bodyVersion: 2 } } },
+        });
+        expect(creations()).toEqual([]);
     });
 });
 
@@ -224,17 +229,31 @@ type LeadReceiver = Readonly<{ machineProjection: Parameters<typeof createHydrat
     handle(url: URL, init?: RequestInit): Promise<Response | null> }>;
 async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: SessionRolesV1; crewStore?: ReturnType<typeof createArtifactStoreBoundary>;
     /** What the lead's Machine answers; a Session start unless given. */
+    active?: boolean;
     receive?: (account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) => Promise<LeadReceiver> }>) {
     onTestFinished(await installRealActionExecutorModuleLoader());
-    const lead = (roles: SessionRolesV1) => createSessionFixture({ id: 'lead-session', active: true,
+    const lead = (roles: SessionRolesV1) => createSessionFixture({ id: 'lead-session', active: input.active ?? true,
         access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }), metadata: {
         path: '/work/app', host: 'build.local', homeDir: '/work', machineId: 'machine-1', work: { sessionRolesV1: roles },
     } });
+    let stored = createPlainSessionByIdResponseFixture(lead(input.stored)).session!;
     let receiver: LeadReceiver | null = null;
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://session-crew-start.test', accountId: 'account', serverIdentityId: 'srv_crew_start', currentAccount: true }],
         route: async request => {
-            if (request.path === '/v2/sessions/lead-session') return Response.json(createPlainSessionByIdResponseFixture(lead(input.stored)));
+            if (request.path === '/v2/sessions/lead-session') {
+                if (request.method !== 'PATCH') return Response.json({ session: stored });
+                const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
+                if (patch.mode !== 'owner' || patch.sharedMetadata.expectedVersion !== stored.metadataVersion) {
+                    return new Response(null, { status: 409 });
+                }
+                stored = { ...stored, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
+                    agentState: patch.agentState.ciphertext, metadataVersion: stored.metadataVersion + 1 };
+                return Response.json(SessionMetadataTuplePatchSuccessV1Schema.parse({
+                    success: true, metadataLayoutVersion: 1, sharedMetadata: { version: stored.metadataVersion },
+                    agentState: { version: stored.agentStateVersion ?? 0 },
+                }));
+            }
             const init = { method: request.method, headers: request.headers, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
             return await receiver?.handle(request.url, init) ?? await input.crewStore?.handle(request.path, init) ?? undefined;
         },
@@ -265,7 +284,7 @@ async function serveLead(input: Readonly<{ shown: SessionRolesV1; stored: Sessio
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         storage.getState().applySessions([{ ...lead(input.shown), serverId }]);
     });
-    return { serverId, births, creations: () => served.requests.filter(request => request.path === '/v1/actions/session.spawn_new') };
+    return { serverId, births, readLead: () => stored, creations: () => served.requests.filter(request => request.path === '/v1/actions/session.spawn_new') };
 }
 
 /** The panel's "+" with one agent nobody started, on a Session whose background runs are off. */

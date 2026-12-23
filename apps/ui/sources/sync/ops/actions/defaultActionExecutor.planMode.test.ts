@@ -3750,6 +3750,54 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(read().ownerMetadata).toEqual(originalOwnerMetadata);
   });
 
+  it.each([false, true])('edits saved Crew rows without a Session or Machine RPC (active=%s)', async active => {
+    const sessionId = 'crew-worker';
+    const metadata = { path: '/repo', host: 'tester.local', flavor: 'claude' };
+    const read = installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active, metadata,
+    }));
+    const executor = createDefaultActionExecutor();
+    const row = { rowId: 'tester', as: 'session' as const, label: 'Tester', job: 'Run the tests' };
+    const roles = () => {
+      const current = read();
+      const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(current.ownerMetadata);
+      if (owner.t !== 'plain') throw new Error('Expected plain owner metadata');
+      return projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(current.metadata), ownerMetadata: owner.v }).work?.sessionRolesV1;
+    };
+    daemonAnswer = () => { throw new Error('A Crew edit must not reach a runtime'); };
+    const add = (row: unknown) => executor.execute('session.roles.add', { sessionId, row }, context());
+    expect(await add(row)).toMatchObject({ ok: true, result: { updated: true } });
+    expect(roles()?.crew?.rows).toMatchObject([row]);
+    expect(await add({ ...row, parentRowId: 'missing' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(roles()?.crew?.rows).toMatchObject([row]);
+    expect(await add({ ...row, job: 'Run the focused tests' })).toMatchObject({ ok: true });
+    expect(roles()?.crew?.rows).toMatchObject([{ ...row, job: 'Run the focused tests' }]);
+    expect(await executor.execute('session.roles.remove', { sessionId, rowId: row.rowId }, context())).toMatchObject({ ok: true });
+    expect(roles()?.crew?.rows).toEqual([]);
+    expect(read().active).toBe(active);
+    expect(outgoing).toEqual([]);
+  });
+
+  it('refuses a shared admin before writing the Session Crew', async () => {
+    const sessionId = 'shared-crew';
+    const access = createSessionAccessFixture('admin');
+    const { ownerMetadata: _privateOwnerMetadata, ...shared } = createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata: { path: '/repo', host: 'tester.local' },
+    });
+    const row = SessionCurrentProjectionRecordV1Schema.parse({ ...shared,
+      effectiveAccess: { v: 1, level: 'admin', sources: [{ kind: 'direct', shareId: 'share' }], capabilities: access.capabilities },
+      share: { accessLevel: 'admin', canApprovePermissions: false, grantableAccessLevel: 'admin' },
+    });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, access, accessLevel: 'admin' })]);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: row } });
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: row } });
+    expect(await createDefaultActionExecutor().execute('session.roles.add', {
+      sessionId, row: { as: 'session', label: 'Tester', job: 'Read the diff' },
+    }, context())).toMatchObject({ ok: false, errorCode: 'session_crew_unavailable', effectAttempted: false });
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toEqual([]);
+    expect(outgoing).toEqual([]);
+  });
+
   it.each([
     ['claude', { flavor: 'claude' }, 'plan', 'plan'],
     ['opencode', { flavor: 'opencode', acpSessionModesV1: modes('opencode', 'build', ['build', 'plan']), acpSessionModeOverrideV1: { v: 1, updatedAt: 5, modeId: 'plan' } }, 'default', null],

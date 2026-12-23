@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createAccountRoleActionExecutorV1, RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { createAccountRoleActionExecutorV1, prepareSessionCrewRowMetadataEditV1, RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { projectSessionRoleConfigurationV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata, SessionRoleConfigurationV1Schema, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRoleSelectionV1, resolveRolesSnapshotV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -27,6 +27,8 @@ export function createRoleActionExecutor(params: Readonly<{
   sessionId: string;
   readSessionMetadata?: () => unknown;
   stageSessionStateMutation?: (mutation: RegisteredSessionStateFieldMutationV1) => Promise<void>;
+  updateSessionCrewMetadata?: (sessionId: string, context: ActionExecutorContext,
+    update: (metadata: Record<string, unknown>) => Record<string, unknown>) => Promise<void>;
   /** The receiving host rechecks transported authority immediately before custody changes. */
   beforeSessionMutation?: (context: ActionExecutorContext, sessionId: string) => Promise<void>;
   artifactStore?: RoleArtifactStore;
@@ -210,34 +212,10 @@ export function createRoleActionExecutor(params: Readonly<{
       return { updated: true };
     }
     if (actionId === 'session.roles.add' || actionId === 'session.roles.remove') {
-      if (!params.stageSessionStateMutation || !params.readSessionMetadata) refuse('session_target_unavailable');
+      if (!params.updateSessionCrewMetadata) refuse('session_crew_unavailable');
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      if (request.sessionId !== params.sessionId) refuse('session_target_unavailable');
       await params.beforeSessionMutation?.(context, request.sessionId);
-      context.signal?.throwIfAborted();
-      const metadata = params.readSessionMetadata();
-      if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) refuse('session_target_unavailable');
-      const snapshot = readSessionRolesV1(metadata);
-      const row = 'row' in request ? request.row : undefined;
-      const role = row?.roleId && !row.label
-        ? resolveRoleSelectionV1({ roleId: row.roleId, sessionRoles: snapshot ?? undefined })
-        : undefined;
-      const title = role?.ok ? role.selection.name : undefined;
-      const edit = SessionRoleEditSchema.parse({
-        actionId,
-        input: row ? { sessionId: request.sessionId, row: {
-          ...row, rowId: row.rowId ?? randomUUID(), ...(title ? { title } : {}),
-        } } : request,
-      });
-      const candidate = applySessionRoleEditToMetadata(metadata as Record<string, unknown>, edit);
-      if (candidate === metadata) return { updated: true };
-      const next = readSessionRolesV1(candidate);
-      if (!next) refuse('session_target_unavailable');
-      await params.stageSessionStateMutation({ v: 1, sessionId: request.sessionId, mutationId: randomUUID(),
-        fieldId: 'intent.sessionRoles', deliveryClass: 'durable_required',
-        op: { kind: 'set', value: projectSessionRoleConfigurationV1(next) },
-        sessionRoleEdit: edit,
-        source: context.authority === 'present_user' ? 'ui' : 'runtime', observedAt: Date.now() });
+      await params.updateSessionCrewMetadata(request.sessionId, context, prepareSessionCrewRowMetadataEditV1(request, randomUUID));
       return { updated: true };
     }
     if (actionId === 'session.roles.override.set' || actionId === 'session.roles.override.clear' || actionId === 'session.notes.set') {

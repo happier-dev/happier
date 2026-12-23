@@ -14,6 +14,31 @@ import type { RoleOverrideMutationV1 } from './roleOverrideRecordV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { RPC_ERROR_CODES } from '../../rpc/errors.js';
+import { isSessionCrewRowActionIdV1 } from './roleActionIdsV1.js';
+import { applySessionCrewRowEditV1, readSessionRolesV1, SessionCrewRowV1Schema } from './sessionRolesSnapshot.js';
+import { resolveRoleSelectionV1 } from './resolveRoleSelectionV1.js';
+import type { z } from '../../zodRuntimePolicy.js';
+
+type SessionCrewRowEditInput = z.output<typeof RoleActionInputSchemasV1['session.roles.add']>
+  | z.output<typeof RoleActionInputSchemasV1['session.roles.remove']>;
+
+/** Capture one row identity for the owner metadata CAS, including retries. */
+export function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowEditInput, generateId: () => string) {
+  const rowId = 'row' in input ? input.row.rowId ?? generateId() : input.rowId;
+  return <M extends Record<string, unknown>>(metadata: M): M => {
+    const row = 'row' in input ? input.row : undefined;
+    const selection = row?.roleId && !row.label
+      ? resolveRoleSelectionV1({ roleId: row.roleId, sessionRoles: readSessionRolesV1(metadata) ?? undefined })
+      : undefined;
+    const title = selection?.ok ? selection.selection.name : undefined;
+    const edit = row
+      ? { kind: 'upsert' as const, row: SessionCrewRowV1Schema.parse({ ...row, rowId, ...(title ? { title } : {}) }) }
+      : { kind: 'remove' as const, rowId };
+    const next = applySessionCrewRowEditV1(metadata, input.sessionId, edit);
+    if (!next) throw new RoleActionRefusalV1('invalid_parameters');
+    return next;
+  };
+}
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
   create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0] & Readonly<{ includeAcknowledgedContent?: true }>) => Promise<Readonly<{
@@ -116,6 +141,9 @@ export function projectAccountRoleActionRefusalV1(error: unknown): ActionExecute
 
 /** Session Role writes are served by the live owner of their durable intent outbox. */
 export function projectSessionRoleRpcFailureV1(actionId: string, errorCode: string | undefined): ActionExecuteFailure | null {
+  if (isSessionCrewRowActionIdV1(actionId) && errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
+    return { ok: false, errorCode: 'session_crew_unavailable', error: 'session_crew_unavailable' };
+  }
   return actionId.startsWith('session.') && errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
     ? { ok: false, errorCode: 'session_role_runtime_unavailable', error: 'Start or resume the session to change its role.' }
     : null;

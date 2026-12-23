@@ -1,11 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { CrewRowV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
-import type { RegisteredSessionStateFieldMutationV1 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
-import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, projectSessionRoleConfigurationV1, readSessionRolesV1, SessionRoleIdV1Schema, SessionCrewRowV1Schema, SessionRoleConfigurationV1Schema, writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, SessionRoleIdV1Schema, SessionCrewRowV1Schema, SessionRoleConfigurationV1Schema, writeSessionRoleConfigurationV1ToMetadata, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 const CrewUpdateAcknowledgementSchema = z.strictObject({
   sessionId: SessionRoleIdV1Schema,
@@ -61,23 +59,4 @@ export function applySessionRoleEditToMetadata<T extends Record<string, unknown>
     case 'session.roles.override.clear': delete configuration.overrides[edit.input.roleId]; break;
   }
   return writeSessionRoleConfigurationV1ToMetadata(metadata, configuration);
-}
-
-/** Only the execution path that persisted this Crew revision can stage this acknowledgement. */
-export async function stageSessionCrewUpdateAcknowledgement(params: Parameters<typeof acknowledgeSessionCrewUpdateV1>[1] & Readonly<{
-  metadata: Record<string, unknown>;
-  source: 'ui' | 'runtime';
-  stageSessionStateMutation: (mutation: RegisteredSessionStateFieldMutationV1) => Promise<void>;
-}>): Promise<void> {
-  const { metadata, source, stageSessionStateMutation, ...saved } = params;
-  const edit = SessionRoleEditSchema.parse({ actionId: 'crews.update', input: saved });
-  const candidate = applySessionRoleEditToMetadata(metadata, edit);
-  if (candidate === metadata) return;
-  const next = readSessionRolesV1(candidate);
-  if (!next) throw new RoleActionRefusalV1('session_target_unavailable');
-  await stageSessionStateMutation({
-    v: 1, sessionId: edit.input.sessionId, mutationId: randomUUID(), fieldId: 'intent.sessionRoles',
-    deliveryClass: 'durable_required', op: { kind: 'set', value: projectSessionRoleConfigurationV1(next) },
-    sessionRoleEdit: edit, source, observedAt: Date.now(),
-  });
 }

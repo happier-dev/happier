@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createSessionFixture } from '@/dev/testkit';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 
 const transport = vi.hoisted(() => vi.fn());
@@ -85,34 +83,6 @@ describe('session role Action Home routing', () => {
             .toMatchObject({ ok: false, errorCode: 'session_role_runtime_unavailable' });
     });
 
-    it('wakes a Session that stopped to free memory, then changes its crew', async () => {
-        const row = createPlainMachineRowFixture({ id: 'machine-a', accountId: 'session-account',
-            machine: createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'session-account', machine: { activeAt: Date.now(), managedMachineRef: null } }) });
-        const session = (serverId: string) => createSessionFixture({ id: 'worker', serverId, encryptionMode: 'plain', active: false,
-            metadata: { path: '/repo', host: 'machine', machineId: 'machine-a', flavor: 'claude', version: '999.0.0', claudeSessionId: 'held-thread' } });
-        home = await serveSessionActionHome({
-            homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
-            route: async request => request.path === '/v2/sessions/worker'
-                ? Response.json(createPlainSessionByIdResponseFixture(session(home?.serverId ?? 'session')))
-                : request.path === '/v1/machines/read-batch' ? createMachineReadBatchResponseFixture(request.body, () => row)
-                    : request.path === '/v1/machines/machine-a' ? Response.json({ machine: row }) : undefined,
-        });
-        storage.setState({ sessions: { worker: session(home.serverId) } });
-        let awake = false;
-        transport.mockImplementation(async () => {
-            if (!awake) throw createRpcCallError({ error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-            return { updated: true };
-        });
-        machine.mockImplementation(async ({ method }) => {
-            if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION && method !== RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) return null;
-            awake = true;
-            return { type: 'success', sessionId: 'worker' };
-        });
-        const result = await roleActions.setSessionCrewRow('worker', { as: 'subagent', label: 'Tester', job: 'Run the tests' }, { serverId: home.serverId });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { updated: true } });
-        expect(transport.mock.calls.map(([call]) => call.method)).toEqual(['session.roles.add', 'session.roles.add']);
-    });
-
     it('leaves a Session a person stopped as it is', async () => {
         const session = (serverId: string) => createSessionFixture({ id: 'worker', serverId, encryptionMode: 'plain', active: false,
             metadata: { path: '/repo', host: 'machine', machineId: 'machine-a', flavor: 'claude', version: '999.0.0', claudeSessionId: 'held-thread',
@@ -124,7 +94,7 @@ describe('session role Action Home routing', () => {
         });
         storage.setState({ sessions: { worker: session(home.serverId) } });
         transport.mockRejectedValue(createRpcCallError({ error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
-        expect(await roleActions.setSessionCrewRow('worker', { as: 'subagent', label: 'Tester', job: '' }, { serverId: home.serverId }))
+        expect(await roleActions.setSessionRole('worker', 'reviewer', { serverId: home.serverId }))
             .toMatchObject({ ok: false, errorCode: 'held_by_person' });
         expect(machine.mock.calls.filter(([call]) => String(call.method).includes('spawn'))).toEqual([]);
     });

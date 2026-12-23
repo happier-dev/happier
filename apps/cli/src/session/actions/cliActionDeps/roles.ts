@@ -8,6 +8,7 @@ import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/fo
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -29,7 +30,8 @@ import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/pr
 import { hasReceivedWorkflowSessionRoleAuthority } from '../sessionRoleRpcOrigin';
 export function createCliRolesActionDeps(
   params: Pick<CliActionDepsParams, 'token' | 'credentials' | 'getCurrentResolvedRoles' | 'getCurrentSessionMetadata' | 'getCurrentSessionBackendTarget' | 'getCurrentAppliedChildSelection' | 'getSessionRoleContext' | 'getCurrentWorkspaceWrites' | 'prepareWorkspaceWritesPolicy' | 'readPluginRoles' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'sessionActionRpcTransport' | 'sessionId' | 'stageSessionStateMutation'>,
-  { artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }: Readonly<{
+  { updateSessionCrewMetadata, artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }: Readonly<{
+    updateSessionCrewMetadata: NonNullable<Parameters<typeof createRoleActionExecutor>[0]['updateSessionCrewMetadata']>;
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     prepareAccountRoleOverrides: (signal?: AbortSignal) => Promise<void>;
@@ -81,7 +83,9 @@ export function createCliRolesActionDeps(
             throw new RoleActionRefusalV1('run_access_denied');
           }
         }
-        let execute = createHost(params.sessionId, params.getCurrentSessionMetadata);
+        let execute = isSessionCrewRowActionIdV1(request.actionId) && request.context.authority === 'present_user' && 'sessionId' in input
+          ? createHost(input.sessionId, undefined)
+          : createHost(params.sessionId, params.getCurrentSessionMetadata);
         if (request.context.actionCaller?.kind === 'session' && request.context.authority !== 'present_user') {
           const caller = await resolveActionCallerSession(request.context);
           if (!caller?.metadata) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
@@ -177,6 +181,7 @@ export function createCliRolesActionDeps(
         context.signal?.throwIfAborted();
         return { defaultEngine, availableAgentTargetKeys: inventory.items.filter(item => item.enabled).map(item => item.targetKey) };
       },
+      updateSessionCrewMetadata,
       stageSessionStateMutation: params.stageSessionStateMutation,
       beforeSessionMutation: async (context, targetSessionId) => {
         if (context.actionCaller?.kind !== 'workflowRun') return;

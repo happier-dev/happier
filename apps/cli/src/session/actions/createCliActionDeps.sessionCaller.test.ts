@@ -593,7 +593,7 @@ describe('daemon Account Action Session caller context', () => {
       ...(scenario === 'unreadable' || scenario === 'asked only by the daemon' ? { approvalsGet: async () => { throw new Error('No key for this Account'); } } : {}),
       artifactAction: async write => { writes.push(write.actionId);
         return { artifactId: crewId, revision: { headerVersion: 2, bodyVersion: 4 } }; },
-      prepareCrewUpdateAcknowledgement: () => ({ ok: true, acknowledge: async () => {} }) });
+      prepareCrewUpdateAcknowledgement: async () => ({ ok: true, acknowledge: async () => {} }) });
     const deliveries: unknown[] = [];
     const host = createActionExecutor({ ...createCliActionDeps({ ...fixture.params,
       serverId: identity.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
