@@ -6,6 +6,7 @@ import { RegistrySkillContentRefV1Schema, RegistryItemPointerV1Schema } from '..
 import { SkillCostV1Schema } from './skillCostV1.js';
 import { SkillTrustV1Schema } from './skillTrustV1.js';
 import { SkillListItemV1Schema, SkillUnavailableItemV1Schema, SkillProvenanceV1Schema, SkillRevisionV1Schema, SkillNameV1Schema } from './skillLibraryItemV1.js';
+import { ArtifactOwnerV1Schema } from '../../../artifacts/artifactOwnerV1.js';
 import { ArtifactSavedByV1Schema } from '../../../artifacts/artifactBinaryV1.js';
 import { SessionCapabilitiesSetOutputV1Schema } from '../../../actions/specs/sessionCapabilities.js';
 import { ThreeWayTextComparisonV1Schema, ThreeWayTextChoiceV1Schema } from '../../../diff/threeWayTextSchemas.js';
@@ -57,9 +58,9 @@ export const SkillUpdateFileV1Schema = lazyZodSchema(() => z.strictObject({ path
 export type SkillUpdateFileV1 = z.infer<typeof SkillUpdateFileV1Schema>;
 export const SKILL_ACTION_INPUT_SCHEMAS_V1 = {
   'skills.list': lazyZodSchema(() => z.strictObject({ skillIds: z.optional(z.array(skillId)), query: z.optional(z.string()), state: z.optional(z.enum(['in_use', 'off', 'updates', 'needs_attention'])) })),
-  'skills.create': lazyZodSchema(() => z.strictObject({ name: SkillNameV1Schema, description: z.optional(z.string()), files: z.array(SkillFileInputV1Schema), where: z.optional(ReachRulesChangeV1Schema) })),
+  'skills.create': lazyZodSchema(() => z.strictObject({ name: SkillNameV1Schema, description: z.optional(z.string()), files: z.array(SkillFileInputV1Schema), where: z.optional(ReachRulesChangeV1Schema), owner: z.optional(ArtifactOwnerV1Schema) })),
   'skills.update': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema, name: z.optional(SkillNameV1Schema), description: z.optional(z.string()), files: z.optional(z.array(SkillFileChangeV1Schema)), updatePolicy: z.optional(z.enum(['manual', 'auto', 'pinned'])) })),
-  'skills.duplicate': identity,
+  'skills.duplicate': lazyZodSchema(() => z.strictObject({ skillId, owner: z.optional(ArtifactOwnerV1Schema) })),
   'skills.delete': lazyZodSchema(() => z.strictObject({ skillId, expectedRevision: SkillRevisionV1Schema })),
   'skills.install': lazyZodSchema(() => z.strictObject({ source: SkillInstallSourceV1Schema, selectPaths: z.optional(z.array(z.string())), where: z.optional(ReachRulesChangeV1Schema), dryRun: z.optional(z.boolean()) })),
   'skills.found.adopt': lazyZodSchema(() => z.strictObject({ machineId: z.string().check(z.minLength(1)),

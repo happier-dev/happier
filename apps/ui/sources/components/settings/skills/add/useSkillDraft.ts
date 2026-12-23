@@ -5,6 +5,7 @@ import type { ReachRulesChangeV1 } from '@happier-dev/protocol/reach/reachRulesC
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useDraftReachRules } from '@/components/capabilities/where/WhereItsOnControl';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -18,7 +19,7 @@ import { createSkill, describeSkillActionFailure, describeSkillInstallIncomplete
 
 type SkillDraftState = {
   text: string; dirty: boolean; busy: boolean; receipt: SkillCreationAcknowledgment | null;
-  error: string | null; where?: ReachRulesChangeV1;
+  error: string | null; where?: ReachRulesChangeV1; owner?: ArtifactTeamOwner;
 };
 
 export type SkillDraft = Readonly<{
@@ -29,6 +30,8 @@ export type SkillDraft = Readonly<{
   /** The draft is still shown: its own Account, current or only being rechecked. */
   displayed: boolean;
   resolving: boolean;
+  serverId: string | null;
+  setOwner: (owner: ArtifactTeamOwner | undefined) => void;
   reach: ReturnType<typeof useDraftReachRules>;
   changeText: (text: string) => void;
   create: () => Promise<string | null>;
@@ -66,6 +69,10 @@ export function useSkillDraft(): SkillDraft {
       dirty: state.text !== SKILL_DRAFT_TEMPLATE || !sameStrictJsonValue(change.rules, initialRules) }));
     return result;
   }, [initialRules, isCurrent, store]);
+  const setOwner = React.useCallback((owner: ArtifactTeamOwner | undefined) => {
+    if (!isCurrent()) return;
+    store.setState(state => state.busy || state.receipt ? state : { ...state, owner });
+  }, [isCurrent, store]);
   const create = React.useCallback(async (): Promise<string | null> => {
     const state = store.getState();
     if (!isCurrent() || state.busy) return null;
@@ -80,6 +87,7 @@ export function useSkillDraft(): SkillDraft {
         receipt = await createSkill(execution.execute, {
           name: frontmatter.name!, ...(frontmatter.description ? { description: frontmatter.description } : {}),
           files: [skillTextFile('SKILL.md', state.text)], ...(state.where ? { where: state.where } : {}),
+          ...(state.owner ? { owner: state.owner } : {}),
         });
       }
       store.setState({ receipt, dirty: false });
@@ -96,9 +104,9 @@ export function useSkillDraft(): SkillDraft {
   const reset = React.useCallback(() => {
     if (store.getState().busy || store.getState().receipt) return;
     void liveReach.current.onChange({ kind: 'replace', rules: initialRules });
-    store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined });
+    store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined, owner: undefined });
   }, [initialRules, store]);
-  return { store, current, isCurrent, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
+  return { store, current, isCurrent, serverId: shown?.scope.serverId ?? null, setOwner, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
     reach: { ...reach, onChange: changeReach }, changeText, create, reset };
 }
 

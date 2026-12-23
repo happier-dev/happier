@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useStore } from 'zustand';
 import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import { CapabilityAddDetailAction, type CapabilityAddInputContext } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
@@ -156,6 +157,7 @@ function SkillWriteSections(props: Readonly<{ draft: SkillDraft; state: DraftSta
     [draft.reach.rules, places.machines, places.workspaceRefs]);
   const held = state.busy || state.receipt !== null;
   return <>
+    <ArtifactCreateOwnerField serverId={draft.serverId} owner={state.owner} onChange={draft.setOwner} testID="skill.draft.owner" disabled={held} />
     <SkillInstructionsSection testID="skill.draft.instructions" skillId="new" skillMd={state.text} readOnly={held ? {} : false} draft={editorDraft}
       onSave={neverSaves} onDirtyChange={noDirty} readTheirs={noTheirs} adoptTheirs={noAdopt} />
     <WhereItsOnControl testID="skill.draft.where" kind="skill" presentation="section" rules={draft.reach.rules}

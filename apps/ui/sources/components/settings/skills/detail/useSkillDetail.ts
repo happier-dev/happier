@@ -12,6 +12,7 @@ import { useRegistryUpdateCheck } from '@/registries/useRegistryUpdateCheck';
 import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
 import { decodeBase64 } from '@/encryption/base64';
 
+import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -218,9 +219,9 @@ export function useSkillDetail(skillId: string | null) {
     return true;
   }, [execute, skillId]);
 
-  const duplicate = React.useCallback(async () => {
+  const duplicate = React.useCallback(async (owner?: SkillLibraryActionInputByIdV1['skills.duplicate']['owner'], copyAction?: MountedAuthoringActionExecute) => {
     if (!skillId) return null;
-    const result = await execute('skills.duplicate', { skillId });
+    const result = await (copyAction ?? execute)('skills.duplicate', { skillId, ...(owner ? { owner } : {}) });
     return acknowledgeSkillActionResult('skills.duplicate', result);
   }, [execute, skillId]);
 

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useStore } from 'zustand';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import {
@@ -178,6 +180,9 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const registrySourceName = provenance ? sourceNameFor({ provenance }) : undefined;
   // Built-in and plugin Skills are host-owned: list, read and copy only.
   const hostOwned = provenance ? isReadOnlySkillProvenanceV1(provenance) : false;
+  const access = readArtifactAccessCapabilities(read);
+  const canEdit = !hostOwned && access.canEdit;
+  const canRemove = !hostOwned && (read?.owner?.kind !== 'team' || access.canManage);
   const [removing, setRemoving] = React.useState(false);
   const [copy, setCopy] = React.useState<Readonly<{ sourceId: string; receipt: SkillInstallAcknowledgment }> | null>(null);
   const pendingCopy = copy?.sourceId === skillId ? copy.receipt : null;
@@ -223,25 +228,32 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         testID: 'skill.detail.duplicate',
         title: hostOwned
           ? t('capabilities.skillDetail.menu.makeCopy')
-          : t('capabilities.skillDetail.menu.duplicate'),
+          : t('artifacts.browser.actions.copyTo'),
         disabled: pendingCopy !== null,
         loading: copying,
-        onSelect: async () => {
+        onSelect: () => {
           if (copying || pendingCopy) return;
-          setCopying(true);
-          try {
-            const created = await detail.duplicate();
-            if (!created) { Modal.alert(t('common.error'), t('errors.unknownError')); return; }
-            const receipt = created;
-            if (receipt.incomplete.length > 0) setCopy({ sourceId: skillId, receipt });
-            else router.push(skillHref(receipt.skillIds[0]!) as never);
-          } catch (error) { Modal.alert(t('common.error'), describeSkillActionFailure(error)); }
-          finally { setCopying(false); }
+          async function copyChosen(...args: Parameters<typeof detail.duplicate>) {
+            setCopying(true);
+            try {
+              const receipt = await detail.duplicate(...args);
+              if (!receipt) { Modal.alert(t('common.error'), t('errors.unknownError')); return false; }
+              if (receipt.incomplete.length > 0) setCopy({ sourceId: skillId, receipt });
+              else router.push(skillHref(receipt.skillIds[0]!) as never);
+              return true;
+            } catch (error) {
+              Modal.alert(t('common.error'), describeSkillActionFailure(error));
+              return false;
+            } finally { setCopying(false); }
+          }
+          if (hostOwned) return copyChosen().then(() => undefined);
+          if (!detail.library.scope) return;
+          showArtifactCopyDestinationSheet({ scope: detail.library.scope, copy: (owner, action) => copyChosen(owner, action.execute) });
         },
       },
     ];
     const folders = detail.folders.value?.folders ?? [];
-    if (!hostOwned && detail.folders.status === 'ready') {
+    if (canEdit && detail.folders.status === 'ready') {
       const current = listItem?.folderId ?? null;
       items.push({
         id: 'move',
@@ -294,7 +306,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         },
       });
     return items;
-  }, [copying, detail, hostOwned, listItem?.folderId, pendingCopy, provenance, router, skillId, writeClipboard]);
+  }, [canEdit, copying, detail, hostOwned, listItem?.folderId, pendingCopy, provenance, router, skillId, writeClipboard]);
 
   const repairCopy = async () => {
     if (!pendingCopy || repairingCopy) return;
@@ -406,7 +418,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
             testID="skill.detail.instructions"
             skillId={skillId}
             skillMd={read.skillMd}
-            readOnly={hostOwned ? { note: hostOwnedNote(read.provenance) } : false}
+            readOnly={!canEdit ? { note: hostOwnedNote(read.provenance) } : false}
             onSave={saveInstructions}
             onDirtyChange={detail.setHold}
             readTheirs={readTheirs}
@@ -415,7 +427,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           <SkillFilesSection
             testID="skill.detail.files"
             read={read}
-            readOnly={hostOwned}
+            readOnly={!canEdit}
             update={detail.update}
             readFile={readFile}
           />
@@ -475,7 +487,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           execute={detail.execute}
         />
       ) : null}
-      {!hostOwned && read ? (
+      {canRemove && read ? (
         <PageLeaveActions
           testID="skill.detail.leave"
           footnote={t('capabilities.skillDetail.leave.footnote')}

@@ -1,5 +1,7 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
+import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import {
   useGlobalSearchParams,
   usePathname,
@@ -211,7 +213,20 @@ export const SkillsListView = React.memo(function SkillsListView(
     },
   });
   const matchesFilter = columnFilter.matches;
-  const shown = React.useMemo(() => visible.filter((item) => matchesFilter(item.skillId)), [matchesFilter, visible]);
+  const ownerGroups = React.useMemo(() => {
+    const names = new Map(library.items.flatMap(item =>
+      item.owner?.kind === 'team' && item.ownerDisplayName ? [[item.owner.teamId, item.ownerDisplayName] as const] : []));
+    return groupArtifactsByOwner(library.items, item => ({
+      teamId: item.owner?.kind === 'team' ? item.owner.teamId : null,
+      yours: item.owner?.kind !== 'account' || item.owner.accountId === library.scope?.accountId,
+    }), id => names.get(id) ?? null);
+  }, [library.items, library.scope?.accountId]);
+  const ownerFilter = useArtifactOwnerFilter(ownerGroups, 'skills.ownerFilter');
+  const ownedIds = React.useMemo(() => ownerFilter.owner ? new Set(
+    ownerGroups.find(group => group.key === ownerFilter.owner)?.items.map(item => item.skillId),
+  ) : null, [ownerFilter.owner, ownerGroups]);
+  const shown = React.useMemo(() => visible.filter((item) =>
+    matchesFilter(item.skillId) && (!ownedIds || ownedIds.has(item.skillId))), [matchesFilter, ownedIds, visible]);
   const groups = React.useMemo(() => groupSkillsByUse(shown), [shown]);
   const folders = usePromptLibraryCatalogSelection('folders', readFolders);
   // Folder groups replace In use / Off once the person files a skill in a folder (IR-83).
@@ -224,8 +239,13 @@ export const SkillsListView = React.memo(function SkillsListView(
     title: string;
     rows: readonly SkillListItemV1[];
   }>[] = React.useMemo(
-    () =>
-      folderGroups
+    () => {
+      if (ownerGroups.length > 1) {
+        const visibleItems = new Set(shown);
+        return ownerGroups.map(group => ({ key: group.key, title: group.title, rows: group.items.filter(item => visibleItems.has(item)) }))
+          .filter(section => section.rows.length > 0);
+      }
+      return folderGroups
         ? folderGroups.map((group) => ({
             key: `folder.${group.id ?? 'none'}`,
             title: group.title ?? t('promptLibrary.surface.noFolder'),
@@ -234,8 +254,9 @@ export const SkillsListView = React.memo(function SkillsListView(
         : [
             { key: 'inUse', title: t('capabilities.skills.inUse'), rows: groups.inUse },
             { key: 'off', title: t('capabilities.skills.off'), rows: groups.off },
-          ].filter((section) => section.rows.length > 0),
-    [folderGroups, groups],
+          ].filter((section) => section.rows.length > 0);
+    },
+    [folderGroups, groups, ownerGroups, shown],
   );
   const needLook = useSkillsNeedsALook(library, machines).length;
   const selectedId = selectedSkillId(pathname);
@@ -409,7 +430,8 @@ export const SkillsListView = React.memo(function SkillsListView(
         trailing: columnFilter.filterButton,
       }
     : null;
-  const filters = viewSwitch ? { targetCount: Math.max(library.items.length, 1), content: viewSwitch } : null;
+  const filters = viewSwitch || ownerFilter.picker ? { targetCount: Math.max(library.items.length, 1),
+    content: <>{viewSwitch}{ownerFilter.picker}</> } : null;
   const count = library.itemCount;
 
   if (rail) {

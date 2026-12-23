@@ -202,6 +202,7 @@ export function createUiPromptLibraryArtifactStore(
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
     owned: artifact.access === 'owner', access: artifact.access,
     ...(artifact.owner ? { owner: artifact.owner } : {}),
+    ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
     ...(artifact.canDelete === undefined ? {} : { canDelete: artifact.canDelete }),
   } : null;
   const organization: ArtifactFolderActionPortV1 | undefined = account ? {
@@ -250,7 +251,8 @@ export function createUiPromptLibraryArtifactStore(
           throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         return { id: artifact.id, header: artifact.rawHeader, body: null,
           revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
-          ...(artifact.provenance ? { provenance: artifact.provenance } : {}), owned: artifact.access === 'owner', access: artifact.access };
+          ...(artifact.provenance ? { provenance: artifact.provenance } : {}), owned: artifact.access === 'owner', access: artifact.access,
+          owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName };
       }));
     } } : {}),
     read: async (id, options) => {
@@ -341,7 +343,7 @@ export function createUiPromptLibraryArtifactStore(
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
           updatedAtMs: item.updatedAt,
-          owned: item.access === 'owner',
+          owned: item.access === 'owner', owner: item.owner, ownerDisplayName: item.ownerDisplayName,
         })),
         coverage: page.coverage === 'partial' || page.items.some(
           (item) => Object.keys(item.header).length === 0,

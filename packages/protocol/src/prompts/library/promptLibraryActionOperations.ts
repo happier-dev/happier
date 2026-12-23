@@ -53,6 +53,7 @@ export type PromptLibraryStoredArtifact = Readonly<{
   owned?: boolean;
   access?: ArtifactCallerAccessV1;
   owner?: ArtifactOwnerV1;
+  ownerDisplayName?: string | null;
   canDelete?: boolean;
 }>;
 
@@ -61,7 +62,7 @@ export type PromptLibraryArtifactStore = Readonly<{
   /** Header inventory only. Unreadable ranges must not be reported as complete. */
   list?(options?: Readonly<{ limit?: number; cursor?: string; coarseKind?: ArtifactCoarseKindV1; kinds?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
     items: readonly Readonly<{ id: string; header: Readonly<Record<string, unknown>> | null; updatedAtMs: number; owned?: boolean;
-      revision?: PromptLibraryStoredArtifact['revision']; provenance?: ArtifactRevisionProvenanceV1 }>[];
+      revision?: PromptLibraryStoredArtifact['revision']; provenance?: ArtifactRevisionProvenanceV1; owner?: ArtifactOwnerV1; ownerDisplayName?: string | null }>[];
     coverage: 'complete' | 'partial' | 'unavailable';
     nextCursor?: string;
   }>>;
@@ -171,6 +172,7 @@ export async function readSkillInLibrary(params: Readonly<{
   const lock: SkillLockV1 = bundled ? { provenance: bundled.provenance, updatePolicy: 'manual' } : readSkillLockV1(artifact?.header);
   const result: SkillReadResultV1 = {
     skillId, name, skillMd,
+    ...(artifact?.owner?.kind === 'team' ? { owner: artifact.owner, access: artifact.access, canDelete: artifact.canDelete } : {}),
     ...(artifact?.provenance?.skillCreator ? { creator: artifact.provenance.skillCreator } : {}),
     revision: bundled ? bundled.digest : encodeSkillRevisionV1(artifact!.revision), provenance: lock.provenance, modified: isSkillModifiedV1(lock, content.digest),
     ...(lock.upstream ? { upstream: lock.upstream } : {}), trust: deriveSkillTrustV1(body.entries), cost: estimateSkillCostV1(skillMd), rules: [...(params.rules ?? [])],
@@ -562,7 +564,7 @@ export async function createPromptDocInLibrary(params: Readonly<{
 export async function createPromptBundleInLibrary(params: Readonly<{
   store: PromptLibraryArtifactStore;
   request: Readonly<{ title: string; bundleSchemaId: PromptBundleCreateActionInputV1['bundleSchemaId']; entries: readonly PromptBundleEntryV1[];
-    folderId?: string | null; tags?: readonly string[]; origin?: 'built_in' | 'user' | 'imported' }>;
+    folderId?: string | null; tags?: readonly string[]; owner?: ArtifactOwnerV1; origin?: 'built_in' | 'user' | 'imported' }>;
   nowMs?: () => number;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; artifactId: string; revision?: PromptLibraryStoredArtifact['revision'] }>> {
@@ -580,7 +582,8 @@ export async function createPromptBundleInLibrary(params: Readonly<{
   const header = PromptBundleArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_bundle.v2', title: params.request.title,
     bundleSchemaId: params.request.bundleSchemaId, origin: params.request.origin ?? 'user', locked: false });
   throwIfAborted(params.signal);
-  const created = await params.store.create({ header, body: JSON.stringify(body), ...(params.signal ? { signal: params.signal } : {}) });
+  const created = await params.store.create({ header, body: JSON.stringify(body),
+    ...(params.request.owner ? { owner: params.request.owner } : {}), ...(params.signal ? { signal: params.signal } : {}) });
   const artifactId = typeof created === 'string' ? created : created.artifactId;
   const revision = typeof created === 'string' ? undefined : created.revision;
   if (hasOrganization) await persistPromptArtifactOrganizationV1({ store: params.store, artifactId, request: params.request, signal: params.signal,

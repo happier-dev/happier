@@ -64,7 +64,7 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
   const order: string[] = [], includes = new Map<string, string[]>();
   let rulesError: Error | undefined;
   const store: PromptLibraryArtifactStore = {
-    list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(a => ({ id: a.id, header: a.header, updatedAtMs: 1, owned: true })) }),
+    list: async () => ({ coverage: 'complete', items: [...artifacts.values()].map(a => ({ id: a.id, header: a.header, updatedAtMs: 1, owned: !a.owner, owner: a.owner })) }),
     read: async id => failCreatedRead && artifacts.has(id) ? null : artifacts.get(id) ?? null,
     create: async input => { if (++createAttempts === failCreateAt) throw Object.assign(new Error('quota_exceeded'), { code: 'quota_exceeded' });
       const id = `skill-${++creates}`; artifacts.set(id, { id, ...input, owned: true, revision: { headerVersion: 1, bodyVersion: 1 } }); order.push('content'); return id; },
@@ -98,6 +98,24 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
     failRules: (value: boolean, error?: Error) => { failRules = value; rulesError = error; }, failSession: (value: boolean) => { failSession = value; } };
 }
 describe('skill library Actions', () => {
+  it('creates and copies a Skill for a Team with every file intact', async () => {
+    const h = harness();
+    const owner = { kind: 'team', teamId: 'release-team' } as const;
+    const attachments = [...files, { path: 'examples.txt', contentBase64: 'ZXhhbXBsZQ==', contentKind: 'utf8' }];
+    const created = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(
+      await h.execute('skills.create', { name: 'sample', files: attachments, owner }, { surface: 'ui' }));
+    expect(h.artifacts.get(created.skillId)?.owner).toEqual(owner);
+    const copied = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.duplicate'].parse(
+      await h.execute('skills.duplicate', { skillId: created.skillId, owner }, { surface: 'ui' }));
+    expect(copied.skillId).not.toBe(created.skillId);
+    expect(h.artifacts.get(copied.skillId)?.owner).toEqual(owner);
+    const original = JSON.parse(h.artifacts.get(created.skillId)!.body!);
+    expect(JSON.parse(h.artifacts.get(copied.skillId)!.body!).entries).toEqual(original.entries);
+    expect(h.artifacts.get(created.skillId)?.revision).toEqual({ headerVersion: 1, bodyVersion: 1 });
+    const listing = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, { surface: 'ui' }));
+    expect(listing.items.filter(item => item.owner?.kind === 'team').map(item => item.skillId))
+      .toEqual([created.skillId, copied.skillId]);
+  });
   it.each([false, true])('offers each source folder once across marketplace plugins (different repositories: %s)', async differentRepositories => {
     const url = 'https://github.com/anthropics/skills';
     const commit = '4'.repeat(40);

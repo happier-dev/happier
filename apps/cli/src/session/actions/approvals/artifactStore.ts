@@ -39,7 +39,8 @@ export function projectAccountArtifactToPromptLibraryStoredArtifact(artifact: Ac
   if (!artifact || typeof artifact.body !== 'string') return null;
   return { id: artifact.artifactId, revision: artifact.revision, header: artifact.header, body: artifact.body,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
-    owned: artifact.access === 'owner', access: artifact.access };
+    owned: artifact.access === 'owner', access: artifact.access, owner: artifact.owner,
+    ownerDisplayName: artifact.ownerDisplayName, canDelete: artifact.canDelete };
 }
 
 function normalizeArtifactServerId(value: unknown): string | null {
@@ -243,6 +244,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         const page = await accountArtifactStore.list(options,
           authorizationHeaders ? readAuthorizationAccountMode(authorizationHeaders) : undefined, authorizationHeaders);
         return { items: page.items.map((artifact) => ({ id: artifact.artifactId, header: artifact.header, updatedAtMs: artifact.updatedAt, owned: artifact.access === 'owner',
+          owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName,
           ...(artifact.bodyVersion === undefined ? {} : { revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }),
           ...(artifact.provenance ? { provenance: artifact.provenance } : {}) })),
           coverage: page.coverage, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
@@ -263,7 +265,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
           return { id: artifact.artifactId, header: artifact.header, body: null,
             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
             ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
-            owned: artifact.access === 'owner', access: artifact.access };
+            owned: artifact.access === 'owner', access: artifact.access, owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName };
         }));
       },
       create: async ({ header, body, owner, savedBy, memoryDecisionSource, creationSource, signal }) => {

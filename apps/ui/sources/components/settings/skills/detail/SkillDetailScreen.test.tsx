@@ -520,6 +520,14 @@ describe('SkillDetailScreen over the real skills Actions', () => {
       else {
         await vi.waitFor(() => expect(screen.findByType(CapabilityDetailHeader).props.menuItems).toBeDefined());
         await act(async () => { await screen.findByType(CapabilityDetailHeader).props.menuItems.find((item: { id: string }) => item.id === 'duplicate').onSelect(); });
+        const { Modal } = await import('@/modal');
+        const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+        if (!sheet?.component) throw new Error('Expected the Copy to sheet');
+        const copy = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+        try {
+          await copy.pressByTestIdAsync('artifact-copy-destination:yours');
+          await copy.pressByTestIdAsync('artifact-copy-destination.copy');
+        } finally { await copy.unmount(); }
       }
       await vi.waitFor(() => expect(refusedWrites).toBeGreaterThan(0));
       const ids = home.boundary.list().map(row => row.id);

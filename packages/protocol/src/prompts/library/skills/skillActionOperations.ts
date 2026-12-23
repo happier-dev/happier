@@ -297,7 +297,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     return opened;
   }
   async function create(files: readonly SkillFileInputV1[], provenance: SkillProvenanceV1,
-    caller: SkillActionCallerV1, where: SkillLibraryActionInputByIdV1['skills.create']['where'], signal?: AbortSignal, sourceFolderName?: string) {
+    caller: SkillActionCallerV1, where: SkillLibraryActionInputByIdV1['skills.create']['where'], signal?: AbortSignal, sourceFolderName?: string,
+    owner?: SkillLibraryActionInputByIdV1['skills.create']['owner']) {
     const templateSessionId = caller.invocationServices?.templateSkillSessionId;
     const reach = templateSessionId === undefined
       ? resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } })
@@ -313,7 +314,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     const store: PromptLibraryArtifactStore = { ...port.store, create: port.store.create ? input => port.store.create!({ ...input,
       ...(port.savedBy ? { savedBy: port.savedBy } : {}), header: { ...input.header, skillLock: lock } }) : undefined };
     const created = await createPromptBundleInLibrary({ store, request: { title: name, bundleSchemaId: 'skills.skill_md_v1', entries: files,
-      origin: provenance.kind === 'written' ? 'user' : 'imported' }, nowMs, signal });
+      origin: provenance.kind === 'written' ? 'user' : 'imported', ...(owner ? { owner } : {}) }, nowMs, signal });
     let revision = created.revision;
     const unreadable = () => new SkillAcknowledgedFailureV1('created_skill_unreadable', { skillIds: [created.artifactId],
       incomplete: reach.rules.length ? [{ skillId: created.artifactId, step: 'rules' }] : reach.includeInSessionId ? [{ skillId: created.artifactId, step: 'session_include' }] : [] });
@@ -580,8 +581,10 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const { header } = result;
             const folder = folderCatalog?.status === 'ready' ? resolveArtifactOrganizationHeaderV1({ header: header.header,
               organization: folderCatalog.value, artifactId: header.id, owned: header.owned === true }).folderId ?? null : null;
-            const item = projectSummaryWithRules(header.id, result.revision, result.summary, result.lock, result.creator,
-              rulesBySkillId.get(header.id) ?? [], folder);
+            const item = { ...projectSummaryWithRules(header.id, result.revision, result.summary, result.lock, result.creator,
+              rulesBySkillId.get(header.id) ?? [], folder),
+              ...(header.owner ? { owner: header.owner } : {}),
+              ...(header.ownerDisplayName === undefined ? {} : { ownerDisplayName: header.ownerDisplayName }) };
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
               ? { ...item, lastUsedAt: usage.row.lastUsedAt[item.skillId] } : item);
           }
@@ -606,7 +609,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           result = { usageObservedSince, ...(unavailableItems.length ? { unavailableItems } : {}), items: filteredItems,
             revision: `${rules.revision}:${usage?.revision ?? 'unavailable'}:${items.map(item => item.revision).join(',')}:${JSON.stringify(unavailableItems)}` }; break;
         }
-        case 'skills.create': { const input = inputs[actionId].parse(raw); result = await create(renameMarkdown(input.files, input.name, input.description), { kind: 'written' }, caller, input.where, signal); break; }
+        case 'skills.create': { const input = inputs[actionId].parse(raw); result = await create(renameMarkdown(input.files, input.name, input.description), { kind: 'written' }, caller, input.where, signal, undefined, input.owner); break; }
         case 'skills.found.read': { const input = inputs[actionId].parse(raw), bundle = await readFound(input.machineId, input.path, signal);
           result = { name: bundle.name, files: bundle.files }; break; }
         case 'skills.found.adopt': { const input = inputs[actionId].parse(raw);
@@ -618,7 +621,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
               agentIds: bundle.agents, path: bundle.path, importedAt: nowMs() } };
           }));
           result = await createMany(items, caller, input.where, signal); break; }
-        case 'skills.duplicate': { const input = inputs[actionId].parse(raw), opened = await read(input.skillId, signal); result = await create(projectPromptBundleActionEntriesV1(opened.content.body.entries), { kind: 'written' }, caller, undefined, signal); break; }
+        case 'skills.duplicate': { const input = inputs[actionId].parse(raw), opened = await read(input.skillId, signal); result = await create(projectPromptBundleActionEntriesV1(opened.content.body.entries), { kind: 'written' }, caller, undefined, signal, undefined, input.owner); break; }
         case 'skills.update': { const input = inputs[actionId].parse(raw);
           const opened = await reviewed(input.skillId, input.expectedRevision, signal);
           if (!opened.artifact) return fail(opened.lock.provenance.kind === 'first_party' ? 'first_party_read_only' : 'skill_read_only');
