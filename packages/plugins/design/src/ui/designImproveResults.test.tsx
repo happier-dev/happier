@@ -14,6 +14,7 @@ import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_P
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
+import { designPanelEngineList } from './designImproveResults.js';
 import { DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
@@ -202,6 +203,19 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     return { home, ref, revision, later, media, breakpointProjection, element, tabs, button, onImplement, onRefine, onPreviewDraft, saves, starts, close: disposers.at(-1)!,
         modelReads: () => modelReads };
 }
+
+it('offers the Session’s model once when the run already used it', async () => {
+    const { agentTarget } = parseWorkflowLiteralEngineSelectionV1(CLAUDE).data as { agentTarget: unknown };
+    const model = { agentTargetKey: CLAUDE, providerConnectionId: 'pc_own-key', modelId: 'glm-5.3-flash' };
+    const list = designPanelEngineList(async () => ({ options: [{ value: CLAUDE, label: 'Claude' }] }), { sessionId: session.sessionId },
+        new AbortController().signal, {
+            used: [{ agentTarget, modelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', ...model } } }],
+            readSessionEngine: async () => ({ agentTarget, modelSelection: { v: 1, updatedAt: 9, ref: model } }),
+        });
+    expect((await list(new AbortController().signal)).map(({ label, session: own }) => [label, own])).toEqual([
+        ['Claude · glm-5.3-flash', true], ['Claude', undefined],
+    ]);
+});
 
 it('hands the selected rejected round to Implement with its notes and without advancing the original Work', async () => {
     const { home, ref, revision, element, tabs, button, onImplement, saves } = await mountImprovement([

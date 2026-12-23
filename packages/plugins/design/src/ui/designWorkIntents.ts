@@ -307,9 +307,14 @@ export function designPanelEngineInput(rows: readonly DesignPanelEngine[], value
 
 const sameEngine = (left: unknown, right: unknown) => {
   const parsed = [left, right].map((engine) => parseWorkflowLiteralEngineSelectionV1(engine));
-  const [a, b] = parsed.map(({ data }) => data && 'agentTarget' in data && data.modelSelection
-    // When a model was picked says nothing about which model it is.
-    ? { ...data, modelSelection: data.modelSelection.ref } : data);
+  // One model over one connection is the same engine whichever selection version wrote it, and whenever it was picked.
+  const [a, b] = parsed.map(({ data }) => {
+    if (!data || !('agentTarget' in data) || !data.modelSelection) return data;
+    const { ref } = data.modelSelection;
+    if (!('source' in ref) || (ref.source !== 'account_provider_connection' && ref.source !== 'native')) return { ...data, modelSelection: ref };
+    const { source: _source, ...model } = ref;
+    return { ...data, modelSelection: model };
+  });
   return a !== undefined && b !== undefined && pluginJsonValuesEqual(a, b);
 };
 
