@@ -203,6 +203,12 @@ describe('HappierVoiceMinutesSheet', () => {
       t('settingsVoice.pages.minutes.addedTitle', { minutes: 240 }),
     );
     expect(screen.getTextContent()).toContain(formatHappierVoiceResetDate(Date.parse('2027-03-19T12:00:00Z')));
+    // "This pack" is the pack just bought, not what is left of every pack.
+    const recap = screen.root.find((node) => node.props.testID === 'voice-minutes-added-recap' && Array.isArray(node.props.entries));
+    expect(recap.props.entries).toContainEqual(expect.objectContaining({
+      label: t('settingsVoice.pages.minutes.thisPack'),
+      value: t('settingsVoice.pages.minutes.minutesValue', { minutes: 240 }),
+    }));
 
     await press(screen, 'voice-minutes-finish');
     expect(onClose).toHaveBeenCalledTimes(1);

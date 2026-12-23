@@ -273,6 +273,33 @@ describe('OfferSheet', () => {
         await screen.unmount();
     });
 
+    it('turns to the thank-you step by itself when the Home records the payment', async () => {
+        let supporter: Supporter = inactiveSupporter;
+        const { checkouts, serverId } = await openCheckoutFixture(offer, () => supporter);
+        homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => ({
+            body: { ok: true, checkoutReceipt: { status: supporter.active ? 'settled' : 'pending' } },
+        }) });
+        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
+            <OfferSheet setChrome={setChrome} offer={offer} scope={captureActiveServerAccountScopeLifetime()} onClose={() => {}}
+                allowCodePaste={false} prefilledCode={null} />
+        )}</ModalChromeHost>);
+        try {
+            const pay = screen.root.find(node => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
+            await act(async () => pay.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-check-again')).toBeTruthy());
+            expect(checkouts).toHaveLength(1);
+
+            supporter = { active: true, since: 1000, number: 123, recurringSince: null };
+            await act(async () => refreshAccountPlan());
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-thanks')).toBeTruthy());
+            expect(homes.requestsFor('/v1/billing/refresh').map(request => request.input)).toEqual([
+                { checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' },
+            ]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { accountSwitch: false, outcome: 'enables the ring for the purchasing Account' },
         { accountSwitch: true, outcome: 'leaves a replacement Account’s ring alone' },

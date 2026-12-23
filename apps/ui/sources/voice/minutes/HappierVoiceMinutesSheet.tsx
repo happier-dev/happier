@@ -267,6 +267,7 @@ export function HappierVoiceMinutesSheetBody(props: Readonly<{
           />
         ) : (
           <AddedPane
+            added={added}
             minutes={minutes}
             onFinish={props.onFinish}
             resume={props.resume}
@@ -565,6 +566,7 @@ function PendingPane(
 
 function AddedPane(
   props: Readonly<{
+    added: number | null;
     minutes: HappierVoiceMinutes | null;
     onFinish: () => void;
     resume: boolean;
@@ -604,12 +606,12 @@ function AddedPane(
               },
             ]
           : []),
-        ...(minutes.packMinutes > 0
+        ...(props.added !== null
           ? [
               {
                 label: t('settingsVoice.pages.minutes.thisPack'),
                 value: t('settingsVoice.pages.minutes.minutesValue', {
-                  minutes: minutes.packMinutes,
+                  minutes: props.added,
                 }),
                 glyph: (
                   <Icon

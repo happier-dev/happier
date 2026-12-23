@@ -233,6 +233,15 @@ export function OfferSheet(props: OfferSheetProps) {
         }
     }, [actions, busy, confirmFirstSupport, scope, step]);
 
+    // The Home records the payment while this sheet waits: becoming a Supporter is the sign to read this checkout's receipt.
+    const seenJoined = React.useRef(joined);
+    React.useEffect(() => {
+        if (busy) return;
+        const seen = seenJoined.current;
+        seenJoined.current = joined;
+        if (joined && !seen && pendingCheckout.current?.checkoutId) void checkAgain();
+    }, [busy, checkAgain, joined]);
+
     const applyCode = React.useCallback(async () => {
         if (!scope?.isCurrent()) return;
         setBusy(true);
