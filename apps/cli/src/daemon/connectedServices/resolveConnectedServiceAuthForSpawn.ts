@@ -293,14 +293,14 @@ async function applySpawnPreflightRefresh(params: Readonly<{
   credentialRevisionsByServiceId: Map<ConnectedServiceId, ConnectedServiceCredentialRevisionV1 | null>;
   credentialBindings: ReadonlyArray<{ serviceId: ConnectedServiceId; profileId: string }>;
   refreshService: ConnectedServiceSpawnCredentialRefreshService | null;
-  nowMs: number;
+  nowMs: () => number;
   forceOauthRefresh: boolean;
 }>): Promise<void> {
   for (const binding of params.credentialBindings) {
     const record = params.recordsByServiceId.get(binding.serviceId);
     if (!record || !shouldPreflightRefreshCredential(record)) continue;
     if (!params.refreshService) {
-      assertSpawnCredentialHasNotExpired(record, params.nowMs);
+      assertSpawnCredentialHasNotExpired(record, params.nowMs());
       continue;
     }
 
@@ -310,7 +310,7 @@ async function applySpawnPreflightRefresh(params: Readonly<{
       ...(params.forceOauthRefresh ? { force: true } : {}),
     });
     adoptSpawnRefreshOutcome({
-      ...params, serviceId: binding.serviceId, record, result,
+      ...params, serviceId: binding.serviceId, record, result, nowMs: params.nowMs(),
     });
   }
 }
@@ -1199,7 +1199,8 @@ export async function admitConnectedServiceAuthForSpawn(params: ConnectedService
   params.signal?.throwIfAborted();
   const selections = parseConnectedServiceBindingSelections(params.connectedServicesBindingsRaw);
   if (selections.length === 0) return null;
-  const nowMs = (params.nowMs ?? (() => Date.now()))();
+  const readNowMs = params.nowMs ?? Date.now;
+  const nowMs = readNowMs();
   const credentialLifecycleDescriptor = await resolveConnectedServiceCredentialLifecycleDescriptor(params.agentId);
   const forceSpawnPreflightOauthRefresh =
     credentialLifecycleDescriptor.spawnPreflightOauthRefresh.mode === 'force';
@@ -1248,7 +1249,7 @@ export async function admitConnectedServiceAuthForSpawn(params: ConnectedService
         credentialRevisionsByServiceId,
         credentialBindings,
         refreshService: params.credentialRefreshService ?? null,
-        nowMs,
+        nowMs: readNowMs,
         forceOauthRefresh: forceSpawnPreflightOauthRefresh,
       });
       break;

@@ -744,18 +744,19 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     });
   });
 
-  it('still fails spawn when preflight refresh loses the lease on an expired credential', async () => {
-    const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-test-'));
-    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-test-'));
-    const processEnv = await createIsolatedClaudeSourceEnv();
+  it.each([
+    { moment: 'before admission', expiryOffsetMs: -60_000 },
+    { moment: 'while waiting on refresh', expiryOffsetMs: 1 },
+  ])('fails admission when the credential expires $moment and refresh loses the lease', async ({ expiryOffsetMs }) => {
     const now = 1_000_000;
+    let clockMs = now;
 
     const expiredRecord = buildConnectedServiceCredentialRecord({
       now,
       serviceId: 'claude-subscription',
       profileId: 'work',
       kind: 'oauth',
-      expiresAt: now - 60_000,
+      expiresAt: now + expiryOffsetMs,
       oauth: {
         accessToken: 'expired-access',
         refreshToken: 'expired-refresh',
@@ -780,19 +781,22 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       payload: expiredRecord,
       randomBytes: (length) => randomBytes(length),
     });
-    const refreshConnectedServiceCredentialForSpawnPreflight = vi.fn(async () => ({
-      status: 'lease_not_acquired' as const,
-      credential: null,
-      diagnostic: {
-        serviceId: 'claude-subscription' as const,
-        profileId: 'work',
-        reason: 'spawn_preflight' as const,
+    const refreshConnectedServiceCredentialForSpawnPreflight = vi.fn(async () => {
+      clockMs = now + 1;
+      return {
         status: 'lease_not_acquired' as const,
-        expiresAt: expiredRecord.expiresAt,
-        expiryAgeMs: now - (expiredRecord.expiresAt ?? now),
-        refreshWindowMs: 600_000,
-      },
-    }));
+        credential: null,
+        diagnostic: {
+          serviceId: 'claude-subscription' as const,
+          profileId: 'work',
+          reason: 'spawn_preflight' as const,
+          status: 'lease_not_acquired' as const,
+          expiresAt: expiredRecord.expiresAt,
+          expiryAgeMs: clockMs - (expiredRecord.expiresAt ?? clockMs),
+          refreshWindowMs: 600_000,
+        },
+      };
+    });
     const api = {
       getConnectedServiceCredentialSealed: async () => ({
         sealed: { format: 'account_scoped_v1', ciphertext },
@@ -800,7 +804,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       }),
     } as unknown as ApiClient;
 
-    await expect(resolveConnectedServiceAuthForSpawn({
+    await expect(admitConnectedServiceAuthForSpawn({
       agentId: 'claude',
       connectedServicesBindingsRaw: {
         v: 1,
@@ -808,13 +812,9 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
           'claude-subscription': { source: 'connected', profileId: 'work' },
         },
       },
-      materializationKey: 'session-1',
-      activeServerDir,
-      baseDir,
       credentials,
       api,
-      nowMs: () => now,
-      processEnv,
+      nowMs: () => clockMs,
       credentialRefreshService: {
         refreshConnectedServiceCredentialForSpawnPreflight,
       },
