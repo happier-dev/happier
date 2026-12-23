@@ -54,7 +54,7 @@ import { createSessionListPresentationSource, readSessionListRenderableOwnerMeta
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { t } from '@/text';
-import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { isSessionContentReadable, isSessionContentUnsettled, readSessionContentAvailability, type SessionContentAvailabilitySubject } from '@/sync/domains/session/encryptedContentAvailability';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
@@ -125,6 +125,8 @@ type SessionDisplayNameSource = Readonly<{
     access?: Session['access'];
     accessLevel?: Session['accessLevel'];
 }>;
+/** A name that depends on whether the content is read: the caller passes the content facts of the Session it names. */
+type SessionContentNameSource = SessionDisplayNameSource & SessionContentAvailabilitySubject;
 type SessionStatusColors = Readonly<{
     connected: string;
     connecting: string;
@@ -577,7 +579,7 @@ export function readLockedSessionName(): string {
  * content decided unreadable is called encrypted, and content nobody has read yet is only "Session" until its first
  * read. The Session list and its followers may keep a held title instead (`resolveLockedSessionTitle`).
  */
-export function readSessionNameOnceRead(session: SessionDisplayNameSource, serverId?: string | null): string {
+export function readSessionNameOnceRead(session: SessionContentNameSource, serverId?: string | null): string {
     if (isSessionContentReadable(readSessionContentAvailability(session))) return getSessionName(session, serverId);
     return isSessionContentUnsettled(session) ? t('message.provenanceSession') : readLockedSessionName();
 }
