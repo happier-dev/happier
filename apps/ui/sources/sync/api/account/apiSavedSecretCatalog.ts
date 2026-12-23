@@ -5,9 +5,11 @@ import {
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
-    SharedSavedSecretListOutputV1Schema, type SharedSavedSecretListInputV1,
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretListOutputV1Schema,
+    type SharedHostedCredentialListInputV1, type SharedSavedSecretListInputV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
@@ -82,6 +84,22 @@ export async function readHostedWorkerSecretChoices(
     } finally {
         context.dispose();
     }
+}
+
+/** The same consented secrets as {@link readHostedWorkerSecretChoices}, for one connected account: links to it, and standalone tokens. */
+export async function readHostedWorkerAccountSecretChoices(
+    scope: ServerAccountScope,
+    purpose: HostedWorkerSecretConsentV1['purpose'],
+    ref: QualifiedConnectedAccountRef,
+    signal?: AbortSignal,
+): Promise<Readonly<{ ok: true; choices: readonly (HostedWorkerSecretChoice & Readonly<{ linked: boolean }>)[] }>
+    | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
+    const read = await requestHomeDomain({
+        scope, path: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], effect: 'read', method: 'POST',
+        input: { purpose, ref } satisfies SharedHostedCredentialListInputV1, schema: SharedHostedCredentialListOutputV1Schema, signal,
+    });
+    return read.ok ? { ok: true, choices: read.value.resources.map(({ resourceId, revision, displayName, source }) =>
+        ({ resourceId, revision, name: displayName, linked: source === 'qualified_connected_account' })) } : read;
 }
 
 export async function readSavedSecretCatalog(

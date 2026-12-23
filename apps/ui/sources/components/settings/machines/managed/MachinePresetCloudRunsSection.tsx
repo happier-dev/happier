@@ -1,0 +1,52 @@
+import * as React from 'react';
+import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+
+import { readHomeSentenceName } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+
+const CLOUD_RUNS_CONSENT = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+
+/**
+ * "Allow cloud runs": whether the person's Home may use the provider account this preset names to create and start its
+ * machines while their devices are off. The Saved Secret owner keeps the permission; the preset keeps which one.
+ */
+export function MachinePresetCloudRunsSection(props: Readonly<{
+    testID: string;
+    lifetime: ServerAccountScopeLifetime;
+    account: QualifiedConnectedAccountRef;
+    /** What the person calls that account, or its provider. */
+    accountName: string;
+    value: HostedWorkerSecretPinV1 | null;
+    disabled?: boolean;
+    onChange: (next: HostedWorkerSecretPinV1 | null) => void;
+}>) {
+    const { value } = props;
+    const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
+        lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value, onChange: props.onChange,
+    });
+    // A permission withdrawn in Settings, or renewed since, is no longer the one this preset saved.
+    const allowed = value !== null && (read.status !== 'ready' || read.choices.some(choice =>
+        choice.resourceId === value.resourceId && choice.revision === value.resourceRevision));
+    const title = t('machinePresets.cloudRuns');
+    return <ItemGroup testID={props.testID} title={t('machinePresets.cloudRunsSection')}>
+        <Item testID={`${props.testID}.row`} title={title} mode="info" showChevron={false} subtitleLines={0}
+            subtitle={t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName })}
+            rightElement={<Switch testID={`${props.testID}.switch`} accessibilityLabel={title} value={allowed || saving}
+                disabled={props.disabled === true || saving || !allowed && read.status !== 'ready'}
+                onValueChange={next => {
+                    if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
+                    else props.onChange(null);
+                }} />} />
+        {read.status === 'failed' ? <SurfaceStateCard testID={`${props.testID}.unavailable`} size="line" kind="unavailable"
+            title={t('machinePresets.cloudRunsUnavailable')} diagnosticCode={read.code} action={{ label: t('common.retry'), onPress: retry }} />
+            : saveFailed ? <SurfaceStateCard testID={`${props.testID}.failed`} size="line" kind="error"
+                title={t('machinePresets.cloudRunsFailed')} diagnosticCode={saveFailed} /> : null}
+    </ItemGroup>;
+}

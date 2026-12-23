@@ -1725,6 +1725,8 @@ export async function mutateQualifiedConnectedServiceCredential(
 export async function readQualifiedConnectedAccountConfiguration(params: Readonly<{
     accountId: string;
     target: QualifiedConnectedAccountConfigurationTargetV4;
+    /** Join the caller's transaction instead of opening a snapshot. */
+    tx?: Tx;
 }>): Promise<
     | QualifiedConnectedAccountConfigurationSnapshotV4
     | Readonly<{ status: "storage_mode_mismatch" }>
@@ -1734,7 +1736,7 @@ export async function readQualifiedConnectedAccountConfiguration(params: Readonl
         QualifiedConnectedAccountConfigurationTargetV4Schema.parse(
             params.target,
         );
-    return await inReadSnapshot(async (tx) => {
+    const read = async (tx: Tx) => {
         const accountModeResult =
             await readEffectiveAccountEncryptionMode(tx, params.accountId);
         if (accountModeResult.status === "not_found") return null;
@@ -1796,7 +1798,8 @@ export async function readQualifiedConnectedAccountConfiguration(params: Readonl
                 revisionSemantics: "legacy_unfenced" as const,
                 credentialRevision: null,
             };
-    });
+    };
+    return params.tx ? await read(params.tx) : await inReadSnapshot(read);
 }
 
 async function clearProviderUsageSourceForIdentityChange(tx: Tx, input: Readonly<{
@@ -3260,13 +3263,12 @@ export async function readQualifiedConnectedServiceCredentialForLegacyProjection
 export async function readQualifiedConnectedServiceCredential(params: Readonly<{
     accountId: string;
     ref: QualifiedConnectedAccountRef;
+    /** Join the caller's transaction instead of opening a snapshot. */
+    tx?: Tx;
 }>): Promise<QualifiedConnectedServiceCredentialReadResult> {
     const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const result = await inReadSnapshot(async (tx) =>
-        await readQualifiedConnectedServiceCredentialInTx(tx, {
-            accountId: params.accountId,
-            ref,
-        }));
+    const read = (tx: Tx) => readQualifiedConnectedServiceCredentialInTx(tx, { accountId: params.accountId, ref });
+    const result = params.tx ? await read(params.tx) : await inReadSnapshot(read);
     if (result.status === "storage_mode_mismatch") {
         return { status: "storage_mode_mismatch" };
     }

@@ -2749,6 +2749,16 @@ export function readInheritedBundledPluginFailures(
   return failures;
 }
 
+/** An SSH-transport provider needs its Home's own SSH setup first, so only native ones start unattended. */
+function readHomeRunnableProvisionerIds(
+  packageJson: Readonly<Record<string, unknown>>,
+): Pick<BundledPluginPackage, 'homeRunnableProvisionerIds'> {
+  const hosted = (packageJson.happier as { hostedMachineProvisioners?: Readonly<Record<string,
+    Readonly<{ transport?: string; aliases?: readonly string[] }>>> } | undefined)?.hostedMachineProvisioners ?? {};
+  const ids = Object.entries(hosted).flatMap(([id, target]) => target.transport === 'ssh' ? [] : [id, ...(target.aliases ?? [])]);
+  return ids.length > 0 ? { homeRunnableProvisionerIds: Object.freeze(ids) } : {};
+}
+
 type BundledPluginSourcePackage = BundledPluginPackage & Readonly<{
   packageRoot: string;
   packageJson: Readonly<Record<string, unknown>>;
@@ -2997,6 +3007,7 @@ async function collectBundledPluginSourcePackages(
         packageName,
         packageVersion: pkgJson.version,
         manifest,
+        ...readHomeRunnableProvisionerIds(pkgJson),
         ...(sourceProjectionFacts.agentNativeHomeEnvironmentKeys
           ? { agentNativeHomeEnvironmentKeys: sourceProjectionFacts.agentNativeHomeEnvironmentKeys }
           : {}),
@@ -3238,6 +3249,7 @@ export async function readSerializedBundledPluginPackages(
       packageName,
       packageVersion: packageJson.version,
       manifest,
+      ...readHomeRunnableProvisionerIds(packageJson),
       ...(agentId ? { agentId } : {}),
     });
     } catch (error) {

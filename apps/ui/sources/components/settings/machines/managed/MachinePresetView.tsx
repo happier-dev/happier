@@ -41,6 +41,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
 import { resolvePresetSharedSections } from './managedPresetReach';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -59,6 +60,8 @@ import { ManagedCreationDisabledBanner } from './ManagedMachineStateRow';
 import { useManagedMachineRouteScope } from './useManagedMachineRouteScope';
 import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
 import { ManagedMachineConfigurationView } from './ManagedMachineConfigurationView';
+import { MachinePresetCloudRunsSection } from './MachinePresetCloudRunsSection';
+import { readHomeRunnableProviderAccount } from './managedProvisionerKind';
 import { useMachinePoolName } from '@/sync/engine/machines/useMachinePoolProjections';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -280,14 +283,19 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const desiredProjectFiles = desiredEdit.privateContent ? desiredEdit.privateContent.projectFiles : preset?.projectFiles;
     // The Credential broker opt-in is private content as well, carried by the same full edit.
     const desiredBroker = (desiredEdit.privateContent ? desiredEdit.privateContent.credentialBroker : preset?.credentialBroker) === true;
-    const editContent = (next: Readonly<{ preparation?: PresetPreparation; projectFiles?: SessionProjectFilesV1; credentialBroker?: boolean }>) => {
+    // So is which saved permission lets the Home use the preset's own provider account; null removes it.
+    const desiredCloudRuns = (desiredEdit.privateContent ?? preset)?.hostedProviderSecretRef ?? null;
+    const editContent = (next: Readonly<{ preparation?: PresetPreparation; projectFiles?: SessionProjectFilesV1; credentialBroker?: boolean;
+        hostedProviderSecretRef?: HostedWorkerSecretPinV1 | null }>) => {
         if (!creation) return;
+        const hostedProviderSecretRef = next.hostedProviderSecretRef === undefined ? desiredCloudRuns : next.hostedProviderSecretRef;
         const projectFiles = next.projectFiles ?? desiredProjectFiles;
         const credentialBroker = next.credentialBroker ?? desiredBroker;
         const preparation = next.preparation ?? (desiredEdit.privateContent ? desiredEdit.privateContent.preparation : preset?.preparation);
         edit(machinePresetEditDraftUpdatePatch({ name: creation.name, setup: creation.setup,
             ...(preparation ? { preparation } : {}), ...(projectFiles ? { projectFiles } : {}),
             ...(credentialBroker ? { credentialBroker: true } : {}),
+            ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
             creation: { launch: creation.launch,
                 ...(creation.controllerPoolId ? { controllerPoolId: creation.controllerPoolId } : creation.controller ? { controller: creation.controller } : {}),
                 ...(creation.retention ? { retention: creation.retention } : {}),
@@ -437,6 +445,10 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ? t('machinePresets.memberCreateHelpLocal', { controller: managingComputer })
         : credentialAccount ? t('machinePresets.memberCreateHelpAccount', { controller: managingComputer, account: credentialAccount })
             : t('machinePresets.memberCreateHelp', { controller: managingComputer });
+    // Only the person's own preset, which no machine or pool of theirs creates from, can run from the Home.
+    const cloudRunsLifetime = catalog.binding;
+    const cloudRunsAccount = !archived && canManage && visiblePreset.owner.kind === 'account' && !visiblePreset.controller && !pooled
+        ? readHomeRunnableProviderAccount(visibleCreation.launch.provider, visibleCreation.launch.credentials) : null;
     // Sections for presets made for others wait for the kind, then leave a personal local sandbox preset (decision 3).
     const sharedSections = resolvePresetSharedSections({ ownerKind: visiblePreset.owner.kind,
         descriptor: provisioner?.descriptor, kindLoading: catalog.loading });
@@ -526,6 +538,10 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 preset={visiblePreset} canManage={canManage} busy={busy} onChanged={detail.refresh}
                 preparation={desiredPreparation} bills={receipt.cost?.kind !== 'local'}
                 {...(canManage && !approval.approvalPending ? { onPreparationChange: (preparation: PresetPreparation) => editContent({ preparation }) } : {})} /> } : {}),
+        ...(cloudRunsAccount && cloudRunsLifetime ? { cloudRuns: <MachinePresetCloudRunsSection testID="machine-preset.cloudRuns"
+            lifetime={cloudRunsLifetime} account={cloudRunsAccount} accountName={credentialAccount ?? what}
+            value={desiredCloudRuns} disabled={approval.approvalPending}
+            onChange={hostedProviderSecretRef => editContent({ hostedProviderSecretRef })} /> } : {}),
         // Each machine it makes can lend connected accounts to the person's other machines; off unless chosen (owner 11-20).
         ...(!archived ? { broker: <ItemGroup testID="machine-preset.broker" title={t('machineDetailPage.roles.title')}>
             <Item testID="machine-preset.broker.row" title={t('machineDetailPage.roles.broker.title')}

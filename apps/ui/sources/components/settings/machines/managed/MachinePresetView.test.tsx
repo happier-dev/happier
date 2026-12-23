@@ -521,7 +521,9 @@ async function seedConfiguration(serverId: string, image = false,
 describe('reachable preset detail', () => {
   it('lets the agent open Details while the first preset read awaits approval', async () => {
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+      await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    const applied = [getAppliedActiveServerSnapshot(), isAppliedActiveServerRuntimeAvailable()] as const;
     const { storage } = await import('@/sync/domains/state/storage');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     // The terminal bearer narrows this UI read to Account automation, whose Ask opens a durable approval.
@@ -568,7 +570,11 @@ describe('reachable preset detail', () => {
       expect(screen.findByTestId(control)).toBeNull();
       expect(await readCommands()).toEqual([]);
       expect(await executor.execute('ui.current_context.command.invoke', { commandId }, { surface: 'agent' })).toMatchObject({ ok: false });
-    } finally { await screen.unmount(); }
+    } finally {
+      await screen.unmount();
+      // Later tests reuse this Home's identity at another address.
+      publishAppliedActiveServerSnapshot(...applied);
+    }
   });
 
   it('explains how to get the key for an authorized Team preset without offering a premature retry', async () => {
@@ -3335,6 +3341,75 @@ describe('reachable preset detail', () => {
       await waitForHomeGovernance(() => expect(saved()).toHaveLength(4));
       expect(saved()[3]?.projectFiles).toEqual({ kind: 'git_clone' });
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.project-files.repository')).not.toBeNull());
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { provider: 'e2b', offered: true },
+    // Its Home needs an SSH setup of its own first, so nothing here can be promised.
+    { provider: 'hetzner', offered: false },
+  ])('Allow cloud runs: links the preset\'s own $provider account for the Home and saves it with the preset, and removes it when turned off', async ({ provider, offered }) => {
+    const serverId = await seed();
+    const pluginId = `happier.machine.${provider}`;
+    await seedAccountProvisioner(serverId, createMachineProvisionerEditorManifestFixture({ pluginId,
+      descriptor: { ...provisioner.descriptor, id: provider, resourceSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema'))
+        .defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
+        launchSchema: (await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema')).defineProtocolObject({}, { policy: 'closed' }).jsonSchema } }));
+    const account = { service: { pluginId, localId: `${provider}-account` }, accountId: 'mine' };
+    const launch = { provider: { pluginId, localId: provider }, schemaVersion: 1, name: 'Future guest', choices: {},
+      credentials: [{ purpose: { consumer: { pluginId, localId: provider }, purpose: 'cloud-api' }, account }] };
+    const base = { id: preset.id, homeId: preset.homeId, name: preset.name, owner: preset.owner, launch };
+    let stored = createPlainManagedMachinePresetFixture({ ...base, revision: 3 });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: body => {
+      const hostedProviderSecretRef = readUpdatedPreset(body).patch.hostedProviderSecretRef;
+      stored = createPlainManagedMachinePresetFixture({ ...base, revision: stored.revision + 1,
+        ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}) });
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const secrets: { resourceId: string; storedContent: unknown }[] = [];
+    harness.answer(serverId, '/v1/account/saved-secrets/resources/hosted-credentials', { select: () => ({ body: { resources: secrets.map(secret => ({
+      resourceId: secret.resourceId, revision: 1, displayName: 'Cloud runs', source: 'qualified_connected_account' })) } }) });
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { select: body => {
+      const input = body as (typeof secrets)[number] | undefined;
+      if (!input?.resourceId) return { body: { resources: [] } };
+      secrets.push(input);
+      return { body: { resourceId: input.resourceId, revision: 1 } };
+    } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    const toggle = () => screen.tree.findByProps({ testID: 'machine-preset.cloudRuns.switch' }).props as
+      { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
+    const saved = () => harness.requestsFor('/v1/machines/presets/update').map(request => readUpdatedPreset(request.input).patch);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.broker.switch')).not.toBeNull());
+      if (!offered) {
+        expect(screen.findByTestId('machine-preset.cloudRuns.switch')).toBeNull();
+        return;
+      }
+      await waitForHomeGovernance(() => expect(toggle(), screen.getTextContent()).toMatchObject({ value: false, disabled: false }));
+      await act(async () => toggle().onValueChange(true));
+      await waitForHomeGovernance(() => expect(saved(), screen.getTextContent()).toHaveLength(1));
+      expect(secrets).toHaveLength(1);
+      expect(secrets[0]!.storedContent).toMatchObject({ t: 'plain', v: { v: 3, source: { kind: 'qualified-connected-account', ref: account },
+        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } });
+      expect(saved()[0]).toMatchObject({ launch, hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } });
+      await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: true, disabled: false }));
+
+      // Another in-place edit keeps it.
+      await act(async () => (screen.tree.findByProps({ testID: 'machine-preset.broker.switch' }).props as { onValueChange: (next: boolean) => void }).onValueChange(true));
+      await waitForHomeGovernance(() => expect(saved()).toHaveLength(2));
+      expect(saved()[1]).toMatchObject({ credentialBroker: true, hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId } });
+
+      await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: true, disabled: false }));
+      await act(async () => toggle().onValueChange(false));
+      await waitForHomeGovernance(() => expect(saved()).toHaveLength(3));
+      expect(saved()[2]).not.toHaveProperty('hostedProviderSecretRef');
+      await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: false, disabled: false }));
+      // Turning it on again uses the same link instead of leaving a second one behind.
+      await act(async () => toggle().onValueChange(true));
+      await waitForHomeGovernance(() => expect(saved()).toHaveLength(4));
+      expect(saved()[3]).toMatchObject({ hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } });
+      expect(secrets).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
 

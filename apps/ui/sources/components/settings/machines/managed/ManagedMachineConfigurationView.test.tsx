@@ -1167,7 +1167,7 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
-  it.each(['launch', 'credential', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
+  it.each(['launch', 'credential', 'cloud-runs', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://agent37-preset-author.example.test',
@@ -1189,10 +1189,19 @@ describe('mounted managed configurator', () => {
         ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: 1,
       } }),
     }) });
+    const secrets: { resourceId: string; storedContent: unknown }[] = [];
+    harness.answer(serverId, '/v1/account/saved-secrets/resources/hosted-credentials', { select: () => ({ body: { resources: secrets.map(secret => ({
+      resourceId: secret.resourceId, revision: 1, displayName: 'Cloud runs', source: 'qualified_connected_account' })) } }) });
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { select: body => {
+      const input = body as (typeof secrets)[number] | undefined;
+      if (!input?.resourceId) return { body: { resources: [] } };
+      secrets.push(input);
+      return { body: { resourceId: input.resourceId, revision: 1 } };
+    } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'agent37' })} presetOnly
-      {...(mode === 'credential' ? { initialOptionsSelectors: { kind: 'default', size: '2-4', region: 'us' } } : {})} />);
+      {...(mode === 'credential' || mode === 'cloud-runs' ? { initialOptionsSelectors: { kind: 'default', size: '2-4', region: 'us' } } : {})} />);
     try {
       if (mode === 'metadata-only') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.prepare.switch')).not.toBeNull());
@@ -1208,7 +1217,16 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(readPicker(), screen.getTextContent()).toBeDefined());
       const picker = readPicker();
       if (!picker) throw new Error('Expected the existing Account selector');
+      // Nothing to allow until an account is chosen.
+      expect(screen.findByTestId('managed-config.cloudRuns.switch')).toBeNull();
       await act(async () => picker.props.onPatch({ '0': account }));
+      if (mode === 'cloud-runs') {
+        const toggle = () => screen.tree.findByProps({ testID: 'managed-config.cloudRuns.switch' }).props as
+          { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
+        await waitForHomeGovernance(() => expect(toggle()).toMatchObject({ value: false, disabled: false }));
+        await act(async () => toggle().onValueChange(true));
+        await waitForHomeGovernance(() => expect(toggle().value, screen.getTextContent()).toBe(true));
+      }
       if (mode === 'launch') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:kind'), screen.getTextContent()).not.toBeNull());
         for (const [path, value] of Object.entries({ kind: 'default', size: '2-4', region: 'us' })) {
@@ -1224,6 +1242,9 @@ describe('mounted managed configurator', () => {
         provider: { pluginId: manifest.id, localId: 'agent37' }, choices: { kind: 'default', size: '2-4', region: 'us' },
         credentials: [{ purpose: { consumer: { pluginId: manifest.id, localId: 'agent37' }, purpose: 'cloud-api' }, account }],
       });
+      expect(secrets).toHaveLength(mode === 'cloud-runs' ? 1 : 0);
+      expect(ManagedMachinePresetContentV1Schema.parse(saved.content.v).hostedProviderSecretRef)
+        .toEqual(mode === 'cloud-runs' ? { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } : undefined);
       expect(harness.requestsFor('/v4/connect/qualified/credential')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);

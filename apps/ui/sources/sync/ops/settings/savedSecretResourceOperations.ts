@@ -540,7 +540,8 @@ export async function prepareSavedSecretResourceCreateInContext(
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
     const hostedWorkerConsents = input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
-    if (accountMode === 'e2ee' && hostedWorkerConsents?.some(consent => !isHostedWorkerConsentAllowedOnE2eeAccount(consent))) {
+    const linkedLogin = input.source?.kind === 'qualified-connected-account';
+    if (accountMode === 'e2ee' && hostedWorkerConsents?.some(consent => !isHostedWorkerConsentAllowedOnE2eeAccount(consent, linkedLogin))) {
         throw new HappyError('Home-readable secret refused on an end-to-end encrypted Account', false,
             { code: 'account_mode_mismatch', effectAttempted: false });
     }

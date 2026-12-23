@@ -197,16 +197,18 @@ export function createPlainManagedMachinePresetFixture(input: Readonly<{
     launch?: ManagedMachinePresetContentV1['launch']; setup?: ManagedMachinePresetContentV1['setup'];
     preparation?: ManagedMachinePresetContentV1['preparation'];
     projectFiles?: ManagedMachinePresetContentV1['projectFiles'];
+    hostedProviderSecretRef?: ManagedMachinePresetContentV1['hostedProviderSecretRef'];
     controller?: ManagedMachinePresetV1['controller']; controllerPoolId?: ManagedMachinePresetV1['controllerPoolId'];
     retention?: ManagedMachinePresetV1['retention']; wakeOnAcceptedMessage?: boolean; archivedAt?: number;
     controllerDisplayName?: ManagedMachinePresetContentV1['controllerDisplayName'];
     teamAcquireDelegated?: ManagedMachinePresetV1['teamAcquireDelegated']; simultaneousLimit?: ManagedMachinePresetV1['simultaneousLimit'];
 }>) {
-    const { name, launch, setup, preparation, projectFiles, controllerDisplayName, ...structural } = input;
+    const { name, launch, setup, preparation, projectFiles, hostedProviderSecretRef, controllerDisplayName, ...structural } = input;
     const content = ManagedMachinePresetContentV1Schema.parse({ v: 1, name,
         ...(launch ? { launch } : {}), ...(setup ? { setup } : {}),
         ...(preparation === undefined ? {} : { preparation }),
         ...(projectFiles === undefined ? {} : { projectFiles }),
+        ...(hostedProviderSecretRef === undefined ? {} : { hostedProviderSecretRef }),
         ...(controllerDisplayName === undefined ? {} : { controllerDisplayName }) });
     const sealed = sealManagedMachinePresetContentV1({ presetId: input.id, mode: 'plain', content });
     const wire = ManagedMachinePresetV1Schema.parse({ ...structural,

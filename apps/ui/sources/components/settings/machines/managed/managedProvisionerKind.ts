@@ -1,5 +1,7 @@
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ManagedCredentialSelectionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { formatManagedAcquireReviewLine, managedAcquireApprovalPresentation } from '@happier-dev/protocol/actions/specs/managedAcquireApproval';
 
@@ -31,6 +33,19 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
     if (!descriptor) return null;
     if (descriptor.enrollmentRole === 'sandbox') return 'sandbox';
     return descriptor.billing.location === 'cloud' ? 'cloud' : null;
+}
+
+/**
+ * The person's own provider account that machines of this kind run on when their Home starts them with no machine of
+ * theirs in between; null when no such account is chosen, or the Home can't start this provider by itself.
+ */
+export function readHomeRunnableProviderAccount(provider: PluginContributionIdentityV1,
+    credentials: readonly ManagedCredentialSelectionV1[] | undefined): QualifiedConnectedAccountRef | null {
+    if (!BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.runsOnHome) return null;
+    for (const credential of credentials ?? []) {
+        if ('account' in credential && credential.account.service.pluginId === provider.pluginId) return credential.account;
+    }
+    return null;
 }
 
 /** A Machine by its settled name; null when this device can't name it yet. */

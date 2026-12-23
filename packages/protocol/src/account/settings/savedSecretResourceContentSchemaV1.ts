@@ -122,8 +122,13 @@ export type HostedWorkerSecretConsentV1 = Readonly<z.infer<typeof HostedWorkerSe
  * The one list of consents an end-to-end encrypted Account may grant as a plaintext Saved Secret (the owner's
  * explicit disclosure for consented hosted credential readers). The Saved Secret owner admits by it; a surface that
  * would offer saving such a token asks it first instead of offering a Save the owner can only refuse.
+ *
+ * A `linkedLogin` secret holds only a link to a connected account, never its value, so it may also carry the consents
+ * an armed workflow uses: the encrypted Account copies the key for the Home when that workflow is armed.
  */
-export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerSecretConsentV1): boolean {
+export function isHostedWorkerConsentAllowedOnE2eeAccount(consent: HostedWorkerSecretConsentV1, linkedLogin = false): boolean {
+  if (linkedLogin && (consent.service === 'always_on' && consent.purpose === 'cloud_machine_wake'
+    || consent.service === 'hosted_home' && consent.purpose === 'hosted_home_provision')) return true;
   return consent.service === 'always_on'
     && (consent.purpose === 'api_deploy' || consent.purpose === 'data_view_query'
       || consent.purpose === 'telegram_automation_result' || consent.purpose === 'cloud_session'

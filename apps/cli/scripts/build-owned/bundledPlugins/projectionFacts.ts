@@ -23,6 +23,8 @@ export type BundledPluginPackage = Readonly<{
   packageName: string;
   packageVersion: string;
   manifest: PluginManifestJson;
+  /** The package's provisioners its Home can start without a Machine, from `happier.hostedMachineProvisioners`. */
+  homeRunnableProvisionerIds?: readonly string[];
   agentId?: string;
   agentDefinition?: JsonValue;
   agentNativeHomeEnvironmentKeys?: readonly string[];

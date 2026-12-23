@@ -93,11 +93,13 @@ export function renderBundledAgentDeclarationsTs(pluginPackages: readonly Bundle
 
 /** Machine kind, billing and guest facts come from the same admitted manifests in every publication mode. */
 export function renderBundledMachineProvisionerDeclarationsTs(pluginPackages: readonly BundledPluginPackage[]): string {
-  const lines = ['export const BUNDLED_MACHINE_PROVISIONER_DECLARATIONS: Readonly<Record<string, Readonly<{ contribution: PluginContributionIdentityV1; descriptor: MachineProvisionerContributionV1 }>>> = Object.freeze<Record<string, Readonly<{ contribution: PluginContributionIdentityV1; descriptor: MachineProvisionerContributionV1 }>>>({'];
+  const rowType = 'Readonly<{ contribution: PluginContributionIdentityV1; descriptor: MachineProvisionerContributionV1; runsOnHome?: true }>';
+  const lines = [`export const BUNDLED_MACHINE_PROVISIONER_DECLARATIONS: Readonly<Record<string, ${rowType}>> = Object.freeze<Record<string, ${rowType}>>({`];
   for (const entry of pluginPackages) {
     for (const descriptor of entry.manifest.contributes.machineProvisioners ?? []) {
       const contribution = { pluginId: entry.pluginId, localId: descriptor.id };
-      lines.push(`    ${renderTsStringLiteral(`${contribution.pluginId}/${contribution.localId}`)}: ${renderCompactJsonLiteral({ contribution, descriptor })},`);
+      lines.push(`    ${renderTsStringLiteral(`${contribution.pluginId}/${contribution.localId}`)}: ${renderCompactJsonLiteral({ contribution, descriptor,
+        ...(entry.homeRunnableProvisionerIds?.includes(descriptor.id) ? { runsOnHome: true } : {}) })},`);
     }
   }
   lines.push('});');

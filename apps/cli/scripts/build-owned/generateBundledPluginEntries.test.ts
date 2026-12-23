@@ -1219,6 +1219,9 @@ describe('CLI bundled plugin registry projection', () => {
       expect(descriptor.billing.storageCharges?.length).toBeGreaterThan(0);
       const packageName = '@happier-dev/plugins-machine-fly';
       const packageRoot = writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/plugins/machine-fly', packageName });
+      const packageJsonPath = join(packageRoot, 'package.json');
+      writeFileSync(packageJsonPath, JSON.stringify({ ...JSON.parse(readFileSync(packageJsonPath, 'utf8')),
+        happier: { hostedMachineProvisioners: { [descriptor.id]: { credential: { kind: 'token' } } } } }));
       writeBundledPluginSourceInputs({ repoRoot, pluginId: 'machine-fly', writePackageJson: false });
       for (const resource of manifest.contributes.resources ?? []) {
         if (!('path' in resource) || typeof resource.path !== 'string' || !resource.path.startsWith('assets/i18n/')) continue;
@@ -1243,9 +1246,9 @@ describe('CLI bundled plugin registry projection', () => {
         { protocol: { ingestPluginManifestV2 } }, lease,
       ), { lockPath: join(repoRoot, 'publication.lock') });
       const block = sourceBetween('export const BUNDLED_MACHINE_PROVISIONER_DECLARATIONS', '\n});', readFileSync(uiPath, 'utf8')) + '\n});';
-      const exports: Record<string, Record<string, { descriptor: typeof descriptor }>> = {};
+      const exports: Record<string, Record<string, { descriptor: typeof descriptor; runsOnHome?: true }>> = {};
       runInNewContext(transpileModule(block, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, { exports });
-      expect(exports.BUNDLED_MACHINE_PROVISIONER_DECLARATIONS?.[`${manifest.id}/${descriptor.id}`]?.descriptor).toEqual(descriptor);
+      expect(exports.BUNDLED_MACHINE_PROVISIONER_DECLARATIONS?.[`${manifest.id}/${descriptor.id}`]).toMatchObject({ descriptor, runsOnHome: true });
     } finally { cleanup(); }
   });
 

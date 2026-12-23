@@ -29,6 +29,8 @@ installHomeGovernanceBoundaries(harness);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
 const custody = await import('./managedMachinePresetCustody');
+const { machinePresetEditDraftContent } = await import('@/sync/domains/machines/presets/machinePresetEditDraft');
+const { prepareSavedSecretResourceCreateInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
 
 afterEach(async () => {
     standardCleanup();
@@ -81,10 +83,12 @@ describe('Hosted Workflow arming through managed preset custody', () => {
         const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'selected-login' };
         const credentialRevision = 'csr_123456789ABCDEFGHJKMNPQRST';
         const token = 'test-only-held-wake-credential';
-        const consent = { service: 'always_on', purpose: 'cloud_machine_wake' };
-        const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
-            launch: { provider: { pluginId: ref.service.pluginId, localId: 'e2b' }, schemaVersion: 1, name: 'Scoped hosted sandbox', choices: {} },
-            hostedProviderSecretRef: { resourceId, resourceRevision } };
+        const consent = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+        // What the preset editor saves with "Allow cloud runs" on.
+        const { privateContent: content } = machinePresetEditDraftContent({ name: 'Scoped preset',
+            setup: { scripts: [{ body: 'echo ready', affects: 'none' }] },
+            creation: { launch: { provider: { pluginId: ref.service.pluginId, localId: 'e2b' }, schemaVersion: 1, name: 'Scoped hosted sandbox', choices: {} } },
+            hostedProviderSecretRef: { resourceId, resourceRevision } });
         const sealed = await sealManagedMachinePresetContentV1({
             homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
             actor: { accountId, readXWingPublicKey: async () => requesterXWingPublicKey },
@@ -111,14 +115,19 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 authenticationModeId: 'token', content: credentialContent, metadata: { scopes: [] },
                 health: { v: 1, status: 'connected', reconnectRequired: false },
             } });
-            const answerConsent = (consents: readonly typeof consent[]) => harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', {
+            // The link the switch saves on this encrypted Account, as the Saved Secret owner prepares it.
+            const { input: link } = await prepareSavedSecretResourceCreateInContext(account, 'e2ee', { resourceId, displayName: 'Selected login',
+                kind: 'token', source: { kind: 'qualified-connected-account', ref }, hostedWorkerConsents: [consent],
+                accountGrants: [], teamGrants: [], groupGrants: [] });
+            if (link.storedContent.t !== 'plain') throw new Error('Expected a link the Home can read');
+            const linked = link.storedContent.v;
+            const answerConsent = (consents: readonly Readonly<{ service: string; purpose: string }>[]) => harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', {
                 body: { resources: [{
                     resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                     entry: { source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), revision: resourceRevision,
                         relationship: 'owner', name: 'Selected login', kind: 'token', materialStatus: 'ready',
                         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-                    storedContent: { t: 'plain', v: { v: 3, name: 'Selected login', kind: 'token',
-                        source: { kind: 'qualified-connected-account', ref }, hostedWorkerConsents: consents } },
+                    storedContent: { t: 'plain', v: { ...linked, hostedWorkerConsents: consents } },
                 }] },
             });
             const input = {

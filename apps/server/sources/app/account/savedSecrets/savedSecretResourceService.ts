@@ -1612,7 +1612,11 @@ export async function readHostedWorkerSavedSecretInTx(
         return result.ok ? { ok: false, error: 'external_secret_unsupported' } : result;
     }
     const account = await tx.account.findUnique({ where: { id: admitted.requesterAccountId }, select: { encryptionMode: true } });
-    if (account?.encryptionMode !== 'e2ee') return result.ok ? { ok: false, error: 'external_secret_unsupported' } : result;
+    if (account?.encryptionMode !== 'e2ee') {
+        return result.ok && 'ref' in result.value && account?.encryptionMode === 'plain'
+            ? await readPlainWakeConnectedAccountInTx(tx, admitted, result.value)
+            : result.ok ? { ok: false, error: 'external_secret_unsupported' } : result;
+    }
     if (!result.ok) {
         if (result.error === 'resource_changed') return { ok: false, error: 'automation_rearm_required' };
         if (result.error === 'resource_not_found' || result.error === 'hosted_worker_use_not_allowed'
@@ -1634,6 +1638,29 @@ export async function readHostedWorkerSavedSecretInTx(
         resourceId, revision, ownerAccountId, kind: 'token', secretValue: held.token,
         hostedWakeConfiguration: held.configuration ?? {},
     } };
+}
+
+/** A Plain Account's own connected provider account, opened at its current key for the wake its owner consented to. */
+async function readPlainWakeConnectedAccountInTx(
+    tx: Tx,
+    admitted: AdmittedSecretUse,
+    link: Extract<HostedWorkerConnectedAccountResult, { ok: true }>['value'],
+): Promise<HostedWorkerSavedSecretResult> {
+    const { resourceId, revision, ownerAccountId, ref } = link;
+    if (ownerAccountId !== admitted.requesterAccountId) return { ok: false, error: 'automation_resource_consent_required' };
+    const { acquireHostedQualifiedCredential } = await import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount');
+    const opened = await acquireHostedQualifiedCredential({
+        tx, ownerAccountId, ref, jobId: admitted.jobId, refreshOwnerId: admitted.workerIdentity,
+        readReferencedSecrets: references => readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }),
+        async materialize({ credentialValues, configuration }) {
+            if (!credentialValues.token) throw new Error('hosted_wake_credential_unavailable');
+            return { secretValue: credentialValues.token, hostedWakeConfiguration: configuration.values };
+        },
+        async refresh() { throw new Error('hosted_wake_credential_unavailable'); },
+    });
+    if (!opened.ok) return { ok: false, error: opened.error === 'secret_requires_home_managed_storage'
+        ? 'secret_requires_home_managed_storage' : 'cloud_credential_missing' };
+    return { ok: true, value: { resourceId, revision, ownerAccountId, kind: 'token', ...opened.value } };
 }
 
 /** Prove a present user's prospective Telegram binding before the endpoint exists. */
@@ -2130,10 +2157,7 @@ async function writeSavedSecretResourceInTx(
         // Explicit owner-only disclosure for consented hosted credential readers.
         const linkedLogin = input.storedContent.t === 'plain' && input.storedContent.v.v === 3;
         const consents = hostedWorkerConsents(input.storedContent);
-        if (consents.length === 0 || consents.some(grant => {
-            if (linkedLogin && hostedArmedWorkflowSecretUses.some(use => use.service === grant.service && use.purpose === grant.purpose)) return false;
-            return !isHostedWorkerConsentAllowedOnE2eeAccount(grant);
-        })
+        if (consents.length === 0 || consents.some(grant => !isHostedWorkerConsentAllowedOnE2eeAccount(grant, linkedLogin))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
     const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {

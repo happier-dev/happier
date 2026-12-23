@@ -14,7 +14,7 @@ export type MachinePresetCreationDraft = Readonly<{ launch: NonNullable<ManagedM
     & Pick<ManagedMachinePresetV1, 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit'>;
 
 /** Editing intent, not a persisted record or an admitted creation receipt. */
-export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1, 'name' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker'> & {
+export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1, 'name' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker' | 'hostedProviderSecretRef'> & {
     /** Undefined deliberately removes creation; the CRUD owner must clear both persisted fields. */
     creation?: MachinePresetCreationDraft;
 }>;
@@ -50,7 +50,9 @@ export function machinePresetEditDraftContent(draft: MachinePresetEditDraft): Pi
             ...(draft.preparation === undefined ? {} : { preparation: draft.preparation }),
             ...(draft.projectFiles === undefined ? {} : { projectFiles: draft.projectFiles }),
             // Opt-in only: omitted and false both leave the new guest without the Credential broker role.
-            ...(draft.credentialBroker === true ? { credentialBroker: true } : {}) },
+            ...(draft.credentialBroker === true ? { credentialBroker: true } : {}),
+            // The permission belongs to the account a launch names, so it leaves with either one.
+            ...(draft.hostedProviderSecretRef ? { hostedProviderSecretRef: draft.hostedProviderSecretRef } : {}) },
         ...(creation ? {
             ...(creation.controllerPoolId ? { controllerPoolId: creation.controllerPoolId }
                 : creation.controller ? { controller: creation.controller } : {}),
@@ -74,7 +76,7 @@ export function machinePresetEditDraftUpdatePatch(draft: MachinePresetEditDraft)
 }
 
 /** A preset's own choices under a new name, for Duplicate: its setup, image and creation choices, never its id or history. */
-export function machinePresetCopyDraft(preset: Readonly<Pick<ManagedMachinePresetContentV1, 'launch' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker'>
+export function machinePresetCopyDraft(preset: Readonly<Pick<ManagedMachinePresetContentV1, 'launch' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker' | 'hostedProviderSecretRef'>
     & Pick<ManagedMachinePresetV1, 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit'>>,
     name: string): MachinePresetEditDraft {
     return { name,
@@ -82,6 +84,7 @@ export function machinePresetCopyDraft(preset: Readonly<Pick<ManagedMachinePrese
         ...(preset.preparation == null ? {} : { preparation: preset.preparation }),
         ...(preset.projectFiles == null ? {} : { projectFiles: preset.projectFiles }),
         ...(preset.credentialBroker === true ? { credentialBroker: true } : {}),
+        ...(preset.hostedProviderSecretRef ? { hostedProviderSecretRef: preset.hostedProviderSecretRef } : {}),
         ...(preset.launch ? { creation: { launch: preset.launch,
             ...(preset.controllerPoolId ? { controllerPoolId: preset.controllerPoolId }
                 : preset.controller ? { controller: preset.controller } : {}),

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
+import type { Tx } from '@/storage/inTx';
 import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedServiceCredential,
     acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -39,6 +40,8 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     jobId: string;
     refreshOwnerId: string;
     signal?: AbortSignal;
+    /** Read inside the caller's transaction. Such a caller never refreshes: its `materialize` returns material or throws. */
+    tx?: Tx;
     /** Supplied only by the Home Cloud Saved Secret reader after exact owner/purpose admission. */
     cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
     readReferencedSecrets?(references: readonly string[]): Promise<ReadonlyMap<string, string>>;
@@ -47,14 +50,14 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         ReturnType<ConnectedAccountRuntime['refresh']>;
 }>): Promise<HostedQualifiedCredentialResult<Material>> {
     const { ref, ownerAccountId } = input;
-    const owner = await db.account.findUnique({
+    const owner = await (input.tx ?? db).account.findUnique({
         where: { id: ownerAccountId }, select: { encryptionMode: true },
     });
     if (!owner) return { ok: false, error: 'cloud_credential_missing' };
     const encryptedAccount = owner.encryptionMode === 'e2ee';
     const copy = encryptedAccount ? input.cloudSessionCredential : undefined;
     if (owner.encryptionMode !== 'plain' && !copy) return { ok: false, error: 'secret_requires_home_managed_storage' };
-    const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });
+    const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref, tx: input.tx });
     if (account.status === 'storage_mode_mismatch') return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (account.status === 'not_found') return { ok: false, error: 'cloud_credential_missing' };
     if (account.status !== 'resolved') {
@@ -102,7 +105,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
             async reference => secrets.get(reference) ?? null)).values;
     }
     const configuration = snapshot.configurationRevision === null ? null
-        : await readQualifiedConnectedAccountConfiguration({ accountId: ownerAccountId, target: { kind: 'account', ref } });
+        : await readQualifiedConnectedAccountConfiguration({ accountId: ownerAccountId, target: { kind: 'account', ref }, tx: input.tx });
     if (configuration && 'status' in configuration) return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (snapshot.configurationRevision !== null
         && (!configuration || configuration.revisionSemantics !== 'revisioned'

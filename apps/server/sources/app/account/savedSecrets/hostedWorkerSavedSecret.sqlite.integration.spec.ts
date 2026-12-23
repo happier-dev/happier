@@ -837,6 +837,74 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             .toEqual({ ok: false, error: 'external_secret_unsupported' });
     });
 
+    it('opens a Plain Account\'s linked provider account at its current key only for that owner\'s consented wake', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const service = { pluginId: 'happier.machine.fly', localId: 'fly-account' };
+        const ref = { service, accountId: 'selected-login' };
+        const write = async (accountId: string, target: typeof ref, token: string, previous?: string) => {
+            const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref: target,
+                expectedCredentialRevision: previous ?? null, ...(previous ? { expectedConfigurationRevision: null } : {}),
+                authenticationModeId: 'token', content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { scopes: [] },
+            });
+            if (written.status !== 'written') throw new Error(`Expected a connected account: ${written.status}`);
+            return written.credentialRevision;
+        };
+        const wake = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+        const link = async (target: typeof ref, consents: readonly HostedWorkerSecretConsentV1[]) => {
+            const resourceId = `wake-${randomUUID()}`;
+            const created = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId, displayName: 'Fly',
+                kind: 'token', encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 3, name: 'Fly', kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref: target }, hostedWorkerConsents: [...consents] } } }));
+            expect(created).toEqual({ ok: true, value: { resourceId, revision: 1 } });
+            return resourceId;
+        };
+        const open = async (resourceId: string, requesterAccountId = owner.id) => {
+            const machine = await db.managedMachine.create({ data: { homeId: 'home-1', custodianAccountId: requesterAccountId,
+                admittedActionRequestId: randomUUID(), admittedInput: {}, launch: {}, retention: {}, wakeOnAcceptedMessage: false,
+                bootstrapCredentialRef: { kind: 'shared_resource', resourceId, resourceRevision: 1 } }, select: { id: true } });
+            return await inTx(async tx => {
+                const minted = await mintManagedMachineSecretUseInTx(tx, { managedMachineId: machine.id, requesterAccountId,
+                    resourceId, expectedRevision: 1, jobId: randomUUID(), workerIdentity: 'runtime_worker',
+                    expiresAt: new Date(Date.now() + 60_000) });
+                return minted.ok ? await readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+            });
+        };
+
+        const firstRevision = await write(owner.id, ref, 'first-key');
+        const allowed = await link(ref, [wake]);
+        expect(await open(allowed)).toEqual({ ok: true, value: { resourceId: allowed, ownerAccountId: owner.id, revision: 1,
+            kind: 'token', secretValue: 'first-key', hostedWakeConfiguration: {} } });
+        await write(owner.id, ref, 'rotated-key', firstRevision);
+        expect(await open(allowed)).toMatchObject({ ok: true, value: { secretValue: 'rotated-key' } });
+
+        expect(await open(await link(ref, []))).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+        expect(await open(await link(ref, [{ service: 'always_on', purpose: 'growth_x_publish' }])))
+            .toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+        // Another purpose still never receives a linked account's key.
+        const social = await link(ref, [wake, { service: 'always_on', purpose: 'growth_x_publish' }]);
+        const publish = await inTx(async tx => {
+            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id, resourceId: social, expectedRevision: 1,
+                purpose: 'growth_x_publish', jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000), expectedTeamId: null });
+            return minted.ok ? await readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+        });
+        expect(publish).toEqual({ ok: false, error: 'external_secret_unsupported' });
+
+        // Someone the secret is shared with can't spend on the owner's account, and a link never reaches another person's login.
+        await db.savedSecretAccountGrant.create({ data: { resourceId: allowed, accountId: other.id, createdByAccountId: owner.id } });
+        expect(await open(allowed, other.id)).toEqual({ ok: false, error: 'automation_resource_consent_required' });
+        const foreign = { service, accountId: 'other-login' };
+        await write(other.id, foreign, 'other-persons-key');
+        expect(await open(await link(foreign, [wake]))).toEqual({ ok: false, error: 'cloud_credential_missing' });
+
+        const current = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref });
+        if (current.status !== 'resolved' || current.credential.revisionSemantics !== 'revisioned') throw new Error('Expected the rotated account');
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+            expectedCredentialRevision: current.credential.credentialRevision, cleanupGroupReferences: true,
+        })).toMatchObject({ status: 'deleted' });
+        expect(await open(allowed)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+    });
+
     it("rejects caller-constructed plain objects, enforces domain-row minting, scoped consent, expiry, Team revocation, and plaintext-free audit logging", async () => {
         const owner = await db.account.create({
             data: { publicKey: `pk-owner-${randomUUID()}`, encryptionMode: "e2ee" },

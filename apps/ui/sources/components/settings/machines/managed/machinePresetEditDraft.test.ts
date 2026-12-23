@@ -10,6 +10,14 @@ describe('Preset edit intent', () => {
         expect(machinePresetCopyDraft({ credentialBroker: true }, 'Broker guest copy')).toMatchObject({ credentialBroker: true });
     });
 
+    it('carries the provider account the Home may use through every full edit and Duplicate, and removes it when turned off', () => {
+        const hostedProviderSecretRef = { resourceId: 'secret-provider', resourceRevision: 3 };
+        expect(machinePresetEditDraftContent({ name: 'Cloud guest', hostedProviderSecretRef }).privateContent)
+            .toEqual({ v: 1, name: 'Cloud guest', hostedProviderSecretRef });
+        expect(machinePresetEditDraftUpdatePatch({ name: 'Cloud guest' }).privateContent).not.toHaveProperty('hostedProviderSecretRef');
+        expect(machinePresetCopyDraft({ hostedProviderSecretRef }, 'Cloud guest copy')).toMatchObject({ hostedProviderSecretRef });
+    });
+
     it('persists a pool target and clears the previous exact controller when saving the full draft', () => {
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1,
             name: 'Guest', choices: { cpu: 2 } };

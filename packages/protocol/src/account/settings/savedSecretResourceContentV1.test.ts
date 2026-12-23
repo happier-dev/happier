@@ -403,5 +403,10 @@ describe('isHostedWorkerConsentAllowedOnE2eeAccount', () => {
     expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'growth_x_publish' })).toBe(true);
     expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'channel_status_notice' })).toBe(false);
     expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'voice', purpose: 'api_deploy' })).toBe(false);
+    // A key stored readable by the Home may not carry the wake consent; a link to the connected account may.
+    const wake = { service: 'always_on', purpose: 'cloud_machine_wake' } as const;
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount(wake)).toBe(false);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount(wake, true)).toBe(true);
+    expect(isHostedWorkerConsentAllowedOnE2eeAccount({ service: 'always_on', purpose: 'channel_status_notice' }, true)).toBe(false);
   });
 });

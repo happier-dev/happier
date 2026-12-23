@@ -6,6 +6,7 @@ import {
   type HostedWorkerSecretPinV1,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
@@ -14,6 +15,7 @@ import { readHomeSentenceName, useActiveHomeAlwaysOnOffer } from '@/components/p
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import {
+  readHostedWorkerAccountSecretChoices,
   readHostedWorkerSecretChoices,
   type HostedWorkerSecretChoice,
 } from '@/sync/api/account/apiSavedSecretCatalog';
@@ -24,7 +26,7 @@ import { tLoose } from '@/text';
 
 export type HostedWorkerSecretChoicesRead =
   | Readonly<{ status: 'loading' }>
-  | Readonly<{ status: 'ready'; choices: readonly HostedWorkerSecretChoice[] }>
+  | Readonly<{ status: 'ready'; choices: readonly (HostedWorkerSecretChoice & Readonly<{ linked?: boolean }>)[] }>
   | Readonly<{ status: 'failed'; code: string }>;
 
 function readErrorCode(error: unknown): string {
@@ -37,6 +39,9 @@ function readErrorCode(error: unknown): string {
  * own tokens carrying exactly that consent, picks the only one, and saves a new token with that consent after the
  * person pressed Save beside the Home token disclosure. The consent is the one the Saved Secret owner enforces;
  * nothing here adds another. An end-to-end encrypted secret is never offered or converted.
+ *
+ * With `account`, the choice is about one account the person already connected: `allow` links it with that consent
+ * instead of asking for its key again, and nothing is chosen until the person says so.
  */
 export function useHostedWorkerSecretChoice(
   props: Readonly<{
@@ -45,10 +50,13 @@ export function useHostedWorkerSecretChoice(
     value: HostedWorkerSecretPinV1 | null;
     onChange: (next: HostedWorkerSecretPinV1) => void;
     discloseSessionEncryption?: true;
+    account?: QualifiedConnectedAccountRef;
   }>,
 ) {
   const { lifetime, onChange, value } = props;
   const { service, purpose } = props.consent;
+  const accountKey = props.account ? JSON.stringify([props.account.service.pluginId, props.account.service.localId, props.account.accountId]) : null;
+  const account = React.useMemo(() => props.account ?? null, [accountKey]);
   const shouldContinue = useMountedShouldContinue();
   const [read, setRead] = React.useState<HostedWorkerSecretChoicesRead>({
     status: 'loading',
@@ -59,10 +67,9 @@ export function useHostedWorkerSecretChoice(
   React.useEffect(() => {
     const controller = new AbortController();
     setRead({ status: 'loading' });
-    readHostedWorkerSecretChoices(
-      lifetime.scope,
-      { service, purpose },
-      controller.signal,
+    (account
+      ? readHostedWorkerAccountSecretChoices(lifetime.scope, purpose, account, controller.signal)
+      : readHostedWorkerSecretChoices(lifetime.scope, { service, purpose }, controller.signal)
     ).then(
       (result) => {
         if (controller.signal.aborted || !lifetime.isCurrent()) return;
@@ -78,10 +85,10 @@ export function useHostedWorkerSecretChoice(
       },
     );
     return () => controller.abort();
-  }, [lifetime, purpose, readCount, service]);
+  }, [account, lifetime, purpose, readCount, service]);
   const choices = read.status === 'ready' ? read.choices : null;
   // The only consented token is chosen for the person, as the connection chooser does for its only account.
-  const sole = choices?.length === 1 ? choices[0]! : null;
+  const sole = !account && choices?.length === 1 ? choices[0]! : null;
   React.useEffect(() => {
     if (value === null && sole)
       onChange({
@@ -102,7 +109,7 @@ export function useHostedWorkerSecretChoice(
   // The mode is the one of the Account the token is saved to, whichever Home is focused. The field waits for its first
   // answer; a failed read ends that wait and the owner still decides at Save. A reconnect reads the mode again, so the
   // last answer stands meanwhile and never takes the field away from someone typing.
-  const refusedOnE2ee = !isHostedWorkerConsentAllowedOnE2eeAccount(props.consent);
+  const refusedOnE2ee = !isHostedWorkerConsentAllowedOnE2eeAccount(props.consent, account !== null);
   const readsAccountMode = refusedOnE2ee || props.discloseSessionEncryption === true;
   const accountMode = usePluginSurfaceAccountEncryptionMode({ accountLifetime: readsAccountMode ? lifetime : null });
   const [answered, setAnswered] = React.useState<Readonly<{
@@ -127,10 +134,12 @@ export function useHostedWorkerSecretChoice(
     [onChange],
   );
 
-  /** Saves `token` readable by the Home with this one consent and chooses it; resolves true once chosen. */
-  const save = async (token: string, name: string): Promise<boolean> => {
-    const secret = token.trim();
-    if (!secret || saving) return false;
+  /** Saves the token, or the link to a connected account, with this one consent and chooses it; true once chosen. */
+  const saveConsented = async (
+    material: Pick<Parameters<typeof createSavedSecretResource>[0], 'value' | 'source'>,
+    name: string,
+  ): Promise<boolean> => {
+    if (saving) return false;
     setSaving(true);
     setSaveFailed(null);
     let failure: string | null = null;
@@ -143,7 +152,7 @@ export function useHostedWorkerSecretChoice(
           scope: lifetime.scope,
           name,
           kind: 'token',
-          value: secret,
+          ...material,
           accountGrants: [],
           teamGrants: [],
           groupGrants: [],
@@ -182,7 +191,8 @@ export function useHostedWorkerSecretChoice(
     if (!shouldContinue() || !lifetime.isCurrent()) return false;
     setSaving(false);
     if (!saved) {
-      setSaveFailed(failure);
+      // Declining the terms is the person's answer, not a failure.
+      setSaveFailed(failure === 'terms_acceptance_required' ? null : failure);
       return false;
     }
     onChange(saved);
@@ -190,5 +200,21 @@ export function useHostedWorkerSecretChoice(
     return true;
   };
 
-  return { read: shownRead, retry, choose, save, saving, saveFailed, offer, newTokenRefused, sessionsEndToEndEncrypted: answer?.mode === 'e2ee' };
+  /** Saves `token` readable by the Home with this one consent and chooses it; resolves true once chosen. */
+  const save = async (token: string, name: string): Promise<boolean> => {
+    const secret = token.trim();
+    return secret ? await saveConsented({ value: secret }, name) : false;
+  };
+
+  /** Lets the Home use the connected account: its existing link when it has one, else a new one called `name`. */
+  const allow = async (name: string): Promise<boolean> => {
+    const linked = choices?.find((choice) => choice.linked);
+    if (linked) {
+      choose(linked);
+      return true;
+    }
+    return account ? await saveConsented({ source: { kind: 'qualified-connected-account', ref: account } }, name) : false;
+  };
+
+  return { read: shownRead, retry, choose, save, allow, saving, saveFailed, offer, newTokenRefused, sessionsEndToEndEncrypted: answer?.mode === 'e2ee' };
 }
