@@ -54,11 +54,16 @@ vi.mock('react-native-keyboard-controller', async () => {
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-vi.mock('react-native-reanimated', async () =>
-  (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({
+vi.mock('react-native-reanimated', async () => ({
+  ...(await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock({
     settleTimingCallbacks: true,
   }),
-);
+  // On a phone an animated style follows its shared values without a React render, and the memoized dock gives
+  // it none. Read each value when it is asked for, so the card's place is the one the phone would draw.
+  useAnimatedStyle: (factory: () => Record<string, unknown>) =>
+    Object.defineProperties({}, Object.fromEntries(Object.keys(factory()).map((key) =>
+      [key, { enumerable: true, get: () => factory()[key] }]))),
+}));
 vi.mock(
   'expo-router',
   async () =>
