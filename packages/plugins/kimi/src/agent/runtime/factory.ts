@@ -5,6 +5,7 @@ import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js
 import { KIMI_BUILD_MODE_ID, KIMI_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { KIMI_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
+import { projectKimiTerminalEvidence } from '../acp/failures.js';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -40,7 +41,11 @@ const options: AgentAcpRuntimeOptions = {
     modelConfigOptionId: 'model', mcp: { policy: 'pass_through' },
     stderrRules: { authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.' },
     toolNameResolver: resolveKimiAgentToolName,
-    sessionUpdates: { project: () => null, projectToolChildObservations: projectKimiChildTasks },
+    sessionUpdates: {
+      project: () => null,
+      projectTerminalEvidence: projectKimiTerminalEvidence,
+      projectToolChildObservations: projectKimiChildTasks,
+    },
   },
 };
 

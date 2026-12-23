@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 import type { AgentAcpCompletionEvidenceOutcome } from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { projectKimiProviderFailure } from './failures.js';
 type AcpTurnOutcome = AgentAcpCompletionEvidenceOutcome;
 type SessionUpdate = Record<string, unknown>;
 type ToolCallContent = Record<string, unknown>;
@@ -156,7 +158,10 @@ export function decodeKimiWireRecord(value: unknown, agentId = 'main'): KimiWire
       outcome = { kind: 'failed', message, ...(error?.code === 'provider.filtered'
         ? { diagnostic: { code: error.code, severity: 'error' as const, message } } : {}) };
     }
-    else outcome = { kind: 'failed', message: error?.message ?? 'Kimi background turn failed' };
+    else {
+      const diagnostic = error?.message ? projectKimiProviderFailure(error.message) : null;
+      outcome = { kind: 'failed', message: error?.message ?? 'Kimi background turn failed', ...(diagnostic ? { diagnostic } : {}) };
+    }
     return { kind: 'turn-end', turnId, outcome };
   }
   if (record.type === 'context.append_loop_event') {
