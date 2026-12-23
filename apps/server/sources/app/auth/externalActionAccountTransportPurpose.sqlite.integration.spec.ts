@@ -1175,27 +1175,74 @@ describe('signed Account Action transport purpose', () => {
     enableAuthentication(app);
     registerAccountApiTokenManagementRoutes(app);
     registerAccountSessionsSignOutEverywhereRoute(app);
-    const signedPost = async (actionId: string, path: string, body: Record<string, unknown>) => {
+    artifactsRoutes(app);
+    const signedRequest = async (actionId: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>,
+      caller = { account: guest, session }) => {
       const requestId = crypto.randomUUID();
       const installationId = machine.installationId!;
       const target = { kind: 'machine', machineId: machine.id } as const;
-      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: guest.id, serverIdentityId: homeId,
-        authentication: { kind: 'terminal', tokenEpoch: guest.tokenEpoch }, actionId,
+      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: caller.account.id, serverIdentityId: homeId,
+        authentication: { kind: 'terminal', tokenEpoch: caller.account.tokenEpoch }, actionId,
         machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
-        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+        sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: caller.session.id, starterDepth: 0, turnDepth: 0 },
           sourceTurnId: 'turn', callerPermissionMode: null, requestId },
         sessionActionSource: { machineId: machine.id, installationId },
       }, { resolveCurrentSessionMachine });
-      return app.inject({ method: 'POST', url: path, payload: body, headers: {
+      return app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: {
+        ...currentAccountStoredContentCompatibilityHeaders,
         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-          effectActionId: actionId, target, installationId, requestId, method: 'POST', path, body, privateKey: keys.secretKey }),
+          effectActionId: actionId, target, installationId, requestId, method, path, body, privateKey: keys.secretKey }),
       } });
     };
-    return { app, owner, guest, ownerToken, makeToken, signedPost };
+    const signedPost = (actionId: string, path: string, body: Record<string, unknown>) => signedRequest(actionId, 'POST', path, body);
+    return { app, owner, guest, machine, ownerToken, makeToken, signedPost, signedRequest };
   }
+
+  it('keeps a document a guest asked for on another person\'s Machine in the guest\'s own Account', async () => {
+    const { app, owner, guest, machine, signedRequest } = await createForeignMachineSecurityMutationFixture();
+    const record = () => ({ id: crypto.randomUUID(), kind: deriveArtifactStoredKindV1({ kind: 'doc' }),
+      header: encodePlainArtifactStoredContent({ kind: 'doc', title: 'Note' }), body: encodePlainArtifactStoredContent({ body: 'hello' }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+    const accountOf = async (id: string) => (await db.artifact.findUnique({ where: { id }, select: { accountId: true } }))?.accountId;
+    const change = { header: encodePlainArtifactStoredContent({ kind: 'doc', title: 'Changed' }), expectedHeaderVersion: 1 };
+    try {
+      const note = record();
+      const created = await signedRequest('artifact.create', 'POST', '/v1/artifacts', note);
+      expect(created.statusCode, created.body).toBe(200);
+      expect(await accountOf(note.id)).toBe(guest.id);
+      const read = await signedRequest('artifact.get', 'GET', `/v1/artifacts/${note.id}`);
+      expect(read.statusCode, read.body).toBe(200);
+      const updated = await signedRequest('artifact.update', 'POST', `/v1/artifacts/${note.id}`, change);
+      expect(updated.statusCode, updated.body).toBe(200);
+      expect(updated.json()).toMatchObject({ success: true });
+
+      // The owner's own Agent on the same Machine writes to the owner's Account.
+      const ownerSession = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+      await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: ownerSession.id, data: 'source' } });
+      const ownerNote = record();
+      const byOwner = await signedRequest('artifact.create', 'POST', '/v1/artifacts', ownerNote, { account: owner, session: ownerSession });
+      expect(byOwner.statusCode, byOwner.body).toBe(200);
+      expect(await accountOf(ownerNote.id)).toBe(owner.id);
+
+      // The guest reaches neither the owner's Account nor the owner's document, and a Team keeps its own rule.
+      for (const [label, body] of [
+        ['the owner\'s Account', { ...record(), owner: { kind: 'account', accountId: owner.id } }],
+        ['a Team', { ...record(), owner: { kind: 'team', teamId: crypto.randomUUID() } }],
+        ['an approval request', { ...record(), approvalState: 'open' }],
+      ] as const) {
+        const refused = await signedRequest('artifact.create', 'POST', '/v1/artifacts', body);
+        expect(refused.statusCode, `${label}: ${refused.body}`).toBe(401);
+        expect(await accountOf(body.id), label).toBeUndefined();
+      }
+      expect((await signedRequest('artifact.create', 'POST', '/v1/artifacts', { ...record(), id: ownerNote.id })).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await signedRequest('artifact.get', 'GET', `/v1/artifacts/${ownerNote.id}`)).statusCode).toBe(404);
+      expect((await signedRequest('artifact.update', 'POST', `/v1/artifacts/${ownerNote.id}`, change)).statusCode).toBe(404);
+      expect((await signedRequest('artifact.get', 'POST', '/v1/artifacts', record())).statusCode).toBe(401);
+    } finally { await app.close(); }
+  });
 
   it('applies signed approval profile changes to the Session requester on a foreign Machine', async () => {
     const { app, guest, ownerToken, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();

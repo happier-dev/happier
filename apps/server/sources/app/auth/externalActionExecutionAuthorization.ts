@@ -5197,13 +5197,20 @@ function isAnalyticsWorkbenchHttpRead(binding: ExternalActionExecutionAuthorizat
 }
 
 /**
- * Token Artifact effects: an invoked plugin's ordinary Artifact child, or the token's own admitted
- * create root, held or approved (a remote assistant's OAuth grant is restricted). Both keep the
- * token's target scope; Artifact routes retain access and revision checks.
+ * Artifact effects beyond a root's own reads: a person's or token's own admitted create root, held or
+ * approved (a remote assistant's OAuth grant is restricted), or a token-invoked plugin's ordinary Artifact
+ * child. Tokens keep their target scope; Artifact routes retain access and revision checks.
  */
-function isTokenArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
+function isOwnArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean | null {
     const { binding, effectActionId } = verified;
-    if ('authentication' in binding) return null;
+    if ('authentication' in binding) {
+        if (binding.actionId !== ARTIFACT_CREATE_ACTION_ID_V1 || effectActionId !== ARTIFACT_CREATE_ACTION_ID_V1) return null;
+        // The person may be a guest of the Machine that signs, so the document goes to their own Account only.
+        const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+        const owner = create.success ? create.data.owner : undefined;
+        return isOrdinaryArtifactCreateHttpPurpose(proof)
+            && (owner === undefined || owner.kind === 'account' && owner.accountId === binding.accountId);
+    }
     const read = readTokenArtifactReadHttpPurpose(effectActionId);
     const invokedChild = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && !!binding.contributedActionId
         && (read !== null || effectActionId === 'artifact.create' || effectActionId === 'artifact.update');
@@ -5428,8 +5435,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (invokedTaskCreate !== null) return invokedTaskCreate;
     const invokedPluginData = isInvokedPluginDataHttpPurpose(verified, proof);
     if (invokedPluginData !== null) return invokedPluginData;
-    const tokenArtifact = isTokenArtifactHttpPurpose(verified, proof);
-    if (tokenArtifact !== null) return tokenArtifact;
+    const ownArtifact = isOwnArtifactHttpPurpose(verified, proof);
+    if (ownArtifact !== null) return ownArtifact;
     const scopedSettingsRead = readTargetRestrictedTokenSettingsReadRefusal(verified, proof);
     if (scopedSettingsRead !== null) return scopedSettingsRead;
     if (verified.signedChildPurpose.sibling.projectSetupSet) {
