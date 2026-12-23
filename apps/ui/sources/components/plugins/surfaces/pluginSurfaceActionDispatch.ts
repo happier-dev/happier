@@ -2983,10 +2983,12 @@ async function executeContributedAction(
     const declaredAction = projectedAction ?? input.resolveContributedAction?.(identity);
     // Explicit daemon placement uses the same whole-Action target admission
     // and requester transport as Account Actions. The mounting Machine does
-    // not own readiness for an Action addressed to another Machine.
+    // not own readiness for an Action addressed to another Machine. A Voice
+    // provider addressing its own Machine stays with that Machine's binding.
     const selectedTarget = input.hostAction?.context?.externalActionTarget;
     if (!input.admissionOnly && declaredAction?.execution.target === 'daemon'
         && selectedTarget?.kind === 'machine'
+        && !(input.invocationSurface === 'voice' && selectedTarget.machineId === input.contributedAction?.machineId)
         && input.admittedDaemonChild?.source !== 'pinnedCommand'
         && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
         const selected = settleSelectedTargetedOperation(input, identity, caller);
