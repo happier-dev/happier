@@ -111,7 +111,7 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
       visibility: 'canonical' as const,
     }] } } : {}),
     returnsContent: 'none',
-    sideEffectClass: isRead ? 'read' : 'write',
+    sideEffectClass: isRead ? 'read' : 'write', changesAccount: false,
     outputSchema: ReviewCommentActionOutputSchemasV1[actionId],
     inputSchema: ReviewCommentActionInputSchemasV1[actionId],
     inputHints: { description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId], fields: [] },

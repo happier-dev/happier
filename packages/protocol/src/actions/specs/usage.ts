@@ -82,7 +82,7 @@ function createUsageActionSpecs(): UsageActionSpecs {
     description: 'Read public standard API prices and provenance. Every caller receives modelCount and provenance by default. Supply modelIds for exact catalog entries or includeCatalog: true for the full catalog. Unknown model ids remain absent. Account data is never sent to the price source.',
     bindings: { mcpToolName: 'usage_prices_get' }, inputSchema: UsageModelPriceReadInputSchema, outputSchema: UsageModelPriceReadResultSchema,
     inputHints: { description: 'See public model API prices and where the prices came from.', fields: [{ path: 'modelIds', title: 'Exact model ids', widget: 'text_list', listSeparator: 'newline' }] } },
-  { ...common, id: USAGE_PRICE_ACTION_IDS.refresh, approval: {result: 'none'}, title: 'Refresh model prices', sideEffectClass: 'write',
+  { ...common, id: USAGE_PRICE_ACTION_IDS.refresh, approval: {result: 'none'}, title: 'Refresh model prices', sideEffectClass: 'write', changesAccount: false,
     serverTransport: { method: 'POST', path: '/v1/account/usage/prices/refresh' },
     description: 'Fetch and cache the fixed public LiteLLM catalog when server configuration permits it. Every caller receives modelCount and provenance by default. Supply modelIds for exact catalog entries or includeCatalog: true for the full catalog. Unknown model ids remain absent. No Account or session data is sent; failure retains cached or bundled prices with visible provenance.',
     bindings: { mcpToolName: 'usage_prices_refresh' }, inputSchema: UsageModelPriceReadInputSchema, outputSchema: UsageModelPriceReadResultSchema,

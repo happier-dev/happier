@@ -72,7 +72,7 @@ export function createPluginSettingsAdministrationActionSpec(
       ...(isSecretMutation ? { api: false as const } : {}),
     },
     returnsContent: 'none',
-    sideEffectClass: isRead ? 'read' : 'write',
+    sideEffectClass: isRead ? 'read' : 'write', changesAccount: !isRead,
     outputSchema: PluginSettingsAdministrationActionOutputV1Schema,
     inputSchema: PluginSettingsAdministrationActionInputSchemasV1[actionId],
     ...(actionId === 'plugins.settings.set' ? { projectObservationInput: (input: unknown) => {

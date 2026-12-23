@@ -61,7 +61,7 @@ function processSpec<const Id extends MachineProcessesActionId>([id, title, desc
   return {
   id, approval: safety === 'danger' || id === 'machines.processes.startAgain' ? { result: 'required' } : { result: 'none' }, title,
   description,
-  safety, sideEffectClass, placements: [], executionPlacement: 'machine',
+  safety, sideEffectClass, placements: [], changesAccount: false, executionPlacement: 'machine',
   ...(sideEffectClass === 'read' ? { originalExecution: { requesterCredentials: 'none' as const } } : {}),
   // The Machine resolves the opaque ref. Only an unchanged reviewed service effect can run unattended.
   ...(id === 'machines.processes.startAgain' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),

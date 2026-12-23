@@ -82,7 +82,7 @@ export const SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 = [
   { ...common, id: SESSION_WORKSPACE_RETURN_APPLY_ACTION_ID_V1, title: 'Bring reviewed changes back',
     originalExecution: returnExecution,
     description: 'Bring selected reviewed file changes to the host, keeping host conflicts unless explicitly replaced from the review.',
-    sideEffectClass: 'write', safety: 'danger', approval: { result: 'required' },
+    sideEffectClass: 'write', changesAccount: false, safety: 'danger', approval: { result: 'required' },
     bindings: { rpcMethod: SESSION_WORKSPACE_RETURN_ACTION_IDS_V1[1], mcpToolName: 'session_workspace_return_apply' },
     inputSchema: SessionWorkspaceReturnApplyInputV1Schema, outputSchema: SessionWorkspaceReturnApplyResultV1Schema,
     inputHints: { description: 'Bring selected reviewed file changes to the host, keeping host conflicts unless explicitly replaced from the review.', fields: [...common.inputHints.fields,

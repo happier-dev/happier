@@ -205,6 +205,7 @@ type TeamProvisioningActionRowInput = Readonly<{
   description: string;
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
+  changesAccount?: boolean;
   cliPath: readonly string[];
   presentUser?: boolean;
   agent?: boolean;
@@ -292,6 +293,7 @@ function teamExternalGroupBindingActionRow<
   description: string;
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'danger';
+  changesAccount?: boolean;
   cliPath: readonly string[];
   inputSchema: TInputSchema;
   outputSchema: TOutputSchema;
@@ -421,6 +423,7 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   inputHints: PreNormalizedActionSpec['inputHints'];
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
+  changesAccount?: boolean;
   cliPath: readonly string[];
   path: string;
   approvalFields?: readonly ActionInputFieldHint[];
@@ -428,6 +431,8 @@ function teamCredentialActionRow<TActionId extends TeamCredentialHomeActionIdV1>
   const { approvalFields, ...action } = input;
   const row = homeDomainActionRow({
     ...action,
+    // A credential test reaches the provider and keeps nothing.
+    changesAccount: input.sideEffectClass !== 'read' && input.sideEffectClass !== 'external',
     ...(input.id === 'teams.credentials.externalKeys.revoke' || input.id === 'teams.credentials.externalKeys.revokeAll'
       ? { confirmVerb: { key: 'files.reviewComments.durable.directWriteGrant.revoke', fallback: 'Revoke' }, irreversible: true as const }
       : input.id === 'teams.credentials.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
@@ -878,7 +883,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'billing', 'cancel'],
     path: '/v1/teams/billing/cancel',
     inputSchema: TeamRefInputV1Schema,
@@ -894,7 +899,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Decide Team seat request',
     description: 'Approve or reject one queued Team seat request as the Team billing owner.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'seats', 'requests', 'decide'],
     path: '/v1/teams/seats/requests/decide',
     inputSchema: TeamSeatRequestDecisionInputV1Schema,
@@ -937,7 +942,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Create Team',
     description: 'Create a Team in this Home. initialOwnerAccountId is required when Team creation is managed-only. A repeated request key returns the same Team rather than a second one.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'create'],
     path: '/v1/teams/create',
     inputSchema: TeamCreateInputV1Schema,
@@ -954,7 +959,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Update Team',
     description: 'Change a Team\'s name or description.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'update'],
     path: '/v1/teams/update',
     inputSchema: TeamUpdateInputV1Schema,
@@ -970,7 +975,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team logo',
     description: 'Replace a Team\'s logo through the shared managed-image owner.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'logo', 'set'],
     path: '/v1/teams/logo/set',
     inputSchema: TeamLogoSetInputV1Schema,
@@ -985,7 +990,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Remove Team logo',
     description: 'Drop a Team\'s logo and fall back to its monogram.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'logo', 'remove'],
     path: '/v1/teams/logo/remove',
     inputSchema: TeamRefInputV1Schema,
@@ -1050,7 +1055,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team policy',
     description: 'Change a Team\'s Session, sharing, history and admission policy. These decide who may reach Team work.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'policy', 'set'],
     path: '/v1/teams/policy/set',
     inputSchema: TeamPolicySetInputV1Schema,
@@ -1065,7 +1070,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Archive Team',
     description: 'Archive a Team, ending ordinary member access until it is restored. Waiting invitations are permanently revoked.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'archive'],
     path: '/v1/teams/archive',
     inputSchema: TeamRefInputV1Schema,
@@ -1081,7 +1086,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Restore Team',
     description: 'Restore an archived Team and its members\' access.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'restore'],
     path: '/v1/teams/restore',
     inputSchema: TeamRefInputV1Schema,
@@ -1142,7 +1147,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     },
     description: 'Admit an existing Home Account to a Team with an explicit role and history horizon.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'add'],
     path: '/v1/teams/members/add',
     inputSchema: TeamMemberAddInputV1Schema,
@@ -1160,7 +1165,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team member role',
     description: 'Change one member\'s Team role. The Team refuses to strand its final active owner.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'role', 'set'],
     path: '/v1/teams/members/role/set',
     inputSchema: TeamMemberRoleSetInputV1Schema,
@@ -1177,7 +1182,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Suspend Team member',
     description: 'Suspend one membership, ending its access while preserving the lifetime.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'suspend'],
     path: '/v1/teams/members/suspend',
     inputSchema: TeamMemberRefInputV1Schema,
@@ -1190,7 +1195,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reactivate Team member',
     description: 'Lift a suspension and restore that membership\'s access.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'reactivate'],
     path: '/v1/teams/members/reactivate',
     inputSchema: TeamMemberRefInputV1Schema,
@@ -1203,7 +1208,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Remove Team member',
     description: 'End one membership lifetime. Repeating the request answers unchanged rather than failing.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'remove'],
     path: '/v1/teams/members/remove',
     inputSchema: TeamMemberRefInputV1Schema,
@@ -1217,7 +1222,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Leave Team',
     description: 'End your own membership lifetime. Directory-managed members and the final active owner of a live Team cannot leave.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'leave'],
     path: '/v1/teams/members/leave',
     inputSchema: TeamRefInputV1Schema,
@@ -1230,7 +1235,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team member management',
     description: 'Convert who owns one membership\'s lifecycle while preserving its lifetime, role, status and horizon.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'management', 'set'],
     path: '/v1/teams/members/management/set',
     inputSchema: TeamMemberManagementSetInputV1Schema,
@@ -1302,7 +1307,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Create Team Group',
     description: 'Create a Group in a Team. The Account client seals authored labels before the Home mutation.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'groups', 'create'],
     path: '/v1/teams/groups/create',
     inputSchema: TeamGroupCreateActionInputV1Schema,
@@ -1325,7 +1330,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Update Team Group',
     description: 'Change a Group\'s name or description using authored text. The captured Account client seals labels before the Home mutation.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'groups', 'update'],
     path: '/v1/teams/groups/update',
     inputSchema: TeamGroupUpdateActionInputV1Schema,
@@ -1344,7 +1349,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Archive Team Group',
     description: 'Archive a Group, ending the access its membership conferred.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'groups', 'archive'],
     path: '/v1/teams/groups/archive',
     inputSchema: TeamGroupRefInputV1Schema,
@@ -1357,7 +1362,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Restore Team Group',
     description: 'Restore an archived Group and the access its membership confers.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'groups', 'restore'],
     path: '/v1/teams/groups/restore',
     inputSchema: TeamGroupRefInputV1Schema,
@@ -1382,7 +1387,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Add Team Group member',
     description: 'Add a native Group contribution for one Team member.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'groups', 'members', 'add'],
     path: '/v1/teams/groups/members/add',
     inputSchema: TeamGroupMemberAddInputV1Schema,
@@ -1401,7 +1406,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Remove Team Group member',
     description: 'Clear the native Group contribution. A surviving directory contribution is reported truthfully.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'groups', 'members', 'remove'],
     path: '/v1/teams/groups/members/remove',
     inputSchema: TeamGroupMemberRemoveInputV1Schema,
@@ -1429,7 +1434,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Invite to Team',
     description: 'Create a Team invitation. Accepting it admits a person to Team work.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'create'],
     path: '/v1/teams/invitations/create',
     inputSchema: TeamInvitationCreateInputV1Schema,
@@ -1451,7 +1456,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Revoke Team invitation',
     description: 'Stop an outstanding invitation from admitting anyone. A repeated revocation reports the current row.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'revoke'],
     path: '/v1/teams/invitations/revoke',
     inputSchema: TeamInvitationRevokeInputV1Schema,
@@ -1465,7 +1470,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reissue Team invitation',
     description: 'Retire the current bearer and issue a fresh invitation carrying the same role and history intent.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'reissue'],
     path: '/v1/teams/invitations/reissue',
     inputSchema: TeamInvitationReissueInputV1Schema,
@@ -1516,7 +1521,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Accept Team invitation',
     description: 'Redeem an invitation bearer and join the Team as the authenticated Account.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'accept'],
     path: '/v1/team-invitations/accept',
     inputSchema: TeamInvitationAcceptInputV1Schema,
@@ -1555,7 +1560,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Create Team identity connection',
     description: 'Bind one managed identity provider instance to a Team.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'create'],
   }),
   teamProvisioningActionRow({
@@ -1566,7 +1571,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Update Team identity connection settings',
     description: 'Update sign-in restrictions and Group mapping settings for one Team identity connection.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'settings', 'update'],
   }),
   teamProvisioningActionRow({
@@ -1578,7 +1583,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Enable Team identity connection',
     description: 'Enable a configured Team identity connection for current policy decisions.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'enable'],
   }),
   teamProvisioningActionRow({
@@ -1590,7 +1595,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Disable Team identity connection',
     description: 'Stop a Team identity connection from admitting new sign-ins.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'disable'],
   }),
   teamProvisioningActionRow({
@@ -1614,7 +1619,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Remove Team identity connection',
     description: 'Remove a Team identity binding after its current impact is accepted.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'remove'],
     sdkMethod: 'teams.identity.connections.remove.execute',
   }),
@@ -1629,7 +1634,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Start a non-mutating browser sign-in test for an exact Team identity connection.',
     inputHints: { description: 'Open a sign-in test for the selected Team identity connection.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'test', 'start'],
     projectObservationOutput: () => ({ redacted: true }),
   }),
@@ -1644,7 +1649,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Consume the initiating user\'s one-time test result and record the successful observation.',
     inputHints: { description: 'Record the successful result of the identity connection test you started.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'connections', 'test', 'consume'],
     projectObservationInput: redactObservationInputPaths('resultHandle'),
   }),
@@ -1656,7 +1661,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Create WorkOS connection',
     description: 'Create or reuse one Team-owned WorkOS provider and its draft identity connection.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'identity', 'workos', 'connection', 'create'],
   }),
   teamProvisioningActionRow({
@@ -1679,7 +1684,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Create a short-lived WorkOS Admin Portal link for one Team connection.',
     inputHints: { description: 'Create a short-lived WorkOS Admin Portal link for one Team connection.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'identity', 'workos', 'admin-portal-link', 'create'],
     projectObservationOutput: () => ({ redacted: true }),
     // The Portal URL is a short-lived bearer for full external SSO/Directory
@@ -1695,7 +1700,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reconcile WorkOS connection',
     description: 'Refresh the exact Team connection from its WorkOS organization.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'identity', 'workos', 'reconcile'],
   }),
   teamProvisioningActionRow({
@@ -1706,7 +1711,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Select WorkOS connection',
     description: 'Select one verified WorkOS SSO connection for a Team binding.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'identity', 'workos', 'connection', 'set'],
   }),
   teamExternalGroupBindingActionRow({
@@ -1754,7 +1759,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Map one exact external Group into a directory-created or selected native Team Group.',
     inputHints: { description: 'Save a mapping from an external group to a Team Group.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'external-group-bindings', 'set'],
     approvalPresentation: {
       inputHints: { fields: [
@@ -1797,7 +1802,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Remove one exact external Group contribution while preserving native and other-source facts.',
     inputHints: { description: 'Remove the selected external Group mapping.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'external-group-bindings', 'remove'],
     approvalPresentation: {
       inputHints: { fields: [TEAM_ID_FIELD, approvalField('bindingId', 'Group mapping')] },
@@ -1884,7 +1889,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Create Team directory source',
     description: 'Configure one exact verified WorkOS directory or GitHub organization source.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'directory', 'sources', 'create'],
     approvalPresentation: {
       ...directoryApprovalPresentation,
@@ -1912,7 +1917,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Sync Team directory source',
     description: 'Request or coalesce reconciliation that may change source-owned Team access.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'directory', 'sources', 'sync'],
   }),
   teamProvisioningActionRow({
@@ -1925,7 +1930,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Pause Team directory source',
     description: 'Pause observation while preserving the source\'s committed Team access.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'directory', 'sources', 'pause'],
   }),
   teamProvisioningActionRow({
@@ -1938,7 +1943,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Resume Team directory source',
     description: 'Resume a directory source through a complete repair reconciliation.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'directory', 'sources', 'resume'],
   }),
   teamProvisioningActionRow({
@@ -1967,7 +1972,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     description: 'Atomically revoke this source\'s native facts and remove its stored projection.',
     inputHints: { description: 'Disconnect the selected source from the Team directory.', fields: [], },
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'directory', 'sources', 'remove'],
     // Exact API automation exception; the shared danger/approval policy and
     // current Team-domain authorization still govern the effect.

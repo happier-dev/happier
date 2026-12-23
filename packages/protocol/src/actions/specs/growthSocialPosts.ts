@@ -22,7 +22,7 @@ export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActio
     inputHints: { description: copy[id][1], fields: [] },
     description: 'Manage a Cloud scheduled Social post on its authenticated Home.',
     safety: read ? 'safe' as const : 'danger' as const,
-    sideEffectClass: read ? 'read' as const : 'write' as const,
+    sideEffectClass: read ? 'read' as const : 'write' as const, changesAccount: !read,
     requiredAuthority: 'account_automation' as const,
     executionPlacement: 'account' as const,
     approval: { result: 'required' as const },

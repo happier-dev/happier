@@ -164,7 +164,7 @@ function createApprovalRequestActionSpecs(): readonly [
       cli: true,
       rpc: true,
       },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: StrictJsonValueSchema,
     inputSchema: ApprovalRequestCreateInputSchema,
     inputHints: {
@@ -198,7 +198,7 @@ function createApprovalRequestActionSpecs(): readonly [
       cli: true,
       rpc: true,
       },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: StrictJsonValueSchema,
     inputSchema: ApprovalRequestDecideInputSchema,
     inputHints: {

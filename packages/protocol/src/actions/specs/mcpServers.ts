@@ -211,12 +211,12 @@ function projectMcpObservation(input: unknown): unknown {
   };
 }
 function mcpSpec<TId extends McpServerActionIdV1>(id: TId, title: string, summary: string, options: Readonly<{
-  read?: boolean; danger?: boolean; machine?: boolean; confirm?: boolean; direct?: boolean; configuresMachine?: boolean; titleKey?: string;
+  read?: boolean; danger?: boolean; machine?: boolean; confirm?: boolean; direct?: boolean; configuresMachine?: boolean; changesAccount?: boolean; titleKey?: string;
   fields?: NonNullable<PreNormalizedActionSpec['inputHints']>['fields'];
 }>): PreNormalizedActionSpec & Readonly<{ id: TId; inputSchema: (typeof inputs)[TId]; outputSchema: (typeof outputs)[TId] }> {
   return {
     id, approvalPolicy: options.confirm ? { uiConfirmation: 'policy' } : options.direct ? { uiConfirmation: 'direct' } : {},
-    approval: { result: options.danger ? 'required' : 'none' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' : 'safe', sideEffectClass: options.read ? 'read' : 'write',
+    approval: { result: options.danger ? 'required' : 'none' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' : 'safe', sideEffectClass: options.read ? 'read' : 'write', changesAccount: options.changesAccount ?? !options.read,
     requiredAuthority: 'account_automation', executionPlacement: options.machine ? 'machine' : 'account', placements: [],
     ...(options.configuresMachine ? { agentMachineReach: 'configures' as const } : {}),
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
@@ -313,7 +313,7 @@ function createMcpServerActionSpecsV1() {
   mcpSpec('mcp.servers.delete', 'Delete MCP server',
     'Remove an MCP server. Agents lose its tools everywhere it was used.', { danger: true, confirm: true }),
   { ...mcpSpec('mcp.servers.test', 'Test MCP server connection',
-    'Start an MCP server on a machine and check that it answers with its tools.', { danger: true, machine: true, direct: true }),
+    'Start an MCP server on a machine and check that it answers with its tools.', { danger: true, machine: true, direct: true, changesAccount: false }),
     // The requester's own catalog row; the daemon's placement owner decides where its stdio may run.
     originalExecution: { machineAdmission: 'requester_own_work' },
     cli: { acceptsServerId: true,

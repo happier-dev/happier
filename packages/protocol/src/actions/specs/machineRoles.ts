@@ -58,7 +58,7 @@ function createMachineRolesActionSpecs() {
       toolExposure: { agent: 'discoverable_only' },
       prompting: { agentGuidance: 'Read machines.roles.get first, then submit the whole new active set with expectedPolicy and expectedMetadataVersion. Change only the roles the person asked to change. Turning Sessions off lets running Sessions finish and refuses new ones.' },
       description: 'Chooses what a machine runs. Work for a role that is off is refused with machine_role_inactive and is not routed to this machine. Running Sessions keep running until they stop. If the roles changed meanwhile, you see the current ones first.',
-      safety: 'safe', sideEffectClass: 'write', executionPlacement: 'machine', placements: [], surfaces: { ...surfaces, rpc: true },
+      safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'machine', placements: [], surfaces: { ...surfaces, rpc: true },
       bindings: { mcpToolName: 'machines_roles_set', rpcMethod: RPC_METHODS.MACHINES_ROLES_SET },
       inputSchema: MachineRolesSetInputV1Schema, outputSchema: MachineRolesMutationResultV1Schema,
       invocationServerIdForInput: actionInputServerId(MachineRolesSetInputV1Schema, input => input.serverId),

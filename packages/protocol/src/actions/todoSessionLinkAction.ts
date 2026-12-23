@@ -11,7 +11,7 @@ type TodoSessionLinkActionSpec = ActionSpecProjectionMetadata & Readonly<{
 export const TODO_SESSION_LINK_ACTION_SPECS: readonly [TodoSessionLinkActionSpec] = lazyActionSpecArray(() => [{
   id: 'tasks.internal.session.link', approval: {result: 'required'}, titleKey: "actionPresentation.titles.todos_session_link", title: 'Link accepted Session to task',
   description: 'Associate an accepted, qualified Session with the current Happier task. Retry safely; does not create a Session or change human-owned Done.',
-  safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
+  safety: 'safe', sideEffectClass: 'write', changesAccount: false, requiredAuthority: 'account_automation', executionPlacement: 'account',
   originalExecution: { accountRoot: 'allowed' },
   placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'tasks_internal_session_link' },

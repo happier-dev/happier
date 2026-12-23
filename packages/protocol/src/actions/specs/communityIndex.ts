@@ -50,23 +50,23 @@ const operator = `${root}/operator`;
 const listingModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexSlugParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
 const reportModerationInput = lazyZodSchema(() => z.strictObject({ ...CommunityIndexReportParamsV1Schema.shape, ...CommunityIndexModerateInputV1Schema.shape }));
 const adoption = {
-  approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write', mcp: true,
+  approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write', changesAccount: true, mcp: true,
   outputSchema: CommunityIndexAdoptionReceiptV1Schema,
 } as const;
 const moderation = {
-  approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', agent: false, mcp: true,
+  approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', changesAccount: true, agent: false, mcp: true,
   outputSchema: CommunityIndexModerationReceiptV1Schema,
 } as const;
 const publication = {
   approval: { result: 'required' },
   approvalPolicy: { uiConfirmation: 'policy' },
-  safety: 'danger', sideEffectClass: 'danger', mcp: true,
+  safety: 'danger', sideEffectClass: 'danger', changesAccount: true, mcp: true,
 } as const;
 
 const presentUserReport = {
   approval: { result: 'required' },
   approvalPolicy: { uiConfirmation: 'policy' },
-  safety: 'safe', sideEffectClass: 'write', agent: false,
+  safety: 'safe', sideEffectClass: 'write', changesAccount: true, agent: false,
   outputSchema: CommunityIndexReportReceiptV1Schema,
 } as const;
 
@@ -83,7 +83,7 @@ const adoptStoreItem = {
   title: 'Copy Store item',
   executionChildEffects: [ARTIFACT_CREATE_ACTION_ID_V1],
   description: 'Copy one pinned Store item into the requesting Account.',
-  safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', returnsContent: 'none',
+  safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', returnsContent: 'none',
   approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
   requesterAccountContentDemandForInput: () => true,
   placements: [], surfaces: { ui: true, voice: false, cli: true, rpc: true, mcp: true, agent: true },

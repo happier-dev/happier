@@ -107,7 +107,7 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
     ...(id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? { irreversible: true as const } : {}),
     ...(reviews[id] ? { approvalPresentation: reviews[id] } : {}),
     returnsContent: 'none',
-    safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
+    safety: read || dismiss ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
     ...(id === USAGE_SOURCE_STOP_ACTION_ID || id === USAGE_SOURCE_ROOT_SET_ACTION_ID
       ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? { approvalPolicy: {

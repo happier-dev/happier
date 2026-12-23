@@ -36,7 +36,7 @@ function createMachineReachabilityActionSpecsV1() {
   },
   { id: 'machines.reachability.configure', title: 'Configure Machine reachability',
     description: 'Apply the exact reviewed reachability change on this Machine.',
-    approval: { result: 'required' }, approvalScope: 'machine', safety: 'danger', sideEffectClass: 'danger',
+    approval: { result: 'required' }, approvalScope: 'machine', safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
     approvalPolicy: { uiConfirmation: 'policy' }, projectObservationInput: projectConfigureObservationInput,
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
     executionPlacement: 'machine', placements: [], originalExecution: { daemonIngressSurfaces: ['ui', 'cli'] }, surfaces,

@@ -7,7 +7,7 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     id: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
     title: 'Send board digest',
     description: 'Capture the Board’s current machine-readable declarative Widgets under the Workflow starter’s or direct caller’s Board access, then render one report Artifact and deliver it to that person’s selected notification channels.',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     safety: 'safe',
     requiredAuthority: 'account_automation',
     executionPlacement: 'machine',

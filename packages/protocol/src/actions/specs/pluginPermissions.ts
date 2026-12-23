@@ -141,7 +141,7 @@ export function createPluginPermissionGrantActionSpec(actionId: PluginPermission
       rpc: true,
     },
     ...(isRead || isRevoke ? { cli: { commands: [] } } : {}),
-    sideEffectClass: isRead ? 'read' : 'write',
+    sideEffectClass: isRead ? 'read' : 'write', changesAccount: !isRead && actionId !== 'plugins.permissions.grants.request',
     outputSchema: PluginPermissionGrantActionOutputSchemasV1[actionId],
     inputSchema: PluginPermissionGrantActionInputSchemasV1[actionId],
     inputHints: { description: PLUGIN_PERMISSION_GRANT_ACTION_SUMMARIES[actionId], fields: PLUGIN_PERMISSION_INPUT_FIELDS[actionId] ?? [] },

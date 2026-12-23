@@ -319,7 +319,7 @@ function createPersistedTranscriptActionSpecs() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: TranscriptUnfollowOutputSchema,
     inputSchema: TranscriptUnfollowInputSchema,
     inputHints: {
@@ -346,7 +346,7 @@ function createPersistedTranscriptActionSpecs() {
       cli: false,
       rpc: true,
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     outputSchema: TranscriptImportOutputSchema,
     inputSchema: TranscriptImportInputSchema,
     inputHints: {

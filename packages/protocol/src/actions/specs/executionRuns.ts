@@ -412,7 +412,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       voiceClientToolName: 'startExecutionRun',
       mcpToolName: 'execution_run_start',
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     examples: {
       mcp: {
         argsExample: '{"intent":"delegate","backendTarget":{"kind":"backend","backendId":"codex","sourceKind":"built_in"},"instructions":"Summarize recent changes.","permissionMode":"read_only","retentionPolicy":"ephemeral","runClass":"bounded","ioMode":"request_response","waitForCompletion":true,"waitTimeoutSeconds":60}',
@@ -591,7 +591,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: true,
       voice: false,
@@ -622,7 +622,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, mcpToolName: 'execution_run_ensure' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: true,
       voice: true,
@@ -660,7 +660,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
       rpcMethodAliases: [SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1],
     },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
@@ -690,7 +690,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
@@ -754,7 +754,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: {
       ui: false,
       voice: false,
@@ -789,7 +789,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: ['run_card', 'run_list'],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1], voiceClientToolName: 'stopExecutionRun', mcpToolName: 'execution_run_stop' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123"}' },
     },
@@ -822,7 +822,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: ['run_card'],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, mcpToolName: 'execution_run_cancel_turn' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: {
       description: 'Cancel the run’s current response and leave the run available.',
@@ -855,7 +855,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: ['run_card'],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1], voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     examples: {
       voice: { argsExample: '{"sessionId":"{{sessionId}}","runId":"run_123","actionId":"voice_agent.commit","input":{"maxChars":1200}}' },
     },
@@ -887,7 +887,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     inputHints: { title: 'Answer a detached run request', fields: [
       { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },

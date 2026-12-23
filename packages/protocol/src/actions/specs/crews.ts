@@ -46,7 +46,7 @@ export const CREW_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze(CREW
     requiredAuthority: 'account_automation',
     approval: { result: 'required' },
     safety: read ? 'safe' : 'danger',
-    sideEffectClass: read ? 'read' : 'write',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: !read,
     ...(read ? { returnsContent: 'none' as const } : {}),
     ...(id === 'crews.delete' ? { irreversible: true as const } : {}),
     ...(id === 'crews.create' || id === 'crews.update' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),

@@ -35,7 +35,7 @@ function createMachineAdminAccessActionSpecs() {
     id: 'machines.setup.adminAccess.set', title: 'Change administrator access',
     permissionChanging: true, approvalScope: 'machine',
     description: 'Save the reviewed administrator access preference and reconcile the target Machine. The result reports observed sudo access separately and includes console recovery when available.',
-    approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger',
+    approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'], uiConfirmation: 'policy' },
     executionPlacement: 'machine', placements: [], surfaces,
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },

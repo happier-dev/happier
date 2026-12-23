@@ -9996,6 +9996,16 @@ its next call. Each fan-out recipient retains its own target/access admission.
 UI Account-lifetime checks still prevent an old Account's result from appearing
 in a replacement Account's screen.
 
+**`changesAccount`** — whether the effect changes, or gives access to, what belongs to the executing
+Account: settings, profile, saved secrets, connected accounts, Provider connections, sharing, friends,
+Teams and Home roles, Machines, plugins, triggers, notifications, MCP servers and webhooks. Every effect
+an Agent, MCP client or plugin can call answers it beside `sideEffectClass`; the inventory test in
+`actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
+refuses work that names another person with `permission_denied` before it prepares anything or asks
+anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The
+Account owner's own work, work that names nobody, and an Action the owner approved are unchanged.
+Answer `false` for work inside the Session or its Project: commands, files, tasks, documents, boards.
+
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent
 of transport: a Personal Access Token and a trusted plugin both carry automation authority, while
 an interactive host path can carry a present user. A row may declare it: Team identity and

@@ -111,6 +111,7 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
         rpc: false,
       },
       sideEffectClass: metadata.sideEffectClass,
+      changesAccount: metadata.sideEffectClass !== 'read',
       inputSchema: MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1[id],
       outputSchema: MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[id],
       // The executable input retains the write-only secret. Review declares

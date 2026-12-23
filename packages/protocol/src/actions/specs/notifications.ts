@@ -10,7 +10,7 @@ function createNotificationDeliveryActionSpecs() {
     titleKey: "workflows.triggers.then.notifyMe",
     title: 'Notify me',
     description: "Send a notification to your Account's configured channels. Omit channels to use the Account's delivery default.",
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     safety: 'safe',
     requiredAuthority: 'account_automation',
     executionPlacement: 'account',

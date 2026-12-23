@@ -1591,7 +1591,7 @@ describe('createActionExecutor (approvals)', () => {
     }
   });
 
-  it('lets the shared requester decide a public-link request without an extra confirmation floor', async () => {
+  it('keeps a retained public-link request with the Account owner when the shared requester confirms it', async () => {
     const actionId = 'artifact.public_link.create';
     const actionArgs = getActionSpec(actionId).inputSchema.parse({ artifactId: '11111111-1111-4111-8111-111111111111' });
     const requesterConfirmation = { requestRef: 'bob-input', requesterAccountId: 'bob',
@@ -1608,7 +1608,7 @@ describe('createActionExecutor (approvals)', () => {
     expect(await executor.execute('approval.request.decide', { artifactId: 'public-link-approval', decision: 'approve' }, {
       surface: 'rpc', authority: 'present_user', runtimeAccountId: 'alice', requesterApprovalDecision: { sessionId: 's1',
         actor: { kind: 'accountUser', accountId: 'bob', relationship: 'sharedApprover' }, isCurrent: async () => true },
-    })).not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    })).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'permission_denied' } } });
   });
 
   it.each([false, true])('keeps detached Run person authority separate from requester consent (shared requester: %s)', async shared => {

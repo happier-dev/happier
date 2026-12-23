@@ -35,7 +35,7 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     id, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' as const : 'safe' as const,
     ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
       ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
-    sideEffectClass: options.read ? 'read' as const : 'write' as const,
+    sideEffectClass: options.read ? 'read' as const : 'write' as const, changesAccount: !options.read,
     // A saved profile carries the literal environment values a person entered.
     ...(options.read ? { returnsContent: id === 'launch_profiles.read' ? 'environment_values' as const : 'none' as const } : {}),
     requiredAuthority: 'account_automation' as const,
@@ -99,7 +99,7 @@ function createProfilePublicationActionSpecs() {
   {
     id: 'launch_profiles.publish', executionPlacement: 'account', approval: {result: 'required'}, title: 'Publish preset', safety: 'danger',
     placements: [], bindings: { rpcMethod: 'launch_profiles.publish', mcpToolName: 'launch_profiles_publish' },
-    requiredAuthority: 'account_automation', sideEffectClass: 'write',
+    requiredAuthority: 'account_automation', sideEffectClass: 'write', changesAccount: true,
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     inputSchema: LaunchProfilePublishInputV1Schema, outputSchema: LaunchProfilePublishOutputV1Schema,
     inputHints: { description: 'Make a preset ready to share with a Team. Its secrets stay with you.', title: 'Publish preset', fields: [

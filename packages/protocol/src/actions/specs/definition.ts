@@ -467,6 +467,12 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
    * effect drives its Machine (see `agentStartActions.ts`).
    */
   agentMachineReach: z.optional(z.enum(['drive', 'outside', 'configures'])),
+  /**
+   * Whether this effect changes or gives access to what belongs to the executing Account (settings, secrets, sign-ins,
+   * connections, sharing, Teams, Machines, plugins, Automations). Work caused by another person never runs it unless the
+   * Account's owner approved it. Required on every effect an Agent, MCP client or plugin can call. Never serialized.
+   */
+  changesAccount: z.optional(z.boolean()),
   /** Original explicit execution demand, read once by child preparation; absent on passive reads. Never serialized. */
   machineRuntimeDemandForInput: z.optional(z.custom<(input: unknown, context: ActionExecutorContext) => ActionMachineRuntimeDemandV1 | null>(
     (value) => typeof value === 'function')),
@@ -712,6 +718,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   deploymentReadScope?: ParsedActionSpec['deploymentReadScope'];
   environmentScopedReads?: ParsedActionSpec['environmentScopedReads'];
   agentMachineReach?: ParsedActionSpec['agentMachineReach'];
+  changesAccount?: ParsedActionSpec['changesAccount'];
   machineRuntimeDemandForInput?: ParsedActionSpec['machineRuntimeDemandForInput'];
   requesterAccountContentDemandForInput?: ParsedActionSpec['requesterAccountContentDemandForInput'];
   title: ParsedActionSpec['title'];

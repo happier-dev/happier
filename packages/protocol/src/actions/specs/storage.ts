@@ -105,6 +105,7 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
   readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?], localization?: Readonly<{ titleKey: string }>): MachineStorageActionSpec<Id> {
   return {
     ...base, id, approval: { result: 'required' }, title, ...localization, description, safety, sideEffectClass, returnsContent: 'none',
+    changesAccount: id === 'machines.storage.protected.add' || id === 'machines.storage.protected.remove',
     ...(id === 'machines.storage.docker.prune' ? { contextualDefaults: { machineId: 'current_session_machine' } } : {}),
     ...(id === 'machines.storage.docker.prune' || isProjectCheckoutRemovalActionIdV1(id) ? { operation: {
       version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },
@@ -203,7 +204,7 @@ function createMachineStorageActionSpecs() {
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Read machines.storage.summary.get first. Refresh sizes when the person requests another measurement or the current facts need checking; this measures allocation without cleaning anything.' },
     description: 'Measures Happier’s storage again, for one kind or for all of them.',
-    sideEffectClass: 'write', surfaces: { ...surfaces, voice: false },
+    sideEffectClass: 'write', changesAccount: false, surfaces: { ...surfaces, voice: false },
     bindings: { rpcMethod: RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, mcpToolName: 'machines_storage_size_refresh' },
     inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.size.refresh'],
     invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.size.refresh'], input => input.serverId),

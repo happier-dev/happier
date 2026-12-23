@@ -18,7 +18,7 @@ export const ACTION_POLICY_SPECS = lazyActionSpecArray(() => Object.freeze([
       // Account policy and approval-profile reads open the requester's own Account content; Session rows do not.
       : { retrySafe: true, requesterAccountContentDemandForInput: (input: unknown) =>
         typeof input === 'object' && input !== null && !('session' in input) }),
-    safety: id === 'actions.policy.get' ? 'safe' : 'danger', sideEffectClass: id === 'actions.policy.get' ? 'read' : 'write',
+    safety: id === 'actions.policy.get' ? 'safe' : 'danger', sideEffectClass: id === 'actions.policy.get' ? 'read' : 'write', changesAccount: id !== 'actions.policy.get',
     requiredAuthority: id === 'actions.policy.get' ? 'account_automation' : 'present_user',
     executionPlacement: 'account', placements: [],
     ...(id === 'actions.policy.get' ? { returnsContent: 'none' as const } : {}),
@@ -84,7 +84,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
         : 'Read or reset a setting, or request a settings operation through its owner. Operations retain their human interaction and credential trust requirements. Local preferences belong to the answering client.',
     safety: id === 'settings.set' || id === 'settings.reset' ? 'danger' : 'safe',
     returnsContent: 'none',
-    sideEffectClass: id === 'settings.set' || id === 'settings.reset' || id === 'settings.invoke' ? 'write' : 'read',
+    sideEffectClass: id === 'settings.set' || id === 'settings.reset' || id === 'settings.invoke' ? 'write' : 'read', changesAccount: id === 'settings.set' || id === 'settings.reset',
     requiredAuthority: 'account_automation', executionPlacement: id === 'settings.invoke' ? 'client' : 'account', placements: [],
     executionPlacements: id === 'settings.list' ? ['account'] : id === 'settings.invoke' ? ['client'] : ['account', 'client'],
     executionPlacementForInput: (input: unknown) => settingsExecutionPlacementForInput(id, input),

@@ -156,11 +156,14 @@ already waiting. The one owner is the `session.permission_mode.set` row in
 `packages/protocol/src/rpc/socketSessionAuthorization.ts`. The other writer of that
 mode, the owner metadata tuple, stays owner-only.
 
-An Agent saves the owner's Account settings and the Session's permission mode, agent mode
-(also when the Agent publishes it as its `mode` option) and approval profile with the owner's
-sign-in, so work that names another person is refused there: their turn, or a Workflow it started.
-Only the owner's approval of that Action admits it. The one predicate, shared with Actions
-that reach the owner's open App, is in `apps/cli/src/session/actions/actionPrincipalAccount.ts`.
+An Agent acts with the owner's sign-in, so work that names another person (their turn, or a Workflow it
+started) never changes what belongs to the owner's Account. Each Action declares this as
+[`changesAccount`](actions.md), and the core executor refuses before anyone is asked; the refusal tells
+the person to ask the Session owner to send the request. Only the owner's approval of that Action admits
+it. The one predicate, shared with Actions that reach the owner's open App, is
+`isUnapprovedWorkForAnotherPersonV1` in `packages/protocol/src/actions/actionRequestAttributionV1.ts`.
+One case depends on the input and stays with its saver in `cliControlActionDeps.ts`: an Agent's own
+`mode` option. Effort, model and other options stay open.
 
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens

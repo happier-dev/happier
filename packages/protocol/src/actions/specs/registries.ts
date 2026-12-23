@@ -30,7 +30,7 @@ function registrySpec<TId extends RegistryActionIdV1>(id:TId,title:string,option
   const observation=(raw:unknown)=>{const value=readRecord(raw);return Object.fromEntries(
     ['sourceId','kind','existing','removed'].filter(key=>value[key]!==undefined).map(key=>[key,value[key]]));};
   return {id,title,safety:options.danger?'danger':'safe',approval:{result:options.danger?'required':'none'},
-    approvalPolicy:options.confirm?{uiConfirmation:'policy'}:options.direct?{uiConfirmation:'direct'}:{},sideEffectClass:options.write?'write':'read',
+    approvalPolicy:options.confirm?{uiConfirmation:'policy'}:options.direct?{uiConfirmation:'direct'}:{},sideEffectClass:options.write?'write':'read',changesAccount:options.write===true&&id!=='registries.updates.check',
     requiredAuthority:'account_automation',executionPlacement:'account',placements:[],
     // Account-owned registries also execute on the captured Account's daemon.
     originalExecution:{accountRoot:'allowed'},

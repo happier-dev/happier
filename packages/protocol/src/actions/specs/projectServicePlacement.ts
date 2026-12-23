@@ -49,7 +49,7 @@ function createProjectServicePlacementActionSpecs() {
     id, approval: read ? { result: 'required' } : { result: 'optional', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' }, title, description: read ? 'Read desired next-start placement and separately observed actual native service custody.'
       : 'Save the destination and fallback for the next service start without starting or moving the service.',
-    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', placements: [],
+    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     cli: { commands: [{ path: id.split('.'), visibility: 'canonical' }] },

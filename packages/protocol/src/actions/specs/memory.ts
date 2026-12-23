@@ -155,7 +155,7 @@ function createMemoryActionSpecs() {
   {
     id: 'search.settings.set', approval: {result: 'required'}, title: 'Save Search settings',
     description: 'Replace the machine-local memory and conversation Search settings, or patch the hint summarizer runner.',
-    sideEffectClass: 'write', safety: 'safe', executionPlacement: 'machine', placements: [],
+    sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'machine', placements: [],
     bindings: { mcpToolName: 'search_settings_set', sdkMethod: 'conversationSearch.settings.set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: SearchSettingsSetInputSchema, outputSchema: MemorySettingsV1Schema,
@@ -179,7 +179,7 @@ function createMemoryActionSpecs() {
     id: 'memory.clear_index', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'none'}, title: 'Clear memory index',
     confirmVerb: { key: 'common.reset', fallback: 'Reset' },
     description: 'Clear the machine-local derived memory index. Agent calls require approval by default.',
-    sideEffectClass: 'danger', safety: 'danger', executionPlacement: 'machine', placements: [],
+    sideEffectClass: 'danger', changesAccount: false, safety: 'danger', executionPlacement: 'machine', placements: [],
     bindings: { voiceClientToolName: 'memory_clear_index', mcpToolName: 'memory_clear_index' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MemoryMachineInputSchema, outputSchema: MemoryClearIndexOutputSchema,
@@ -241,7 +241,7 @@ function createMemoryActionSpecs() {
   {
     id: 'memory.ensure_up_to_date', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Ensure memory up to date',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     description: 'Trigger the daemon to sync memory hints for a session (or all active sessions).',
     safety: 'safe',
     placements: ['voice_panel'],

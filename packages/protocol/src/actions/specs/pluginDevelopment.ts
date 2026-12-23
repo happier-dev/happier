@@ -490,6 +490,9 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     },
     returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',
+    // Working on a plugin's own source folder keeps nothing for the Account; installing, trusting and publishing do.
+    changesAccount: !isRead && !isPreparation && !['plugins.scaffold', 'plugins.doctor', 'plugins.pack',
+      'plugins.dev.typecheck', 'plugins.dev.build', 'plugins.dev.test'].includes(actionId),
     ...(isPreparation || isDecline ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
     ...(actionId === 'plugins.dev.publish' ? { approvalPolicy: { agentDefault: 'egress' as const, uiConfirmation: 'policy' as const }, irreversible: true as const } : {}),
     ...(actionId === 'plugins.dev.publish' ? { hostReviewedChildren: pluginPublicationReviewedChildren } : {}),

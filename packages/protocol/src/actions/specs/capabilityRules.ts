@@ -83,7 +83,7 @@ export function createCapabilityRulesActionSpecV1<TId extends ActionId, TInput e
   return {
     id: input.id, title: input.title, safety: 'danger', approval: { result: 'required' },
     approvalPolicy: { uiConfirmation: 'direct' },
-    sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { rpcMethod: input.id, mcpToolName: input.id.replaceAll('.', '_') },
     inputSchema: input.inputSchema, outputSchema: input.outputSchema,

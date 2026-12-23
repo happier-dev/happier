@@ -101,6 +101,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       },
       ...(isCloneSourceRead ? { bindings: { mcpToolName: id.replaceAll('.', '_') } } : {}),
       sideEffectClass: row.sideEffectClass,
+      changesAccount: row.sideEffectClass !== 'read',
       inputSchema: MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1[id],
       outputSchema: MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[id],
       inputHints: { description: row.personDescription, fields: [] },

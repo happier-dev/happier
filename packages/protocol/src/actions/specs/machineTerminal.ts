@@ -93,7 +93,7 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
     description: read ? 'Read only the authenticated requester’s current Machine terminals. No Session is required.'
       : 'Operate on a requester-owned Machine terminal through the canonical daemon PTY owner. Project shells retain their accepted checkout. Interactive input and resize remain under admitted terminal custody.',
     returnsContent: actionId === 'machines.terminal.read' ? 'screen_capture' : 'none',
-    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'danger',
+    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'danger', changesAccount: false,
     executionPlacement: 'machine', placements: [],
     ...(isMachineTerminalOpenOrRestartActionIdV1(actionId) ? {
       // A package-script launch is reviewed with this terminal: its one Project

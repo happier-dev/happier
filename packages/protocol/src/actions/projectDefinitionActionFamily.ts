@@ -75,7 +75,7 @@ function createProjectDefinitionActionSpecs() {
   {
     id: PROJECT_WORKTREE_PORTS_REASSIGN_ACTION_ID, approvalPolicy: { uiConfirmation: 'policy' }, approval: { result: 'required' },
     title: 'Choose new worktree ports', description: 'Replace retained host-port assignments after all services, commands and Project terminals for this worktree have stopped. New runs use the replacement addresses.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'machine', placements: [],
+    safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     // The requester's own Project definition; Home admits the signed Action with Use and the daemon
     // runs it on the requester custody it carries. The private raw RPC stays custodian-only.
@@ -99,7 +99,7 @@ function createProjectDefinitionActionSpecs() {
   },
   {
     id: 'projects.manifest.update', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Update project file', description: 'Save reviewed project file bytes against the expected absence or content hash. Form, raw and imports share this writer.',
-    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'machine', placements: [],
+    safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     // The requester's own Project definition; Home admits the signed Action with Use and the daemon
     // runs it on the requester custody it carries. The private raw RPC stays custodian-only.

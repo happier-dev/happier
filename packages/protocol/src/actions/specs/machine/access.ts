@@ -91,7 +91,7 @@ function createMachineAccessActionSpecs() {
   {
     id: 'machines.access.grant.set', approvalPolicy: { uiConfirmation: 'direct', uiConfirmationForInput: machineAccessGrantSetRequiresUiConfirmation }, approval: {result: 'required'}, title: 'Share a machine',
     description: `Save or change a current person, Team or group grant. Can manage includes sharing and owner-equivalent machine administration. ${disclosure}`,
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [], surfaces,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_grant_set', voiceClientToolName: 'setMachineAccessGrant' },
     serverTransport: { method: 'PUT', path: accessPath },
     inputSchema: MachineAccessGrantSetInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
@@ -102,7 +102,7 @@ function createMachineAccessActionSpecs() {
   {
     id: 'machines.access.grant.remove', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Remove machine access',
     description: 'Remove or cancel this exact audience grant. Running and queued work loses access only when no independent grant remains.',
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [], surfaces,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_grant_remove', voiceClientToolName: 'removeMachineAccessGrant' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessGrantRemoveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
@@ -112,7 +112,7 @@ function createMachineAccessActionSpecs() {
   {
     id: 'machines.access.leave', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Leave a machine share',
     description: 'Remove your own direct Machine grant. Inherited Team or group access remains; this does not leave a Team.',
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [], surfaces,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_leave', voiceClientToolName: 'leaveMachineShare' },
     serverTransport: { method: 'DELETE', path: accessPath },
     inputSchema: MachineAccessLeaveInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
@@ -123,7 +123,7 @@ function createMachineAccessActionSpecs() {
     id: 'machines.access.prepareKeys', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Prepare secure machine access',
     confirmVerb: { key: 'common.retry', fallback: 'Retry' },
     description: `Retry current recipient-key delivery using an authorized key holder. No raw keys are accepted or returned. ${disclosure}`,
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [], surfaces,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'machine', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_access_prepare_keys', voiceClientToolName: 'prepareMachineAccessKeys' },
     inputSchema: MachineAccessPrepareKeysInputV1Schema, outputSchema: MachineKeyPreparationResultV1Schema,
     inputHints: { description: 'Retry preparing access keys for the selected Machine’s approved recipients.', fields: targetFields },

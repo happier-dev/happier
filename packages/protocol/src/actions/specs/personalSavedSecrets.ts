@@ -19,7 +19,7 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
     // Deleting loses the value; creating and editing your own secret are reversible.
     approvalPolicy: id === 'secrets.create' || id === 'secrets.update' ? { uiConfirmation: 'direct' } : {},
     ...(id === 'secrets.delete' ? { irreversible: true as const } : {}),
-    sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', placements: [], requiredAuthority: 'account_automation',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: !read, executionPlacement: 'account', placements: [], requiredAuthority: 'account_automation',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') }, inputSchema: inputs[id], outputSchema: outputs[id], inputHints: {
       ...(description === undefined ? {} : { description }), fields: [

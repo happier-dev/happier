@@ -155,7 +155,7 @@ function createSessionStateActionSpecs() {
     id: 'session.approval_profile.set', approval: { result: 'none' }, permissionChanging: true, approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'voice'] },
     title: 'Set Session approval profile',
     description: 'Attach or detach a reusable Action approval profile against the reviewed Session metadata revision.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_approval_profile_set', voiceClientToolName: 'session_approval_profile_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose the approval profile for the selected Session.', fields: [
@@ -176,7 +176,7 @@ function createSessionStateActionSpecs() {
     title: 'Make coordinator',
     description: 'Configure this session through existing role, list pin, manager and Important Follow rule Actions; returns each effect separately.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_coordinator_enable', voiceClientToolName: 'makeSessionCoordinator' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"sessionId":"session_123","roleId":"orchestrator","keep":"none","ruleSuggestions":[]}' } },
@@ -198,7 +198,7 @@ function createSessionStateActionSpecs() {
     id: 'session.status.set_reason', approval: { result: 'none' },
     title: 'Explain Session status',
     description: 'Set or clear an explanation for the current session without changing its runtime status.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_set_reason', voiceClientToolName: 'setSessionStatusReason' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     examples: { voice: { argsExample: '{"reason":"Waiting for the local build"}' } },
@@ -211,7 +211,7 @@ function createSessionStateActionSpecs() {
     id: SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, approval: { result: 'none' },
     title: 'Set Session progress',
     description: 'Publish completed and total work units for a session, or clear the explicit count with null.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_set_progress', voiceClientToolName: 'setSessionStatusProgress' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Publish completed and total work units for a session, or clear the explicit count with null.', fields: [
@@ -226,7 +226,7 @@ function createSessionStateActionSpecs() {
     id: SESSION_STATUS_CLEAR_ACTION_ID_V1, approval: { result: 'none' },
     title: 'Clear status',
     description: 'Clear the session status note and explicit progress.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_status_clear', voiceClientToolName: 'clearSessionStatus' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Clear the session status note and explicit progress.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text' }] },
@@ -236,7 +236,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.title.set', approval: {result: 'none'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Set Session title',
     description: 'Set the title (summary text) shown for a session.',
     safety: 'safe',
@@ -279,7 +279,7 @@ function createSessionStateActionSpecs() {
     } },
     title: 'Make a Session a bot or a regular Session',
     description: 'Set the reversible Bot marker, or pause or resume new work for an existing Bot. To change only the pause, send both bot and expectedBot as {kind:"bot"}. Use the current Unix timestamp in milliseconds to pause and null to resume. Making a Bot a regular Session also clears its pause. Agent and MCP requests that change the pause ask for approval by default.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_bot_set', voiceClientToolName: 'setSessionBot' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Change a Session’s Bot marker or pause or resume an existing Bot.', title: 'Set Bot marker', fields: [
@@ -295,7 +295,7 @@ function createSessionStateActionSpecs() {
     id: 'session.bot.face.set', approval: { result: 'none' },
     title: 'Set a Bot face',
     description: `Save shared cosmetic face overrides without changing the Bot marker or waking its execution host; null inherits the default face. ${BOT_FACE_SHAPE_AUTHORING_GUIDANCE}`,
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_bot_face_set', voiceClientToolName: 'setSessionBotFace' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose cosmetic Bot face overrides, or reset them.', title: 'Bot face', fields: [
@@ -310,7 +310,7 @@ function createSessionStateActionSpecs() {
     id: 'session.memory.set', approval: {result: 'none'}, titleKey: "memoryContext.session.useMemory", title: 'Use memory in this Session',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     description: 'Save the Session memory choice without creating or editing documents.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_memory_set', voiceClientToolName: 'setSessionMemory' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose whether a session uses your memory.', title: 'Use memory', fields: [
@@ -326,7 +326,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.voice.preference.set', approval: {result: 'none'}, title: 'Set Session voice preference',
     description: 'Select one declared voice setting without changing provider or Account settings; null inherits Account settings.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_voice_preference_set', voiceClientToolName: 'setSessionVoicePreference' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose how Voice behaves in one session without changing your other sessions.', title: 'Session voice', fields: [
@@ -343,7 +343,7 @@ function createSessionStateActionSpecs() {
     id: 'session.context.update', approval: {result: 'none'}, title: 'Update Session context',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     description: 'Apply one context-entry, inherited-entry switch or Plan Doc selection intent against its reviewed metadata revision.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_context_update', voiceClientToolName: 'updateSessionContext' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Edit session context or select an existing Doc as its Plan with set_plan; a null entryId clears the selection.', title: 'Update context', fields: [
@@ -359,7 +359,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.instructions.set', approval: {result: 'none'}, title: 'Set Session instructions',
     description: 'Select or detach the reserved Session instruction entry; the document remains in the library.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_instructions_set', voiceClientToolName: 'setSessionInstructions' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose the instructions a session follows, or remove them.', title: 'Set instructions', fields: [
@@ -376,7 +376,7 @@ function createSessionStateActionSpecs() {
     id: 'session.view.toolCalls.set', approval: {result: 'none'}, title: 'Set Session tool-call visibility',
     approvalPolicy: { deciderRequirementForInput: () => 'person' },
     description: 'Set the Session transcript view. Null restores the default. Agent requests require a person’s approval each time.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
     requiredAuthority: 'present_user',
     bindings: { voiceClientToolName: 'setSessionToolCalls', mcpToolName: 'session_view_tool_calls_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -392,7 +392,7 @@ function createSessionStateActionSpecs() {
     // Changes what the target Session's Agent may do on its Machine.
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: true,
     executionPlacements: ['session', 'client'],
     executionPlacementForInput: (input: unknown) => readRecord(input).applyTiming === 'next_prompt' ? 'client' : 'session',
     title: 'Set Session permission mode',
@@ -430,7 +430,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.model.set', executionPlacement: 'session', approval: {result: 'none'},
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Set Session model',
     description: 'Set the model override for the specified session.',
     safety: 'safe',
@@ -463,7 +463,7 @@ function createSessionStateActionSpecs() {
   {
     // Home's own record of the Session; nothing runs on its Machine.
     id: 'session.archive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     titleKey: "sessionInfo.archiveSession",
     title: 'Archive Session',
@@ -509,7 +509,7 @@ function createSessionStateActionSpecs() {
     titleKey: "sessionInfo.deleteSession",
     title: 'Delete Session',
     description: 'Permanently delete a session or stopped detached conversation history. Session deletion removes managed folders through the durable lifecycle; detached deletion removes Happier history and leaves provider history untouched.',
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, executionPlacement: 'account', placements: [],
     executionPlacements: ['account', 'machine'],
     // The app delivers detached deletes as a native RPC after its own admission.
     // External invocations must enter the exact Machine before creating the Ask.
@@ -532,7 +532,7 @@ function createSessionStateActionSpecs() {
     id: 'session.folder.set', approval: {result: 'none'},
     title: 'Assign Session folder',
     description: 'File sessions or a workflow in a folder. Use null to clear the assignment. Project folders accept sessions from their own Project.',
-    safety: 'safe', sideEffectClass: 'external', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'external', changesAccount: false, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_folder_set', voiceClientToolName: 'session_folder_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'folder' },
@@ -552,7 +552,7 @@ function createSessionStateActionSpecs() {
     id: 'session.tags.set', executionPlacement: 'account', approval: {result: 'none'},
     title: 'Assign Session tags',
     description: 'For each listed session, replace assignments with tagIds (an empty list clears them), or change only addTagIds and removeTagIds while preserving other assignments. Each session reports its own result.',
-    safety: 'safe', sideEffectClass: 'external', placements: [],
+    safety: 'safe', sideEffectClass: 'external', changesAccount: false, placements: [],
     bindings: { mcpToolName: 'session_tags_set', voiceClientToolName: 'session_tags_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     serverTransport: { method: 'POST', path: SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, sessionBatchOp: 'tags' },
@@ -587,7 +587,7 @@ function createSessionStateActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.unarchive', executionPlacement: 'session', agentMachineReach: 'outside', approval: {result: 'none'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Unarchive Session',
     description: 'Unarchive the specified session.',
@@ -726,7 +726,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.goal.set', executionPlacement: 'session', approval: {result: 'none'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
     description: 'Set or update the native session goal.',
@@ -764,7 +764,7 @@ function createSessionStateActionSpecs() {
     executionPlacement: 'session', approval: { result: 'none' },
     title: 'Set Session tasks',
     description: 'Replace the current Session’s Happier checklist with the complete ordered list. Pass an empty list to clear it.',
-    safety: 'safe', sideEffectClass: 'write', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, placements: [],
     bindings: { mcpToolName: 'session_tasks_set' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: false },
     inputHints: { description: 'Replace the Session’s checklist with the supplied list, or clear it.', fields: [{ path: 'items', title: 'Tasks', widget: 'json', required: true }] },
@@ -774,7 +774,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.goal.clear', executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Clear Session goal',
     description: 'Clear the native session goal.',
@@ -812,7 +812,7 @@ function createSessionModelUnarmActionSpecs() {
   {
     id: 'session.model.unarm', approval: {result: 'none'}, title: 'Cancel armed model switch',
     description: 'Restore the running Session’s applied route and model for the next message.',
-    safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'session', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, requiredAuthority: 'account_automation', executionPlacement: 'session', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'session_model_unarm' },
     inputSchema: lazyZodSchema(() => z.strictObject({ sessionId: z.string().check(z.minLength(1)) })),

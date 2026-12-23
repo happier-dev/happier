@@ -83,7 +83,7 @@ function createSessionOrganizationMoveActionSpecs() {
 }, {
   id: 'session.organization.pin.set', approval: {result: 'required'}, title: 'Set personal Session pin',
   description: 'Set only the named personal list or Bot rail pin membership for each listed Session on the selected Home. Omitted surface means list. Rail additions require an existing Bot marker and never promote the Session. Ordering is shared across memberships. Each Session reports its own result; a refused Session never fails the others.',
-  safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
+  safety: 'safe', sideEffectClass: 'write', changesAccount: false, requiredAuthority: 'account_automation', executionPlacement: 'account',
   placements: [], bindings: { mcpToolName: 'session_organization_pin_set' },
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   inputSchema: SessionOrganizationPinSetInputSchema, outputSchema: SessionOrganizationBatchResponseV1Schema,

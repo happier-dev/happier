@@ -11,7 +11,7 @@ function createModelFavoriteActionSpecs() {
     id: 'models.favorite.set', approval: {result: 'none'},
     title: 'Favorite model',
     description: 'Add or remove an exact Agent, source and model selection from Account favorites.',
-    safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
     bindings: { mcpToolName: 'models_favorite_set' },
     inputSchema: ModelFavoriteMutationV1Schema,

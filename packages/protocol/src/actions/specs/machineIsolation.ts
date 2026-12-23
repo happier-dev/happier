@@ -43,7 +43,7 @@ function createMachineIsolationActionSpecs() {
     description: 'Saves the sandbox choice for Sessions, bots and channels, and automations and workflows. Sandboxes are acquired when work starts.',
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Read machines.isolation.get first. Submit the complete policy with expectedPolicy and expectedMetadataVersion. Reference saved presets from admitted local provisioners. Update every work-kind reference when removing a configured sandbox.' },
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'machine', placements: [], surfaces: { ...surfaces, rpc: true },
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'machine', placements: [], surfaces: { ...surfaces, rpc: true },
     bindings: { mcpToolName: 'machines_isolation_set', rpcMethod: RPC_METHODS.MACHINES_ISOLATION_SET },
     inputSchema: MachineIsolationSetInputV1Schema, outputSchema: MachineIsolationMutationResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineIsolationSetInputV1Schema, input => input.serverId),

@@ -14,7 +14,7 @@ function createAutomationOccurrenceActionSpecs() {
     : 'Requeue the blocked reply handoff using its existing frozen delivery identity.',
   approval: { result: 'optional', flow: 'deferred' },
   approvalPolicy: { uiConfirmation: 'policy' },
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
   surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
   toolExposure: { mcp: 'discoverable_only' },
   bindings: { mcpToolName: id.replaceAll('.', '_') },

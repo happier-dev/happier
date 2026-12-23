@@ -308,7 +308,7 @@ function createSessionLifecycleActionSpecs() {
     titleKey: "runs.openSession",
     title: 'Open Session',
     description: 'Open or resume a session, including Files, Walkthrough or pending-only Commits for an SCM comparison. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
     bindings: { voiceClientToolName: 'openSession', mcpToolName: 'session_open' },
@@ -352,7 +352,7 @@ function createSessionLifecycleActionSpecs() {
     },
     titleKey: "sessionInfo.forkSession",
     title: 'Fork Session',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     description: 'Create a new session from the latest state or a selected message using Native or Replay.',
     safety: 'safe',
     placements: ['session_action_menu', 'session_info', 'command_palette', 'slash_command', 'voice_panel', 'agent_input_chips'],
@@ -391,7 +391,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.continue_with_replay', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Continue Session with replay',
     description: 'Create a continuation session from a replay seed while preserving the existing RPC wire contract.',
     safety: 'safe',
@@ -421,7 +421,7 @@ function createSessionLifecycleActionSpecs() {
     id: SESSION_ROLLBACK_ACTION_ID_V1, executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
     originalExecution: { accountRoot: 'allowed', daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: false,
     title: 'Rollback conversation',
     description: 'Rewind the selected Session to an earlier turn. The Agent decides what goes back, so read rollbackModes from session.status.get first and pass one of them as mode: conversation_only leaves the files as they are, conversation_and_workspace also restores the files, and workspace_only restores the files and leaves the conversation. An empty list means that this Agent cannot rewind. Omitting mode asks for conversation_only. Take the turn from session.transcript.get with roles ["user"]: pass the seq of that message as target {"type":"before_user_message","userMessageSeq":seq}. The rewind goes back to just before that message. Omitting target rewinds the latest turn.',
     safety: 'danger',
@@ -446,7 +446,7 @@ function createSessionLifecycleActionSpecs() {
   {
     id: 'session.checkpoint_code_rollback', executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: false,
     title: 'Rollback code to checkpoint',
     description: 'Apply a checkpoint-backed code rollback for the selected session turn.',
     safety: 'danger',
@@ -479,7 +479,7 @@ function createSessionLifecycleActionSpecs() {
       return machineId ? { target: { kind: 'machine', machineId }, ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
     },
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     operation: {
       version: 1,
       visibility: 'activity',
@@ -593,7 +593,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.handoff.prepare_target.resume', executionPlacement: 'session', originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     title: 'Resume interrupted Session handoff target preparation',
     description: 'Explicitly continue one interrupted prepare-target job at its current durable revision.',
     safety: 'safe',
@@ -809,7 +809,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     title: 'Create Session',
     description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
     prompting: { voiceHotPath: true },
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
     bindings: {

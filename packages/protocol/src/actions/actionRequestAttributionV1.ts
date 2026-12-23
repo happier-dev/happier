@@ -82,6 +82,34 @@ export function isSharedRequesterActionV1(context: Readonly<{
     && (!cause.requester || cause.requester.accountId !== context.runtimeAccountId));
 }
 
+type RequesterContext = Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'runtimeAccountId' | 'actionCaller' | 'actionRequestAttributionV1'>
+  & Readonly<{ presentUserApproval?: Pick<NonNullable<ActionExecutorContext['presentUserApproval']>, 'decidingAccountId'> }>;
+
+/** The Account an executing Action acts for: its admitted binding, else its runtime Account. */
+export function readActionPrincipalAccountIdV1(context: Pick<ActionExecutorContext,
+  'externalActionExecutionAuthorization' | 'runtimeAccountId'> | undefined): string | undefined {
+  return context?.externalActionExecutionAuthorization?.binding.accountId ?? context?.runtimeAccountId ?? undefined;
+}
+
+/**
+ * Work that names another person, such as their turn or a Workflow it started, and that the owner of the executing
+ * Account didn't approve. Work that names nobody stays the owner's.
+ */
+export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | undefined): boolean {
+  const requesterAccountId = context?.actionCaller?.kind === 'host' ? undefined : context?.actionRequestAttributionV1?.requester?.accountId;
+  const principalAccountId = readActionPrincipalAccountIdV1(context);
+  if (!requesterAccountId || requesterAccountId === principalAccountId) return false;
+  return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
+}
+
+/** Another person's work never changes what belongs to the executing Account. Nobody is asked: only its owner can send this. */
+export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
+  return isUnapprovedWorkForAnotherPersonV1(context) ? {
+    ok: false as const, errorCode: 'permission_denied',
+    error: 'This changes something that belongs to the Session owner\u2019s Account, such as their settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request.',
+  } : null;
+}
+
 /** Copy at a custody boundary so later queued inputs cannot rewrite an earlier cause. */
 export function materializeActionRequestAttributionV1(value: unknown): ActionRequestAttributionV1 {
   const result = ActionRequestAttributionV1Schema.parse(value);

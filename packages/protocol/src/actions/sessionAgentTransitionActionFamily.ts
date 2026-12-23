@@ -47,7 +47,7 @@ function createSessionAgentTransitionActionSpecs() {
   { ...common, id: 'session.agent.transition', title: 'Switch Session Agent',
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     description: 'Switch the same Session to the exact target Agent, optionally delivering a first input. With input, retain localId and the entire input on retry. Without input, commit the selection without sending a message. Rejected, partial and indeterminate outcomes retain their canonical effect facts.',
-    safety: 'danger', sideEffectClass: 'danger', bindings: { mcpToolName: 'session_agent_transition' },
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, bindings: { mcpToolName: 'session_agent_transition' },
     inputSchema: SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS['session.agent.transition'],
     outputSchema: SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS['session.agent.transition'],
     inputHints: { description: 'Switch which Agent continues the selected Session.', fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true },

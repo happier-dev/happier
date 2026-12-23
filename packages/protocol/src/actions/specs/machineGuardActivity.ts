@@ -50,7 +50,7 @@ function createMachineGuardActivityActionSpecs() {
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Read machines.guard.activity.list first, then undo the requested receipt through its recorded way back. Use this owner rather than reconstructing an inverse operation.' },
     description: 'Starts again, reopens, resumes or puts back from Trash. It asks first whenever the original action would.',
-    safety: 'safe', sideEffectClass: 'write', executionPlacement: 'machine', placements: [], surfaces,
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_guard_activity_undo', rpcMethod: 'machines.guard.activity.undo' },
     inputSchema: MachineGuardActivityUndoInputV1Schema, outputSchema: StrictJsonValueSchema,
     invocationServerIdForInput: actionInputServerId(MachineGuardActivityUndoInputV1Schema, input => input.serverId),

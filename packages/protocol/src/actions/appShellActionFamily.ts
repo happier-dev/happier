@@ -338,7 +338,7 @@ function createAppShellActionSpecs() {
     id: INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, approval: { result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
     title: 'Set an Inbox reminder',
     description: 'Set or clear the reminder on a private Inbox notice in the invoking Account.',
-    safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account',
     placements: [], bindings: { mcpToolName: 'inbox_notice_reminder_set', voiceClientToolName: 'inbox_notice_reminder_set' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'reminder', 'set'], visibility: 'canonical' }] },
@@ -351,7 +351,7 @@ function createAppShellActionSpecs() {
   {
     id: 'inbox.notice.dismiss', approval: { result: 'required' }, title: 'Dismiss an Inbox notice',
     description: 'Dismiss one current private notice on the invoking Home and own Account. Keeps its evidence and never recovers a deployment.',
-    safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'account',
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'account',
     placements: [], bindings: { mcpToolName: 'inbox_notice_dismiss' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['inbox', 'notice', 'dismiss'], visibility: 'canonical' }] },

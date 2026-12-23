@@ -16,7 +16,7 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
-import { deriveActionActorV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -3751,6 +3751,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
     const spec = getActionSpec(actionId);
     if (!options?.sessionTargetLeaf && !existingAdmission) {
+      // Decided before anything is prepared or anyone is asked, also for an Ask an Agent files itself.
+      const requestedEffect = actionId === 'approval.request.create' ? ActionIdSchema.safeParse(readRecord(input).actionId).data : actionId;
+      const accountChangeRefusal = requestedEffect && getActionSpec(requestedEffect).changesAccount ? readAccountChangeRefusalV1(ctx) : null;
+      if (accountChangeRefusal) return accountChangeRefusal;
       const authorityFailure = requiredAuthorityFailure(spec, ctx, input);
       if (authorityFailure) {
         return actionId === 'execution.run.start'

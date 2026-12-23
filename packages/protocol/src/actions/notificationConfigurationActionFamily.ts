@@ -178,6 +178,8 @@ function createNotificationConfigurationActionSpecs() {
     : id === 'notifications.desktop.permission.request' || id === 'notifications.push.permission.request' || id === 'notifications.push.register'
       || id === 'notifications.sounds.preview' || id === 'notifications.push.test' || id === ACCOUNT_NOTIFICATION_CONFIGURATION_ACTION_IDS.updateExpoPush
       || id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? 'write' : 'danger',
+  changesAccount: id !== 'notifications.webhooks.list' && id !== 'notifications.push.tokens.list' && id !== 'notifications.desktop.permission.read'
+    && id !== 'notifications.push.permission.read',
   requiredAuthority: 'account_automation', executionPlacement: id === SAVED_HEALTH_ALERT_TEST_ACTION_ID ? 'machine'
     : id === WEBHOOK_NOTIFICATION_TEST_ACTION_ID || isAccountNotificationConfigurationActionId(id) ? 'account' : 'client', placements: [],
   ...(isAccountNotificationConfigurationActionId(id) ? { requesterAccountContentDemandForInput: () => true } : {}),

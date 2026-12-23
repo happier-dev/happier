@@ -101,7 +101,7 @@ function createPromptDocumentActionSpecs() {
     title: 'Create prompt document',
     description: 'Create an Account-private prompt document in the Happier prompt library.',
     safety: 'danger',
-    sideEffectClass: 'danger',
+    sideEffectClass: 'danger', changesAccount: false,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_create', voiceClientToolName: 'createPromptDoc' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -196,7 +196,7 @@ function createPromptLibraryActionSpecs() {
     title: 'Set prompt favourite',
     description: 'Set a prompt document favourite without changing its content.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_favorite_set', voiceClientToolName: 'setPromptDocFavorite' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -224,7 +224,7 @@ function createPromptLibraryActionSpecs() {
     inputHints: { description: 'Browse prompt names and details in your Prompt Library.', title: 'List prompt library', fields: [{ path: 'query', title: 'Search', widget: 'text' }] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'prompts.stack.update', approval: {result: 'required'}, title: 'Update account instructions', safety: 'safe', sideEffectClass: 'write',
+    id: 'prompts.stack.update', approval: {result: 'required'}, title: 'Update account instructions', safety: 'safe', sideEffectClass: 'write', changesAccount: true,
     requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'prompts_stack_update', rpcMethod: 'prompts.stack.update' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
@@ -244,7 +244,7 @@ function createPromptLibraryActionSpecs() {
     title: 'Update prompt document',
     description: 'Update a prompt document. Supply the reviewed Artifact revision to refuse changed content without rebasing the edit.',
     safety: 'danger',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_update', voiceClientToolName: 'updatePromptDoc' },
     surfaces: {
@@ -285,7 +285,7 @@ function createPromptLibraryActionSpecs() {
     hostReviewedChildren: reviewedPromptFolder,
     title: 'Update prompt bundle',
     description: 'Update a skill bundle stored in the Happier prompt library.',
-    safety: 'danger', sideEffectClass: 'write',
+    safety: 'danger', sideEffectClass: 'write', changesAccount: false,
     placements: [],
     bindings: { mcpToolName: 'prompt_bundle_update', voiceClientToolName: 'updatePromptBundle' },
     surfaces: {
@@ -317,7 +317,7 @@ function createPromptLibraryActionSpecs() {
   {
     id: 'prompt_registry.install', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
     approvalPolicy: { uiConfirmation: 'direct' },
-    sideEffectClass: 'external',
+    sideEffectClass: 'external', changesAccount: true,
     title: 'Install prompt registry skill',
     description: 'Import a skill bundle from a registry into the Happier library.',
     safety: 'danger',

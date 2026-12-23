@@ -39,7 +39,7 @@ export const PLUGIN_WEBHOOK_STATUS_ACTION_SPECS = lazyActionSpecArray(() => [{
   executionPlacement: 'client',
   requiredAuthority: 'present_user',
   safety: 'danger',
-  sideEffectClass: 'danger',
+  sideEffectClass: 'danger', changesAccount: true,
   placements: [],
   surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false, api: false },
   approvalInputCustody: 'live_only',
@@ -111,7 +111,7 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       rpc: false,
       ...(actionId === 'plugin.webhook.delivery.movePending' ? { api: false } : {}),
     },
-    sideEffectClass: readOnly ? 'read' : 'write',
+    sideEffectClass: readOnly ? 'read' : 'write', changesAccount: !readOnly,
     outputSchema: PluginWebhookActionOutputSchemasV1[actionId],
     ...(actionId === 'plugin.webhook.endpoint.ensure' ? {
       approvalResultCustody: 'live_only' as const,

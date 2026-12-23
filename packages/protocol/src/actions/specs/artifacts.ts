@@ -16,7 +16,7 @@ export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & R
   id, approval: { result: 'required' }, title: id === 'artifact.access.grants.list' ? 'List document sharing' : id === 'artifact.access.grants.set' ? 'Share document' : 'Remove document sharing',
   description: 'Manage sharing through the document kind owner and authenticated Artifact grants.',
   safety: id === 'artifact.access.grants.list' ? 'safe' : 'danger',
-  sideEffectClass: id === 'artifact.access.grants.list' ? 'read' : 'write',
+  sideEffectClass: id === 'artifact.access.grants.list' ? 'read' : 'write', changesAccount: id !== 'artifact.access.grants.list',
   // Anything a person can do here an agent can do too (owner rule; INT review F-18): the same
   // authority and approval policy as Session access grants, so widening access still asks. The
   // present user pressing Add or Remove in the share sheet is the confirmation, as for Session grants.
@@ -161,7 +161,7 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2], description: ARTIFACT_ACTION_COPY[id][1],
-    safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
+    safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write', changesAccount: ['artifact.public_link.create', 'artifact.public_link.update', 'artifact.public_link.revoke', 'artifact.public_link.join'].includes(id),
     // Agent issuance uses the answering App; a person at the CLI uses Account placement.
     requiredAuthority: 'account_automation', executionPlacement:
       id === 'artifact.publish_from_file' || id === 'artifact.export' ? 'machine' : 'account',

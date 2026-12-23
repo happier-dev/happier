@@ -32,7 +32,7 @@ function createMachineRebootActionSpecs() {
   description: 'Reboot this exact installation only after fresh maintenance admission and administrator authorization.',
   originalExecution: { daemonIngressSurfaces: ['ui'] },
   approval: { result: 'required' }, approvalScope: 'machine', approvalPolicy: { uiConfirmation: 'policy' },
-  safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [],
+  safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'machine', placements: [],
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
   toolExposure: { agent: 'discoverable_only' },
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: false },

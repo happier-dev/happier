@@ -197,7 +197,7 @@ function createActionOperationActionSpecs() {
   title: titles[id], description: summaries[id],
   safety: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'danger' : 'safe',
   returnsContent: id === PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1 ? 'clipboard' : 'none',
-  sideEffectClass: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'write' : 'read',
+  sideEffectClass: id === ACTION_OPERATION_CANCEL_ACTION_ID_V1 || id === ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1 ? 'write' : 'read', changesAccount: false,
   executionPlacement: id === 'projects.execution.output.open' ? 'client' : 'machine', placements: [],
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),

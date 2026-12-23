@@ -17,7 +17,7 @@ function createWorkspaceSyncActionSpecs() {
     machineRuntimeDemandForInput: controllerMachineRuntimeDemandForInput,
   } satisfies Pick<PreNormalizedActionSpec, 'executionPlacement' | 'originalExecution' | 'machineRuntimeDemandForInput'>;
   const relationshipCreate = {
-    id: 'workspace.sync.relationship.create', executionPlacement: 'machine', sideEffectClass: 'danger', approval: {result: 'required',flow: 'deferred'},
+    id: 'workspace.sync.relationship.create', executionPlacement: 'machine', sideEffectClass: 'danger', changesAccount: false, approval: {result: 'required',flow: 'deferred'},
     workspaceWrite: true,
     originalExecution: { accountRoot: 'allowed' },
     bindings: { mcpToolName: 'workspace_sync_relationship_create', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE },
@@ -93,7 +93,7 @@ function createWorkspaceSyncActionSpecs() {
   {
     id: 'workspace.sync.conflict.resolve', executionPlacement: 'machine', originalExecution: { accountRoot: 'allowed' },
     machineRuntimeDemandForInput: controllerMachineRuntimeDemandForInput,
-    sideEffectClass: 'danger', approval: {result: 'required',flow: 'deferred'},
+    sideEffectClass: 'danger', changesAccount: false, approval: {result: 'required',flow: 'deferred'},
     workspaceWrite: true,
     operation: {
       version: 1,
@@ -133,7 +133,7 @@ function createWorkspaceSyncActionSpecs() {
   relationshipCreate,
   {
     ...relationshipCreate,
-    id: 'workspace.sync.relationship.replace',
+    id: 'workspace.sync.relationship.replace', changesAccount: false,
     titleKey: "workspaceSync.replace.title",
     title: 'Replace workspace sync link',
     description: 'Stop the selected link and start a new synchronization history with the reviewed mode and content policy. Both folders stay in place.',
@@ -153,7 +153,7 @@ function createWorkspaceSyncActionSpecs() {
     outputSchema: WorkspaceSyncRelationshipCreateResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.relationship.disable', ...relationshipControlExecution, sideEffectClass: 'danger', approval: { result: 'required', flow: 'deferred' },
+    id: 'workspace.sync.relationship.disable', ...relationshipControlExecution, sideEffectClass: 'danger', changesAccount: false, approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' }, workspaceWrite: true,
     title: 'Pause workspace sync', description: 'Pause automatic syncing between two linked folders.',
     safety: 'danger', placements: [], bindings: { mcpToolName: 'workspace_sync_relationship_disable',
@@ -167,7 +167,7 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncRelationshipDisableActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.relationship.enable', ...relationshipControlExecution, sideEffectClass: 'danger', approval: { result: 'required', flow: 'deferred' },
+    id: 'workspace.sync.relationship.enable', ...relationshipControlExecution, sideEffectClass: 'danger', changesAccount: false, approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' }, workspaceWrite: true,
     title: 'Resume workspace sync', description: 'Resume automatic syncing between two linked folders.',
     safety: 'danger', placements: [], bindings: { mcpToolName: 'workspace_sync_relationship_enable',
@@ -181,7 +181,7 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncRelationshipEnableActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.relationship.flush', ...relationshipControlExecution, sideEffectClass: 'danger', approval: { result: 'required', flow: 'deferred' },
+    id: 'workspace.sync.relationship.flush', ...relationshipControlExecution, sideEffectClass: 'danger', changesAccount: false, approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'direct' }, workspaceWrite: true,
     title: 'Sync workspace now', description: 'Run one synchronization cycle between two linked folders.',
     safety: 'danger', placements: [], bindings: { mcpToolName: 'workspace_sync_relationship_flush',
@@ -195,7 +195,7 @@ function createWorkspaceSyncActionSpecs() {
     inputSchema: WorkspaceSyncRelationshipFlushActionInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'workspace.sync.relationship.terminate', ...relationshipControlExecution, sideEffectClass: 'danger', approval: { result: 'required', flow: 'deferred' },
+    id: 'workspace.sync.relationship.terminate', ...relationshipControlExecution, sideEffectClass: 'danger', changesAccount: false, approval: { result: 'required', flow: 'deferred' },
     approvalPolicy: { uiConfirmation: 'policy' },
     // The person decides on what happens to the folders, not on the Action's name.
     approvalPresentation: { summary: () => 'Sync will stop and the link between these folders will be removed. Files in both workspaces stay in place.' },

@@ -9,7 +9,7 @@ function createSessionPresentationActionSpecs() {
   {
     // Home's record and a client presentation; neither runs on the Session's Machine.
     id: 'session.update.post', approval: {result: 'required'}, agentMachineReach: 'outside', title: 'Post an update',
-    safety: 'safe', sideEffectClass: 'write', requiredAuthority: 'account_automation', executionPlacement: 'session',
+    safety: 'safe', sideEffectClass: 'write', changesAccount: false, requiredAuthority: 'account_automation', executionPlacement: 'session',
     placements: [], bindings: { mcpToolName: 'session_update_post', voiceClientToolName: 'session_update_post', rpcMethod: 'session.update.post' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     cli: { commands: [] },
@@ -25,7 +25,7 @@ function createSessionPresentationActionSpecs() {
     title: 'Present in the current Session',
     description: 'Apply one reversible Board, Companion, Chat, or Computer/Browser viewer presentation intent to the exact focused client bound to this Agent Session. This never mutates durable Board content or target execution.',
     safety: 'safe',
-    sideEffectClass: 'write',
+    sideEffectClass: 'write', changesAccount: false,
     requiredAuthority: 'account_automation',
     executionPlacement: 'session',
     placements: [],

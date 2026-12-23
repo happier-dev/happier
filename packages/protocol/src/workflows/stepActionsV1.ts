@@ -96,7 +96,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
     id: 'webhooks.call', approval: {result: 'required'}, titleKey: "workflows.actionTitles.callWebhook", title: 'Call a webhook',
     description: 'POST typed JSON through the host webhook destination policy. Retains the response; status 300 or higher fails.',
-    safety: 'danger', sideEffectClass: 'write', requiredAuthority: 'account_automation',
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation',
     executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'webhooks_call', rpcMethod: 'webhooks.call' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },
@@ -109,7 +109,7 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
     id: 'machines.command.run', approval: {result: 'required'}, titleKey: "workflows.actionTitles.runCommand", title: 'Run a command',
     description: 'Run literal shell syntax on the selected Machine in its project workspace. Dynamic values belong in JSON stdin or env. Retains exit code, stdout and stderr.',
-    safety: 'danger', sideEffectClass: 'danger', requiredAuthority: 'account_automation',
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, requiredAuthority: 'account_automation',
     executionPlacement: 'machine', placements: [],
     bindings: { mcpToolName: 'machines_command_run', rpcMethod: 'machines.command.run' },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: true, rpc: true },

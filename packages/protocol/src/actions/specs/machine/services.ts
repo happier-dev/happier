@@ -186,7 +186,7 @@ type ServiceActionSpec<Id extends MachineServiceActionId> = Omit<PreNormalizedAc
 };
 function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string, personDescription: string): ServiceActionSpec<Id> {
   const write = id === 'machines.services.watch' || id === 'machines.services.unwatch';
-  return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', approval: { result: 'none' },
+  return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', changesAccount: false, approval: { result: 'none' },
     approvalScope: 'machine', executionPlacement: 'machine', placements: [], approvalPolicy: { uiConfirmation: 'direct' },
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
     ...(write ? { requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine' } : {}),
@@ -232,7 +232,7 @@ function createMachineServiceActionSpecs() {
   originalExecution: { daemonIngressSurfaces: ['ui'] },
   requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
   description: 'Run reviewed literal arguments in the exact admitted current service or prepared Deployment candidate. Retains bounded redacted output without replaying an unknown dispatch.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'machine', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
   approval: { result: 'required' },
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
   toolExposure: { agent: 'discoverable_only' },
@@ -260,7 +260,7 @@ function createMachineServiceActionSpecs() {
   approvalScope: { subjectKinds: ['machine', 'environment'] },
   requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
   description: 'Start, stop or restart the exact admitted native service generation without recreating it.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'machine', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'machine', placements: [],
   approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'direct' },
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
   toolExposure: { agent: 'discoverable_only' },

@@ -231,6 +231,8 @@ type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec
 }>;
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
   danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
+  /** Requests to the Provider that keep nothing for the Account say `false`. */
+  changesAccount?: boolean;
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   const machineAdmission = readProviderMachineActionAdmissionV1(id);
@@ -246,7 +248,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
       return Object.keys(parsed.data).every(key => displayKeys.has(key)) ? 'safe' as const : 'danger' as const;
     } } : {}),
     returnsContent: 'none',
-    sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write',
+    sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write', changesAccount: options.changesAccount ?? !options.read,
     // Home, CLI and UI read the generic declaration; the Provider Action owner decides it.
     ...(machineAdmission || selectedConnectionInputKey ? { originalExecution: {
       ...(machineAdmission ? { machineAdmission } : {}),
@@ -279,13 +281,13 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
 function createProviderActionSpecsV1() {
   return [
   providerSpec(batchAction.submit, 'Submit Provider batch',
-    'Send a group of requests for asynchronous inference on the selected Provider connection.', { danger: true, external: true }),
+    'Send a group of requests for asynchronous inference on the selected Provider connection.', { danger: true, external: true, changesAccount: false }),
   providerSpec(batchAction.status, 'Check Provider batch status',
     'Read the current state and request counts for a Provider batch.', { read: true }),
   providerSpec(batchAction.results, 'Read Provider batch results',
     'Read a page of output and errors for a Provider batch.', { read: true }),
   providerSpec(batchAction.cancel, 'Cancel Provider batch',
-    'Ask the Provider to cancel a batch that supports cancellation.', { danger: true, external: true }),
+    'Ask the Provider to cancel a batch that supports cancellation.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.gateways.choose', 'Choose a gateway contribution',
     'Choose an admitted gateway contribution without creating a connection. Several candidates require an explicit qualified contribution key.', { read: true }),
   providerSpec('providers.connections.describe', 'List Provider connections',
@@ -315,7 +317,7 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.models.projection', 'Read models in the model picker',
     'See the models the model picker shows for an agent, across its Providers.', { read: true }),
   providerSpec('providers.models.refresh', 'Refresh Provider models',
-    'Ask a Provider for its current list of models.', { danger: true, external: true }),
+    'Ask a Provider for its current list of models.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.models.manual.add', 'Add Provider models by name',
     'Add or update manual models, optionally declaring their supported reasoning effort tiers.', {}),
   providerSpec('providers.models.manual.remove', 'Remove added Provider model',
@@ -331,13 +333,13 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.models.experimental.confirm', 'Allow experimental Provider model',
     'Confirm that a model not yet known to work with an agent may be used with it.', { danger: true, confirm: true }),
   providerSpec('providers.models.load', 'Load Provider model',
-    'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true }),
+    'Load a model on a Provider that runs models locally, so it is ready to answer.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.models.cancel_load', 'Cancel Provider model loading',
-    'Stop loading a model on a local Provider.', { danger: true, external: true }),
+    'Stop loading a model on a local Provider.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.models.unload', 'Unload Provider model instance',
-    'Remove a loaded instance from a local Provider by its exact instance ID.', { danger: true, external: true }),
+    'Remove a loaded instance from a local Provider by its exact instance ID.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.probe', 'Test Provider connection',
-    'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true }),
+    'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true, changesAccount: false }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',
     'Read current spend and credits for a saved Provider connection or a selected personal connected account source. Use Account scope for a saved connection with Account credentials.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',

@@ -52,6 +52,7 @@ type HomeDomainActionRowInput<
   description: string;
   safety: 'safe' | 'danger';
   sideEffectClass: 'read' | 'write' | 'external' | 'danger';
+  changesAccount?: PreNormalizedActionSpec['changesAccount'];
   returnsContent?: PreNormalizedActionSpec['returnsContent'];
   cliPath?: readonly string[];
   inputSchema: TInputSchema;
@@ -168,6 +169,7 @@ export function homeDomainActionRow<
       rpc: false,
     },
     sideEffectClass: spec.sideEffectClass,
+    ...(spec.changesAccount === undefined ? {} : { changesAccount: spec.changesAccount }),
     ...(spec.returnsContent === undefined ? {} : { returnsContent: spec.returnsContent }),
     inputHints: spec.inputHints ?? { fields: [] },
     inputSchema: spec.inputSchema,

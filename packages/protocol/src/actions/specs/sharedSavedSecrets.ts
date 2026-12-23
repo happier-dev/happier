@@ -127,7 +127,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
         'secrets.shared.delete': 'Delete a Saved Secret resource.',
       }[id],
       safety: READ_ACTIONS.has(id) ? 'safe' : 'danger',
-      sideEffectClass: READ_ACTIONS.has(id) ? 'read' : 'danger',
+      sideEffectClass: READ_ACTIONS.has(id) ? 'read' : 'danger', changesAccount: !READ_ACTIONS.has(id),
       cliPath: id.split('.').map((segment) => segment.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)),
       method: SHARED_SAVED_SECRET_ACTION_METHODS_V1[id],
       path: SHARED_SAVED_SECRET_ACTION_PATHS_V1[id],

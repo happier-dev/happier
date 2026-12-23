@@ -60,7 +60,7 @@ function createMachineAgentIsolationActionSpecs() {
     operationReentry: isolationReentry,
     permissionChanging: true, approvalScope: 'machine',
     description: 'Changes whether coding Agents run as a separate user after reviewing the exact target effects.',
-    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [], surfaces,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, executionPlacement: 'machine', placements: [], surfaces,
     approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'], uiConfirmation: 'policy' },
     approval: { result: 'required' }, toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Call machines.agentIsolation.preview first. Submit its exact policy, metadata version and plan digest. Changed effects require a fresh review; never silently approve new roots.' },

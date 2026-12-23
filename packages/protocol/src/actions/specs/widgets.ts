@@ -329,7 +329,7 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     ...(id === 'widgets.item.add' ? { safetyForInput: (input: unknown) =>
       readWidgetActionSurfaceV1(input)?.owner.kind === 'companion' ? 'safe' as const : 'danger' as const } : {}),
     returnsContent: 'none',
-    sideEffectClass: read || refresh ? 'read' : 'write',
+    sideEffectClass: read || refresh ? 'read' : 'write', changesAccount: false,
     executionPlacement: refresh || select ? 'client' : 'account',
     executionPlacements: refresh || select ? ['client'] : ['account', 'client'],
     executionPlacementForInput: (input: unknown) => refresh || select
@@ -382,7 +382,7 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
           : 'Read or author a reusable Account widget through the existing mode-aware Artifact owner.',
     safety: id === 'widgets.definition.update' || id === 'widgets.definition.delete' || id === 'widgets.definition.saveFromSession' ? 'danger' : 'safe',
     returnsContent: 'none',
-    sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: false, executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
@@ -400,7 +400,7 @@ export const WIDGET_SNAPSHOT_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
 }>)[] = lazyActionSpecArray(() => [{
   id: 'widgets.snapshot.post', approvalPolicy: { uiConfirmation: 'policy' }, approval: {result: 'required'}, title: 'Post a widget snapshot',
   description: 'Publish the exact previewed frozen output and as-of provenance as an inert shared Session Board item. The approved payload is never queried again.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', requiredAuthority: 'account_automation',
+  safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', requiredAuthority: 'account_automation',
   placements: [], bindings: { mcpToolName: 'widgets_snapshot_post', rpcMethod: 'widgets.snapshot.post' },
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
   toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
@@ -426,7 +426,7 @@ export const WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1: readonly (PreNormalizedActi
     id, approvalPolicy: { uiConfirmation: id === 'widgets.fragment.delete' ? 'policy' : 'direct' }, approval: { result: 'required' }, title: WIDGET_LAYOUT_FRAGMENT_ACTION_COPY[id][0], description: 'Read or author an Account saved group through its mode-aware Artifact owner. Adding it makes independent copies.',
     safety: id.endsWith('.update') || id.endsWith('.delete') ? 'danger' : 'safe',
     returnsContent: 'none',
-    sideEffectClass: read ? 'read' : 'write', executionPlacement: 'account', requiredAuthority: 'account_automation',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: false, executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },

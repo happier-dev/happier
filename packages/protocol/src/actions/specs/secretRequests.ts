@@ -29,7 +29,7 @@ export const SECRET_REQUEST_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
   description: 'Ask the person to provide a secret for commands in the current Session. Omit the value. Delivery returns a private file locator and the requested variable name.',
   safety: 'danger', approval: { flow: 'deferred', result: 'required' }, approvalPolicy: { agentDefault: 'authority' },
   approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('value'),
-  sideEffectClass: 'write', requiredAuthority: 'account_automation',
+  sideEffectClass: 'write', changesAccount: false, requiredAuthority: 'account_automation',
   executionPlacement: 'session', placements: [], surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: false, voice: false },
   originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
   bindings: { mcpToolName: 'secrets_request' },

@@ -93,7 +93,7 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
         ...(!accountMutation && !reports ? { voiceClientToolName: id.replaceAll('.', '_') } : {}) },
       surfaces: { ui: true, cli: true, agent: true, mcp: true,
         voice: !accountMutation && !reports, rpc: true },
-      sideEffectClass: read ? 'read' : 'write',
+      sideEffectClass: read ? 'read' : 'write', changesAccount: accountMutation,
       // A Role's inline Automations can carry literal launch environment values.
       ...(read ? { returnsContent: 'environment_values' as const } : {}),
       ...(voiceArgsExample ? { examples: { voice: { argsExample: voiceArgsExample } } } : {}),

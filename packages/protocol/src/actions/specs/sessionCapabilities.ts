@@ -111,7 +111,7 @@ function createSessionCapabilitiesActionSpecsV1() {
     cli: { commands: [{ path: ['session', 'capabilities'], positionals: ['sessionId'], visibility: 'canonical' },
       { path: ['session', 'capabilities', 'list'], positionalsBeforeLastSegment: ['sessionId'], visibility: 'canonical' }] },
   },
-  { ...common, id: 'session.capabilities.set', title: 'Change Session capabilities', safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+  { ...common, id: 'session.capabilities.set', title: 'Change Session capabilities', safety: 'danger', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account',
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     contextualDefaults: { sessionId: 'current_session' },
     approval: { result: 'required', flow: 'deferred' },

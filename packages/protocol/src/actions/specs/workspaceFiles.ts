@@ -36,7 +36,7 @@ function createWorkspaceFileActionSpecs() {
     title: 'Run a shell command in the Session workspace',
     description: 'Run a shell command in the calling Session’s managed workspace. The exit code and bounded output tails are returned. The optional cwd is relative to that workspace.',
     inputHints: { description: 'Run a shell command in the Session’s managed workspace. See its exit status and the end of its output.', fields: [], },
-    sideEffectClass: 'danger', safety: 'danger', placements: [],
+    sideEffectClass: 'danger', changesAccount: false, safety: 'danger', placements: [],
     bindings: { mcpToolName: 'workspace_files_exec', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC },
     surfaces: { ui: false, voice: false, agent: true, mcp: true, cli: false, rpc: true },
     inputSchema: z.strictObject({
@@ -93,7 +93,7 @@ function createWorkspaceFileActionSpecs() {
     title: 'Replace text in workspace files',
     description: 'Apply a reviewed replacement or restore its inverse edits only when the raw file hashes still match. Machine and root default to the calling session; supply both for another Machine or outside a session.',
     contextualDefaults: { rootPath: 'current_session_root' },
-    sideEffectClass: 'danger', safety: 'danger', placements: [],
+    sideEffectClass: 'danger', changesAccount: false, safety: 'danger', placements: [],
     bindings: { mcpToolName: 'workspace_files_replace', sdkMethod: 'workspace.files.replace.apply', rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_APPLY },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     inputSchema: WorkspaceFilesReplaceActionInputSchema,

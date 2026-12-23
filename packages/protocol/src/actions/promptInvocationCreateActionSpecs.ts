@@ -41,7 +41,7 @@ function createPromptInvocationCreateActionSpecs() {
   return [{
   id: 'prompts.invocation.create', approval: {result: 'required'}, title: 'Create a prompt shortcut',
   description: 'Add a slash shortcut to an existing prompt document in the admitted Account. Uses the current invocations catalog, canonical token validation and revision CAS; conflicts are not retried.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   cli: { acceptsServerId: true, commands: [] },
   approvalPolicy: { uiConfirmation: 'direct' },
@@ -58,7 +58,7 @@ function createPromptInvocationCreateActionSpecs() {
 }, {
   id: 'prompts.invocation.update', approval: { result: 'required' }, title: 'Edit a prompt shortcut',
   description: 'Update an existing slash shortcut at its observed catalog revision. Read prompts.invocations.list for its target and revision; conflicts are not retried.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   cli: { acceptsServerId: true, commands: [] },
   approvalPolicy: { uiConfirmation: 'direct' },
@@ -78,7 +78,7 @@ function createPromptInvocationCreateActionSpecs() {
   id: 'prompts.invocation.delete', approval: { result: 'required' }, title: 'Delete a prompt shortcut',
   confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
   description: 'Remove an existing slash shortcut at its observed catalog revision. The prompt document remains in the library. Conflicts are not retried.',
-  safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account', placements: [],
+  safety: 'danger', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   cli: { acceptsServerId: true, commands: [] },
   approvalPolicy: { uiConfirmation: 'policy' },

@@ -202,7 +202,7 @@ export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       ? 'Retire the reviewed personal copy relationship, optionally removing its separately reviewed root-custodied copy.'
       : read ? 'Read current worker settings or advisory status without waking a Machine or starting work.'
       : 'Change future Project work preferences or admission without cancelling or retargeting accepted work.',
-    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
+    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write', changesAccount: id === 'machines.worker.policy.set',
     ...(id === 'projects.worker.copy.retire' ? { operation: { version: 1 as const, visibility: 'activity' as const,
       progress: 'reported' as const, presentation: { onStart: 'current' as const } } } : {}),
     // Policy writes are Account-side key-holder operations; an offline guest is not their authority.
