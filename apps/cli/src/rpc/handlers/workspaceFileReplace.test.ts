@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import * as ripgrep from '@/integrations/ripgrep/index';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
 import * as filesystem from 'node:fs/promises';
 import { access, chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -850,4 +854,63 @@ describe('registered workspace replace transport', () => {
     expect(page).toMatchObject({ ok: true, coverage: 'partial', hasMore: false, files: [{ path: 'small.txt' }] });
     if (page.ok) expect(page.files).toHaveLength(1);
   });
+
+  it('runs replace preview ripgrep discovery with bounded threads and background scheduling', async () => {
+    await writeFile(join(root, 'sample.txt'), 'needle\n');
+    const spy = vi.spyOn(ripgrep, 'run');
+    try {
+      const response = await preview({ rootPath: root, query: 'needle', replacement: 'pin' });
+      expect(response).toMatchObject({ ok: true, files: [{ path: 'sample.txt' }] });
+      expect(spy).toHaveBeenCalledTimes(1);
+      const [args, options] = spy.mock.calls[0]!;
+      const threadsIdx = args.indexOf('--threads');
+      expect(threadsIdx).toBeGreaterThanOrEqual(0);
+      expect(Number(args[threadsIdx + 1])).toBeGreaterThanOrEqual(1);
+      expect(Number(args[threadsIdx + 1])).toBeLessThanOrEqual(2);
+      expect(options).toMatchObject({ scheduling: 'background' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('terminates a real rg child process in replace preview when context.deadlineAtMs expires', async () => {
+    const stalled = join(root, 'stalled-replace-deadline');
+    await filesystem.mkdir(stalled, { recursive: true });
+    const fifo = join(stalled, 'stall.fifo');
+    execFileSync('mkfifo', [fifo]);
+    let childPid: number | undefined;
+    const observedSource = {
+      ...localWorkspaceSource,
+      toolLaunch: (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+        if (request.tool === 'ripgrep') {
+          return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
+        }
+        return localWorkspaceSource.toolLaunch(request);
+      },
+      spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+        const child = localWorkspaceSource.spawn(request);
+        childPid = child.pid;
+        return child;
+      },
+    };
+    const isPidAlive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    const startedAt = Date.now();
+    try {
+      await expect(runWithWorkspaceSource(observedSource, () => previewWorkspaceFileReplace(
+        { rootPath: stalled, query: 'never-matches', replacement: 'x' },
+        stalled,
+        { kind: 'osUser' },
+        { signal: new AbortController().signal, deadlineAtMs: Date.now() + 250 },
+      ))).rejects.toMatchObject({ name: 'AbortError' });
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(childPid).toBeTypeOf('number');
+      await vi.waitFor(() => { expect(isPidAlive(childPid!)).toBe(false); }, { timeout: 2_000 });
+    } finally {
+      if (childPid !== undefined) {
+        try { process.kill(childPid, 'SIGKILL'); } catch { /* already exited */ }
+      }
+    }
+  }, 15_000);
 });
