@@ -1,6 +1,8 @@
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import 'fake-indexeddb/auto';
+import { NOTIFICATION_DESTINATION_INPUT_TYPE_V1, NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
+import type { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { t } from '@/text';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -69,7 +71,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable,
     publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
 const { TriggerRunsOnRow } = await import('./TriggerRunsOnRow');
 
@@ -3426,7 +3428,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         await screen.unmount();
     });
 
-    it('uses the delivery result even when a different destination hides message content', async () => {
+    it('retains the exact Email recipient from the scoped picker across saved digest edits', async () => {
         const { settingsDefaults } = await import('@/sync/domains/settings/settings');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
@@ -3446,7 +3448,12 @@ describe('Board digest sheet over the Account trigger owner', () => {
         const execute = vi.fn((_input: unknown) => ({ artifactId: 'digest-test', attemptedChannels: 1, deliveredChannels: 1 }));
         execute.mockReturnValueOnce({ artifactId: 'digest-test', attemptedChannels: 0, deliveredChannels: 0 });
         await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId, actionId: 'reports.board.digest', tokenEpoch: 0, execute });
-        const channel = { value: 'plugin/channel', label: 'Plugin channel' };
+        const channel = { value: 'happier.channel.email/alerts', label: 'Email' };
+        const mailbox = 'analytics@example.test';
+        const selected = NotificationDestinationSelectionV1Schema.parse({ channelId: channel.value, destination: {
+            connectionId: 'email-connection', endpoint: { kind: 'direct', audience: 'direct', id: mailbox },
+            newThread: { recipients: [mailbox], subject: 'Happier health alert' },
+        } });
         const optionsBoundary = await answerExternalActionAccountForHome(home, serverId, {
             machineId: project.machineId, actionId: 'action.options.resolve', tokenEpoch: 0,
             execute: () => ({ actionId: null, fieldPath: null,
@@ -3466,14 +3473,48 @@ describe('Board digest sheet over the Account trigger owner', () => {
         expect(execute).toHaveBeenCalledTimes(1);
         expect(screen.getTextContent()).not.toContain(t('boards.digest.testSent'));
 
-        await screen.pressByTestIdAsync('board-digest.to');
-        const optionId = `board-digest.to:${channel.value}`;
-        await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
-        await screen.pressByTestIdAsync(optionId);
-        await screen.pressByTestIdAsync('board-digest.test');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
-        expect(execute.mock.lastCall?.[0]).toMatchObject({ channels: [channel.value] });
-        await screen.unmount();
+        // The modal boundary carries the real Channels input form. Provider delivery remains at the Machine boundary.
+        const showModal = vi.spyOn(Modal, 'show');
+        try {
+            await screen.pressByTestIdAsync('board-digest.to');
+            const optionId = `board-digest.to:${channel.value}`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+            await screen.pressByTestIdAsync(optionId);
+            const readRecipientPicker = () => showModal.mock.calls.map(([modal]) => 'props' in modal ? modal.props as Pick<
+                Parameters<typeof presentActionInputForm>[0], 'form' | 'pickerContext'> : undefined)
+                .find(props => props?.form?.presentation.inputHints.fields.some(field =>
+                    field.inputType?.pluginId === NOTIFICATION_DESTINATION_INPUT_TYPE_V1.pluginId
+                    && field.inputType.localId === NOTIFICATION_DESTINATION_INPUT_TYPE_V1.localId));
+            await waitForHomeGovernance(() => expect(readRecipientPicker(), 'Email must open the Channels recipient picker').toBeDefined());
+            const picker = readRecipientPicker()!;
+            expect(picker.pickerContext).toMatchObject({ serverId: homeServerIdentityId, machineId: project.machineId });
+            await act(async () => { picker.form.replaceInput({ channel: selected }); await picker.form.submit(); });
+
+            await screen.pressByTestIdAsync('board-digest.test');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('boards.digest.testSent')));
+            expect(execute.mock.lastCall?.[0]).toMatchObject({ boardId: 'board-1', channelDestinations: [selected] });
+
+            await screen.pressByTestIdAsync('board-digest.submit');
+            await waitForHomeGovernance(() => expect(rows).toHaveLength(1));
+            expect(savedDigestInput(rows[0]!.id)).toMatchObject({ boardId: 'board-1', widgets: [{ widgetId: 'mrr' }], channelDestinations: [selected] });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).toBeNull());
+        } finally {
+            showModal.mockRestore();
+            await screen.unmount();
+        }
+
+        const saved = rows[0]!;
+        const reopened = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.findByTestId('board-digest.submit')).not.toBeNull());
+            await act(async () => reopened.changeTextByTestId('board-digest.message.field', 'Monday numbers'));
+            await reopened.pressByTestIdAsync('board-digest.submit');
+            await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.id).toBe(saved.id);
+            expect(rows[0]!.triggers.map(trigger => trigger.id)).toEqual(saved.triggers.map(trigger => trigger.id));
+            expect(savedDigestInput(saved.id)).toMatchObject({ message: 'Monday numbers', channelDestinations: [selected] });
+        } finally { await reopened.unmount(); }
     });
 
     it('lets the person pick between two digests an agent saved for the same Board', async () => {

@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -34,7 +34,7 @@ import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { useActiveServerAccountScope, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionReferenceTarget } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
@@ -77,6 +77,7 @@ import {
     isSessionLifecycleWhen,
     type SessionTriggerWhenKind,
     type ExecutableTriggerFormValue,
+    type NotificationSendTo,
     type TriggerFormValue,
     type TriggerRunsIn,
     type TriggerThenKind,
@@ -91,6 +92,10 @@ import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { presentNotificationDestinationSelection } from '@/components/plugins/actions/presentNotificationDestinationSelection';
+import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/accountActionDeps';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SessionTriggerPullRequestPicker } from './SessionTriggerPullRequestPicker';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
@@ -1084,6 +1089,7 @@ function ThenRows(props: Readonly<{
                         testID={`${props.testID}-send-to`}
                         options={props.sendToOptions}
                         selected={then.channels}
+                        machineId={props.machineId}
                         onChange={(channels) => props.onChange({ ...then, channels })}
                     />
                     {props.sendToFailure ? <SurfaceStateCard testID={`${props.testID}-send-to-failed`} kind="error" size="line"
@@ -1323,18 +1329,53 @@ function DoActionRows(props: Readonly<{
 export function SendToSelect(props: Readonly<{
     testID: string;
     options: readonly SendToOption[];
-    selected: readonly string[];
-    onChange: (channels: readonly string[]) => void;
+    selected: readonly NotificationSendTo[];
+    onChange: (selected: readonly NotificationSendTo[]) => void;
+    /** The Machine that sends, and so lists the recipients; any connected one when none is chosen yet. */
+    machineId: string | null;
     stackField?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
+    const [recipientsUnavailable, setRecipientsUnavailable] = React.useState(false);
+    const addressedLifetime = useWorkflowAccountLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = addressedLifetime === undefined ? activeLifetime : addressedLifetime;
     const accessoryLayout = useTriggerFieldLayout();
     const { options } = props;
     const labels = new Map(options.map((option) => [option.value, option.label]));
     const summary = props.selected.length === 0
         ? t('workflows.triggers.then.sendToDefault')
-        : props.selected.map((channel) => labels.get(channel) ?? channel).join(', ');
-    return (
+        : props.selected.map(({ channelId, destination }) => joinHappierFacts(labels.get(channelId) ?? channelId,
+            destination?.endpoint.label ?? destination?.endpoint.id)).join(', ');
+    const current = React.useRef(props);
+    current.current = props;
+    const choose = async (channelId: string) => {
+        setRecipientsUnavailable(false);
+        if (props.selected.some(entry => entry.channelId === channelId)) {
+            props.onChange(props.selected.filter(entry => entry.channelId !== channelId));
+            return;
+        }
+        // A channel a plugin adds sends to a chosen conversation or address; Channels owns that choice.
+        if (parseQualifiedPluginContributionKey(channelId) === null) {
+            props.onChange([...props.selected, { channelId }]);
+            return;
+        }
+        setOpen(false);
+        if (!lifetime) {
+            setRecipientsUnavailable(true);
+            return;
+        }
+        try {
+            const picked = await presentNotificationDestinationSelection({ channelId, isCurrent: () => lifetime.isCurrent(),
+                host: { serverId: lifetime.scope.serverId, accountLifetime: lifetime,
+                    machineId: props.machineId ?? resolveUiAccountActionFallbackMachineId(lifetime.scope) } });
+            if (picked.kind === 'notificationDestination') current.current.onChange([...current.current.selected, picked.channel]);
+            else if (picked.kind === 'unavailable') setRecipientsUnavailable(true);
+        } catch {
+            setRecipientsUnavailable(true);
+        }
+    };
+    return (<>
         <DropdownMenu
             testID={props.testID}
             open={open}
@@ -1344,13 +1385,13 @@ export function SendToSelect(props: Readonly<{
                 id: option.value,
                 testID: `${props.testID}:${option.value}`,
                 title: option.label,
-                checked: props.selected.includes(option.value),
+                checked: props.selected.some(entry => entry.channelId === option.value),
             }))}
-            onSelect={(id) => props.onChange(props.selected.includes(id)
-                ? props.selected.filter((channel) => channel !== id)
-                : [...props.selected, id])}
+            onSelect={(id) => { void choose(id); }}
             itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary,
                 itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout } }}
         />
-    );
+        {recipientsUnavailable ? <SurfaceStateCard testID={`${props.testID}-recipients-unavailable`} size="line" kind="unavailable"
+            title={t('workflows.bi.scheduledDestinationUnavailable')} /> : null}
+    </>);
 }

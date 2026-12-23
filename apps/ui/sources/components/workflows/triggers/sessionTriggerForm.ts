@@ -1,3 +1,4 @@
+import { NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -173,7 +174,7 @@ export type TriggerThenValue =
         sourceDefinition?: WorkflowDefinitionV1 }>
     /** One Action step with literal field values, its fields drawn from the Action's own input hints. */
     | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>> }>
-    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly string[] }>
+    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[] }>
     | Readonly<{ kind: 'runWorkflow'; ref: string | null; inputs: Readonly<Record<string, JsonValue>> }>
     /** Steps this popover does not author (several steps, an Action step): kept exactly as they are. */
     | Readonly<{ kind: 'kept'; target: TriggerTargetV1; inputs: Readonly<Record<string, JsonValue>> }>;
@@ -428,7 +429,7 @@ export function buildTriggerTarget(then: TriggerThenValue, scope: 'session' | 'a
                     input: {
                         message: { kind: 'literal', value: message },
                         ...(title.length === 0 ? {} : { title: { kind: 'literal', value: title } }),
-                        ...(then.channels.length === 0 ? {} : { channels: { kind: 'literal', value: [...then.channels] } }),
+                        ...Object.fromEntries(Object.entries(writeNotificationSendTo(then.channels)).map(([key, value]) => [key, { kind: 'literal', value }])),
                     },
                 }],
             });
@@ -451,10 +452,24 @@ function readLiteralString(binding: ActionBinding): string | null {
     return binding?.kind === 'literal' && typeof binding.value === 'string' ? binding.value : null;
 }
 
-function readLiteralStrings(binding: ActionBinding): readonly string[] {
-    return binding?.kind === 'literal' && Array.isArray(binding.value)
-        ? binding.value.filter((entry): entry is string => typeof entry === 'string')
-        : [];
+/** One Send to choice: the channel, and who receives it when that channel needs a recipient (an email address, a chat). */
+export type NotificationSendTo = ReturnType<typeof NotificationDestinationSelectionV1Schema.parse>;
+
+/** Send to as `notifications.notify_me` and the Board digest read it; no choice means the Account's notification settings. */
+export function writeNotificationSendTo(selected: readonly NotificationSendTo[]) {
+    if (selected.length === 0) return {};
+    return selected.some(entry => entry.destination !== undefined)
+        ? { channelDestinations: selected.map(entry => ({ ...entry })) }
+        : { channels: selected.map(entry => entry.channelId) };
+}
+
+export function readNotificationSendTo(input: Readonly<Record<string, unknown>>): readonly NotificationSendTo[] {
+    const entries = Array.isArray(input.channelDestinations) ? input.channelDestinations
+        : Array.isArray(input.channels) ? input.channels.map((channelId: unknown) => ({ channelId })) : [];
+    return entries.flatMap(entry => {
+        const parsed = NotificationDestinationSelectionV1Schema.safeParse(entry);
+        return parsed.success ? [parsed.data] : [];
+    });
 }
 
 /** Reads a target back as the Then it was written with; anything else is kept as it is. */
@@ -485,7 +500,8 @@ export function readTriggerThen(
                 kind: 'notifyMe',
                 message,
                 title: readLiteralString(only.input['title']) ?? '',
-                channels: readLiteralStrings(only.input['channels']),
+                channels: readNotificationSendTo(Object.fromEntries(Object.entries(only.input)
+                    .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))),
             };
         }
     }

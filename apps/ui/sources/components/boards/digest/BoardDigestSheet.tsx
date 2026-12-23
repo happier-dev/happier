@@ -259,6 +259,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                 <ScheduleRows testID="board-digest.when" when={value.when} onChange={next => {
                     if (next.kind === 'schedule') change({ when: next });
                 }} pairedField={<SendToSelect testID="board-digest.to" stackField selected={value.channels}
+                    machineId={value.project?.machineId ?? null}
                     onChange={next => change({ channels: next })}
                     options={channels.result?.kind === 'ready' ? channels.result.options : []} />} />
                 {/* The placeholder is the line the Action sends when this stays empty. */}

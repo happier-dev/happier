@@ -12,8 +12,11 @@ import {
     buildTriggerDefinition,
     buildTriggerExecutionTarget,
     buildTriggerTarget,
+    readNotificationSendTo,
     readTriggerThen,
     readTriggerWhen,
+    writeNotificationSendTo,
+    type NotificationSendTo,
     type TriggerWhenValue,
 } from '@/components/workflows/triggers/sessionTriggerForm';
 
@@ -22,7 +25,7 @@ export type BoardDigestSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'sc
 /** Everything the digest sheet edits: one schedule, recipients, the Machine, and the chosen widgets. */
 export type BoardDigestValue = Readonly<{
     when: BoardDigestSchedule;
-    channels: readonly string[];
+    channels: readonly NotificationSendTo[];
     /** Empty sends the Action's default line. */
     message: string;
     project: WorkflowProjectTargetV1 | null;
@@ -46,6 +49,7 @@ type DigestInput = Readonly<{
     boardId: string;
     widgets: readonly Readonly<{ widgetId: string }>[];
     channels?: readonly string[];
+    channelDestinations?: readonly NotificationSendTo[];
     message?: string;
     discloseSnapshotToHomeForRender?: true;
 }>;
@@ -54,7 +58,7 @@ function buildDigestInput(boardId: string, value: BoardDigestValue): DigestInput
     return {
         boardId,
         widgets: value.widgets.map(widgetId => ({ widgetId })),
-        ...(value.channels.length === 0 ? {} : { channels: [...value.channels] }),
+        ...writeNotificationSendTo(value.channels),
         ...(value.message.trim() === '' ? {} : { message: value.message }),
         ...(value.discloseToHome ? { discloseSnapshotToHomeForRender: true as const } : {}),
     };
@@ -103,7 +107,7 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
     const input = then.input;
     const value: BoardDigestValue = {
         when,
-        channels: Array.isArray(input['channels']) ? input['channels'].filter((entry): entry is string => typeof entry === 'string') : [],
+        channels: readNotificationSendTo(input),
         message: typeof input['message'] === 'string' ? input['message'] : '',
         project: set.project,
         widgets: readWidgetIds(input['widgets']),

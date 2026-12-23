@@ -377,8 +377,21 @@ describe('session trigger form', () => {
             pullRequest: { repository: link.repository, number: link.number } });
         expect(createDefaultWhen('ciFailed', [link, { ...link, number: 43 }])).toEqual({ kind: 'ciFailed', pullRequest: null });
     });
+    it('keeps the chosen recipient of a Notify me channel beside a channel that needs none', () => {
+        const mailbox = 'team@example.test';
+        const channels = [{ channelId: 'expo_push' }, { channelId: 'happier.channel.email/alerts', destination: {
+            connectionId: 'mail', endpoint: { kind: 'direct' as const, audience: 'direct' as const, id: mailbox },
+            newThread: { recipients: [mailbox], subject: 'Release' },
+        } }];
+        const target = buildTriggerTarget({ kind: 'notifyMe', message: 'Released', title: '', channels });
+        if (target?.kind !== 'inline') throw new Error('expected an inline target');
+        const [step] = target.definition.blocks;
+        expect(step?.kind === 'action' ? step.input : null).toEqual({ message: { kind: 'literal', value: 'Released' },
+            channelDestinations: { kind: 'literal', value: channels } });
+        expect(readTriggerThen(target)).toEqual({ kind: 'notifyMe', message: 'Released', title: '', channels });
+    });
     it('writes Notify me as one Notify me step: two Send to channels are both kept, none means your notification settings', () => {
-        const two = buildTriggerTarget({ kind: 'notifyMe', message: 'The review converged', title: '', channels: ['discord', 'push'] });
+        const two = buildTriggerTarget({ kind: 'notifyMe', message: 'The review converged', title: '', channels: [{ channelId: 'discord' }, { channelId: 'push' }] });
         expect(two?.kind).toBe('inline');
         if (two?.kind !== 'inline') return;
         const [step] = two.definition.blocks;
@@ -387,7 +400,7 @@ describe('session trigger form', () => {
             actionId: 'notifications.notify_me',
             input: { message: { kind: 'literal', value: 'The review converged' }, channels: { kind: 'literal', value: ['discord', 'push'] } },
         });
-        expect(readTriggerThen(two)).toEqual({ kind: 'notifyMe', message: 'The review converged', title: '', channels: ['discord', 'push'] });
+        expect(readTriggerThen(two)).toEqual({ kind: 'notifyMe', message: 'The review converged', title: '', channels: [{ channelId: 'discord' }, { channelId: 'push' }] });
 
         const none = buildTriggerTarget({ kind: 'notifyMe', message: 'Done', title: 'Payments', channels: [] });
         if (none?.kind !== 'inline') throw new Error('expected an inline target');
