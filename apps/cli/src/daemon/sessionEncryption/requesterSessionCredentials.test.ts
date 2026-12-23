@@ -1,7 +1,7 @@
 import { createProcessOwnershipReadFixture } from '@/daemon/processes/ownership/processOwnershipFixture.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
-import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { access, mkdtemp, rm, readFile, chmod, mkdir, writeFile, symlink } from 'node:fs/promises';
@@ -213,6 +213,7 @@ it.each(['alice', 'bob'])('keeps Workflow startup operation reads and recovery c
   const nativeCompletion = new Promise<void>(resolve => { finish = resolve; });
   const execution = operations.observeExecution({ actionId: 'session.spawn_new', actionRequestId: 'workflow:birth',
     input: { creationKey: 'workflow:birth', directory: { kind: 'path', path: '/workspace' }, observeSessionCommit: true,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId } },
     rpcContext: { requesterSessionBootstrap: prepared.admitted },
     // Native Session process completion is the external boundary; the operation owner/store remain real.
@@ -669,6 +670,8 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
         ? ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })
         : reply.code(403).send({ error: 'access_denied' }));
   }
+  // A protected guest Send asks Home only whether its admission needs a private matcher (cc109480856).
+  app.get(AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, async () => ({ status: 'ready' }));
   app.post('/v3/automations/runs/workflow-storage', async () => ({ runs: [] }));
   await app.ready();
   restore = installAxiosFastifyAdapter({ app, origin });
@@ -1318,6 +1321,10 @@ describe('requester Session lifecycle custody', () => {
     } finally { phases.mockRestore(); }
   });
   it.each(['plain', 'e2ee'] as const)('shares one in-flight Settings read across 16 identical requester admissions, then reads fresh again (%s)', async mode => {
+    // Invocation Settings reuse the disk projection only when the request origin is the configured Home.
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    reloadConfiguration();
+    onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     const secret = new Uint8Array(32).fill(31);
@@ -2188,7 +2195,9 @@ describe('requester Session lifecycle custody', () => {
         rpc.invokeLocal(method, request, { ...localOptions, ...options }) },
     });
     if (!deps.sessionOpen) throw new Error('Missing canonical Session open owner');
-    const resumeContext = { ...resumeAdmission, surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
+    // The caller is the requester's own CLI; admission belongs to the receiving Machine RPC. A caller context naming another
+    // person without their custody is refused by the shared transport (56ed2b52213).
+    const resumeContext = { callerInputConstraints: constraints, surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
     const resume = () => runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
       serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }, resumeContext));
     const resumed = await resume();
@@ -2536,6 +2545,7 @@ describe('requester Session lifecycle custody', () => {
         // Home signature verification terminates at this authenticated ingress.
         callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-handoff-continuation', binding: {
           accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+          admittedMachineRole: machineAdmission.role,
           serverIdentityId: homeId, machineId: 'machine', installationId: 'installation',
           actionId, requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
           handoffAdmission: { sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
@@ -2613,8 +2623,11 @@ describe('requester Session lifecycle custody', () => {
       readCredentials: async () => decodeStoredCredentials(JSON.parse(await readFile(daemonFile, 'utf8'))),
       workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: controller,
         bootstrap: async () => { throw new Error('Unexpected workspace materialization'); } }),
-      // Genuine target RPC boundary: source admission is observed before any target attempt.
-      callMachine: async () => { throw new Error('Unexpected target RPC'); },
+      // Genuine target RPC boundary: the target's capability preflight (1c5887800c6) precedes the source Start; nothing else may be called.
+      callMachine: async ({ method }) => {
+        if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) return { protocolVersion: 3, atomicTargetResume: false, targetCleanup: false };
+        throw new Error('Unexpected target RPC');
+      },
     });
     const before = host.requests.length;
     const input = { operationId: 'handoff-operation', actionInput: { sessionId, targetMachineId: 'destination', targetPath: '/target' },
