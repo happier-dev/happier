@@ -226,7 +226,7 @@ function createSkillActionSpecsV1() {
       ...(input.path ? { selectPaths: input.path } : {}), ...(input.dryRun ? { dryRun: true } : {}), ...(input.off ? { where: { kind: 'replace', rules: [] } } : {}) }; },
     commands: [{ path: ['skills', 'install'], positionals: ['source'], visibility: 'canonical' }] } },
   { ...skillSpec('skills.export', 'Export skills',
-    'Prepare selected library skills and their files for export.', true), cli: { acceptsServerId: true,
+    'Prepare selected library skills and their files for export.', true), returnsContent: 'download', cli: { acceptsServerId: true,
     inputSchema: z.strictObject({ names: z.array(z.string()).check(z.minLength(1)), out: z.string() }), bindInput: (raw: unknown) => ({ skillIds: readRecord(raw).names }),
     commands: [{ path: ['skills', 'export'], variadicPositional: 'names', visibility: 'canonical' }] } },
   { ...skillSpec('skills.updates.diff', 'Review a skill update',

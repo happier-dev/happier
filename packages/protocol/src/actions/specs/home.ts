@@ -287,7 +287,7 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomeEconomicsOverviewInputV1Schema, outputSchema: HomeEconomicsOverviewV1Schema,
   }),
   homeDomainActionRow({
-    id: HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, approval: { result: 'required' },
+    id: HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, approval: { result: 'required' }, returnsContent: 'download',
     title: 'Export Home Economics CSV',
     description: 'Export the Home’s revenue and costs for a selected period as a Home owner.',
     inputHints: { description: 'Export the Home’s revenue and costs for a selected period as a Home owner.', fields: [], },

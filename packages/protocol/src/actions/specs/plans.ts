@@ -596,6 +596,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     description: 'List the public supporter credits.',
     safety: 'safe',
     sideEffectClass: 'read',
+    returnsContent: 'none',
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'client',
@@ -827,7 +828,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { description: 'Read the account session retention summary.', title: 'Get retention summary', fields: [] },
   },
   {
-    id: 'session.export',
+    id: 'session.export', returnsContent: 'download',
     title: 'Export Sessions',
     description: 'Export one session, selected messages, or all sessions as Markdown or JSON. CLI export requires a connected Happier app, which saves the file on its device.',
     safety: 'safe',

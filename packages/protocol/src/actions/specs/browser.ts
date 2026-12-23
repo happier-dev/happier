@@ -724,7 +724,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.automation.timeline.get': 'none',
     'browser.automation.clipboardRead': 'clipboard',
     'browser.automation.download': 'download',
-    'browser.automation.getInteractionState': 'none',
+    'browser.automation.getInteractionState': 'screen_capture',
   },
   originalExecution: Object.fromEntries(BROWSER_BRIDGE_ACTION_IDS.map(actionId => [actionId, {
     daemonIngressSurfaces: ['cli'] as const,

@@ -46,8 +46,9 @@ approve the Action and it declares no confirmation text, Happier shows the descr
 marked as coming from the plugin, so declare a `confirmation` that says what happens.
 
 In 0.3 development source, set `returnsContent` to describe what the Action hands
-back from a computer. Use `files`, `clipboard`, `download`, or `screen` when the
-result carries that content. A plugin Action must declare `returnsContent: 'none'` and
+back. Use `files`, `clipboard`, `download`, or `screen_capture` when the result
+carries that content, and `environment_values` when it can include environment or
+header values a person entered. A plugin Action must declare `returnsContent: 'none'` and
 be a safe read or have no effect to qualify for the built-in Read only profile.
 Account content uses its existing encryption rules. Never use `returnsContent`
 to decide decryption.

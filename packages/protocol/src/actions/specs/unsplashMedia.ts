@@ -31,6 +31,7 @@ export const UNSPLASH_MEDIA_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.f
   homeDomainActionRow({
     ...read,
     id: UNSPLASH_MEDIA_ACTION_IDS_V1.acquire,
+    returnsContent: 'download',
     title: 'Acquire an Unsplash photo',
     description: 'Register an Unsplash download and return the linked image URL, attribution, and image bytes for offline use.',
     cliPath: ['media', 'unsplash', 'acquire'],

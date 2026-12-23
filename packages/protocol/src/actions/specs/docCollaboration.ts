@@ -17,7 +17,7 @@ type DocCollaborationActionSpec = {
 }[keyof typeof inputs];
 
 export const DOC_COLLABORATION_ACTION_SPECS_V1: readonly DocCollaborationActionSpec[] = lazyActionSpecArray(() => [
-  { id: 'doc.read', title: 'Read document',
+  { id: 'doc.read', returnsContent: 'none', title: 'Read document',
     description: 'Read an authorized prose Doc, including its document text, through the canonical Artifact reader. In a Doc passage thread, use the context docRef as ref; a supplied full revision must still be current. An unavailable comment count is explicit. Reading does not mark a Discussion read.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account',
     approval: { result: 'none' }, placements: [],

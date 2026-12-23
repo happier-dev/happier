@@ -639,7 +639,7 @@ function createExternalSessionActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.external.transcript.page', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'sessions.external.transcript.page', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Page external Session transcript',
     description: 'Read a bounded transcript page for an external provider session.',
     safety: 'safe',
@@ -681,7 +681,7 @@ function createExternalSessionActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.external.transcript.readAfter', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'sessions.external.transcript.readAfter', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     originalExecution: { sessionReceiver: 'linked_source_machine' },
     title: 'Read external Session transcript after cursor',
     description: 'Read bounded transcript deltas after a cursor for an external provider session.',

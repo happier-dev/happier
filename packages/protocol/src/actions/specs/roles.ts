@@ -92,6 +92,8 @@ export const ROLE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       surfaces: { ui: true, cli: true, agent: true, mcp: true,
         voice: !accountMutation && !reports, rpc: true },
       sideEffectClass: read ? 'read' : 'write',
+      // A Role's inline Automations can carry literal launch environment values.
+      ...(read ? { returnsContent: 'environment_values' as const } : {}),
       ...(voiceArgsExample ? { examples: { voice: { argsExample: voiceArgsExample } } } : {}),
       inputSchema: RoleActionTargetInputSchemasV1[id],
       outputSchema: RoleActionOutputSchemasV1[id],

@@ -80,7 +80,7 @@ export const PromptRegistryInstallInputSchema = lazyZodSchema(() => (<I extends 
 function createPromptDocumentActionSpecs() {
   return Object.freeze([
   {
-    id: 'prompt_doc.get', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'prompt_doc.get', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'Read prompt document',
     description: 'Read the current prompt document and its observed Artifact revision.',
     safety: 'safe',
@@ -208,7 +208,7 @@ function createPromptLibraryActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'prompts.library.list', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'prompts.library.list', returnsContent: 'none', executionPlacement: 'account', approval: {result: 'required'},
     title: 'List prompt library',
     description: 'List prompt document headers without fetching their bodies.',
     safety: 'safe',

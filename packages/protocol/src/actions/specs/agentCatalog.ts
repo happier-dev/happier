@@ -770,7 +770,8 @@ function createAcpBackendActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'agents.acp.backends.get', executionPlacement: 'account', approval: {result: 'required'},
+    // The saved agent definition can carry literal environment values.
+    id: 'agents.acp.backends.get', returnsContent: 'environment_values', executionPlacement: 'account', approval: {result: 'required'},
     title: 'Read custom ACP agent',
     description: 'Read one full Account-private configured ACP agent definition and its catalog revision.',
     safety: 'safe',

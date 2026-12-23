@@ -57,6 +57,9 @@ export const ActionPromptingSchema = lazyZodSchema(() => z.strictObject({
   agentGuidance: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ActionPrompting = z.infer<typeof ActionPromptingSchema>;
-/** Computer content returned by an Action, separate from Account encryption. */
-export const ActionReturnsContentV1Schema = lazyZodSchema(() => z.enum(['none', 'files', 'clipboard', 'download', 'screen_capture']));
+/**
+ * Content an Action hands back, separate from Account encryption. `environment_values` marks a
+ * saved definition that carries literal environment or header values a person entered.
+ */
+export const ActionReturnsContentV1Schema = lazyZodSchema(() => z.enum(['none', 'files', 'clipboard', 'download', 'screen_capture', 'environment_values']));
 export type ActionReturnsContentV1 = z.infer<typeof ActionReturnsContentV1Schema>;

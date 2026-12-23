@@ -35,6 +35,9 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
     ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
       ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     sideEffectClass: options.read ? 'read' as const : 'write' as const,
+    // A saved profile carries the literal environment values a person entered.
+    ...(options.read ? { returnsContent: id === 'launch_profiles.read' || id === 'launch_profiles.search'
+      ? 'environment_values' as const : 'none' as const } : {}),
     requiredAuthority: 'account_automation' as const,
     executionPlacement: options.placement ?? 'account', placements: [],
     surfaces: { ui: true, cli: !client, agent: true, mcp: !client, voice: options.voice ?? false, rpc: !client },

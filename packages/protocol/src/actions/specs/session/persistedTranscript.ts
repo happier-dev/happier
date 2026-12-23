@@ -188,7 +188,7 @@ export const SessionLogTailOutputSchema = lazyZodSchema(() => z.looseObject({
 function createPersistedTranscriptActionSpecs() {
   return Object.freeze([
   {
-    id: 'session.log.tail', executionPlacement: 'session', approval: {result: 'required'},
+    id: 'session.log.tail', returnsContent: 'none', executionPlacement: 'session', approval: {result: 'required'},
     title: 'Tail Session log',
     description: 'Read a bounded byte tail from an allowed session log file.',
     safety: 'safe',

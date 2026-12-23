@@ -257,8 +257,9 @@ function createMcpServerActionSpecsV1() {
       commands: [{ path: ['mcp', 'servers', 'sign-in'], positionals: ['itemId'], visibility: 'canonical' as const }] } },
   mcpSpec('mcp.servers.list', 'List MCP servers',
     'See the MCP servers saved in your account.', { read: true }),
-  mcpSpec('mcp.servers.read', 'Read MCP server',
-    'See one MCP server: how it starts and where it is used.', { read: true }),
+  // The explicit read opens literal environment and header values; the list omits them.
+  { ...mcpSpec('mcp.servers.read', 'Read MCP server',
+    'See one MCP server: how it starts and where it is used.', { read: true }), returnsContent: 'environment_values' as const },
   { ...mcpSpec('mcp.servers.tools.list', 'List MCP server tools',
     'See the tools checked for a server, their settings and approximate cost.', { read: true }),
     cli: { acceptsServerId: true, inputSchema: z.strictObject({ itemId: z.string().check(z.minLength(1)) }),
