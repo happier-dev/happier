@@ -97,8 +97,9 @@ it('leaves confirming a received Account key to a fresh daemon', async () => {
             encryptionKey: machineKey, encryptionVariant: 'dataKey' as const };
         const socket = createApiSessionSocketStub();
         bindApiSessionSocketMock(io, socket);
+        const onAccountKeyReceived = vi.fn();
         const connect = (installedCredentials: StoredCredentials | null) => new ApiMachineClient(token, machine, undefined, {
-            loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId, installedCredentials: installedCredentials! });
+            loadMachine: async () => machine, resolveCurrentServerIdentityId: () => homeId, installedCredentials: installedCredentials!, onAccountKeyReceived });
         const wake = async (client: InstanceType<typeof ApiMachineClient>, seq: number) => {
             await expect(client.resolveAuthenticatedAccountId()).resolves.toBe(accountId);
             const detach = client.readSessionHostAccountCurrentnessSource({ accountId, credentialEpoch: 0 })?.subscribe(() => {});
@@ -112,6 +113,7 @@ it('leaves confirming a received Account key to a fresh daemon', async () => {
             await wake(running, 2);
             await vi.waitFor(async () => expect((await readStoredCredentials())?.encryption).toMatchObject({
                 type: 'dataKey', contentRoot: deriveAccountContentRootV2(recoverySecret) }), { timeout: 10_000 });
+            await vi.waitFor(() => expect(onAccountKeyReceived, 'the replacement does not wait for a heartbeat').toHaveBeenCalledOnce());
         } finally { await running.shutdown(); }
         const saved = await readStoredCredentials();
         expect(receivedAccountKeyAfterStart(started!, saved!), 'the heartbeat replaces this daemon').toBe(true);
@@ -131,5 +133,6 @@ it('leaves confirming a received Account key to a fresh daemon', async () => {
             await wake(fresh, 4);
             await vi.waitFor(() => expect(acknowledged).toBe(true), { timeout: 10_000 });
         } finally { await fresh.shutdown(); }
+        expect(onAccountKeyReceived, 'the fresh daemon stays').toHaveBeenCalledOnce();
     });
 }, 90_000);

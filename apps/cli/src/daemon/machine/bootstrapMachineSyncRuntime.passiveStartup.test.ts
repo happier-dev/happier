@@ -1,4 +1,5 @@
 import '@/testkit/async/mockNodeTimers';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
-import type { DaemonState, Machine } from '@/api/types';
+import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { createServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { createActionExecutor, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
@@ -221,6 +222,55 @@ it('republishes Agent install facts once on the connect edge after a detect sett
     expect(inventoryPublications).toBe(2);
     await onConnect();
     expect(inventoryPublications).toBe(2);
+  } finally {
+    if (bootstrap) await retireMachineSyncRuntimeAttempt(bootstrap);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('publishes the installation key of an upgraded computer before it looks for installed Agents', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'bootstrap-installation-key-'));
+  const connect = vi.fn<ApiMachineClient['connect']>(() => {});
+  const { publicKey } = await readOrCreateInstallationIdentity();
+  // The content a 0.2 daemon published: it names no installation key.
+  const metadata = { host: 'upgraded', platform: 'linux', happyCliVersion: '0.2.29', homeDir: root, happyHomeDir: root, happyLibDir: root };
+  const published: Array<Readonly<{ inventory: boolean; metadata: MachineMetadata }>> = [];
+  const apiMachine = { ...createApiMachineTransportFixture(),
+    setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {}, connect,
+    updateDaemonState: async () => {},
+    updateMachineMetadata: async (handler: Parameters<ApiMachineClient['updateMachineMetadata']>[0],
+      options?: Parameters<ApiMachineClient['updateMachineMetadata']>[1]) => {
+      published.push({ inventory: options?.agentInventoryObservation !== undefined, metadata: handler(published.at(-1)?.metadata ?? metadata) });
+      return 'published';
+    },
+    emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {},
+    sendMachineLiveStreamRelayEnvelope: () => {},
+    getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
+  } as unknown as ApiMachineClient;
+  const machine: Machine = { id: 'upgraded-machine', encryptionMode: 'plain', metadata,
+    metadataVersion: 1, daemonState: null, daemonStateVersion: 0 };
+  let bootstrap: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
+  try {
+    bootstrap = await bootstrapMachineSyncRuntime({
+      cliVersion: 'test', machineId: machine.id, machine, preferredHost: 'host.local',
+      happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
+      takeoverRequested: false, isShuttingDown: () => false,
+      createConnectedApiMachine: () => apiMachine, attachTransferRuntimeStatePublisher: async () => {},
+      startAutomationWorkerForMachine: () => null, startMemoryWorkerForMachine: async () => null,
+      startVoiceInferenceWorkerForMachine: async () => null,
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      spawnSessionForInternalResume: async () => ({ type: 'success', sessionId: 'unused' }),
+      stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
+      loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+      directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+      connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+    });
+    const onConnect = connect.mock.calls[0]?.[0]?.onConnect;
+    if (!onConnect) throw new Error('Machine connect edge unavailable');
+    await onConnect();
+    expect(published.map(({ inventory, metadata: { installationPublicKey, happyCliVersion } }) => ({ inventory, installationPublicKey, happyCliVersion })))
+      .toEqual([{ inventory: false, installationPublicKey: publicKey, happyCliVersion: '0.2.29' },
+        { inventory: true, installationPublicKey: publicKey, happyCliVersion: 'test' }]);
   } finally {
     if (bootstrap) await retireMachineSyncRuntimeAttempt(bootstrap);
     await rm(root, { recursive: true, force: true });

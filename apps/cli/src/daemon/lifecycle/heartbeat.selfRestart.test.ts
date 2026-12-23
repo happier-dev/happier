@@ -107,6 +107,43 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
     }
   });
 
+  it('replaces the daemon as soon as its Account key arrived, but not in the middle of a Session start', async () => {
+    happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-key-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    mkdirSync(join(happyHomeDir, 'logs'), { recursive: true });
+    vi.resetModules();
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation(((handler: () => Promise<void>) => {
+      tick = handler;
+      return 1 as unknown as NodeJS.Timeout;
+    }) as typeof setInterval);
+    installVersion(happyHomeDir, '1.0.0');
+    let starting = true;
+    let quiescing = false;
+    const requestSelfRestart = vi.fn(async () => { quiescing = true; return { status: 'exited' as const }; });
+    let checkReplacement: (() => Promise<void>) | undefined;
+    const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+    startDaemonHeartbeatLoop({
+      trackedSessionsByKey: new Map(), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null,
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: Date.now(), startedWithCliVersion: '1.0.0',
+        runtimeId: 'runtime-key' },
+      currentCliVersion: '1.0.0',
+      isShuttingDown: () => quiescing,
+      renewCredentials: async () => true,
+      isSessionStarting: () => starting,
+      onReplacementCheckReady: check => { checkReplacement = check; },
+      requestSelfRestart,
+    });
+    await checkReplacement!();
+    await tick!();
+    expect(requestSelfRestart, 'the start finishes first').not.toHaveBeenCalled();
+
+    starting = false;
+    await Promise.all([checkReplacement!(), tick!()]);
+    expect(requestSelfRestart, 'one replacement, without waiting for a tick').toHaveBeenCalledOnce();
+  });
+
   it('uses the daemon startup budget for replacement verification by default', async () => {
     vi.resetModules();
 

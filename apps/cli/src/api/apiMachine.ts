@@ -610,6 +610,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     projectOpenReceiptPersistence?: Parameters<typeof createHostActionOperationRuntime>[0]['projectOpenReceiptPersistence'];
     /** The authenticated daemon's captured credential owner for admitted deployment children. */
     installedCredentials?: StoredCredentials;
+    /** This computer has just saved the Account key: only a fresh daemon uses it everywhere. */
+    onAccountKeyReceived?: () => void;
     /** Current daemon control listener port, published only after machine-control readiness. */
     controlPort?: number;
     predecessorDaemonPid?: number;
@@ -1932,7 +1934,7 @@ export class ApiMachineClient {
             void (async () => {
                 const authority = await captureRecipientPreparationAuthority(signal);
                 if (!authority || !await authority.isCurrent()) return;
-                // The heartbeat replaces this daemon; its successor confirms the key to the Home.
+                // This daemon is being replaced; its successor confirms the key to the Home.
                 if (receivedAccountKeyAfterStart(this.lifecycleDependencies.installedCredentials, authority.credential)) return;
                 const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                 if (!homeId || !await authority.isCurrent()) return;
@@ -1951,6 +1953,10 @@ export class ApiMachineClient {
                     JSON.stringify([homeId, authority.accountId, 'machine-root-ack', this.machine.id, wake, authority.transportGeneration]),
                     async () => {
                         await upgradeOwnMachineContentRoot({ ...input, installation });
+                        const stored = await readStoredCredentialsForServerId(machineRuntimeServerId);
+                        if (stored && receivedAccountKeyAfterStart(this.lifecycleDependencies.installedCredentials, stored)) {
+                            this.lifecycleDependencies.onAccountKeyReceived?.();
+                        }
                     },
                 );
             })().catch(error => {

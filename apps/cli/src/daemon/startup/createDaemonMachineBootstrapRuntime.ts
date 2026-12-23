@@ -300,6 +300,7 @@ export function createDaemonMachineBootstrapRuntime(
     resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
     refreshServerFeaturesSnapshot?: ApiMachineClientLifecycleDependencies['resolveServerFeaturesSnapshot'];
     onHomeGovernanceChanged?: ApiMachineClientLifecycleDependencies['onHomeGovernanceChanged'];
+    onAccountKeyReceived?: ApiMachineClientLifecycleDependencies['onAccountKeyReceived'];
     liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
     readActiveLiveStreamControlLease?: (leaseInput: Readonly<{
       streamId: string;
@@ -660,6 +661,7 @@ export function createDaemonMachineBootstrapRuntime(
               : {}),
             getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
             onHomeGovernanceChanged: params.onHomeGovernanceChanged,
+            onAccountKeyReceived: params.onAccountKeyReceived,
             onPublicProfileChanged: () => {
               if (connectedApiMachine !== apiMachine || (params.isPublicationQuiescing ?? params.isShuttingDown)()) return;
               params.publicProfileRefreshHandle?.trigger();

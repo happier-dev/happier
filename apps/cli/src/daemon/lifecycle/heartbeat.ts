@@ -95,6 +95,10 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   currentCliVersion: string;
   isShuttingDown?: () => boolean;
   renewCredentials?: () => Promise<boolean>;
+  /** A Session is starting here. Its start depends on this daemon, so a replacement waits for the next tick. */
+  isSessionStarting?: () => boolean;
+  /** Lets an owner that knows a replacement is due, such as a received Account key, ask for it before the next tick. */
+  onReplacementCheckReady?: (check: () => Promise<void>) => void;
   requestSelfRestart?: RequestDaemonSelfRestart;
 }>): NodeJS.Timeout {
   const {
@@ -194,6 +198,28 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
   void params.retireEndedRunnerOwnedState?.().catch(error => {
     logger.warn('[DAEMON RUN] Ended-runner state retirement at startup failed; the next runner exit retries it', { error });
   });
+
+  const replaceDaemonIfDue = async (): Promise<void> => {
+    const projectVersion = readInstalledCliVersion();
+    if (isShuttingDown?.() === true) return;
+    const credentialRenewed = await params.renewCredentials?.() ?? false;
+    // Nothing awaits between this decision and the restart owner closing Session admission.
+    if (isShuttingDown?.() === true || params.isSessionStarting?.() === true) return;
+    if (!credentialRenewed && (!projectVersion || projectVersion === currentCliVersion)) return;
+    logger.debug(credentialRenewed
+      ? '[DAEMON RUN] Account credential renewed, handing over to a fresh daemon connection'
+      : '[DAEMON RUN] Daemon is outdated, triggering self-restart with latest version');
+
+    await requestSelfRestart({
+      runtimeId: fileState.runtimeId,
+      expectedCliVersion: projectVersion ?? currentCliVersion,
+      ownPid: process.pid,
+      timeoutMs: restartVerifyTimeoutMs,
+      pollMs: restartVerifyPollMs,
+      takeover: true,
+    });
+  };
+  params.onReplacementCheckReady?.(replaceDaemonIfDue);
 
   const intervalHandle = setInterval(async () => {
     // During shutdown we must not mutate local daemon state (especially daemon.state.json),
@@ -333,26 +359,7 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
         });
       }
 
-      const projectVersion = readInstalledCliVersion();
-
-      if (isShuttingDown?.() === true) {
-        return;
-      }
-      const credentialRenewed = await params.renewCredentials?.() ?? false;
-      if (credentialRenewed || (projectVersion && projectVersion !== currentCliVersion)) {
-        logger.debug(credentialRenewed
-          ? '[DAEMON RUN] Account credential renewed, handing over to a fresh daemon connection'
-          : '[DAEMON RUN] Daemon is outdated, triggering self-restart with latest version');
-
-        await requestSelfRestart({
-          runtimeId: fileState.runtimeId,
-          expectedCliVersion: projectVersion ?? currentCliVersion,
-          ownPid: process.pid,
-          timeoutMs: restartVerifyTimeoutMs,
-          pollMs: restartVerifyPollMs,
-          takeover: true,
-        });
-      }
+      await replaceDaemonIfDue();
 
       // The idle glibc probe retained ~455 MB of its 513 MB release at +10m;
       // only another ~27 MB regrew by +20m. Reuse heartbeat instead of adding

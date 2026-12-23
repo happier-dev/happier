@@ -4815,6 +4815,10 @@ export async function startDaemonSessionControlRuntime(
                     abortSignal: shutdownCancellationDomains.daemonWorkSignal,
                     isShuttingDown: isRuntimePublicationQuiescing,
                   });
+                // This daemon is leaving; the Session's host is fine and the next daemon asks it.
+                if (serviceability.state === 'unknown' && serviceability.reason === 'shutdown') {
+                  return { action: 'error', result: projectDaemonSpawnUnavailable('daemon_draining', 'Daemon is draining') };
+                }
                 try {
                   await publishCurrentTerminalControlServiceability({
                     credentials: spawnParams.credentials,

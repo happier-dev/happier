@@ -1252,6 +1252,9 @@ export async function startDaemon(
     let resumeQuiescedMachineConnectionPublications = async (): Promise<void> => {};
     let resumeQuiescedMachineSyncStartup = async (): Promise<void> => {};
     let resumeQuiescedTransferStatePublication = async (): Promise<void> => {};
+    let replaceDaemonIfDue: (() => Promise<void>) | undefined;
+    // A confirmed successor is final: Session starts parked here are refused, and their messages go to it.
+    const releaseSessionStartsToSuccessor = async () => { admissionDrain.beginRetainedDrain(); };
     const quiescePluginChangesForLockHandoff = async () => {
       if (!pluginChangeService) {
         throw new Error('Daemon plugin-change service is unavailable for lock handoff');
@@ -1760,7 +1763,10 @@ export async function startDaemon(
             1_000,
             { min: 0, max: 5_000 },
           ),
-          ...(onReplacementConfirmed ? { onReplacementConfirmed } : {}),
+          onReplacementConfirmed: async () => {
+            await releaseSessionStartsToSuccessor();
+            await onReplacementConfirmed?.();
+          },
           retireOwnedRuntimeBeforeExit: retireRuntimeForSelfRestartHandover,
           ...withMachineConnectionHandover(successorServerUrls?.serverUrl),
           takeover: true,
@@ -4941,6 +4947,9 @@ export async function startDaemon(
           await flushProviderAccountUsagePersistence(0);
         },
         onHomeGovernanceChanged: refreshServerFeaturesAndBrowserRouteOwners,
+        onAccountKeyReceived: () => {
+          void replaceDaemonIfDue?.().catch(error => logger.warn('[DAEMON RUN] The daemon could not be replaced yet; the next heartbeat tries again', { error }));
+        },
         reconcileConnectedServicesProjection: reconcileConnectedServicesProjectionForPluginConsumers,
         subscribeConnectedAccountInvalidations:
           connectedAccountPurposeBindingRuntime.subscribeInvalidations,
@@ -5436,6 +5445,10 @@ export async function startDaemon(
         const renewed = await renewStoredCredentialsForActiveHome();
         return renewed !== null && (renewed.token !== credentials.token || receivedAccountKeyAfterStart(credentials, renewed));
       },
+      isSessionStarting: () => sessionLaunchActivity.hasInFlightRequests()
+        || (apiMachineForSessions?.getActiveRpcHandlerExecutions() ?? []).some(({ method }) =>
+          method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE),
+      onReplacementCheckReady: check => { replaceDaemonIfDue = check; },
       requestSelfRestart: async (selfRestartParams) =>
         await requestDaemonSelfRestartWithLockHandoff({
           getCurrentDaemonLockHandle: () => daemonLockHandle,
@@ -5448,6 +5461,7 @@ export async function startDaemon(
           requestShutdown,
           selfRestartParams: {
             ...selfRestartParams,
+            onReplacementConfirmed: releaseSessionStartsToSuccessor,
             retireOwnedRuntimeBeforeExit: retireRuntimeForSelfRestartHandover,
             ...withMachineConnectionHandover(),
           },

@@ -2351,6 +2351,11 @@ export async function sendSessionMessage(
         && resumeResult.requestDisposition === 'outcomeUnknown') {
         return { ok: true, sessionId, localId, waited: false, admissionResult };
       }
+      // This daemon is being replaced or stopped. Home keeps the accepted input, and the next daemon starts its Session.
+      if (!params.wait && (resumeResult.code === 'daemon_draining' || resumeResult.code === 'daemon_shutting_down')) {
+        return { ok: true, sessionId, localId, waited: false, ...(admissionResult ? { admissionResult } : {}),
+          ...(receiverDelivery ? { receiverDelivery } : {}) };
+      }
       // A settled launch failure closes the Pending delivery using its existing failure reason.
       // Keep holds, access refusals and timeouts on their own lifecycle paths.
       const authorityRefused = resumeResult.code === 'authority_unavailable'

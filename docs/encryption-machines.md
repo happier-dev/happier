@@ -334,8 +334,9 @@ backup password and the Cloudflare tunnel token of an E2EE Account:
   A missing or different binding refuses with `installation_key_unbound`, names
   the computer and seals nothing. Updating or restarting Happier there publishes
   the binding. A daemon that receives its content root while running saves
-  it and hands over to a fresh daemon within about 30 seconds; that one publishes
-  the binding and confirms the root to the Home.
+  it and hands over to a fresh daemon at once, or at a later heartbeat while a
+  Session is starting; that one publishes the binding and confirms the root to
+  the Home. A message sent meanwhile waits at the Home for the fresh daemon.
 - **Another person's computer.** This binding exists only for own computers. The
   Home vouches for the key and for whose computer it is (accepted 2026-11-23). The
   `deployments.bindings.set` and `deployments.environments.update` results

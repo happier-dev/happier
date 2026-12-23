@@ -2571,6 +2571,14 @@ export async function bootstrapMachineSyncRuntime(
       }
 
       const operation = runMachineReconnectPhase('metadata-publication', async () => {
+        // Requesters verify the Home-delivered installation key against this E2EE copy before sealing.
+        const installationPublicKey = readInstallationIdentityIfExistsSync()?.publicKey;
+        // A computer upgraded from 0.2 has no copy yet, and nobody can send it work until it does.
+        // Looking for the installed Agents takes seconds, so the key goes first.
+        const known = params.machine.metadata;
+        if (known && installationPublicKey && known.installationPublicKey !== installationPublicKey) {
+          await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, installationPublicKey }));
+        }
         const cliUpdate = params.readCliUpdateFacts?.();
         const cliSnapshot = await detectCliSnapshotOnDaemonPath({});
         const agentInventoryCheckedAt = Date.now();
@@ -2584,8 +2592,6 @@ export async function bootstrapMachineSyncRuntime(
             credentials: params.credentials, homeId: origin.serverIdentityId, machineId: origin.machineId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl() });
         }
-        // Requesters verify the Home-delivered installation key against this E2EE copy before sealing.
-        const installationPublicKey = readInstallationIdentityIfExistsSync()?.publicKey;
         const outcome = await connectedApiMachine.updateMachineMetadata((metadata) => {
           const base = (metadata ?? params.machine.metadata ?? {}) as Partial<MachineMetadata>;
           return refreshMachineMetadataForCurrentDaemon(base, {
