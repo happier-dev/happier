@@ -104,7 +104,7 @@ export const withMuseEngine: WithSimulatedEngine = run => withTempDir('happier-e
     await run({ agentId: 'muse', cwd, env, runtime: createMuseAgentRuntime(), model: `${PROVIDER}/muse-spark-1.3`, effort: 'low', effortOption: 'reasoning_effort',
       grantableTool: { name: 'network', input: { command: 'curl https://example.test' } },
       services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } }, vendor: {
-        prompts, steers, get stops() { return stops; },
+        prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
         async say(text) {
           const item = { itemId: `message-${++calls}`, kind: 'agentMessage', turnId: readLive().turnId };
           notify('item/started', { item: { ...item, revision: 1, status: 'inProgress', text: '' } });

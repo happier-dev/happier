@@ -16,6 +16,7 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
   let calls = 0;
   let refusal: string | null = null;
   let answerLost = false;
+  let running = 0;
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
@@ -25,8 +26,15 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
       const { threadId, turnId } = readNative();
       emitNotification('turn/completed', { threadId, turn: { id: turnId, ...turn } });
     };
+    const follow = <Start extends (...input: never[]) => Promise<{ wait(): Promise<unknown> }>>(start: Start) => (async (...input) => {
+      const process = await start(...input);
+      running += 1;
+      void process.wait().then(() => { running -= 1; });
+      return process;
+    }) as Start;
+    const processes: typeof exec = { ...exec, spawn: follow(exec.spawn), clients: { ...exec.clients, spawn: follow(exec.clients.spawn) } };
     await run({ agentId: 'codex', cwd: directory, runtime, env: launchEnvironment.values, model: MODEL, effort: 'high', effortOption: 'reasoning_effort',
-      services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {} } }, vendor: {
+      services: { exec: processes, logger: { debug() {}, info() {}, warn() {}, error() {} } }, vendor: {
         get prompts() {
           let resumed: string | null = null;
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
@@ -36,7 +44,7 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
           });
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
-        get stops() { return sent('turn/interrupt').length; },
+        get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
         async say(text) {
           const { threadId, turnId } = readNative();
           const item = { id: `message-${++calls}`, type: 'agentMessage', text };

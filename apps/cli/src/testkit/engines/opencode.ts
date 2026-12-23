@@ -39,6 +39,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   let turn: Turn | null = null;
   let status: Row = { type: 'idle' };
   let stops = 0;
+  let running = 0;
   let ids = 0;
   let refusal: string | null = null;
   let answerLost = false;
@@ -146,6 +147,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   const supervise = async (): Promise<ManagedServiceHandle> => {
     const streams = new Set<ReadableStreamDefaultController<Uint8Array>>();
     let alive = true;
+    running += 1;
     let reject: (reason: Error) => void;
     const stopped = new Promise<never>((_, fail) => { reject = fail; });
     void stopped.catch(() => undefined);
@@ -155,6 +157,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       stop() {
         if (!alive) return;
         alive = false;
+        running -= 1;
         if (turn?.server === server) { turn = null; status = { type: 'idle' }; }
         reject(new Error('The connection was closed'));
         for (const stream of streams) stream.close();
@@ -203,7 +206,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   await run({ agentId: 'opencode', cwd, runtime: await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
     agent: { id: 'opencode' }, signal: new AbortController().signal }), services: { exec, logger, storage, connectedAccounts, managedServices: { supervise } },
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', refusalEndsTurn: true, vendor: {
-      prompts, steers, get stops() { return stops; },
+      prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
       async finishTurn() {
         const running = readTurn();

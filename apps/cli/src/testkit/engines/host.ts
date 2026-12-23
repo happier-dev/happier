@@ -44,24 +44,39 @@ import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projec
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
+import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
+import { resolveSessionUserMessageRequestedAction } from '@/session/services/resolveSessionUserMessageRequestedAction';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import type { SimulatedEngine } from './types';
 
 export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied';
+
+/** What the sender asks for while the Agent works; null is a message without a choice, as Agents, Workflows and the CLI send it. */
+export type BusyChoice = 'add to turn' | 'wait for turn' | 'stop and send' | 'steer now' | null;
+const SESSION_CHOICE = { 'add to turn': 'steer_if_active', 'wait for turn': 'enqueue', 'stop and send': 'send_now', 'steer now': 'steer_now' } as const;
+const RUN_CHOICE = { 'add to turn': 'steer_if_supported', 'wait for turn': 'prompt', 'stop and send': 'interrupt', 'steer now': 'steer' } as const satisfies Record<string, ExecutionRunSendDelivery>;
 
 /** What a person can do with one Agent conversation, whichever way the host runs it. */
 export interface EngineConversation {
   /** Starts a turn; resolves once the host has handed the message over. */
   send(text: string): Promise<void>;
-  /** Sends into the running turn with the host's own default for a busy conversation. */
-  sendWhileBusy(text: string): Promise<void>;
+  /** Sends while the Agent works; rejects with the reason when the host refuses the message. */
+  sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
   answer(answer: PersonAnswer): Promise<void>;
+  /** Whether the App shows the Agent at work. */
+  readonly working: boolean;
+  /** How many requests wait for the person now. */
+  readonly openAsks: number;
   /** How often a person was asked so far. */
   readonly asked: number;
   stop(): Promise<void>;
-  /** Closes this conversation and opens it again with a further message. */
+  /** Closes this conversation and opens it again, from nothing but what was stored, with a further message. */
   reopen(text: string): Promise<EngineConversation>;
-  /** Everything the host has written for the person to read: the Session's transcript, or the Run's own output. */
+  /** Everything this opening has written for the person to read: the Session's transcript, or the Run's own output. */
   shown(): string;
   /** The model and effort the App names for this conversation. */
   shownChoice(): Readonly<{ model: string | null; effort: string | null }>;
@@ -121,11 +136,13 @@ const MCP_TOOLS: McpToolPolicyContext = {
 };
 
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. */
-export async function openSession(engine: SimulatedEngine, text: string, resume?: string): Promise<EngineConversation & {
+export async function openSession(engine: SimulatedEngine, text: string, stored?: Metadata): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   chooseEffort(effort: string): Promise<void>;
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
+  const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
+  if (stored && !resume) throw new Error('The vendor conversation was not stored with the Session');
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
   const written: unknown[] = [];
@@ -133,6 +150,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   let answered = 0;
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
   let lastMessage = '';
+  let turnOpen = false;
   const writeAgentRow = async (
     provider: unknown, body: { type?: unknown; message?: unknown }, options?: { meta?: { runtimeIssueV1?: { inputRejected?: true } } },
   ) => {
@@ -148,10 +166,13 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   const writeTurn = async (mutation: SessionTurnMutationV1) => {
     written.push(mutation);
     const status = mutation.action === 'complete' ? 'completed' : mutation.action === 'cancel' ? 'cancelled' : mutation.action === 'fail' ? 'failed' : null;
-    if (status) outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
+    if (mutation.action === 'begin') turnOpen = true;
+    if (!status) return;
+    turnOpen = false;
+    outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const session = createMutableApiSessionClientFixture({ sessionId: 'engine-session',
-    metadata: applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { rpcHandlerManager: rpc as never,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
@@ -180,10 +201,28 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
+  // Home's boundary: what the Session keeps for its next opening goes into its stored metadata.
+  const state = createCliRuntimeSessionStateBridge({ credentials: credentials as never, session, metadataPort: { update: async (_id, update) => {
+    await session.updateMetadata(metadata => update(metadata as never) as never);
+    return { ok: true, version: 1 };
+  } } });
+  if (opened.runtimeDescriptorV1) await state.engine.writeHappierField({ sessionId: session.sessionId, fieldId: 'identity.runtimeDescriptor',
+    value: opened.runtimeDescriptorV1, reason: 'reconciliation', metadataReason: 'runtime-identity-publication' });
+  const identity = subscribeSessionRuntimePublicationToMetadata({ session: session as never, sessionState: state.engine, runtime: operations,
+    providerSessionMetadataKey: plan.config.providerSessionMetadataKey });
+  const stopIdentityEvents = operations.subscribeRuntimeEvents(identity.observeRuntimeEvent);
+  let stopTurn: (() => void | Promise<void>) | null = null;
+  const refused = new Map<string, string>();
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
     isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
     canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: () => undefined,
+    rejectPromptBeforeProvider: ({ localIds, reason }) => { for (const id of localIds ?? []) refused.set(id, reason ?? 'refused'); },
+    interruptActiveTurn: async () => {
+      if (operations.canInterruptForPendingInput?.() === false) return { status: 'deferred_until_turn_end' };
+      await stopTurn!();
+      return { status: 'interrupted' };
+    },
     readStructuredInputDispatchServices: () => ({ sessionId: session.sessionId,
       reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input) }),
   } });
@@ -199,6 +238,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
+    setAbortRequestedCallback: callback => { stopTurn = callback; },
     config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
     deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
@@ -206,22 +246,40 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   void running.catch(() => undefined);
   let inputs = 0;
   let read = 0;
-  const send = async (message: string) => {
+  const deliver = (message: string, pending: object = {}) => {
     const seq = ++inputs;
-    receive!({ role: 'user', content: { type: 'text', text: message }, localId: `input-${seq}`, seq, meta: {
+    const localId = `input-${seq}`;
+    receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
       happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'default' } } } } as UserMessage);
+    return localId;
+  };
+  const send = async (message: string) => { deliver(message); };
+  // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
+  const sendWhileBusy = async (message: string, choice: BusyChoice) => {
+    const pendingRequestedAction: PendingRequestedActionV1 = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
+    const localId = await vi.waitFor(() => {
+      const foreground = !turnOpen ? 'ready'
+        : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';
+      const pendingProviderAction = resolvePendingPriorityInvocation(pendingRequestedAction.kind, foreground, true) ?? (foreground === 'ready' ? 'send' : null);
+      if (!pendingProviderAction) throw new Error('The message still waits for the end of the turn');
+      return deliver(message, { pendingRequestedAction, pendingProviderAction });
+    }, { timeout: 5_000 });
+    await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
+    if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);
   };
   const close = async () => {
     await vi.waitFor(() => { if (!termination) throw new Error('The Session has not started'); });
     termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     await running.catch(() => undefined);
+    stopIdentityEvents();
+    identity();
     models?.dispose();
     await registry.release();
     restoreHttp();
   };
   await send(text);
   return {
-    send, sendWhileBusy: send,
+    send, sendWhileBusy,
     async answer(answer) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
       const result = await rpc.handlers.get('permission')!(nativeChoice ? { id, nativeChoice }
@@ -229,13 +287,13 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
+    get working() { return turnOpen; },
+    get openAsks() { return countOpenAsks(readState()); },
     get asked() { return answered + countOpenAsks(readState()); },
-    stop: () => operations.cancelTurn('user'),
+    stop: async () => { await stopTurn!(); },
     async reopen(message) {
-      const providerSessionId = operations.readSessionIdentity().sessionId;
       await close();
-      if (!providerSessionId) throw new Error('The Session does not know its vendor conversation');
-      return await openSession(engine, message, providerSessionId);
+      return await openSession(engine, message, session.getMetadataSnapshot() as Metadata);
     },
     shown: () => JSON.stringify(written),
     readMetadata: () => session.getMetadataSnapshot(),
@@ -298,9 +356,8 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   const secretId = 'vendor-key';
   const displayName = 'Vendor key';
   const revision = 1;
-  const written: unknown[] = [];
   const accountId = 'fixture-account';
-  const host = new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
+  const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
     sendAcp: async (...row) => { written.push(row); },
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
@@ -318,6 +375,8 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   });
   let inputs = 0;
   const nextInput = () => `input-${++inputs}`;
+  const written: unknown[] = [];
+  const host = openHost(written);
   const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: accountId,
     intent: 'agent', modelSelection: null, modelId: engine.model,
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
@@ -326,62 +385,73 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
     getPermissionRequestStore: () => asks.store });
-  const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {
-    const result = await host.send(runId, { message, ...options });
-    if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`, { cause: result.failureCause });
-  };
-  const readTurn = () => {
-    const run = host.getPublic(runId);
-    return { run, turn: run?.inputTurns?.current ?? run?.inputTurns?.last };
-  };
-  // A resumed Run counts its turns from one again.
-  const turnKey = (run: NonNullable<ReturnType<typeof readTurn>['run']>, turn: { turnId: string }) => `${run.inputTurns!.occurrenceId}:${turn.turnId}`;
-  const reported = new Set<string>();
-  const conversation: EngineConversation = {
-    // A Run that ended, for example at a usage limit, is taken up again by its next message.
-    send: text => send(text, { localInputId: nextInput(), ...(host.getPublic(runId)?.status === 'running' ? {} : { resume: true }) }),
-    // What a message without an explicit choice asks for.
-    sendWhileBusy: text => send(text, { delivery: 'steer_if_supported' }),
-    async answer(answer) {
-      const { requestId, nativeChoice } = await readAnswer(asks.read, answer);
-      if (answer === 'approved_for_session' && !nativeChoice) {
-        throw new Error('The background Run does not offer a session approval choice');
-      }
-      const result = await host.completePermissionRequest(runId, nativeChoice
-        ? { requestId, nativeChoice }
-        : { requestId, approved: answer === 'approved' });
-      if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
-      answered++;
-    },
-    get asked() { return answered + countOpenAsks(asks.read()); },
-    async stop() {
-      const { run, turn } = readTurn();
-      if (!run?.inputTurns || !turn) throw new Error('No turn is running');
-      const result = await host.cancelCurrentTurn(runId, { occurrenceId: run.inputTurns.occurrenceId, turnId: turn.turnId });
-      if (!result.ok) throw new Error(`Stop was refused: ${JSON.stringify(result)}`);
-    },
-    async reopen(text) {
-      await host.stop(runId);
-      await send(text, { resume: true, localInputId: nextInput() });
-      return conversation;
-    },
-    shown: () => JSON.stringify([written, host.getPublic(runId)]),
-    shownChoice() {
-      const { modelId, reasoningEffort } = host.getPublic(runId)?.requestedConfiguration ?? {};
-      return { model: modelId ?? null, effort: reasoningEffort ?? null };
-    },
-    outcome: () => vi.waitFor(() => {
-      const { run, turn } = readTurn();
-      if (!run) throw new Error('The Run is gone');
-      if (run.lifecycle?.state === 'recovering') throw new Error('The Run is still being closed');
-      if (run.status === 'running' && (!turn || turn.state === 'active' || reported.has(turnKey(run, turn)))) throw new Error('The turn is still running');
-      if (turn) reported.add(turnKey(run, turn));
-      const state = turn && turn.state !== 'active' ? turn.state : run.status === 'cancelled' ? 'cancelled' : 'failed';
-      return { status: state, reason: turn?.error?.message ?? run.error?.message ?? '' };
-    }, { timeout: 5_000 }),
-    dispose: () => host.dispose(),
-  };
-  return conversation;
+  return converse(host, written);
+
+  function converse(host: ExecutionRunHostBridge, written: readonly unknown[]): EngineConversation {
+    const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {
+      const result = await host.send(runId, { message, ...options });
+      if (!result.ok) throw new Error(`${result.errorCode}: ${result.error}`, { cause: result.failureCause });
+    };
+    const readTurn = () => {
+      const run = host.getPublic(runId);
+      return { run, turn: run?.inputTurns?.current ?? run?.inputTurns?.last };
+    };
+    // A resumed Run counts its turns from one again.
+    const turnKey = (run: NonNullable<ReturnType<typeof readTurn>['run']>, turn: { turnId: string }) => `${run.inputTurns!.occurrenceId}:${turn.turnId}`;
+    const reported = new Set<string>();
+    const conversation: EngineConversation = {
+      // A Run that ended, for example at a usage limit, is taken up again by its next message.
+      send: text => send(text, { localInputId: nextInput(), ...(host.getPublic(runId)?.status === 'running' ? {} : { resume: true }) }),
+      sendWhileBusy: (text, choice) => send(text, choice ? { delivery: RUN_CHOICE[choice] } : {}),
+      async answer(answer) {
+        const { requestId, nativeChoice } = await readAnswer(asks.read, answer);
+        if (answer === 'approved_for_session' && !nativeChoice) {
+          throw new Error('The background Run does not offer a session approval choice');
+        }
+        const result = await host.completePermissionRequest(runId, nativeChoice
+          ? { requestId, nativeChoice }
+          : { requestId, approved: answer === 'approved' });
+        if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
+        answered++;
+      },
+      get working() { return host.getPublic(runId)?.turnInFlight === true; },
+      get openAsks() { return countOpenAsks(asks.read()); },
+      get asked() { return answered + countOpenAsks(asks.read()); },
+      async stop() {
+        const { run, turn } = readTurn();
+        if (!run?.inputTurns || !turn) throw new Error('No turn is running');
+        const result = await host.cancelCurrentTurn(runId, { occurrenceId: run.inputTurns.occurrenceId, turnId: turn.turnId });
+        if (!result.ok) throw new Error(`Stop was refused: ${JSON.stringify(result)}`);
+      },
+      async reopen(text) {
+        await host.stop(runId);
+        await host.dispose();
+        // Another process of the computer knows this Run only from what was stored.
+        const rows: unknown[] = [];
+        const next = openHost(rows);
+        await next.recoverRetainedRuns();
+        const reopened = converse(next, rows);
+        await reopened.send(text);
+        return reopened;
+      },
+      shown: () => JSON.stringify([written, host.getPublic(runId)]),
+      shownChoice() {
+        const { modelId, reasoningEffort } = host.getPublic(runId)?.requestedConfiguration ?? {};
+        return { model: modelId ?? null, effort: reasoningEffort ?? null };
+      },
+      outcome: () => vi.waitFor(() => {
+        const { run, turn } = readTurn();
+        if (!run) throw new Error('The Run is gone');
+        if (run.lifecycle?.state === 'recovering') throw new Error('The Run is still being closed');
+        if (run.status === 'running' && (!turn || turn.state === 'active' || reported.has(turnKey(run, turn)))) throw new Error('The turn is still running');
+        if (turn) reported.add(turnKey(run, turn));
+        const state = turn && turn.state !== 'active' ? turn.state : run.status === 'cancelled' ? 'cancelled' : 'failed';
+        return { status: state, reason: turn?.error?.message ?? run.error?.message ?? '' };
+      }, { timeout: 5_000 }),
+      dispose: () => host.dispose(),
+    };
+    return conversation;
+  }
 }
 
 /** The same engine, whose conversations throw when the host closes them. */

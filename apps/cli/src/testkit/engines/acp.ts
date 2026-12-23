@@ -261,8 +261,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           capabilities: { supportsLoadSession: true, supportsModes: 'unknown' as const, supportsModels: 'unknown' as const, supportsConfigOptions: 'unknown' as const, promptImageSupport: 'unknown' as const } } } : {}),
         ...(agentId === 'gemini' ? { launchSecret: { name: 'GEMINI_API_KEY', value: 'gemini-fixture-key' } } : {}),
         services: { exec, settings, connectedAccounts, logger: { debug() {}, info() {}, warn() {}, error() {} } },
+        readLiveRelayClients: () => sockets.size,
         model: 'chosen-model', effort: 'low', effortOption, ...(!wire.continueAfterDenial ? { refusalEndsTurn: true } : {}), vendor: {
-          prompts, steers, get stops() { return stops; },
+          prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           async say(text) {
             if (wire.journal === 'kimi') {
               const { sessionId, turnId } = readLive();

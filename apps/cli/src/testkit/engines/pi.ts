@@ -23,6 +23,7 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
   let live: Native | null = null;
   let answer = '';
   let stops = 0;
+  let running = 0;
   let calls = 0;
   let conversations = 0;
   let refusal: string | null = null;
@@ -83,13 +84,16 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
       return reply();
     });
     if (refusal !== null) native.finish(exited({ kind: 'exit', exitCode: 1 }, refusal));
-    return native.spawn(spec);
+    const client = await native.spawn(spec);
+    running += 1;
+    void client.wait().then(() => { running -= 1; });
+    return client;
   };
   const { services } = hostBoundaries().context;
   await run({ agentId: 'pi', cwd, runtime: await createPiAgentRuntime({ plugin: { id: 'happier.agent.pi', version: '0.0.0' },
     agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
     model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
-      prompts, steers, get stops() { return stops; },
+      prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
       async finishTurn() {
         // Pi reads steered messages before its next answer, and no turn of it ends without an answer.

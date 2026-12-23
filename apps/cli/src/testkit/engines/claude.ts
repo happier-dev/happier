@@ -33,6 +33,7 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   let stops = 0;
+  let running = 0;
   const owners = createSessionHostServiceOwners();
   let startHook: Parameters<NativeAgentSessionHostServiceOwners['sessionHooks']['startServer']>[0]['onSessionHook'] | undefined;
   let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
@@ -75,7 +76,10 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
     args = request.launch.args ?? [];
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
     turnRunning = started = false;
-    return await base.clients.spawn(request as never);
+    const client = await base.clients.spawn(request as never);
+    running += 1;
+    void client.wait().then(() => { running -= 1; });
+    return client;
   }) as typeof base.clients.spawn } };
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
@@ -85,7 +89,7 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
     transcripts: { ...owners.transcripts, fileFollow: { follow: async input => { followed = input; return await owners.transcripts.fileFollow.follow(input); } } },
   }, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
-    prompts, steers, get stops() { return stops; },
+    prompts, steers, get stops() { return stops; }, get running() { return running; },
     say: text => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
       message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }] } }),
     finishTurn: () => result({}),

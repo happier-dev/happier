@@ -27,6 +27,8 @@ export interface SimulatedVendor {
   readonly steers: readonly string[];
   /** How often the vendor was told to stop the running turn. */
   readonly stops: number;
+  /** How many of its processes are alive. */
+  readonly running: number;
   /** Answer text of the running turn. */
   say(text: string): Promise<void>;
   finishTurn(): Promise<void>;
@@ -48,6 +50,8 @@ export type SimulatedEngine = Readonly<{
   runtime: AgentRuntime;
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
   services: { readonly [Service in keyof PluginServices]?: object };
+  /** Outstanding relay clients when the fixture already owns a process transport. */
+  readLiveRelayClients?: () => number;
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
   /** What the plugin declares about its connected accounts; needed for a Run on one. */
