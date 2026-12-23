@@ -12,6 +12,7 @@ import { homeCollectionHref } from '@/components/settings/server/collection/home
 import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SetupSteps } from '@/components/ui/setupBlocks/SetupSteps';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -35,12 +36,26 @@ export type AccountCertificateIdentityItemProps = AccountCertificateIdentityInpu
 
 function failureMessage(code: string): string {
     switch (code) {
-        case 'identity_unavailable': return t('settingsAccount.certificateConnectedElsewhere');
+        case 'identity_unavailable': return t('settingsAccount.certificateElsewhereSummary');
         case 'last_login_method': return t('settingsAccount.certificateLastLoginMethod');
         case 'destination_unavailable': return t('settingsAccount.connectionNotOffered');
         case 'certificate_required': return t('welcome.certificateRequiredBody');
         default: return identityAdministrationFailureMessage(code);
     }
+}
+
+/**
+ * "Connected to another account" (Plan 2 AS4, lab as3 taken): what to do, one numbered step at a time, under the row
+ * that says nothing was changed.
+ */
+function CertificateElsewhereSteps() {
+    const steps = React.useMemo(() => [
+        { key: 'sign-in', title: t('settingsAccount.certificateElsewhereStepSignIn'), detail: t('settingsAccount.certificateElsewhereRecovery') },
+        { key: 'disconnect', title: t('settingsAccount.certificateElsewhereStepDisconnect') },
+        { key: 'return', title: t('settingsAccount.certificateElsewhereStepReturn') },
+        { key: 'connect', title: t('settingsAccount.certificateElsewhereStepConnect') },
+    ], []);
+    return <SetupSteps steps={steps} plain testID="settings-account-identity-mtls-elsewhere" />;
 }
 
 /** Why a linked certificate can't be disconnected now, as the row says it; null when it can. */
@@ -84,6 +99,9 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
                 subtitle={failure ?? (state.canConnect
                     ? t('settingsAccount.certificateConnectHint')
                     : t('settingsAccount.connectionNotOffered'))}
+                subtitleLines={0}
+                bottomElement={state.failure?.code === 'identity_unavailable' ? <CertificateElsewhereSteps /> : undefined}
+                bottomElementInset="text"
                 mode="info"
                 showChevron={false}
                 icon={icon}
@@ -168,7 +186,7 @@ export function AccountCertificateIdentityItem(props: AccountCertificateIdentity
                     tone="strong"
                     onPress={() => router.push(teamAuthenticationPath(teamAddress) as never)}
                 />
-            ) : undefined}
+            ) : state.failure?.code === 'identity_unavailable' ? <CertificateElsewhereSteps /> : undefined}
             bottomElementInset="text"
             rightElementOutsidePressable
             rightElement={busy ? undefined : addAnotherWay ? (
