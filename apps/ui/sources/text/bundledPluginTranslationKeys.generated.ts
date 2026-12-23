@@ -3885,6 +3885,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.tabs.comments'
     | 'plugins.gitlab.ui.tabs.overview'
     | 'plugins.gitlab.ui.tabs.pipelines'
+    | 'plugins.gitlab.ui.tabs.review'
     | 'plugins.gitlab.ui.tabs.reviews'
     | 'plugins.gitlab.ui.tabs.workSessions'
     | 'plugins.inspector.description'
@@ -5058,6 +5059,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.trendPartial'
     | 'plugins.telemetry.exceptions.trendWindow'
     | 'plugins.telemetry.exceptions.verification.historyUnavailable'
+    | 'plugins.telemetry.exceptions.verification.incompleteCoverage'
     | 'plugins.telemetry.exceptions.verification.inconclusive'
     | 'plugins.telemetry.exceptions.verification.noTraffic'
     | 'plugins.telemetry.exceptions.verification.observedTraffic'
@@ -10385,6 +10387,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.tabs.comments",
   "plugins.gitlab.ui.tabs.overview",
   "plugins.gitlab.ui.tabs.pipelines",
+  "plugins.gitlab.ui.tabs.review",
   "plugins.gitlab.ui.tabs.reviews",
   "plugins.gitlab.ui.tabs.workSessions",
   "plugins.inspector.description",
@@ -11558,6 +11561,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.trendPartial",
   "plugins.telemetry.exceptions.trendWindow",
   "plugins.telemetry.exceptions.verification.historyUnavailable",
+  "plugins.telemetry.exceptions.verification.incompleteCoverage",
   "plugins.telemetry.exceptions.verification.inconclusive",
   "plugins.telemetry.exceptions.verification.noTraffic",
   "plugins.telemetry.exceptions.verification.observedTraffic",
