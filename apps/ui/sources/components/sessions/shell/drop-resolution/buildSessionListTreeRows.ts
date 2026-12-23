@@ -1,6 +1,7 @@
 import type { TreeContainerDropZone, TreeRow, WindowBounds } from '@/components/ui/treeDragDrop';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { resolveSessionListGroupOrderScope } from '@/sync/domains/session/organization/sections';
 import { buildSessionListFolderOrderItemKey } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
 import {
     buildSessionWorkspaceOrderItemKey,
@@ -346,7 +347,7 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
                 containerId: rowId,
                 kind: 'children',
                 rootId: root.rootId,
-                groupKey: groupKey || container.groupKey,
+                groupKey: groupKey ? resolveSessionListGroupOrderScope({ groupKey }) : container.groupKey,
                 parentRowId: rowId,
                 folderId: item.folderId,
                 depth: depth + 1,
@@ -380,9 +381,12 @@ export function buildSessionListTreeRows(params: BuildSessionListTreeRowsParams)
             // The list projection owns the order scope. Without folder projection, Project rows
             // keep their Project group key; inventing a folder-root key writes an invisible order.
             const groupKey = typeof item.groupKey === 'string' ? item.groupKey.trim() : '';
-            if (!folderId && groupKey && activeRoot.groupKey !== groupKey) {
-                activeRoot = { ...activeRoot, groupKey };
-                registerContainer(containerMetadataById, activeRoot);
+            if (!folderId && groupKey) {
+                const orderScope = resolveSessionListGroupOrderScope({ groupKey, folderProjectGroupKey: item.folderProjectGroupKey });
+                if (activeRoot.groupKey !== orderScope) {
+                    activeRoot = { ...activeRoot, groupKey: orderScope };
+                    registerContainer(containerMetadataById, activeRoot);
+                }
             }
             // Membership and visible placement differ for pins and filed children under a lead.
             // The list's projected group owns geometry; folderId remains the stored assignment.

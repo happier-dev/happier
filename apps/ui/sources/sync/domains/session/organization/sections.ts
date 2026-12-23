@@ -76,6 +76,21 @@ export function readSessionProjectFolderGroupScope(scopeKey: string): Readonly<{
         : null;
 }
 
+/**
+ * The stored order one list group belongs to. The folder list draws a Project under its own private group keys: the
+ * Project root keeps the Project group's order, and a Project folder keeps its section's.
+ */
+export function resolveSessionListGroupOrderScope(group: Readonly<{
+    groupKey: string;
+    folderProjectGroupKey?: string;
+}>): string {
+    const folder = readSessionProjectFolderGroupScope(group.groupKey);
+    if (!folder) return group.groupKey;
+    return folder.folderId === null
+        ? group.folderProjectGroupKey ?? group.groupKey
+        : buildSessionSectionGroupKey({ serverId: folder.serverId, sectionId: folder.folderId });
+}
+
 export function readLegacySessionFolderGroupScope(scopeKey: string): Readonly<{ serverId: string; sectionId: string | null }> | null {
     const scope = readSessionProjectFolderGroupScope(scopeKey);
     return scope ? { serverId: scope.serverId, sectionId: scope.folderId } : null;

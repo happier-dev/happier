@@ -57,6 +57,7 @@ import { buildSessionProjectGroupingIdentity, resolveSessionProjectGroupingKeyPa
 import { buildSessionWorkspaceFallbackOrderKey, readSessionWorkspaceFallbackIdentity } from './sessionWorkspaceOrderKeys';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { createSessionFolderWorkspaceIdentityV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { resolveSessionListGroupOrderScope } from '@/sync/domains/session/organization/sections';
 import { normalizeSessionFolderWorkspaceRef } from '@/sync/domains/session/folders/workspaceRefs';
 import { applySessionFolderTreeToSessionListIndex, type SessionListFolderTreeProjection } from '@/sync/domains/session/folders/sessionListFolders';
 import {
@@ -978,7 +979,7 @@ function applySessionOnlyGroupOrdering(
     orderByGroupKey: Readonly<Record<string, ReadonlyArray<string> | undefined>>,
 ): SessionListIndexItem[] {
     const sessionsByScope = new Map<string, {
-        groupKey: string;
+        orderKeys: ReadonlyArray<string> | undefined;
         items: Array<Extract<SessionListIndexItem, { type: 'session' }>>;
     }>();
 
@@ -990,14 +991,17 @@ function applySessionOnlyGroupOrdering(
         const scopeKey = resolveSessionOrderingScopeKey(item);
         if (!scopeKey) continue;
         if (!sessionsByScope.has(scopeKey)) {
-            sessionsByScope.set(scopeKey, { groupKey, items: [] });
+            // A predecessor stored a Project root's order under the drawn group key itself.
+            const orderKeys = orderByGroupKey[resolveSessionListGroupOrderScope({
+                groupKey, folderProjectGroupKey: item.folderProjectGroupKey,
+            })] ?? orderByGroupKey[groupKey];
+            sessionsByScope.set(scopeKey, { orderKeys, items: [] });
         }
         sessionsByScope.get(scopeKey)!.items.push(item);
     }
 
     const reorderedByScope = new Map<string, Array<Extract<SessionListIndexItem, { type: 'session' }>>>();
-    for (const [scopeKey, { groupKey, items }] of sessionsByScope.entries()) {
-        const keys = orderByGroupKey[groupKey];
+    for (const [scopeKey, { orderKeys: keys, items }] of sessionsByScope.entries()) {
         if (!keys || keys.length === 0) continue;
         reorderedByScope.set(scopeKey, reorderSessionItemsByKeys(items, keys));
     }

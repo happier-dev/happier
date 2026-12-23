@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest';
+
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { renderSessionFolderTreeFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
+import { applyGroupOrderUpdate } from '@/components/sessions/shell/commit/applyGroupOrderUpdate';
+import { buildSessionListTreeRows } from '@/components/sessions/shell/drop-resolution/buildSessionListTreeRows';
+import { computeVisibleSessionListIndex } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
+import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
+import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { sessionAddressKey } from '../sessionAddress';
+import type { SessionSection } from './sections';
+import { buildSessionOrganizationReorderRequestFromGroupOrder, type SessionOrganizationOrderItemAddress } from './viewState';
+
+const serverId = 'home-a';
+const projectKey = { serverId, projectKey: 'garden' };
+const workspace = { t: 'workspaceRef', serverId, workspaceRefId: 'garden' } as const;
+const groupKey = projectGroupIdentityKey(projectKey);
+const itemKey = (sessionId: string) => sessionAddressKey({ serverId, sessionId });
+const addresses: Record<string, SessionOrganizationOrderItemAddress> = Object.fromEntries(['first', 'second']
+    .map(sessionId => [itemKey(sessionId), { itemKind: 'session', serverId, sessionId }]));
+const section: SessionSection = { address: { serverId, sectionId: 'spikes' }, sortKey: 'a0', project: workspace,
+    display: { status: 'available', value: { name: 'Spikes', icon: null } } };
+
+describe('Session order inside a Project drawn by the folder list', () => {
+    it.each([
+        ['at the Project root', {}],
+        ['in a Project folder', { [itemKey('first')]: 'spikes', [itemKey('second')]: 'spikes' }],
+    ] as const)('keeps a Session moved above another one %s', async (_place, assignmentsBySessionKey) => {
+        const source: SessionListIndexItem[] = [
+            { type: 'header', headerKind: 'project', title: 'garden', serverId, groupKey, projectKey, workspace },
+            ...['first', 'second'].map((sessionId): SessionListIndexItem => ({ type: 'session', serverId, sessionId,
+                groupKind: 'project', groupKey, projectKey, workspace })),
+        ];
+        const projected = renderSessionFolderTreeFixture({ source, sections: [section], assignmentsBySessionKey }).items;
+        const tree = buildSessionListTreeRows({ items: projected });
+        const row = (sessionId: string) => {
+            const found = [...tree.rowMetadataById.values()].find(metadata => metadata.sessionId === sessionId);
+            if (!found) throw new Error(`Missing row ${sessionId}`);
+            return found;
+        };
+        let written: Record<string, string[]> = {};
+        await applyGroupOrderUpdate({ tree, currentMap: {}, movedRowId: row('second').rowId,
+            containerId: row('first').containerId, beforeRowId: row('first').rowId,
+            setSessionListGroupOrderV1: async next => { written = next; } });
+        const stored = Object.fromEntries(Object.entries(written).flatMap(([scopeKey, itemKeys]) => {
+            const request = buildSessionOrganizationReorderRequestFromGroupOrder({ serverId, scopeKey, itemKeys,
+                orderItemAddressByItemKey: addresses });
+            return request ? [[request.scopeKey, request.entries.map(entry => itemKey(entry.itemKey))]] : [];
+        }));
+
+        const listed = computeVisibleSessionListIndex({ source: projected, hideInactiveSessions: false,
+            resolveSessionRow: (_home, id) => createSessionListRenderableSessionFixture({ id }),
+            pinnedSessionKeysV1: [], sessionListGroupOrderV1: stored, nowMs: 20,
+            sessionListAttentionPlacementV1: 'inPlace', presentation: { enabled: false, presentation: 'grouped' } });
+
+        expect(listed?.flatMap(item => item.type === 'session' ? [item.sessionId] : [])).toEqual(['second', 'first']);
+    });
+});
