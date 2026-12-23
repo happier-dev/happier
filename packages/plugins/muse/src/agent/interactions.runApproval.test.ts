@@ -28,7 +28,7 @@ it.each(['approved', 'denied', 'policy-denied', 'ceiling-denied', 'native-observ
     const interactions = createMuseInteractions({ context: fixture.context, command,
         permissions: {
             getMode: () => 'default',
-            settleObservedDecision: request => scope.settleObservedDecision({ ...request,
+            settleObservedDecision: request => scope.handler.settleObservedDecision({ ...request,
                 owner: { kind: 'plugin', pluginId: 'happier.agent.muse' },
             }),
             requestDecision: (request, options) => requestNativePermissionDecision({ request,

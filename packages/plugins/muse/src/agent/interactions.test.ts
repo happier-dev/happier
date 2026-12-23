@@ -131,10 +131,12 @@ it('retains Allow once only after the native ACK even when the turn completes fi
         await session.send({ inputIds: ['allow-input'], input: { text: 'Run the captured harmless command.' },
             delivery: { kind: 'newTurn', turnId: 'allow-turn' } });
         await fixture.waitForAudit(audit => audit.receiptCount === 1);
-        const entry = Object.entries(fixture.host.getAgentStateSnapshot()?.requests ?? {})[0];
-        const nativeChoices = entry?.[1].nativeChoices;
-        if (!entry || !nativeChoices) throw new Error('Expected native approval');
-        const [id] = entry;
+        // The host publishes the card after Muse has its request receipt.
+        const [id, nativeChoices] = await vi.waitFor(() => {
+            const entry = Object.entries(fixture.host.getAgentStateSnapshot()?.requests ?? {})[0];
+            if (!entry?.[1].nativeChoices) throw new Error('Expected native approval');
+            return [entry[0], entry[1].nativeChoices] as const;
+        });
         expect(deriveActivitySummaryFromAgentState(fixture.host.getAgentStateSnapshot()).pendingPermissionRequestCount).toBe(1);
         const response = invokeHomeRpc(fixture, RPC_METHODS.SESSION_PERMISSION_RESPOND, { id, approved: true, decision: 'approved',
             nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'allow_once' } });
