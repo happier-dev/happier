@@ -125,11 +125,12 @@ describe('exact requester pending activation target (real SQLite)', () => {
             expect(browserSocket.emit).not.toHaveBeenCalled();
             expect(requesterSocket.emit).not.toHaveBeenCalled();
             expect(await db.accountChange.count({ where: { accountId: f.custodian.id } })).toBe(custodianChanges);
-            expect(summary?.sqlCount).toBe(17);
+            // One of them reads the requester's own access class on a shared Machine.
+            expect(summary?.sqlCount).toBe(18);
             const reads = (table: string) => enqueueSql?.sqlFingerprints
                 ?.filter(statement => statement.verb === 'SELECT' && statement.table === table)
                 .reduce((sum, statement) => sum + statement.count, 0);
-            expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([7, 1]);
+            expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([5, 2]);
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
     });
 
@@ -242,7 +243,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
     });
 
     it.each(['before materialization', 'after materialization'] as const)(
-        'settles materialized input after Machine grant withdrawal without resending and refuses a fresh input (%s)', async withdrawal => {
+        'starts no turn for a withdrawn guest, settles an already started one and refuses a fresh input (withdrawn %s)', async withdrawal => {
         const f = await fixture();
         const protectedInput = protectedContent();
         const input = { ...f.input, content: protectedInput.content };
@@ -262,11 +263,20 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: null,
             } });
         };
-        if (withdrawal === 'before materialization') await withdraw();
-        expect(await materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
-            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority }))
-            .toMatchObject({ ok: true, didMaterialize: true });
-        if (withdrawal === 'after materialization') await withdraw();
+        const materialize = () => materializeNextPendingMessage({ actorUserId: f.requester.id, sessionId: f.session.id,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        if (withdrawal === 'before materialization') {
+            await withdraw();
+            expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1 });
+            // The person keeps the words; nothing reaches the Agent.
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: input.localId } } }))
+                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+            expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
+            expect(await enqueuePendingMessage({ ...f.input, localId: randomUUID() })).toMatchObject({ ok: false });
+            return;
+        }
+        expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true });
+        await withdraw();
         expect(await settlePendingInputAdmission({ actorUserId: f.requester.id, sessionId: f.session.id,
             localId: input.localId, publisherAuthority, decision: { kind: 'admit', finalContent } }))
             .toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
@@ -326,7 +336,8 @@ describe('exact requester pending activation target (real SQLite)', () => {
         expect(await enqueuePendingMessage({ ...input, localId: randomUUID() })).toMatchObject({ ok: false });
     });
 
-    it.each(['kept', 'removed'] as const)('reconciles a stopped receiver’s claimed Follow after its route is %s', async (route) => {
+    it.each([['kept', 'wake'], ['removed', 'wake'], ['removed', 'next_turn']] as const)(
+        'reconciles a stopped receiver’s claimed Follow after its route is %s (claimed %s)', async (route, claimed) => {
         const f = await fixture();
         const source = await db.session.create({ data: { accountId: f.requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const authentication = createPresentUserSessionAccessAuthentication();
@@ -350,6 +361,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
             occurrences.push({ delivery, original: { sourceSessionId: source.id, sourceMessage }, event: { kind } });
         }
         occurrences.push({ delivery: 'wake', original: { sourceSessionId: source.id, sourceTurn }, event: { kind: 'finished' } });
+        occurrences.sort((left, right) => Number(right.delivery === claimed) - Number(left.delivery === claimed));
         const originals: { localId: string; delivery: 'wake' | 'next_turn'; finalContent: ReturnType<ReturnType<typeof protectedContent>['finalContent']> }[] = [];
         for (const occurrence of occurrences) {
             const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, ...occurrence });
@@ -363,7 +375,6 @@ describe('exact requester pending activation target (real SQLite)', () => {
         }
         const laterInput = { ...f.input, localId: randomUUID(), requestedAction: { v: 1, kind: 'enqueue' } as const };
         expect(await enqueuePendingMessage(laterInput)).toMatchObject({ ok: true });
-        if (route === 'removed') expect(await removeSessionFollowSource(follow)).toEqual({ ok: true, value: { changed: true } });
         await db.session.update({ where: { id: f.session.id }, data: {
             metadata: JSON.stringify(clearSessionExplicitStopV1FromMetadata(stopped, 'receiver-stop')),
         } });
@@ -380,8 +391,17 @@ describe('exact requester pending activation target (real SQLite)', () => {
         const accepted = (localId: string) => resolveAcceptedPendingDelivery({ actorUserId: f.requester.id,
             sessionId: f.session.id, localId, publisherAuthority });
         const cancellation = { ok: true, result: { status: 'rejected', code: 'session_input_cancelled' } };
-        for (const [index, original] of originals.entries()) {
-            expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+        // The first original is claimed; removing the route withdraws the ones still waiting at once.
+        expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: originals[0]?.localId } });
+        if (route === 'removed') {
+            expect(await removeSessionFollowSource(follow)).toEqual({ ok: true, value: { changed: true } });
+            for (const waiting of originals.slice(1)) {
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+                    sessionId: f.session.id, localId: waiting.localId,
+                } } })).toMatchObject({ status: 'discarded', discardedReason: 'session_input_cancelled' });
+            }
+        }
+        for (const original of originals.slice(0, 1)) {
             const admitted = await reconcile(original);
             if (route === 'kept' || original.delivery === 'wake') {
                 expect(admitted).toMatchObject({ ok: true, result: { status: 'accepted', localId: original.localId } });
@@ -392,12 +412,12 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 expect(await reconcile(original)).toMatchObject({ ok: true, result: { status: 'alreadyAccepted', localId: original.localId } });
                 return;
             }
-            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 3 - index });
+            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 1 });
             const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
                 sessionId: f.session.id, localId: original.localId,
             } } });
             expect(row).toMatchObject({ status: 'discarded', discardedReason: 'session_input_cancelled' });
-            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 3 - index });
+            expect(await reconcile(original)).toMatchObject({ ...cancellation, pendingCount: 1 });
             const replayedRow = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
                 sessionId: f.session.id, localId: original.localId,
             } } });

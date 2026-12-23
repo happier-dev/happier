@@ -40,10 +40,13 @@ it('preserves owner-enabled input wake for Use-only public Send without granting
 
 it.each([
     ...[true, false].flatMap(managed => (['default', 'enqueue', 'send_now'] as const)
-        .map(kind => ({ managed, kind, wakeOnAcceptedMessage: true }))),
-    { managed: true, kind: 'default' as const, wakeOnAcceptedMessage: false },
+        .map(kind => ({ managed, kind, wakeOnAcceptedMessage: true, selected: true }))),
+    { managed: true, kind: 'default' as const, wakeOnAcceptedMessage: false, selected: true },
+    // Without a chosen computer a person's own words wait in Home Pending; nothing is sent to a Machine.
+    ...[true, false].map(managed => ({ managed, kind: 'default' as const, wakeOnAcceptedMessage: true, selected: false })),
+    { managed: true, kind: 'default' as const, wakeOnAcceptedMessage: false, selected: false },
 ])(
-    'admits public Session Send through Home and wakes only an opted-in managed guest (managed=$managed, input=$kind, wake=$wakeOnAcceptedMessage)', async ({ managed, kind, wakeOnAcceptedMessage }) => {
+    'admits public Session Send through Home and wakes only an opted-in managed guest (managed=$managed, input=$kind, wake=$wakeOnAcceptedMessage, computer selected=$selected)', async ({ managed, kind, wakeOnAcceptedMessage, selected }) => {
     const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
     const delivered: unknown[] = [];
@@ -51,7 +54,7 @@ it.each([
     let managedId = '';
     let receive: RpcHandler | undefined;
     let connectGuest: (() => Promise<void>) | undefined;
-    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true,
+    const server = await startWorkflowApprovedOperationServer({ workflowSessions: true, requireE2ee: true,
         e2ee: { contentPublicKey: publicKey,
             encodeMachine: (key, value) => encodeBase64(encrypt(key, 'dataKey', value)),
             decodeMachine: (key, value): unknown => decrypt(key, 'dataKey', decodeBase64(value)) },
@@ -137,11 +140,13 @@ it.each([
         await withConfiguredDaemonTestHome({ prefix: 'managed-send-now-' }, async () => {
             const credentials = { token: server.token, credentialProvenance: 'stored_session' as const,
                 encryption: { ...material, publicKey } };
+            // The guest's daemon connects with the Sign-in its own Machine is bound to.
+            const guestCredentials = { ...credentials, token: guest.token };
             await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
                 installationId: guest.installationId, createdAt: Date.now(),
                 publicKey: encodeBase64(guest.keys.publicKey, 'base64url'),
                 privateKey: encodeBase64(guest.keys.secretKey, 'base64url') }), { mode: 0o600 });
-            const api = await runWithServerHttpBaseUrl(server.baseUrl, () => ApiClient.create(credentials));
+            const api = await runWithServerHttpBaseUrl(server.baseUrl, () => ApiClient.create(guestCredentials));
             const machine = await runWithServerHttpBaseUrl(server.baseUrl, () => api.getMachine(guest.id));
             if (!machine) throw new Error('Guest Machine was not readable');
             const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: server.token });
@@ -165,7 +170,7 @@ it.each([
                 serverId: configuration.activeServerId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
                 resolveServerFeaturesSnapshot: () => snapshot,
                 actionsSettingsProvider: { getActionsSettings: () => settings } });
-            const receiver = createCliActionExecutorFromCredentials({ credentials,
+            const receiver = createCliActionExecutorFromCredentials({ credentials: guestCredentials,
                 serverId: configuration.activeServerId, serverIdentityId: server.homeId, serverApiUrl: server.baseUrl,
                 machineActionDirectTargetTransport: { machineId: guest.id,
                     invoke: async () => { throw new Error('Send-now uses real Home Pending admission, not another Machine RPC'); } },
@@ -185,21 +190,28 @@ it.each([
                 prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ ...request,
                     purpose: { kind: 'external_action' }, machineId: guest.id, installationId: guest.installationId,
                     installationPrivateKey: guest.keys.secretKey, serverId: configuration.activeServerId,
-                    serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl, ownCredentials: credentials,
+                    serverIdentityId: server.homeId, serverHttpBaseUrl: server.baseUrl, ownCredentials: guestCredentials,
                     createExecutor: () => receiver,
                     isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: request.authorization,
                         effectActionId: request.authorization.binding.actionId, target: request.authorization.binding.target,
                         privateKey: guest.keys.secretKey, installationId: guest.installationId, serverHttpBaseUrl: server.baseUrl }),
                 }),
                 resolveEncryption: async () => ({ serverIdentityId: server.homeId, material }),
-                resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: server.baseUrl }),
+                resolveTarget: createDaemonExternalActionTargetResolver({ credentials: guestCredentials, serverApiUrl: server.baseUrl }),
                 executor: receiver });
             const input = { sessionId: session.id, message: 'Wake and accept this input', localId: 'send-now-input',
                 ...(kind === 'default' ? {} : { requestedAction: { v: 1, kind } }), reply: 'none' };
             try {
                 const result = await runWithServerHttpBaseUrl(server.baseUrl,
-                    () => executor.execute('session.message.send', input, { surface: 'cli' }));
-                if (managed && wakeOnAcceptedMessage) {
+                    () => executor.execute('session.message.send', input, { surface: 'cli',
+                        ...(selected ? { externalActionTarget: { kind: 'machine' as const, machineId: guest.id } } : {}) }));
+                if (!selected) {
+                    expect(result).toMatchObject({ ok: true, result: { status: 'accepted', localId: input.localId } });
+                    expect(delivered).toEqual([]);
+                    expect(effects).toEqual([]);
+                    expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
+                        .toMatchObject([{ localId: input.localId, status: 'queued', deliveryState: null }]);
+                } else if (managed && wakeOnAcceptedMessage) {
                     expect(result, JSON.stringify({ result, effects, requests: server.readRequestCosts() }))
                         .toMatchObject({ ok: true, result: { status: 'accepted', localId: 'send-now-input' } });
                     expect(delivered).toEqual(['session.message.send']);

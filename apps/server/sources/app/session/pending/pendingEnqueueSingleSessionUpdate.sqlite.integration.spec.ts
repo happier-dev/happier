@@ -22,6 +22,7 @@ describe("enqueuePendingMessage single Session UPDATE contract (SQLite)", () => 
             tempDirPrefix: "happier-pending-enqueue-single-update-",
             initAuth: false,
             env: {
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
                 HAPPIER_SQL_TELEMETRY: "1",
                 HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
             },
