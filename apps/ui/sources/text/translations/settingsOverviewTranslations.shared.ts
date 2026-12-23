@@ -36,7 +36,6 @@ export type SettingsOverviewTranslation = Readonly<{
     machineLastSeen: (params: Readonly<{ lastSeen: string }>) => string;
     update: string;
     asOf: (params: Readonly<{ time: string }>) => string;
-    usageTitle: string;
     usageLeft: (params: Readonly<{ percent: number }>) => string;
     usageResets: (params: Readonly<{ time: string }>) => string;
     securityTitle: string;
@@ -108,7 +107,6 @@ export const settingsOverviewTranslationsEnglish = { en: {
         machineLastSeen: ({ lastSeen }) => `last seen ${lastSeen}`,
         update: 'Update',
         asOf: ({ time }) => `As of ${time}`,
-        usageTitle: 'Usage',
         usageLeft: ({ percent }) => `${percent}% left`,
         usageResets: ({ time }) => `resets ${time}`,
         securityTitle: 'Security',

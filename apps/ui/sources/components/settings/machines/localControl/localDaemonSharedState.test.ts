@@ -27,7 +27,7 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import * as React from 'react';
 import { createRenderCommitCounter, renderScreen, useRenderCommitCounter } from '@/dev/testkit';
 import type { LocalDaemonStatusData } from './useLocalDaemonControl';
-import type { SetupThisComputerWizardPrimaryState } from '@/components/onboarding/checklists/setupThisComputer/SetupThisComputerChecklistStep';
+import { buildLocalMachineSetupSystemTaskSpec } from '@/components/systemTasks/buildLocalMachineSetupSystemTaskSpec';
 
 // Only the canonical JS → native event transport is substituted; host selection, native bridge and runner stay real.
 const nativeEvents = vi.hoisted(() => new Map<string, (event: { payload: unknown }) => void>());
@@ -82,8 +82,7 @@ afterEach(async () => {
     nativeEvents.clear();
 });
 
-it('retains checklist failure when Home and account change during admission and the task settles before returning', async () => {
-    const { SetupThisComputerChecklistStep } = await import('@/components/onboarding/checklists/setupThisComputer/SetupThisComputerChecklistStep');
+it('retains a setup failure when Home and account change during admission and the task settles before returning', async () => {
     const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
     const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
     const home = await upsertAndActivateServer({ serverUrl: 'https://checklist-retained-origin.example', name: 'Origin' });
@@ -113,22 +112,21 @@ it('retains checklist failure when Home and account change during admission and 
         throw new Error(`Unexpected desktop command: ${command}`);
     } });
     const runner = getSystemTasksRunner();
-    const primary: { current: SetupThisComputerWizardPrimaryState | null } = { current: null };
-    const onPrimaryChange = (state: SetupThisComputerWizardPrimaryState | null) => { primary.current = state; };
-    const screen = await renderScreen(React.createElement(SetupThisComputerChecklistStep, {
-        testID: 'retained-checklist', onWizardPrimaryChange: onPrimaryChange,
-    }));
+    const authRequestApproval = { expectedRelayUrl: home.serverUrl, serverId: home.id, expectedAccountId: 'checklist-owner-a' };
+    const setup = await renderHook(() => useThisComputerSetupTask({ runner, authRequestApproval }));
     let admission!: Promise<void>;
     try {
         await act(async () => {
-            admission = Promise.resolve(primary.current?.onPress());
+            admission = setup.getCurrent().start(buildLocalMachineSetupSystemTaskSpec({
+                activeRelayUrl: home.serverUrl, activeWebappUrl: home.serverUrl, activeAccountId: 'checklist-owner-a',
+            })).then(() => undefined);
             await flushHookEffects();
         });
         expect(runner.getActiveSetupTask()).toMatchObject({ taskId: null });
         expect(starts.find((spec) => spec.kind === 'setup.thisComputer.v1')?.params).toMatchObject({
             activeRelayUrl: home.serverUrl, activeAccountId: 'checklist-owner-a',
         });
-        await screen.unmount();
+        await setup.unmount();
         await act(async () => {
             await upsertAndActivateServer({ serverUrl: 'https://checklist-retained-other.example', name: 'Other' });
             storage.setState({ profile: { ...profileDefaults, id: 'checklist-owner-b' } });
@@ -167,12 +165,10 @@ it('retains checklist failure when Home and account change during admission and 
             await setActiveServer({ serverId: home.id });
             storage.setState({ profile: { ...profileDefaults, id: 'checklist-owner-a' } });
         });
-        const returned = await renderScreen(React.createElement(SetupThisComputerChecklistStep, {
-            testID: 'retained-checklist', onWizardPrimaryChange: onPrimaryChange,
-        }));
-        expect(primary.current).toMatchObject({ label: 'Retry', disabled: false });
-        await returned.pressByTestIdAsync('retained-checklist-checklist-row-setup.thisComputer.stage.installTools-details-toggle');
-        expect(returned.getTextContent()).toContain('Original Home command line failed');
+        const returned = await renderHook(() => useThisComputerSetupTask({ runner, authRequestApproval }));
+        expect(returned.getCurrent().activeTaskSnapshot?.result).toMatchObject({
+            ok: false, error: { message: 'Original Home command line failed' },
+        });
         const settings = await renderHook(() => useLocalDaemonControl({ runner }));
         expect(settings.getCurrent().lastErrorMessage).toBe('Original Home command line failed');
         expect(settings.getCurrent().canRepair).toBe(true);

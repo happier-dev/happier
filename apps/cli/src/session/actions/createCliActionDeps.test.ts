@@ -2774,43 +2774,6 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(createSpawnedSession).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { label: 'an encrypted source this computer holds no key for',
-      source: { encryptionMode: 'e2ee', dataEncryptionKey: null, metadata: 'sealed' }, seed: { status: 'unavailable' },
-      expected: { type: 'error', code: 'session_data_key_unavailable', retryable: false } },
-    { label: 'a source whose replay seed has no room',
-      source: { encryptionMode: 'plain', metadata: '{}' }, seed: { status: 'unavailable', reason: 'seed_budget_too_small' },
-      expected: { type: 'error', code: 'spawn_failed', retryable: true, launchError: expect.objectContaining({
-        kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST }) } },
-  ])('names why $label cannot continue in a new Session', async ({ source, seed, expected }) => {
-    fetchSessionByIdCompat.mockResolvedValue({ share: null, machineId: 'machine-exact', ...source });
-    resolveReplaySeedDraft.mockResolvedValue(seed);
-    const creationKey = SessionCreationKeyV1Schema.parse('continue-unreadable-source');
-    const deps = createCliActionDeps({
-      token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
-      sessionSpawnDirectTargetTransport: {
-        machineId: 'machine-exact',
-        prepare: vi.fn().mockResolvedValue({ ok: true, directory: '/repo', directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null }),
-        spawnedSession: { spawn: vi.fn(), resolveSpawnSessionByNonce: vi.fn() },
-      },
-    });
-
-    const result = await deps.sessionSpawnNew({
-      connectedServices: { v: 2, bindingsByServiceId: {} },
-      creationKey,
-      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
-      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-exact' },
-      directory: { kind: 'path' as const, path: '/repo' },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'source-session', forkPoint: { type: 'latest' }, continuation: true },
-      actionCaller: { kind: 'host' },
-    });
-
-    expect(result).toEqual(expected);
-    expect(SessionSpawnNewResultV1Schema.safeParse(result).success).toBe(true);
-    expect(createSpawnedSession).not.toHaveBeenCalled();
-  });
-
   it('omits source-local media when a direct child target is not the source machine', async () => {
     const v2Input = {
       creationKey: SessionCreationKeyV1Schema.parse('cross-machine-source-context'),

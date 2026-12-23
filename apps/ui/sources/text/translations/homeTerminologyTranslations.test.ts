@@ -108,7 +108,6 @@ describe('Home terminology translations', () => {
             const { multiServerView, relayDrift } = translations.server;
             const { retention } = translations.server;
             const values = [
-                translations.server.serverConfiguration,
                 translations.server.autoConfigHint,
                 multiServerView.title,
                 multiServerView.footer,

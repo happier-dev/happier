@@ -29,7 +29,6 @@ export const en = {
     poolUsing: ({ account }: { account: string }) => `Using ${account}`,
     poolPosition: ({ position, count }: { position: number; count: number }) => position === 1 ? `First of ${count}` : `${position} of ${count}`,
     poolInUseNow: 'in use now',
-    inUse: 'In use',
     connectService: 'Connect a service',
     searchAccounts: 'Search accounts',
     railEmpty: 'No accounts yet',

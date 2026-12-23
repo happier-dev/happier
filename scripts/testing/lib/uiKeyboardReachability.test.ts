@@ -120,7 +120,6 @@ test('icon controls expose a name at their owning component', () => {
   const root = fileURLToPath(new URL('../../..', import.meta.url));
   const paths = [
     'apps/ui/sources/components/dev/MotionPreviewDevSection.tsx',
-    'apps/ui/sources/components/onboarding/steps/AgentsLogoMultiSelect.tsx',
     'apps/ui/sources/components/sessions/agentInput/definitions/ReviewCommentsDraftsModal.tsx',
   ];
   const files = paths.map(filePath => ({ filePath, content: readFileSync(new URL(filePath, `file://${root}/`), 'utf8') }));

@@ -211,7 +211,7 @@ describe('Codex MCP approval subjects through real session grants', () => {
     const scriptId = 'call_Pkc71j9ucbYuZ9MrnYu1Cpxh';
     const commandId = 'exec-2b988c1b-b8ad-421a-8241-20cb2a08d8d5';
     const project = (method: string, item: Record<string, unknown>) => projector.project({
-      method, scopeId: 'turn-1', notificationParams: { item },
+      method, scopeId: 'turn-1', codeModeOnly: true, notificationParams: { item },
     });
     const calls = [
       ...project('rawResponseItem/completed', {

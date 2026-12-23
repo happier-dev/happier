@@ -19,12 +19,10 @@ import { buildVoiceSetupFixtureItem, LAB_BRIEF, type VoiceSetupFixtureFrame } fr
 import { VoiceBriefList } from '@/components/voice/brief/VoiceBrief';
 import { VoiceBriefButtonView } from '@/components/voice/brief/VoiceBriefButton';
 import { View } from 'react-native';
-import { HubUsageCardGrid } from '@/components/hub/usage/HubUsageCardGrid';
 import { HubCustomizeButton } from '@/components/hub/header/HubCustomizeButton';
 import { HubStatusLineView } from '@/components/hub/header/HubStatusLine';
 import { HOME_SPECIMEN_FLEET_ID, resolveHomeHubSpecimenSections } from '@/components/dev/home/homeHubSpecimenLayout';
 import { readHomeHubCardSizeV1 } from '@/components/hub/layout/homeHubLayout';
-import type { UsageSummaryEntry } from '@/components/hub/usage/useUsageSummary';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { HubComposerSection } from '@/components/hub/composer/HubComposerSection';
@@ -85,27 +83,6 @@ const TRIAGE_WIDGET: WidgetCandidate = {
     homeDefault: 'shown',
     target: 'app',
 };
-
-const LAB_USAGE: readonly UsageSummaryEntry[] = [
-    usage('claude/work', 'Claude subscription', 'claude-subscription', 'Work', 'Max', [42, 64]),
-    usage('codex/personal', 'ChatGPT subscription', 'openai-codex', 'Personal', 'Pro', [8, 31]),
-    usage('claude/personal', 'Claude subscription', 'claude-subscription', 'Personal', 'Pro', [88, 71]),
-];
-
-function usage(key: string, serviceLabel: string, legacyServiceId: string, profile: string, plan: string, left: readonly [number, number]): UsageSummaryEntry {
-    return {
-        key,
-        fetchedAt: NOW,
-        serviceLabel,
-        legacyServiceId,
-        profileLabel: profile,
-        planLabel: plan,
-        meters: [
-            { meterId: '5h', label: '5-hour', remainingPct: left[0], resetsAt: NOW + 2 * 3_600_000 },
-            { meterId: 'week', label: 'Weekly', remainingPct: left[1], resetsAt: NOW + 3 * 86_400_000 },
-        ],
-    };
-}
 
 const runFixture = createHomeLatestAutomationRunsFixture(NOW);
 const fixtureRunRows = projectLatestAutomationRuns({ ...runFixture, count: runFixture.runs.length });
@@ -420,8 +397,6 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                             return firstRunWorld ? null : <React.Fragment key={section.id}><HubAttentionList items={labAttention(theme.colors.text.secondary)} /></React.Fragment>;
                         case 'setup':
                             return <React.Fragment key={section.id}><HubSetupGridView items={setupItems} phone={phone} openId={props.voice && props.voice !== 'SA' ? VOICE_SETUP_STEP_ID : undefined} /></React.Fragment>;
-                        case 'usage':
-                            return <React.Fragment key={section.id}><ItemGroup title={t('settingsOverview.usageTitle')} surface="none"><HubUsageCardGrid entries={LAB_USAGE} /></ItemGroup></React.Fragment>;
                         case 'automations':
                             return (
                                 <WidgetFrame

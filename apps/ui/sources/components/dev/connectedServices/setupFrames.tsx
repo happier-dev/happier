@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 
-import { HubUsageCardGrid } from '@/components/hub/usage/HubUsageCardGrid';
 import { ConnectedAccountDeviceForm } from '@/components/settings/connectedServices/account/ConnectedAccountDeviceForm';
 import { ConnectedAccountManualForm } from '@/components/settings/connectedServices/account/ConnectedAccountManualForm';
 import { ConnectedAccountOAuthForm } from '@/components/settings/connectedServices/account/ConnectedAccountOAuthForm';
@@ -228,15 +227,9 @@ function HomeFrame(props: Readonly<{ stage: 'rest' | 'open' | 'after' }>) {
                     onOpenChange={noop}
                 />
             </ItemGroup>
-            {after ? <ItemGroup title={t('settingsOverview.usageTitle')} surface="none"><HubUsageCardGrid entries={HOME_USAGE} /></ItemGroup> : null}
         </ItemList>
     );
 }
-
-const HOME_USAGE = [
-    { key: 'claude/work', serviceLabel: 'Claude', legacyServiceId: 'claude-subscription', profileLabel: 'Work', planLabel: 'Max', meters: [{ meterId: '5h', label: '5-hour', remainingPct: 42, resetsAt: Date.now() + 2 * HOUR }, { meterId: 'wk', label: 'Weekly', remainingPct: 64, resetsAt: Date.now() + 4 * DAY }] },
-    { key: 'codex/personal', serviceLabel: 'ChatGPT', legacyServiceId: 'openai-codex', profileLabel: 'Personal', planLabel: 'Pro', meters: [{ meterId: '5h', label: '5-hour', remainingPct: 71, resetsAt: Date.now() + 3 * HOUR }, { meterId: 'wk', label: 'Weekly', remainingPct: 22, resetsAt: Date.now() + 2 * DAY }] },
-].map((entry) => ({ ...entry, fetchedAt: Date.now() - 12 * MIN }));
 
 const styles = StyleSheet.create(() => ({
     cells: {

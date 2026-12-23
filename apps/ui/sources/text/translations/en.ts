@@ -12246,7 +12246,6 @@ const enServer = {
     nameThisHome: 'Name this Home',
     addByAddress: 'Add by address',
   },
-  serverConfiguration: 'Home settings',
   enterServerUrl: 'Please enter a Home address',
   notValidHappyServer: 'Not a valid Happier Home',
   changeServer: 'Change Home',
@@ -20937,8 +20936,6 @@ const enSetupOnboarding = {
       'Connect this machine to your account on the selected Home.',
     registerComputerDetails:
       'We register this machine to your account on the selected Home so local sessions and background features can identify this machine correctly.',
-    footerHint:
-      'We handle the low-level setup steps for you and only surface decisions that need your input.',
   },
   resumeIntentTitle: 'Continue setup on this machine',
   resumeIntentBody:

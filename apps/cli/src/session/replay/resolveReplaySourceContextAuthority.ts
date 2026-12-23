@@ -1,5 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
-import { currentCustodyOpensSessionKey, tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -14,7 +14,7 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
  * interpretation when that current projection is absent.
  */
 export type ReplaySourceContextAuthority =
-  | Readonly<{ status: 'owned'; sourceMachineId: string | null; /** An encrypted source whose key this sign-in can't open. */ sourceKeyUnavailable?: true; managedSource?: true; managedDirectorySeed?: SpawnSessionOptions['managedDirectorySeed'] }>
+  | Readonly<{ status: 'owned'; sourceMachineId: string | null; managedSource?: true; managedDirectorySeed?: SpawnSessionOptions['managedDirectorySeed'] }>
   | Readonly<{ status: 'not_owned' }>
   | Readonly<{ status: 'unavailable' }>;
 
@@ -62,8 +62,6 @@ export async function resolveReplaySourceContextAuthority(params: Readonly<{
   const managedSource = readSessionDirectoryKind(metadata) === 'managed';
   return {
     status: 'owned', sourceMachineId,
-    ...(rawSession.encryptionMode !== 'plain' && !currentCustodyOpensSessionKey(params.credentials, rawSession)
-      ? { sourceKeyUnavailable: true as const } : {}),
     ...(managedSource ? { managedSource: true as const } : {}),
     ...(sourceMachineId && sourcePath && managedSource ? {
       managedDirectorySeed: {

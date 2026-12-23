@@ -14,6 +14,7 @@ import type {
     PluginProtocolClientHandle,
     PluginJsonRpcConnection,
 } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import type { AgentSessionNativeHomeService } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     expandHomePath,
     resolveHomeDirFromEnvironment,
@@ -81,6 +82,8 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     launchFeatures: Readonly<{
         realtimeConversationAdvertised: boolean;
         nativeVersion?: string;
+        toolRestrictionSupportedModelIds?: readonly string[];
+        toolRestrictionAccountId?: string;
     }>;
     onExit: (listener: (result: Readonly<{
         exitCode: number | null;
@@ -88,6 +91,25 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     }>) => void) => () => void;
     dispose: () => Promise<void>;
 }>;
+
+export function assertCodexToolRestrictionAccountSupported(client: DisposableCodexAppServerClient, accountId: string | null): void {
+    if (!accountId || client.launchFeatures.toolRestrictionAccountId !== accountId) {
+        throw new PluginError({ code: 'codex_tool_restriction_unsupported_auth',
+            message: 'Codex MCP confinement requires native model evidence from the selected materialized Account.' });
+    }
+}
+
+export function assertCodexToolRestrictionModelSupported(
+    client: DisposableCodexAppServerClient,
+    modelId: string | null,
+): void {
+    if (!modelId || !client.launchFeatures.toolRestrictionSupportedModelIds?.includes(modelId)) {
+        throw new PluginError({
+            code: 'codex_tool_restriction_unsupported_model',
+            message: 'Codex MCP confinement requires a native model advertising code-mode-only tools.',
+        });
+    }
+}
 
 export function isCodexAppServerOversizedJsonFrameError(error: unknown): boolean {
     if (!error || typeof error !== 'object') return false;
@@ -507,6 +529,7 @@ type CodexNativeAppServerClientParams = Readonly<{
     disableUserMcpServers?: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
+    nativeHome?: AgentSessionNativeHomeService;
     signal?: AbortSignal;
     initializeRequestOptions?: CodexAppServerRequestOptions;
     /** Content-free control diagnostics distinguish transport creation from initialization. */

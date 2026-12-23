@@ -257,6 +257,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
           disableUserMcpServers: clientRequest.disableUserMcpServers,
           toolRestrictionRequired: clientRequest.toolRestrictionRequired,
           toolRestrictionAllowedMcpServerKeys: clientRequest.toolRestrictionAllowedMcpServerKeys,
+          nativeHome: clientRequest.nativeHome,
           signal: params.context.signal,
           launchPreparation: params.launchPreparation,
           ...(params.appServerTransport === 'daemonProxy'
@@ -349,6 +350,7 @@ export function createCodexNativeAppServerExecutionRunRuntimeHost(params: Readon
           disableUserMcpServers: clientRequest.disableUserMcpServers,
           toolRestrictionRequired: clientRequest.toolRestrictionRequired,
           toolRestrictionAllowedMcpServerKeys: clientRequest.toolRestrictionAllowedMcpServerKeys,
+          nativeHome: clientRequest.nativeHome,
           signal: params.context.signal,
           launchPreparation: params.launchPreparation,
         }),

@@ -83,6 +83,8 @@ import {
   readExactCodexProviderSessionId,
 } from '../../../protocol/runtimeDescriptorV1.js';
 import {
+  assertCodexToolRestrictionAccountSupported,
+  assertCodexToolRestrictionModelSupported,
   isCodexAppServerOversizedJsonFrameError,
   resolveCodexHome,
   type CodexAppServerRequestOptions,
@@ -386,6 +388,7 @@ export type CodexAppServerRuntimeHost = Readonly<{
     disableUserMcpServers: boolean;
     toolRestrictionRequired?: boolean;
     toolRestrictionAllowedMcpServerKeys?: readonly string[];
+    nativeHome?: CodexAppServerRuntimeHost['nativeHome'];
   }>): Promise<DisposableCodexAppServerClient>;
   fetchRateLimitResetCredits?(params: Readonly<{
     accessToken: string;
@@ -977,6 +980,7 @@ export function createCodexAppServerRuntime(
     params.processEnv ?? params.host.baseProcessEnv;
   let clientPromise: Promise<DisposableCodexAppServerClient> | null = null;
   let client: DisposableCodexAppServerClient | null = null;
+  let codeModeOnlyModelIds: ReadonlySet<string> | undefined;
   /** The current client's Session config overrides, bound on every thread/start and thread/resume. */
   let clientThreadConfig: Record<string, JsonValue> = {};
   let currentSkills = params.skills;
@@ -1062,6 +1066,8 @@ export function createCodexAppServerRuntime(
   const providerReasoningEffortOption = params.initialProviderModel
     ? readProviderReasoningEffortOption(params.initialProviderModel)
     : null;
+  const requiresConfinedTools = params.toolRestriction?.unlistedTools === 'deny'
+    && (mcpServerKeys.size > 0 || Boolean(params.functionTools?.length));
   let currentReasoningEffort: string | null = null;
   let currentServiceTier: string | null = null;
   let modelsSnapshot: AgentSessionModelsSnapshot = { models: null,
@@ -1127,8 +1133,7 @@ export function createCodexAppServerRuntime(
   let activeChatGptAuthTokensRefreshSelection: CodexConnectedServiceRefreshSelection | null =
     resolveCodexConnectedServiceRefreshSelectionFromEnv(readRuntimeProcessEnv());
   const assertToolRestrictionProviderSupported = (): void => {
-    if (params.toolRestriction?.unlistedTools === 'deny' && params.initialProviderBinding
-      && (mcpServerKeys.size > 0 || params.functionTools?.length)) {
+    if (requiresConfinedTools && params.initialProviderBinding) {
       throw new PluginError({ code: 'codex_tool_restriction_unsupported_auth', message: 'Codex MCP confinement requires native tool-mode evidence unavailable from this Provider binding.' });
     }
   };
@@ -1664,6 +1669,7 @@ export function createCodexAppServerRuntime(
       throw new Error('connected_service_chatgpt_refresh_invalid_result');
     }
     pendingChatGptRefreshAttempt = null;
+    if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(nativeClient, refreshed.chatgptAccountId);
     recordAppliedChatGptAccessTokens(refreshed.accessToken, refreshed.chatgptAccountId);
     if (
       latestConnectedServiceRuntimeIdentity
@@ -1942,7 +1948,8 @@ export function createCodexAppServerRuntime(
     const hostTurnId = activeMatch?.sessionTurnId ?? settledHostTurnId;
     if (!hostTurnId) return false;
     const publishable = toolEventProjector.project({ method, notificationParams,
-      mcpServerKeys, scopeId: hostTurnId, ...(!activeMatch ? { lateResultOnly: true } : {}) });
+      mcpServerKeys, scopeId: hostTurnId, ...(!activeMatch ? { lateResultOnly: true } : {}),
+      codeModeOnly: currentModelId !== null && codeModeOnlyModelIds?.has(currentModelId) === true });
     if (activeMatch?.promptCache && method === 'item/completed'
       && publishable.some(event => event.type === 'tool-result')) {
       const completedAtMs = readRecord(notificationParams)?.completedAtMs;
@@ -2705,6 +2712,7 @@ export function createCodexAppServerRuntime(
         disableUserMcpServers: !bindsOverridesPerThread,
         toolRestrictionRequired: params.toolRestriction?.unlistedTools === 'deny',
         toolRestrictionAllowedMcpServerKeys: [...mcpServerKeys.values()],
+        nativeHome: requiresConfinedTools ? params.host.nativeHome : undefined,
       }).then(async (createdClient) => {
         params.host.logger.debug('Codex startup phase', { phase: 'configured_client_ready', elapsedMs: Date.now() - clientStartedAt });
         if (disposed) {
@@ -2733,6 +2741,7 @@ export function createCodexAppServerRuntime(
               : Promise.resolve(null),
           ]);
           if (authTokens && authTokens.accessToken && authTokens.accountId) {
+            if (requiresConfinedTools) assertCodexToolRestrictionAccountSupported(createdClient, authTokens.accountId);
             const result = await applyCodexExternalAuthTokens({
               client: createdClient,
               accessToken: authTokens.accessToken,
@@ -2760,6 +2769,8 @@ export function createCodexAppServerRuntime(
           throw new Error('Codex app-server runtime has been disposed.');
         }
         client = createdClient;
+        const supportedModels = createdClient.launchFeatures.toolRestrictionSupportedModelIds;
+        codeModeOnlyModelIds = supportedModels ? new Set(supportedModels) : undefined;
         const operationIdentity = latestConnectedServiceRuntimeIdentity;
         void readCodexRuntimeRateLimitsSnapshot(createdClient)
           .then((result) => recordProviderAccountUsageSnapshot(result.rawSnapshot, { operationIdentity }))
@@ -3121,6 +3132,9 @@ export function createCodexAppServerRuntime(
     const nextNativeModelProvider = trimStringValue(readRecord(response)?.modelProvider);
     if (currentNativeModelProvider !== nextNativeModelProvider) invalidatePromptCacheEvidence();
     currentNativeModelProvider = nextNativeModelProvider;
+    if (requiresConfinedTools) {
+      assertCodexToolRestrictionModelSupported(await ensureClient(), currentModelId);
+    }
     currentServiceTier = readServiceTier(response) ?? (hasServiceTierOverride ? currentServiceTier : null);
     if (params.initialProviderBinding) {
       publishCurrentModel(observedModelId);
@@ -3176,9 +3190,13 @@ export function createCodexAppServerRuntime(
 
   const ensureThreadId = async (requestedSessionId?: string | null): Promise<string> => {
     const requested = readExactCodexProviderSessionId(requestedSessionId);
-    return threadId && (!requested || requested === threadId)
+    const readyThreadId = threadId && (!requested || requested === threadId)
       ? threadId
       : await openSession(requested ? { existingSessionId: requested, importHistory: false } : undefined);
+    if (requiresConfinedTools) {
+      assertCodexToolRestrictionModelSupported(await ensureClient(), currentModelId);
+    }
+    return readyThreadId;
   };
 
   const prepareProviderCliAttach = async (): Promise<string> => {
@@ -3703,6 +3721,7 @@ export function createCodexAppServerRuntime(
     latestConnectedServiceRuntimeIdentity = null;
     const currentClient = client;
     client = null;
+    codeModeOnlyModelIds = undefined;
     clientPromise = null;
     collaborationModeSelectionCache.clear();
     publishedThreadId = null;
@@ -3784,6 +3803,9 @@ export function createCodexAppServerRuntime(
       return { ok: false, errorCode: 'codex_refresh_free_auth_unsupported', error: 'refresh_bridge_unavailable' };
     }
     const appServerClient = await ensureClient();
+    if (requiresConfinedTools) {
+      assertCodexToolRestrictionAccountSupported(appServerClient, request.credential.oauth.providerAccountId ?? null);
+    }
     const applied = await applyCodexConnectedServiceAuthGeneration({
       client: appServerClient,
       candidate: request.credential,
@@ -4117,6 +4139,9 @@ export function createCodexAppServerRuntime(
     async updateConfig(update) {
       const updateRecord = readRecord(update);
       const nextModelId = trimStringValue(update.modelId);
+      if (nextModelId && requiresConfinedTools) {
+        assertCodexToolRestrictionModelSupported(await ensureClient(), nextModelId);
+      }
       const collaborationModeId = trimStringValue(updateRecord?.collaborationModeId);
       const nextPermissionMode = trimStringValue(updateRecord?.permissionMode) ?? currentPermissionMode;
       const nextWorkspaceWrites = updateRecord?.workspaceWrites === 'allow' || updateRecord?.workspaceWrites === 'deny'
