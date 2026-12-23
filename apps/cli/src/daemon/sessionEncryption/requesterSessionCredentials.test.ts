@@ -19,6 +19,7 @@ import { getAcpNpmRuntimeSpec } from '@/agent/acp/catalog/configured/resolveAcpL
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -470,9 +471,8 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   const custodianAccountId = options.custodianAccountId ?? 'alice';
   directory = await mkdtemp(join(tmpdir(), 'requester-custody-'));
   app = fastify();
-  if (options.serveSignedSessionOpen || options.transcriptStoredContentUnavailable || options.acceptInactiveModelIntent) {
-    enableExternalActionHttpBody(app.withTypeProvider());
-  }
+  // The Home frames signed reads as a POST body (97b90c85251; plain http Homes too since ff895781dbd), so every fixture Home unframes them.
+  enableExternalActionHttpBody(app.withTypeProvider());
   const keyPair = tweetnacl.sign.keyPair();
   let installationId = 'installation';
   let accountId = 'bob';
@@ -569,7 +569,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
     return { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
       key, revision: 1, content: sealPromptLibraryContentV1({
         record: key === 'role-overrides' ? { key, value: { v: 1, overrides: { reviewer: {
-          roleId: 'reviewer', instructionsOverride: reviewRole.instructions,
+          roleId: 'reviewer', instructionsOverride: roleInstructionsFromTextV1(reviewRole.instructions),
         } } } } : emptyPromptLibraryRecordV1(key),
         mode: 'e2ee', material: { type: 'contentRoot', contentRoot: reviewRole.contentRoot },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
@@ -664,7 +664,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
       reply.code(503).send({ error: 'session_transcript_stored_content_unavailable', message: 'private transcript fixture detail' }));
   }
   app.get(`/v1/access-keys/${sessionId}/machine`, async () => ({ accessKey: { id: 'existing' } }));
-  if (options.serveSignedSessionOpen || options.sessionActionCallerId) {
+  {
     app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async (request, reply) =>
       request.headers.authorization === `Bearer ${credentials.token}`
         ? ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })
@@ -2018,7 +2018,7 @@ describe('requester Session lifecycle custody', () => {
       // This separate control keeps the operation on the daemon side. It
       // identifies which branch refused even when the receipt drops diagnostics.
       const ownerRead = await runWithServerHttpBaseUrl(origin, () => prepareActiveAccountRoleOverrides({ operationContext: bootstrap.savedSecretOperationContext }));
-      expect(ownerRead, JSON.stringify({ ownerRead, paths: host.requests.slice(before).map(request => request.path) })).toMatchObject({ status: 'ready', overrides: { reviewer: { instructionsOverride: instructions } } });
+      expect(ownerRead, JSON.stringify({ ownerRead, paths: host.requests.slice(before).map(request => request.path) })).toMatchObject({ status: 'ready', overrides: { reviewer: { instructionsOverride: roleInstructionsFromTextV1(instructions) } } });
       expect(reply, JSON.stringify({ reply, catalogReadsDuringStart: after - before }))
         .toMatchObject({ runId: expect.any(String) });
       expect((await client.call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}) as { runs: unknown[] }).runs)
@@ -2195,16 +2195,17 @@ describe('requester Session lifecycle custody', () => {
         rpc.invokeLocal(method, request, { ...localOptions, ...options }) },
     });
     if (!deps.sessionOpen) throw new Error('Missing canonical Session open owner');
-    // The caller is the requester's own CLI; admission belongs to the receiving Machine RPC. A caller context naming another
-    // person without their custody is refused by the shared transport (56ed2b52213).
-    const resumeContext = { callerInputConstraints: constraints, surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
+    // The caller names another person, so it must carry that person's own admitted custody; without it the shared transport
+    // refuses before any Machine call (56ed2b52213). Missing custody has none to carry.
+    const callerCustody = custodyKind === 'missing' ? null : await resolve(sessionId);
+    const resumeContext = { ...resumeAdmission, ...(callerCustody ? { requesterSessionBootstrap: callerCustody } : {}),
+      surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
     const resume = () => runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
       serverId: 'portable-bob-home', intent: 'resume', resumeRequest: input }, resumeContext));
     const resumed = await resume();
     if (custodyKind === 'missing') {
-      expect(resumed).toMatchObject({ ok: false, details: { errorDetail: {
-        kind: 'launch_error', code: 'requester_session_custody_unavailable',
-      } } });
+      // The caller-side guard refuses first, with the typed target_unavailable and before any Machine call.
+      expect(resumed).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       expect(launched).toHaveLength(0);
       return;
     }
@@ -2270,7 +2271,7 @@ describe('requester Session lifecycle custody', () => {
     // The replay owner reconstructs this original private context after the
     // deciding caller has selected the executor. Resume must not use that
     // caller's broader closure in place of the original permission ceiling.
-    const originalContext: RpcActionExecutorContext = { ...resumeAdmission, surface: 'ui',
+    const originalContext: RpcActionExecutorContext = { ...resumeAdmission, requesterSessionBootstrap: callerCustody!, surface: 'ui',
       authority: 'account_automation', serverId: 'portable-bob-home' };
     const contextualExecutor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
       serverId: attribution.serverId, serverIdentityId: 'portable-bob-home', serverHttpBaseUrl: origin,
