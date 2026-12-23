@@ -186,7 +186,7 @@ import { resolvePromptInvocationComposerSendAction } from "@/sync/domains/input/
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
-import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, flushSessionDraftLocally, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, flushSessionDraftLocally, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -512,6 +512,15 @@ type ComposerSemanticDraftCurrentnessSnapshot = Readonly<{
     repositoryCurrentness: SessionDraftCurrentness;
     composerCurrentness: ComposerDraftFieldCurrentness;
 }>;
+
+/** The routing and next-prompt choices a sent message takes with it, beside its text, references and attachments. */
+const SENT_DRAFT_CHOICE_FIELD_IDS = [
+    'target.routing.recipient',
+    'target.routing.agentContinuation',
+    'target.routing.executionRunDelivery',
+    'extensions.happier.sessionDiscussionSelectionSourceV1',
+    'extensions.happier.nextPromptPermissionModeV1',
+] as const;
 
 type ComposerSemanticDraftClearResult = Readonly<{
     clearedFieldIds: readonly SessionDraftValueFieldId[];
@@ -3476,13 +3485,7 @@ export function useSessionComposerController({
                 scope: sessionAccountScope,
                 address: { kind: 'session', sessionId },
                 currentness: snapshot.repositoryCurrentness,
-                fieldIds: options?.repositoryFieldIds ?? [
-                    'target.routing.recipient',
-                    'target.routing.agentContinuation',
-                    'target.routing.executionRunDelivery',
-                    'extensions.happier.sessionDiscussionSelectionSourceV1',
-                    'extensions.happier.nextPromptPermissionModeV1',
-                ],
+                fieldIds: options?.repositoryFieldIds ?? SENT_DRAFT_CHOICE_FIELD_IDS,
             })
             : false;
         if (changed && sessionAccountScope && acceptedSessionAccountLifetime?.isCurrent()) {
@@ -3799,6 +3802,37 @@ export function useSessionComposerController({
         liveArmedContinuationSubmission,
         sessionId,
     ]);
+    // A Send's answer can come long after its message stands at the Home (a stopping Session answers once it is awake
+    // again), or never reach a page that was closed. The message standing there under the draft's retained Send
+    // identity is what empties the box, whichever comes first. Text typed since keeps its own newer revision.
+    const readSentDraftAttempt = React.useCallback(() => {
+        const attempt = sessionAccountScope && sessionAccountLifetime?.isCurrent()
+            ? readSessionMessagingDraftMutationAttempt({ scope: sessionAccountScope, sessionId }) : null;
+        return attempt?.intent.kind === 'send' && attempt.intent.target === sessionId ? attempt : null;
+    }, [sessionAccountLifetime, sessionAccountScope, sessionId]);
+    const sentDraftAttempt = React.useSyncExternalStore(subscribeCurrentSessionDraft, readSentDraftAttempt, readSentDraftAttempt);
+    const sentDraftLocalId = sentDraftAttempt?.localId ?? null;
+    const sentDraftStandsAtHome = useStorage(
+        React.useCallback((state: StorageState) => (
+            selectCanonicalOutboundHandoffForLocalId(state, sessionId, sentDraftLocalId) !== 'absent'
+        ), [sentDraftLocalId, sessionId]),
+        React.useMemo<StorageSubscriptionScope>(() => (sentDraftLocalId
+            ? { sessionMessages: [sessionId], sessionPending: [sessionId] }
+            : EMPTY_OUTBOUND_HANDOFF_SCOPE), [sentDraftLocalId, sessionId]),
+    );
+    React.useEffect(() => {
+        if (!sentDraftStandsAtHome || !sentDraftAttempt || !sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return;
+        const address = { kind: 'session', sessionId } as const;
+        const cleared = clearSessionDraftCurrentnessLocal({ scope: sessionAccountScope, address,
+            currentness: sentDraftAttempt.currentness, clearComposerReferencesWithCurrentText: true,
+            fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments', ...SENT_DRAFT_CHOICE_FIELD_IDS] });
+        clearSessionMessagingDraftMutationAttempt({ scope: sessionAccountScope, sessionId, localId: sentDraftAttempt.localId });
+        if (!cleared) return;
+        if (existingSessionComposerOwner.read().document.text === '') clearTransientInputState();
+        setComposerDocumentRenderEpoch((current) => current + 1);
+        fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address }), { tag: 'composer.clearSentDraft' });
+    }, [clearTransientInputState, existingSessionComposerOwner, sentDraftAttempt, sentDraftStandsAtHome,
+        sessionAccountLifetime, sessionAccountScope, sessionId]);
     const isPendingMessageEditAccountCurrent = React.useCallback((edit: PendingMessageComposerEditState): boolean => {
         if (edit.accountLifetime) return edit.accountLifetime.isCurrent();
         return edit.accountScope === null && sessionAccountScope === null;

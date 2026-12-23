@@ -149,7 +149,7 @@ let syncDraftCase = false;
 let pendingEditCase = false;
 let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
-let sendActionReply: ((body: unknown) => Response) | null = null;
+let sendActionReply: ((body: unknown) => Response | Promise<Response>) | null = null;
 let sideChatBindingCase = false;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 let restoreWebStorage: (() => void) | null = null;
@@ -865,6 +865,48 @@ describe('SessionView composer typing', () => {
       await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(accepted ? '' : text));
       expect(vi.mocked(Modal.alert).mock.calls).toHaveLength(alerts ? 1 : 0);
     } finally {
+      await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  // The Home answers a Send to a stopping Session only once the Session is awake again; its row stands long before that.
+  it.each([
+    { name: 'empties the box as soon as the message stands at the Home', page: 'open', edited: false, left: '' },
+    { name: 'has emptied the box when the page was closed before the message stood there', page: 'reopened', edited: false, left: '' },
+    { name: 'keeps newer text that was typed after the Send', page: 'reopened', edited: true, left: 'something newer' },
+  ] as const)('$name while the Send is still unanswered', async ({ page, edited, left }) => {
+    const text = 'sent while the Session stops';
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const answer = createDeferred<Response>();
+    let sent: string | undefined;
+    sendActionReply = body => {
+      sent = SessionSendUserTextInputSchema.parse(ExternalActionRequestEnvelopeV1Schema.parse(body).input).localId;
+      return answer.promise;
+    };
+    let screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', text);
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sent).toBeDefined());
+      // Not at the Home yet: the box still holds the only copy.
+      expect(composerText(findAgentInput(screen))).toBe(text);
+      if (edited) await renderer.act(async () => { findAgentInput(screen).props.onChangeText(left); });
+      if (page === 'reopened') {
+        await screen.unmount();
+        screen = await renderScreen();
+      }
+      await renderer.act(async () => {
+        storage.getState().upsertPendingMessage('s1', { id: sent!, localId: sent!, createdAt: 1_000, updatedAt: 1_000,
+          source: 'server_pending', text, rawRecord: {} });
+      });
+      await vi.waitFor(() => {
+        expect(composerText(findAgentInput(screen))).toBe(left);
+        expect(storedDraftText() ?? '').toBe(left);
+      });
+    } finally {
+      const refusal = projectExternalActionHttpError('action_outcome_unknown', 'late');
+      await renderer.act(async () => { answer.resolve(Response.json(refusal.payload, { status: refusal.statusCode })); });
       await screen.unmount();
       storage.getState().applyPendingMessages('s1', []);
     }
