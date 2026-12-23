@@ -78,42 +78,6 @@ describe('resolveExecutionRunConnectedServiceMaterializeTimeoutMs (A1)', () => {
   });
 });
 
-describe('daemon execution-run resume authorization', () => {
-  const request = {
-    runId: 'run-1',
-    agentId: 'codex',
-    pid: process.pid,
-    materializationKey: PROOF.materializationKey,
-    connectedServicesBindingsRaw: PROOF.connectedServicesBindings,
-    vendorResumeId: 'native-session',
-    previousMaterializedRoot: '/test/previous-run',
-  };
-  const response = { env: { CODEX_HOME: '/tmp/materialized-codex-home' }, proof: PROOF };
-
-  it.each([true, false])('uses only full control for conversation restore (authorized: %s)', async (authorized) => {
-    const received: Array<{ token: string | null; body: Record<string, unknown> }> = [];
-    const controlToken = 'test-control-token';
-    vi.spyOn(process, 'kill').mockImplementation(() => true);
-    vi.stubGlobal('fetch', vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      const token = new Headers(init?.headers).get('x-happier-daemon-token');
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      received.push({ token, body });
-      if (!authorized && token === controlToken) {
-        return new Response(JSON.stringify({ success: false, error: 'Unauthorized' }), { status: 401 });
-      }
-      return new Response(JSON.stringify({ result: response }));
-    }));
-
-    const materialized = materializeDaemonConnectedServicesForExecutionRun(request);
-    if (authorized) {
-      await expect(materialized).resolves.toEqual(response);
-    } else {
-      await expect(materialized).rejects.toThrow();
-    }
-    expect(received).toEqual([{ token: controlToken, body: request }]);
-  });
-});
-
 describe('ExecutionRunConnectedServiceMaterializeResponseSchema', () => {
   it('rejects empty and whitespace-only materialization effects while retaining provider-owned env keys', () => {
     expect(ExecutionRunConnectedServiceMaterializeResponseSchema.safeParse({

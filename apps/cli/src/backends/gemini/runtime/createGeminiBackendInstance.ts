@@ -22,6 +22,7 @@ export async function createGeminiBackendInstance(params: {
     permissionHandler: params.permissionHandler,
     currentUserEmail: params.currentUserEmail,
     permissionMode: params.permissionMode,
+    retainNativeJournal: true,
     // If undefined, backend resolves from local config/env/default.
     // If null, backend skips local config and resolves from env/default.
     model: params.model,

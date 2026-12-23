@@ -176,7 +176,7 @@ function projectGeminiJournal(sourceEnv: EnvLike, targetEnv: EnvLike): void {
 
 export function createGeminiMcpCliEnvironment(params: {
   processEnv?: EnvLike;
-  readinessOnly?: boolean;
+  retainNativeJournal?: boolean;
 }): Readonly<{
   cliHomeDir: string;
   env: Readonly<Record<string, string>>;
@@ -194,7 +194,7 @@ export function createGeminiMcpCliEnvironment(params: {
   try {
     copyKnownGeminiConfigFiles({ sourceEnv, targetEnv: env });
     scrubCopiedGeminiSettingsMcpServers(env);
-    if (!params.readinessOnly) projectGeminiJournal(sourceEnv, env);
+    if (params.retainNativeJournal) projectGeminiJournal(sourceEnv, env);
   } catch (error) {
     cleanup();
     throw error;

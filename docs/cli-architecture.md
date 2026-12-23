@@ -1446,26 +1446,13 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
-Gemini ACP prepares a private settings home and sources Happier MCP servers
-through the ACP session request. For conversation launches, Gemini writes
-directly to the selected home’s native project journal. The private launch
-registry starts with the selected home’s mappings, and Gemini’s retained
-`.project_root` markers let later launches recover newly created mappings.
-The connected-service materializer publishes refreshed Gemini credentials
-atomically in the existing session home, preserving its journal for the active
-process and later resumes. A resume into a different home imports only the
-requested conversation. The importer publishes the complete file atomically
-and preserves any journal Gemini already created at the destination. Connected
-resume admission checks the selected project’s journal after any import.
-Conversation launches require a writable journal. Readiness probes use
-disposable state.
-
-Supplying an execution run’s prior materialization root or native conversation ID
-requires the same full daemon control authority as session resume. When restore
-authorization is declined, the run fails before launching the provider. Fresh
-run materialization and release use the dedicated run capability. Each activation
-owns a new materialization key. A release received during its initial allocation
-reclaims that unopened home, while normal release preserves a resumable journal.
+For an interactive Gemini session using native authentication, Happier prepares
+a private ACP settings home and lets Gemini write directly to the selected
+Gemini home's project journal. The private project registry starts with the
+selected home's mappings. Gemini uses its journal's `.project_root` markers to
+recover newly created mappings after launch cleanup. Happier delivers MCP
+servers through ACP and leaves native MCP OAuth grants in the source home.
+Connected-service Gemini sessions and execution runs use disposable ACP homes.
 
 Direct linking recovers a connected-service runtime snapshot only from a marker
 for the same Agent and native conversation. A matching working directory does
@@ -1486,10 +1473,9 @@ Resume preparation imports declared state from the previous root through the
 existing preservation owner. Legacy per-session roots may contribute their
 declared private state; moving an isolated Codex conversation between durable
 account homes imports only that resumed conversation, not the other account's
-history or memories. Resumable Gemini Runs keep their connected home on release and
-reuse the exact native conversation ID to import history before reconnecting.
-Run root cleanup requires explicit ephemeral retention. Adoption alone does not
-authorize deletion. The cleanup scheduler checks actual runtime registrations
+history or memories. Adoption alone does not authorize deletion. Legacy
+Run cleanup requires explicit ephemeral retention; resumable and unidentified
+hashed roots are kept. The cleanup scheduler checks actual runtime registrations
 before deleting live Run homes, including pending cleanup after release. Session
 reference lookup remains current-server scoped; retaining an unidentified root
 does not establish that its original Run can resume. Both ordinary and archived

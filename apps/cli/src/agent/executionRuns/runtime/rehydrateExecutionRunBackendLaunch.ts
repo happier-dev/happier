@@ -1,7 +1,6 @@
-import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV1, ExecutionRunRetentionPolicy } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBindingsV1 } from '@happier-dev/protocol';
 
 import type { ExecutionRunState } from '@/agent/executionRuns/runtime/executionRunTypes';
-import { areExecutionRunBackendTargetsEqual } from '@/agent/executionRuns/runtime/backendTargets';
 import {
   ExecutionRunConnectedServicesUnavailableError,
   type PreparedExecutionRunConnectedServices,
@@ -36,16 +35,7 @@ export type PrepareExecutionRunConnectedServicesForResume = (params: Readonly<{
   connectedServices: unknown;
   sessionId: string;
   previousMaterializedRoot?: string;
-  retentionPolicy: ExecutionRunRetentionPolicy;
-  vendorResumeId?: string;
 }>) => Promise<PreparedExecutionRunConnectedServices | null>;
-
-export function readExecutionRunVendorResumeId(run: ExecutionRunState): string | null {
-  return run.resumeHandle?.kind === 'vendor_session.v1'
-    && areExecutionRunBackendTargetsEqual(run.resumeHandle.backendTarget, run.backendTarget)
-    ? run.resumeHandle.vendorSessionId
-    : null;
-}
 
 function selectionHasConnectedBinding(selection: ConnectedServiceBindingsV1 | null | undefined): boolean {
   if (!selection) return false;
@@ -81,15 +71,12 @@ export async function resolveExecutionRunResumeBackendOptions(args: Readonly<{
     if (!args.prepareConnectedServices) {
       throw new ExecutionRunConnectedServicesUnavailableError({ agentId });
     }
-    const vendorResumeId = readExecutionRunVendorResumeId(args.run);
     const prepared = await args.prepareConnectedServices({
       backendTarget: args.run.backendTarget,
       // The persisted selection is authoritative on resume: pass it as an explicit selection so the
       // CS owner re-materializes the exact same account/profile rather than re-defaulting.
       connectedServices: selection,
       sessionId: args.run.sessionId,
-      retentionPolicy: args.run.retentionPolicy,
-      ...(vendorResumeId ? { vendorResumeId } : {}),
       ...(launch?.connectedServicesRegistration?.materializedRoot
         ? { previousMaterializedRoot: launch.connectedServicesRegistration.materializedRoot }
         : {}),

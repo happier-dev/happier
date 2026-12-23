@@ -100,6 +100,9 @@ export interface GeminiBackendOptions extends AgentFactoryOptions {
   /** Discover controls with existing authentication without opening an OAuth browser. */
   readinessOnly?: boolean;
 
+  /** Use the selected native Gemini home's journal for an interactive Happier session. */
+  retainNativeJournal?: boolean;
+
   /** API key for Gemini (defaults to GEMINI_API_KEY or GOOGLE_API_KEY env var) */
   apiKey?: string;
   
@@ -262,7 +265,7 @@ export function createGeminiBackend(options: GeminiBackendOptions): GeminiBacken
   }
   const preparedGeminiCliEnvironment = createGeminiMcpCliEnvironment({
     processEnv: mergedSourceEnv,
-    readinessOnly: options.readinessOnly,
+    retainNativeJournal: options.retainNativeJournal === true && !hasExactConnectedGeminiSelection,
   });
 
   const unsetEnv = [

@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { AGENT_IDS } from '@happier-dev/agents';
-import { ConnectedServiceBindingsV1Schema, ExecutionRunRetentionPolicySchema, lazySchema } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV1Schema } from '@happier-dev/protocol';
 import { RuntimeAccountIdentitySelectionFactV1Schema } from '../quotas/identity/runtimeAccountIdentityTypes';
+import { lazySchema } from '@happier-dev/protocol';
 
 /**
  * Wire contract for the daemon run-materialization bridge. The runner POSTs here (DEDICATED scoped
  * run-materialize capability token, mirroring the broker-bridge least-privilege precedent) to obtain the CS env for an execution run. Only PATHS
  * (e.g. `CODEX_HOME`) cross the wire — never token/secret values (those live inside the materialized
- * home the daemon owns). Importing an existing conversation uses full daemon control authority,
- * which already authorizes ordinary session resume.
+ * home the daemon owns).
  */
 export const EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH =
   '/connected-service-auth/execution-run/materialize';
@@ -17,28 +17,20 @@ export const ExecutionRunConnectedServiceMaterializeRequestSchema = lazySchema((
   runId: z.string().min(1),
   agentId: z.string().min(1),
   pid: z.number().int().positive(),
-  materializationKey: z.string().trim().min(1),
+  materializationKey: z.string().min(1),
   connectedServicesBindingsRaw: z.unknown(),
   sessionDirectory: z.string().nullable().optional(),
   previousMaterializedRoot: z.string().min(1).optional(),
   sessionId: z.string().min(1).optional(),
-  retentionPolicy: ExecutionRunRetentionPolicySchema.optional(),
-  vendorResumeId: z.string().min(1).optional(),
 }));
 
 export type ExecutionRunConnectedServiceMaterializeRequestWire =
   z.infer<typeof ExecutionRunConnectedServiceMaterializeRequestSchema>;
 
-export function executionRunMaterializationRequiresControlAuth(
-  request: Pick<ExecutionRunConnectedServiceMaterializeRequestWire, 'vendorResumeId' | 'previousMaterializedRoot'>,
-): boolean {
-  return request.vendorResumeId !== undefined || request.previousMaterializedRoot !== undefined;
-}
-
 export const ExecutionRunConnectedServiceMaterializationProofV1Schema = lazySchema(() => z.object({
   v: z.literal(1),
   agentId: z.string().min(1),
-  materializationKey: z.string().trim().min(1),
+  materializationKey: z.string().min(1),
   connectedServicesBindings: ConnectedServiceBindingsV1Schema,
 }).strict());
 
@@ -110,7 +102,7 @@ export const EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH =
 export const ExecutionRunConnectedServiceReleaseRequestSchema = lazySchema(() => z.object({
   runId: z.string().min(1),
   pid: z.number().int().positive(),
-  materializationKey: z.string().trim().min(1),
+  materializationKey: z.string().min(1),
 }));
 
 export type ExecutionRunConnectedServiceReleaseRequestWire =

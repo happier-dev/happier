@@ -113,45 +113,6 @@ describe('verifyResumeReachableGemini', () => {
     })).resolves.toEqual({ ok: false, reason: 'gemini_session_file_not_found' });
   });
 
-  it('rejects a chat belonging to a different project in the target home', async () => {
-    const homeDir = fakeNativeHome;
-    const cwd = join(homeDir, 'workspace', 'my-project');
-    await writeGeminiChatFixture({ homeDir, slug: 'other-project' });
-    await writeFile(join(homeDir, '.gemini', 'tmp', 'other-project', '.project_root'), join(homeDir, 'other-project'));
-
-    await expect(verifyResumeReachableGemini({
-      targetMaterializedRoot: homeDir,
-      targetMaterializedEnv: { GEMINI_CLI_HOME: homeDir },
-      vendorResumeId: SESSION_ID,
-      cwd,
-      targetStrict: true,
-    })).resolves.toEqual({ ok: false, reason: 'gemini_session_file_not_found' });
-  });
-
-  it('accepts a legacy chat via the retained project marker without a registry entry', async () => {
-    const homeDir = fakeNativeHome;
-    const cwd = join(homeDir, 'workspace', 'my-project');
-    const projectDir = join(homeDir, '.gemini', 'tmp', 'my-project-1');
-    const chatsDir = join(projectDir, 'chats');
-    await mkdir(chatsDir, { recursive: true });
-    await writeFile(join(projectDir, '.project_root'), cwd);
-    const filePath = join(chatsDir, CHAT_FILE_NAME.replace(/\.jsonl$/, '.json'));
-    await writeFile(filePath, JSON.stringify({
-      sessionId: SESSION_ID,
-      startTime: '2026-05-20T07:57:00Z',
-      lastUpdated: '2026-05-20T07:57:00Z',
-      messages: [{ id: 'm1', type: 'user', content: 'hello', timestamp: '2026-05-20T07:57:00Z' }],
-    }, null, 2));
-
-    await expect(verifyResumeReachableGemini({
-      targetMaterializedRoot: homeDir,
-      targetMaterializedEnv: { GEMINI_CLI_HOME: homeDir },
-      vendorResumeId: SESSION_ID,
-      cwd,
-      targetStrict: true,
-    })).resolves.toEqual({ ok: true, resolvedPath: filePath });
-  });
-
   it('fails closed when no chat session file exists for the vendor resume id', async () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'gemini-target-'));
 

@@ -28,6 +28,7 @@ describe('createGeminiMcpCliEnvironment', () => {
 
       const prepared = createGeminiMcpCliEnvironment({
         processEnv: { HOME: sourceHome },
+        retainNativeJournal: true,
       });
 
       try {
@@ -62,7 +63,7 @@ describe('createGeminiMcpCliEnvironment', () => {
       const chatFile = join(projectDir, 'chats', 'session-new.jsonl');
       const markerFile = join(projectDir, '.project_root');
       const sourceGeminiDir = join(selectedHome, '.gemini');
-      const config = { processEnv: { HOME: sourceHome, GEMINI_CLI_HOME: selectedHome } };
+      const config = { processEnv: { HOME: sourceHome, GEMINI_CLI_HOME: selectedHome }, retainNativeJournal: true };
 
       const first = createGeminiMcpCliEnvironment(config);
       const second = createGeminiMcpCliEnvironment(config);
@@ -102,7 +103,7 @@ describe('createGeminiMcpCliEnvironment', () => {
       // A directory at the registry path produces a copy failure even for privileged test users.
       mkdirSync(join(geminiDir, 'projects.json'));
 
-      const prepared = createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome } });
+      const prepared = createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome }, retainNativeJournal: true });
       try {
         expect(readFileSync(join(prepared.cliHomeDir, '.gemini', projectDir, '.project_root'), 'utf8')).toBe(cwd);
       } finally {
@@ -117,7 +118,7 @@ describe('createGeminiMcpCliEnvironment', () => {
       mkdirSync(geminiDir);
       writeFileSync(join(geminiDir, 'tmp'), 'not a directory');
 
-      expect(() => createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome } }))
+      expect(() => createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome }, retainNativeJournal: true }))
         .toThrow(expect.objectContaining({
           code: 'gemini_journal_unavailable',
           journalRoot: join(geminiDir, 'tmp'),

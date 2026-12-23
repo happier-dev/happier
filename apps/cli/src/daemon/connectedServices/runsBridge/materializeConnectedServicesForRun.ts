@@ -10,8 +10,8 @@ import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServic
 import type { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { buildRuntimeAccountIdentitySelectionFactV1 } from '../quotas/identity/runtimeAccountIdentityTypes';
-import type { ExecutionRunConnectedServiceMaterializationProofV1, ExecutionRunConnectedServiceMaterializeRequestWire,
-  ExecutionRunConnectedServiceRegistrationV1 } from './contract';
+import type { ExecutionRunConnectedServiceMaterializationProofV1 } from './contract';
+import type { ExecutionRunConnectedServiceRegistrationV1 } from './contract';
 
 /**
  * The daemon-owned run-materialization bridge (design pins 2/3: the daemon stays the SOLE
@@ -37,9 +37,19 @@ import type { ExecutionRunConnectedServiceMaterializationProofV1, ExecutionRunCo
  * dead/respawned runner prunes its runs (`unregisterPid`/`transferPid`).
  */
 
-export type ExecutionRunConnectedServiceMaterializeRequest = Readonly<
-  Omit<ExecutionRunConnectedServiceMaterializeRequestWire, 'agentId'> & { agentId: CatalogAgentId }
->;
+export type ExecutionRunConnectedServiceMaterializeRequest = Readonly<{
+  runId: string;
+  agentId: CatalogAgentId;
+  /** The PID whose liveness anchors the registered runtime target (the runner hosting the run). */
+  pid: number;
+  /** Run-scoped runtime identity (e.g. `execution_run:<id>`), independent of durable provider-home ownership. */
+  materializationKey: string;
+  /** The run's connected-service selection, defaulted upstream exactly like session spawn defaulting. */
+  connectedServicesBindingsRaw: unknown;
+  sessionDirectory?: string | null;
+  previousMaterializedRoot?: string;
+  sessionId?: string | null;
+}>;
 
 export type ExecutionRunConnectedServiceReleaseRequest = Readonly<{
   runId: string;
@@ -62,12 +72,10 @@ export type ResolveConnectedServiceAuthForRun = (
   params: Readonly<{
     agentId: CatalogAgentId;
     materializationKey: string;
-    requireFreshMaterializationRoot: true;
     connectedServicesBindingsRaw: unknown;
     sessionDirectory?: string | null;
     previousMaterializedRoot?: string;
     sessionId?: string;
-    vendorResumeId?: string;
   }>,
 ) => ReturnType<typeof resolveConnectedServiceAuthForSpawn>;
 
@@ -106,7 +114,6 @@ export type ExecutionRunConnectedServicesBridge = Readonly<{
 type RunReleaseEntry = {
   pid: number;
   cleanupOnExit: (() => void | Promise<void>) | null;
-  cleanupUnadmitted: (() => void | Promise<void>) | null;
   cleanupPromise: Promise<void> | null;
 };
 
@@ -148,29 +155,20 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
       }) ?? null;
       // A provider-owned durable home has no disposable root cleanup. Adoption still restores the
       // run's release lifecycle; the cleanup factory alone decides whether a root may be deleted.
-      releaseEntriesByKey.set(input.runKey, { pid: input.pid, cleanupOnExit: cleanup, cleanupUnadmitted: null, cleanupPromise: null });
+      releaseEntriesByKey.set(input.runKey, { pid: input.pid, cleanupOnExit: cleanup, cleanupPromise: null });
       return true;
     },
     async materialize(request) {
-      if (inFlightMaterializeByKey.has(request.materializationKey) || releaseEntriesByKey.has(request.materializationKey)) {
-        throw new ExecutionRunConnectedServiceMaterializeError({
-          runId: request.runId,
-          agentId: request.agentId,
-          cause: new Error('Execution-run materialization is already allocated'),
-        });
-      }
       const work = (async () => {
       let resolved: Awaited<ReturnType<ResolveConnectedServiceAuthForRun>>;
       try {
         resolved = await deps.resolveAuthForSpawn({
           agentId: request.agentId,
           materializationKey: request.materializationKey,
-          requireFreshMaterializationRoot: true,
           connectedServicesBindingsRaw: request.connectedServicesBindingsRaw,
           sessionDirectory: request.sessionDirectory ?? null,
           ...(request.previousMaterializedRoot ? { previousMaterializedRoot: request.previousMaterializedRoot } : {}),
           ...(request.sessionId ? { sessionId: request.sessionId } : {}),
-          ...(request.vendorResumeId ? { vendorResumeId: request.vendorResumeId } : {}),
         });
       } catch (error) {
         // Fail closed: a materialization fault must surface as a typed error, never as a silent
@@ -207,8 +205,8 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
       // Reclaim the exact materialization allocation. A provider's target root may be a stable
       // profile/group-owned directory (Claude), so it is never a safe cleanup derivation.
       const runRootCleanup = resolved.cleanupOnExit
-        ?? (request.retentionPolicy === 'ephemeral' ? resolved.cleanupMaterializationRoot ?? null : null);
-      const cleanupUnadmitted = resolved.cleanupOnFailure ?? resolved.cleanupMaterializationRoot ?? runRootCleanup;
+        ?? resolved.cleanupMaterializationRoot
+        ?? null;
       const materializedRoot = resolved.materializationRoot?.trim() || null;
       try {
         deps.runtimeRegistry?.registerRunTarget({
@@ -228,7 +226,7 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
       } catch (error) {
         deps.runtimeRegistry?.unregisterRunKey(request.materializationKey);
         try {
-          await cleanupUnadmitted?.();
+          await runRootCleanup?.();
         } catch {
           // Preserve the target-admission failure; release is best-effort at this boundary.
         }
@@ -237,7 +235,6 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
       releaseEntriesByKey.set(request.materializationKey, {
         pid: request.pid,
         cleanupOnExit: runRootCleanup,
-        cleanupUnadmitted,
         cleanupPromise: null,
       });
 
@@ -292,7 +289,9 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
       const inFlight = inFlightMaterializeByKey.get(request.materializationKey);
       if (inFlight) await inFlight;
       const entry = releaseEntriesByKey.get(request.materializationKey) ?? null;
-      if (entry && entry.pid !== request.pid) return { released: false };
+      // Unregister the run's OWN keyspace entry (keyed by its materialization key). The host session's
+      // pid-keyed target is a different keyspace and is never touched by a run release.
+      deps.runtimeRegistry?.unregisterRunKey(request.materializationKey);
       if (!entry) {
         logger.debug('[DAEMON RUN] Connected-service run released', {
           runId: request.runId,
@@ -301,12 +300,9 @@ export function createExecutionRunConnectedServicesBridge(deps: Readonly<{
         });
         return { released: false };
       }
-      deps.runtimeRegistry?.unregisterRunKey(request.materializationKey);
-      // A release received before materialization returned can only reclaim an unopened allocation.
-      const cleanup = inFlight ? entry.cleanupUnadmitted : entry.cleanupOnExit;
-      const cleanupRan = cleanup !== null;
+      const cleanupRan = entry.cleanupOnExit !== null;
       entry.cleanupPromise ??= Promise.resolve().then(async () => {
-        await cleanup?.();
+        await entry.cleanupOnExit?.();
       });
       try {
         await entry.cleanupPromise;

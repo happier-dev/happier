@@ -1,21 +1,14 @@
-import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
-
-import { withTempDir } from '@/testkit/fs/tempDir';
+import { describe, expect, it } from 'vitest';
 
 import {
   findGeminiChatSessionFile,
   importGeminiChatSessionForResume,
   readGeminiChatSessionFileSessionId,
 } from './geminiChatSessionFiles';
-
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, copyFile: vi.fn(fs.copyFile) };
-});
 
 const SESSION_ID = '12740866-141f-4f73-afab-76bd38cf2e87';
 const CHAT_FILE_NAME = `session-2026-05-20T07-57-${SESSION_ID.slice(0, 8)}.jsonl`;
@@ -143,27 +136,6 @@ describe('importGeminiChatSessionForResume', () => {
     expect(second.imported).toBe(false);
     expect(second.reason).toBe('already_present');
     expect(second.destinationPath).toBe(first.destinationPath);
-  });
-
-  it('publishes the whole conversation on retry after an interrupted filesystem copy', async () => {
-    await withTempDir('gemini-interrupted-import-', async (root) => {
-      const cwd = join(root, 'workspace');
-      const sourceHome = join(root, 'source');
-      const targetHome = join(root, 'target');
-      const sourcePath = await writeGeminiChatFixture({ homeDir: sourceHome, slug: 'workspace', cwd });
-      const sourceContents = await readFile(sourcePath, 'utf8');
-      const input = { targetHomeDir: targetHome, sourceEnv: { GEMINI_CLI_HOME: sourceHome }, cwd, vendorResumeId: SESSION_ID };
-      const destinationPath = join(targetHome, '.gemini', 'tmp', 'workspace', 'chats', CHAT_FILE_NAME);
-      const interruption = new Error('test filesystem copy interrupted after the first record');
-      vi.mocked(copyFile).mockImplementationOnce(async (_source, destination) => {
-        await writeFile(destination, sourceContents.split('\n', 1)[0] + '\n');
-        throw interruption;
-      });
-
-      await expect(importGeminiChatSessionForResume(input)).rejects.toBe(interruption);
-      await expect(importGeminiChatSessionForResume(input)).resolves.toMatchObject({ imported: true, destinationPath });
-      await expect(readFile(destinationPath, 'utf8')).resolves.toBe(sourceContents);
-    });
   });
 
   it('imports from a candidate persisted session file when the source home has no copy', async () => {

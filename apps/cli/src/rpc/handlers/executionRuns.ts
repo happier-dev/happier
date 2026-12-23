@@ -152,9 +152,12 @@ export function registerExecutionRunHandlers(
     // selection re-materializes the account or does not resume (never falls back to ambient auth).
     prepareConnectedServices: async (params) =>
       prepareExecutionRunConnectedServices({
-        ...params,
+        backendTarget: params.backendTarget,
+        connectedServices: params.connectedServices,
         credentials: await readCredentials().catch(() => null),
         cwd: resolveCwd(),
+        sessionId: params.sessionId,
+        ...(params.previousMaterializedRoot ? { previousMaterializedRoot: params.previousMaterializedRoot } : {}),
       }),
   });
 
@@ -320,7 +323,6 @@ export function registerExecutionRunHandlers(
           })(),
           cwd: resolveCwd(),
           sessionId: ctx.sessionId,
-          retentionPolicy: parsed.data.retentionPolicy,
         });
       } catch (error) {
         if (error instanceof ExecutionRunConnectedServicesUnavailableError) {

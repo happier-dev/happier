@@ -7,11 +7,18 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir, withTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAcpSdkEntryFromCwd } from '@/capabilities/probes/agentModelsProbe.testkit';
-import type { AcpBackend } from '@/agent/acp/AcpBackend';
 import type { AcpAuthentication } from '@/agent/acp/AcpAuthentication';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
+import {
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  serializeConnectedServiceChildSelections,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { FakePermissionSession } from '@/testkit/backends/permissionHandler';
 
 import { createGeminiBackend } from './backend';
 import { probeAcpCatalogs } from '@/capabilities/probes/probeAcpCatalogs';
+import { executionRunBackendFactory } from '../executionRuns/executionRunBackendFactory';
+import { createGeminiBackendInstance } from '../runtime/createGeminiBackendInstance';
 
 type AcpBackendLike = {
   options: {
@@ -853,15 +860,63 @@ main().catch((error) => {
           newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
           projectSlug: 'custom-workspace-slug',
         }, async () => {
-          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir } };
-          const first = createGeminiBackend(options);
+          const options = {
+            cwd,
+            processEnv: { GEMINI_CLI_HOME: homeDir },
+            mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(new FakePermissionSession().asApiSessionClient(), {
+              logPrefix: '[Gemini journal fixture]',
+            }),
+            permissionMode: 'default' as const,
+            model: null,
+          };
+          const first = await createGeminiBackendInstance(options);
           const { sessionId } = await first.backend.startSession().finally(() => first.backend.dispose());
-          const reopened = createGeminiBackend(options);
+          const reopened = await createGeminiBackendInstance(options);
           try {
-            await expect((reopened.backend as unknown as AcpBackend).loadSession(sessionId)).resolves.toMatchObject({ sessionId });
+            await expect(reopened.backend.loadSession(sessionId)).resolves.toMatchObject({ sessionId });
           } finally {
             await reopened.backend.dispose();
           }
+        });
+      });
+    });
+  }, 15_000);
+
+  it.each(['a connected session', 'an execution run'] as const)('keeps the journal disposable for %s', async (launch) => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({
+          newSessionLogPath: join(cwd, 'new-session-log.jsonl'),
+          projectSlug: 'workspace',
+        }, async () => {
+          const permissionHandler = new ProviderEnforcedPermissionHandler(new FakePermissionSession().asApiSessionClient(), {
+            logPrefix: '[Gemini journal fixture]',
+          });
+          const backend = launch === 'a connected session'
+            ? (await createGeminiBackendInstance({
+                cwd,
+                processEnv: {
+                  GEMINI_CLI_HOME: homeDir,
+                  [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelections(new Map([
+                    ['gemini', { kind: 'profile', serviceId: 'gemini', profileId: 'selected' }],
+                  ])) ?? undefined,
+                },
+                mcpServers: {},
+                permissionHandler,
+                permissionMode: 'default',
+                model: null,
+              })).backend
+            : executionRunBackendFactory({
+                cwd,
+                backendId: 'gemini',
+                permissionMode: 'default',
+                permissionHandler,
+                isolation: { env: { GEMINI_CLI_HOME: homeDir } },
+              });
+          const { sessionId } = await backend.startSession().finally(() => backend.dispose());
+          const persistedChat = join(homeDir, '.gemini', 'tmp', 'workspace', 'chats', `session-test-${sessionId.slice(0, 8)}.jsonl`);
+          expect(existsSync(persistedChat)).toBe(false);
         });
       });
     });

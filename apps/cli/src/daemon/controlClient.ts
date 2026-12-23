@@ -34,11 +34,9 @@ import {
 } from '@/daemon/connectedServices/broker/brokerRefreshCapabilityToken';
 import {
   EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH,
-  executionRunMaterializationRequiresControlAuth,
   EXECUTION_RUN_CONNECTED_SERVICE_RELEASE_PATH,
   ExecutionRunConnectedServiceMaterializeResponseSchema,
   ExecutionRunConnectedServiceReleaseResponseSchema,
-  type ExecutionRunConnectedServiceMaterializeRequestWire,
   type ExecutionRunConnectedServiceMaterializeResponseWire,
 } from '@/daemon/connectedServices/runsBridge/contract';
 import {
@@ -637,19 +635,38 @@ export function resolveExecutionRunConnectedServiceMaterializeTimeoutMs(
 /**
  * ER-CS run-materialization bridge (runner → daemon). Asks the daemon (sole CS owner) to
  * resolve+materialize+register connected services for an execution run and returns the env map to
- * merge into the run's isolation bundle. A fresh materialization uses the dedicated run scope.
- * Restoring a native conversation uses the daemon control authority that already owns session resume.
+ * merge into the run's isolation bundle. Uses the DEDICATED run-materialize capability token
+ * (`happier:connected-service-run-materialize:v1` — narrower than the broker-refresh scope) and the
+ * canonical bounded `daemonPost` transport with a materialization-sized timeout (see above).
  * Fail-closed: any transport/handler error throws — a run with a CS selection must never silently
  * fall back to the runner's inherited account; the caller then fires the idempotent reclaim release.
  */
 export async function materializeDaemonConnectedServicesForExecutionRun(
-  body: Readonly<ExecutionRunConnectedServiceMaterializeRequestWire>,
+  body: Readonly<{
+    runId: string;
+    agentId: string;
+    pid: number;
+    materializationKey: string;
+    connectedServicesBindingsRaw: unknown;
+    previousMaterializedRoot?: string;
+    sessionDirectory?: string | null;
+    sessionId?: string;
+  }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<ExecutionRunConnectedServiceMaterializeResponseWire> {
-  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, body, {
+  const result = await daemonPost(EXECUTION_RUN_CONNECTED_SERVICE_MATERIALIZE_PATH, {
+    runId: body.runId,
+    agentId: body.agentId,
+    pid: body.pid,
+    materializationKey: body.materializationKey,
+    connectedServicesBindingsRaw: body.connectedServicesBindingsRaw,
+    ...(body.previousMaterializedRoot ? { previousMaterializedRoot: body.previousMaterializedRoot } : {}),
+    ...(body.sessionDirectory !== undefined ? { sessionDirectory: body.sessionDirectory } : {}),
+    ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+  }, {
     timeoutMs: resolveExecutionRunConnectedServiceMaterializeTimeoutMs(),
     ...options,
-    authScope: executionRunMaterializationRequiresControlAuth(body) ? 'daemon-control' : 'connected-service-run-materialize',
+    authScope: 'connected-service-run-materialize',
   });
   if (result?.error) {
     throw new Error(String(result.error));
