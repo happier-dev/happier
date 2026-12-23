@@ -85,6 +85,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
   readSettings,
+  readSettingsWithServerProfileObservations: readSettings,
 }));
 
 vi.mock('@/api/machine/resolveCurrentAccountMachineTarget', async (importOriginal) => ({
@@ -462,7 +463,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       });
       await expect(executor.execute('session.message.send', { sessionId: exactSessionId, message: 'Admit this input', localId: 'input-1', reply: 'none' },
-        { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({ ok: true, result: { status: 'accepted', localId: 'input-1' } });
+        { surface: 'cli', authority: 'account_automation' })).resolves.toMatchObject({ ok: true, result: { status: 'accepted', localId: 'input-1' } });
       expect(machineAdmissionTransport).toHaveBeenCalledWith(expect.objectContaining({ sessionId: exactSessionId, targetMachineId: 'machine-1', localId: 'input-1' }), expect.anything());
     } finally {
       release();
@@ -582,8 +583,13 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     resolveLiveDaemonControlTargetForServer.mockImplementation(daemon.resolveLiveDaemonControlTargetForServer);
     // Native Home HTTP is the boundary. Reaching its refusal proves that the
     // confirmed local caller retained execution; no fixture ever mints a secret.
+    let minted = 0;
     const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
-      expect(new URL(String(config.url)).pathname).toBe(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1);
+      const { pathname } = new URL(String(config.url));
+      // A person at the CLI first asks Home whether this sign-in owns a Full computer; this one doesn't.
+      if (pathname === '/v1/account/sign-ins/list') return { status: 200, data: { signIns: [], legacySignIns: 'none' } };
+      expect(pathname).toBe(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1);
+      minted++;
       return { status: 403, data: { error: 'present_user_required' } };
     });
     installPatActionTransportMock(url => {
@@ -593,7 +599,10 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         body: { contentEncryptionMode: 'plain', recipients: [] } };
       return { statusCode: 404, body: { error: 'fixture_route_not_found' } };
     });
-    const admission = vi.spyOn(axios, 'post').mockResolvedValue({ status: 503, data: { error: 'admission_unavailable' } });
+    const admission = vi.spyOn(axios, 'post').mockImplementation(async url =>
+      new URL(String(url)).pathname === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH
+        ? { status: 200, data: { contentEncryptionMode: 'plain', recipients: [] } }
+        : { status: 503, data: { error: 'admission_unavailable' } });
     onTestFinished(() => { request.mockRestore(); admission.mockRestore(); });
     const executor = createCliActionExecutorFromCredentials({
       credentials: { token: syntheticAccountToken('account-1'), encryption: null, credentialProvenance: 'stored_session' },
@@ -605,7 +614,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     await expect(executor.execute('account.apiTokens.create', { tokenId: '11111111-1111-4111-8111-111111111111', label: 'Local custody' },
       { surface: 'cli', authority, presentUserConfirmation: { actionId: confirmed ? 'account.apiTokens.create' : 'account.apiTokens.revoke' } }))
       .resolves.toMatchObject({ ok: false, ...(nativeRequests ? { errorCode: 'present_user_required' } : {}) });
-    expect(request.mock.calls).toHaveLength(nativeRequests);
+    expect(minted).toBe(nativeRequests);
   });
 
   it('resumes its own deferred root approval and returns the decision-held live result', async () => {
@@ -629,7 +638,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       await expect(executor.execute('connectedServices.authentication.beginConnect', input,
         { surface: 'cli', authority: 'present_user' })).resolves.toEqual({ ok: true, result: raw });
       expect(daemonPost).toHaveBeenCalledWith(SIGNED_ROOT_ACTION_EXECUTE_PATH,
-        { actionId: 'connectedServices.authentication.beginConnect', input },
+        { actionId: 'connectedServices.authentication.beginConnect', input, actionRequestId: expect.any(String) },
         expect.objectContaining({ target: daemonTarget, mutation: true }));
       expect(onApprovalRequested).toHaveBeenCalledOnce();
     });
@@ -863,6 +872,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       expect(daemonPost).toHaveBeenCalledWith(SIGNED_ROOT_ACTION_EXECUTE_PATH, {
         actionId: 'machines.list',
         input: { limit: 10 },
+        actionRequestId: expect.any(String),
       }, expect.objectContaining({ target: daemonTarget, mutation: false }));
 
       const target = { kind: 'machine', machineId: daemonTarget.machineId } as const;
@@ -870,7 +880,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         surface: 'cli', externalActionTarget: target,
       })).resolves.toEqual({ ok: true, result: { machines: [] } });
       expect(daemonPost).toHaveBeenLastCalledWith(SIGNED_ROOT_ACTION_EXECUTE_PATH, {
-        actionId: 'machines.list', input: { limit: 10 }, target,
+        actionId: 'machines.list', input: { limit: 10 }, target, actionRequestId: expect.any(String),
       }, expect.objectContaining({ target: daemonTarget, mutation: false }));
 
       await withdrawPublication();
@@ -2051,6 +2061,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     expect(ensureCliActionPolicySettings).not.toHaveBeenCalled();
     expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       v: 1,
+      // Home and the receiving computer apply the rules of the surface that called.
+      surface: 'mcp',
       target: { kind: 'session', sessionId: exactSessionId },
       input: { sessionId: exactSessionId },
     });
