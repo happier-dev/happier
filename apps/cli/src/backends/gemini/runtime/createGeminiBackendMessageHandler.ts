@@ -32,7 +32,12 @@ export function createGeminiBackendMessageHandler(params: {
   turnAssistantPreviewTracker?: TurnAssistantPreviewTracker;
 }): (msg: AgentMessage) => void {
   const forwarder = createAcpAgentMessageForwarder({
-    sendAcp: (provider, body, options) => params.session.sendAgentMessage(provider, body, options),
+    sendAcp: (provider, body, options) => {
+      // Gemini has historically sent token counts through the transcript alone.
+      params.session.sendAgentMessage(provider, body, body.type === 'token_count'
+        ? { ...options, suppressUsageReport: true }
+        : options);
+    },
     provider: 'gemini',
     makeId: () => randomUUID(),
   });
@@ -348,14 +353,8 @@ export function createGeminiBackendMessageHandler(params: {
         }
         break;
 
-      default:
-        if ((msg as any).type === 'token-count') {
-          params.session.sendAgentMessage('gemini', {
-            type: 'token_count',
-            ...(msg as any),
-            id: randomUUID(),
-          });
-        }
+      case 'token-count':
+        forwarder.forward(msg);
         break;
     }
   };
