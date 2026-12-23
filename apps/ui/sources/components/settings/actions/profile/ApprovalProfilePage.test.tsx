@@ -8,14 +8,17 @@ import {
     type ApprovalProfileArtifactV1,
 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
-import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
+import { renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { t } from '@/text';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { settingsParse } from '@/sync/domains/settings/settings';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,37 +53,83 @@ const allowed = { disabledSurfaces: [], approvalRequiredSurfaces: [] };
 const row = (id: string) => `settings-actions:action:${id}`;
 const DRAFT = 'settings-actions:approval-profile-draft';
 
-let account: SecretSettingsTestHarness;
+const ACCOUNT_ID = 'approval-profile-account';
+let account: {
+    artifacts: ReturnType<typeof createArtifactStoreBoundary>;
+    scope: { serverId: string; accountId: string };
+    requests: Awaited<ReturnType<typeof serveActionHomes>>['requests'];
+    dispose: () => Promise<void>;
+} | undefined;
+function home() {
+    if (!account) throw new Error('Expected the Approval Profile Home');
+    return account;
+}
+const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+    capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+
 
 beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     vi.mocked(Modal.alert).mockReset();
     router.push.mockReset();
-    account = await createSecretSettingsTestHarness({ settings: settingsParse({
-        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'actions.policy.set': ['ui'] } },
-    }) });
+    const stopLoadingActions = await installRealActionExecutorModuleLoader();
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => ACCOUNT_ID, encryptionMode: 'plain' });
+    try {
+        const served = await serveActionHomes({
+            homes: [{ key: 'home', serverUrl: 'https://approval-profiles.test', accountId: ACCOUNT_ID, currentAccount: true,
+                settings: { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'actions.policy.set': ['ui'] } } } }],
+            route: async request => {
+                if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                    return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
+                }
+                if (request.path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+                const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+                const response = await (createEmptyActionAutomationIndexHttpResponse(request.path)
+                    ?? artifacts.handle(request.path + request.url.search, init));
+                if (!response?.ok || request.method !== 'POST' || request.path !== '/v1/artifacts') return response ?? undefined;
+                const body = request.body;
+                const owner = ArtifactOwnerV1Schema.safeParse(body && typeof body === 'object' && 'owner' in body ? body.owner : undefined);
+                if (!owner.success || owner.data.kind !== 'team') return response;
+                const { id } = await response.json() as { id: string };
+                const { ownerAccountId: _ownerAccountId, ...stored } = artifacts.read(id)!;
+                const row = { ...stored, owner: owner.data, ownerDisplayName: team.name, access: 'admin' as const,
+                    sharedTeamIds: [team.id], sharedWithTeamScope: 'team' as const, canManageGrants: true, canDelete: true };
+                artifacts.replaceStoredRow(row);
+                artifacts.seedAccountGrant(id, ACCOUNT_ID, 'admin');
+                return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+            },
+        });
+        account = { artifacts, requests: served.requests, scope: { serverId: served.homes.home!.id, accountId: ACCOUNT_ID }, dispose: async () => {
+            try { await served.dispose(); }
+            finally { stopLoadingActions(); }
+        } };
+    } catch (error) {
+        stopLoadingActions();
+        throw error;
+    }
 });
 afterEach(async () => {
     standardCleanup();
-    await account.dispose();
+    await account?.dispose();
+    account = undefined;
 });
 
 function store(profile: Profile) {
     const content = ApprovalProfileArtifactV1Schema.parse({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile });
-    const current = account.artifacts.read(ID);
-    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+    const current = home().artifacts.read(ID);
+    home().artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
         id: ID, isDecrypted: true, title: profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
         body: JSON.stringify(content), headerVersion: (current?.headerVersion ?? 0) + 1, bodyVersion: (current?.bodyVersion ?? 0) + 1,
         seq: 1, createdAt: 1, updatedAt: 1,
-    }, account.scope.accountId));
+    }, home().scope.accountId));
 }
-const stored = (): Profile => ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(ID)!)).profile;
-const storedVersion = () => account.artifacts.read(ID)!.bodyVersion;
+const stored = (): Profile => ApprovalProfileArtifactV1Schema.parse(JSON.parse(home().artifacts.readPlainBody(ID)!)).profile;
+const storedVersion = () => home().artifacts.read(ID)!.bodyVersion;
 
 async function readCatalog() {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
-    return readApprovalProfileCatalog(await captureLazyActionAccountContext(account.scope.serverId));
+    return readApprovalProfileCatalog(await captureLazyActionAccountContext(home().scope.serverId));
 }
 
 async function openPage(profile: Profile) {
@@ -143,7 +192,7 @@ describe('a profile’s page', () => {
             expect(storedVersion()).toBe(before);
             screen.pressByTestId(`${row('session.list')}:reset`);
         });
-        account.artifacts.beforeNextUpdate(editDuringWrite);
+        home().artifacts.beforeNextUpdate(editDuringWrite);
         await screen.pressByTestIdAsync(`${DRAFT}:save`);
         await vi.waitFor(() => expect(storedVersion()).toBe(before + 1));
         expect(editDuringWrite).toHaveBeenCalledOnce();
@@ -173,7 +222,7 @@ describe('a profile’s page', () => {
         const screen = await openPage(FIVE);
         await screen.pressByTestIdAsync(`${row('session.stop')}:mode:off`);
         const theirs: Profile = { ...FIVE, actions: { ...FIVE.actions, 'session.list': { disabledSurfaces: ['agent'], approvalRequiredSurfaces: [] } } };
-        account.artifacts.beforeNextUpdate(async () => { store(theirs); });
+        home().artifacts.beforeNextUpdate(async () => { store(theirs); });
         await screen.pressByTestIdAsync(`${DRAFT}:save`);
         await vi.waitFor(() => expect(screen.findByTestId(`${DRAFT}:save`)).toBeNull());
         expect(Modal.alert).toHaveBeenCalledTimes(1);
@@ -220,6 +269,56 @@ describe('a profile’s page', () => {
         const fieldLabels = screen.tree.findAllByType(HappierField).map((field) => field.props.label);
         expect(fieldLabels).toContain(t('common.name'));
         await screen.pressByTestIdAsync('approval-profile-create.cancel');
+    });
+
+    it('creates a Team Approval Profile, groups it with its Team, and copies it to Yours', async () => {
+        store(FIVE);
+        const list = await renderScreen(<ModalProvider><ActionsSettingsView /></ModalProvider>);
+        await list.pressByTestIdAsync('settings-actions:approval-profile-add');
+        await React.act(async () => { list.changeTextByTestId('approval-profile-create.name', 'Release checks'); });
+        await list.pressByTestIdAsync('approval-profile-create.owner.trigger');
+        const teamOption = 'approval-profile-create.owner:' + team.id;
+        await vi.waitFor(() => expect(list.findHostByTestId(teamOption)).not.toBeNull());
+        await list.pressByTestIdAsync(teamOption);
+        await vi.waitFor(() => {
+            const trigger = list.findHostByTestId('approval-profile-create.owner.trigger');
+            expect(trigger?.props.accessibilityLabel ?? trigger?.props['aria-label']).toContain(team.name);
+        });
+        expect(list.findByTestId('approval-profile-create.submit')?.props.disabled).toBe(false);
+        await list.pressByTestIdAsync('approval-profile-create.submit');
+        const release = await vi.waitFor(() => {
+            const created = home().artifacts.list().find(row => row.owner?.kind === 'team');
+            expect(created, JSON.stringify({
+                writes: home().requests.filter(request => request.method !== 'GET').map(request => request.path),
+                alerts: vi.mocked(Modal.alert).mock.calls,
+                text: list.getTextContent().slice(-800),
+            })).toBeTruthy();
+            return created!;
+        });
+        await vi.waitFor(() => expect(list.findByTestId('settings-actions:approval-profiles:ownerFilter')).not.toBeNull());
+        await list.pressByTestIdAsync('settings-actions:approval-profiles:ownerFilter');
+        await list.pressByTestIdAsync('settings-actions:approval-profiles:ownerFilter:team:' + team.id);
+        await vi.waitFor(() => expect(list.findByTestId('settings-actions:approval-profile:' + ID)).toBeNull());
+
+        await list.unmount();
+        const opened = await renderScreen(<ModalProvider><ActionsSettingsView target={{ kind: 'profile', id: release.id }} /></ModalProvider>);
+        const copy = await vi.waitFor(() => {
+            const menu = opened.tree.findAllByType(PageHeaderMenu)
+                .find(node => node.props.testID === 'settings-actions:approval-profile-page:menu');
+            const action = menu?.props.actions.find((action: { id: string }) => action.id === 'copyTo');
+            expect(action).toBeDefined();
+            return action!;
+        });
+        await React.act(async () => { await copy.onSelect(); });
+        await vi.waitFor(() => expect(opened.findByTestId('artifact-copy-destination:yours')).not.toBeNull());
+        await opened.pressByTestIdAsync('artifact-copy-destination:yours');
+        await opened.pressByTestIdAsync('artifact-copy-destination.copy');
+        await vi.waitFor(() => expect(home().artifacts.list()).toHaveLength(3));
+        expect(home().artifacts.read(release.id)?.bodyVersion).toBe(1);
+        expect(home().requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(2);
+        const personal = home().artifacts.list().find(row => row.id !== ID && row.id !== release.id);
+        expect(personal?.ownerAccountId).toBe(home().scope.accountId);
+        expect(JSON.parse(home().artifacts.readPlainBody(personal!.id)!).profile).toMatchObject({ unlistedDefault: 'off' });
     });
 
     it('starts a new profile empty, with everything else off', async () => {

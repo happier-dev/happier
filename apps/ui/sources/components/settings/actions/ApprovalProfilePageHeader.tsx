@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -10,11 +11,11 @@ import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/Page
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, toApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { HEADER_ACTIONS_GAP_PX, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { t } from '@/text';
 
-import { confirmDeleteApprovalProfile, renameApprovalProfile, setApprovalProfileMachineDefault,
+import { confirmDeleteApprovalProfile, renameApprovalProfile, saveNewApprovalProfile, setApprovalProfileMachineDefault,
     type ApprovalProfileWriter } from './approvalProfileWrites';
 import { showNewApprovalProfile } from './profile/NewApprovalProfileModal';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
@@ -23,6 +24,8 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useApprovalProfileMachineNames } from './useApprovalProfileMachineNames';
 import { useApprovalProfileAudience } from './useApprovalProfileAudience';
 import { joinList } from '@/utils/text/joinList';
+import { executeActionPolicyWrite } from './useActionPolicyWriter';
+import { readApprovalProfileCapabilities } from './actionSettingsTarget';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 const stylesheet = StyleSheet.create(() => ({
@@ -32,7 +35,7 @@ const stylesheet = StyleSheet.create(() => ({
 /**
  * A profile's page head: its name and what it does with Actions it doesn't list. Its owner
  * shares it (the Artifact share sheet owns grants) and keeps Rename and Delete in "…". Someone it was shared with sees
- * who shared it and what they may do; a person who can only use it duplicates it to change it.
+ * who shared it and what they may do. Copy to is available to anyone who can open the saved profile.
  * A deleted or unknown profile says so instead of showing an Actions list it cannot edit.
  */
 export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePageHeader(props: Readonly<{
@@ -48,17 +51,29 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     const { builtIn, profileRow, write } = props;
     const profile = profileRow?.profile ?? builtIn ?? null;
     const title = !profileRow && builtIn ? builtInApprovalProfileTitle(builtIn.id) ?? builtIn.name : profile?.name ?? t('workflows.triggers.guided.profile.notFoundTitle');
-    const access = profileRow?.access ?? null;
-    const isOwner = access === 'owner';
-    const manages = isOwner || access === 'admin';
-    const changes = manages || access === 'edit';
-    const menu = React.useMemo<PageHeaderMenuAction[]>(() => profileRow && changes ? [
-        { id: 'rename', testID: 'settings-actions:approval-profile-page:rename', title: t('workflows.triggers.guided.profile.rename'),
-            onSelect: () => renameApprovalProfile(write, profileRow) },
-        ...(isOwner ? [{ id: 'delete', testID: 'settings-actions:approval-profile-page:delete', title: t('common.delete'), destructive: true,
+    const scope = useActiveServerAccountScope();
+    const capabilities = readApprovalProfileCapabilities(profileRow);
+    const manages = capabilities?.canShare === true;
+    const changes = capabilities?.canEdit === true;
+    const canDelete = capabilities?.canDelete === true;
+    const menu = React.useMemo<PageHeaderMenuAction[]>(() => profileRow ? [
+        ...(scope ? [{ id: 'copyTo', testID: 'settings-actions:approval-profile-page:copyTo', opensChooser: true,
+            title: t('artifacts.browser.actions.copyTo'), onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => {
+                showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
+                    const { profile } = profileRow;
+                    const copied = await saveNewApprovalProfile(input => executeActionPolicyWrite(action.execute, input),
+                        { ...toApprovalProfileContentV1(profile), name: t('workflows.triggers.guided.profile.startCopyOf', { name: profile.name }) }, owner);
+                    if (!copied) return false;
+                    router.push(buildApprovalProfileSettingsRoute(copied.id));
+                    return true;
+                } }, intent?.anchor);
+            } }] : []),
+        ...(changes ? [{ id: 'rename', testID: 'settings-actions:approval-profile-page:rename', title: t('workflows.triggers.guided.profile.rename'),
+            onSelect: () => renameApprovalProfile(write, profileRow) }] : []),
+        ...(canDelete ? [{ id: 'delete', testID: 'settings-actions:approval-profile-page:delete', title: t('common.delete'), destructive: true,
             // The profile's page has nothing left to show, so it returns to the Actions list it came from.
             onSelect: async () => { if (await confirmDeleteApprovalProfile(write, profileRow)) router.replace('/settings/actions'); } }] : []),
-    ] : [], [changes, isOwner, profileRow, router, write]);
+    ] : [], [canDelete, changes, profileRow, router, scope, write]);
     const share = React.useCallback((event?: unknown) => {
         if (!profileRow) return;
         showDocumentShareSheet({ anchor: resolvePressTriggerAnchor(event), kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
@@ -66,12 +81,12 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
             kindLabel: t('workflows.triggers.guided.profile.title'), description: t('workflows.triggers.guided.profile.shareDescription') });
     }, [profileRow]);
     const duplicate = React.useCallback(() => {
-        if (!profile) return;
+        if (!builtIn) return;
         showNewApprovalProfile({ profileRows: [], write,
             // The built-in profile is a rule, not a list: a copy of it starts from today's read Actions.
-            ...(profileRow ? { copyOf: profile } : { start: 'readOnly' as const }),
+            start: 'readOnly',
             onCreated: (created) => router.push(buildApprovalProfileSettingsRoute(created.id)) });
-    }, [profile, profileRow, router, write]);
+    }, [builtIn, router, write]);
     // Its owner reads who it is shared with from the profile's own grant roster; nothing reads defaults back from a
     // profile (Plan 03 R19), so the line names its audience only.
     const audience = useApprovalProfileAudience(manages ? profileRow?.id ?? null : null);
@@ -93,15 +108,15 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
                     : profile ? t((props.edited ?? profile).unlistedDefault === 'off' ? 'approvalProfilePage.offDescription' : 'approvalProfilePage.inheritDescription')
                     : t('workflows.triggers.guided.profile.notFoundDescription')}
                 {...(meta ? { meta } : {})}
-                actions={profile && (manages || !changes || props.machineChip) ? (
+                actions={profile && (manages || builtIn || props.machineChip) ? (
                     <View style={stylesheet.headerActions}>
                         {manages ? (
                             <SectionActionButton testID="settings-actions:approval-profile-page:share" icon="users"
                                 title={t('workflows.triggers.guided.profile.share')} onPress={share} />
-                        ) : changes ? null : (
+                        ) : builtIn ? (
                             <SectionActionButton testID="settings-actions:approval-profile-page:duplicate" icon="copy"
                                 title={t('approvalProfilePage.startCopy')} onPress={duplicate} />
-                        )}
+                        ) : null}
                         {props.machineChip}
                     </View>
                 ) : undefined}

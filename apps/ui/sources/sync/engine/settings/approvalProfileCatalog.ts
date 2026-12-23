@@ -289,8 +289,9 @@ export async function executeUiApprovalProfileChange(account: Account, change: A
     const result = await executeApprovalProfileArtifactChangeV1({
         read: account.workflowArtifacts.read,
         create: async input => {
-            const { artifactId, revision } = await account.createArtifactDocument(input);
-            return { artifactId, revision };
+            const { artifactId, artifact, revision } = await account.createArtifactDocument(input);
+            const { owner, ownerDisplayName, access, canManageGrants, canDelete } = artifact;
+            return { artifactId, revision, owner, ownerDisplayName, access, canManageGrants, canDelete };
         },
         update: async input => {
             const update = await account.updateArtifactDocument(input);

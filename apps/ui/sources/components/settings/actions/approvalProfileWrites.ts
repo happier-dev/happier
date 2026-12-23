@@ -6,6 +6,7 @@ import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/ap
 import type { ApprovalProfileActionRowV1 } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { ApprovalProfileArtifactChangeResultV1Schema, toApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -48,7 +49,12 @@ export function buildNewApprovalProfileContent(params: Readonly<{ name: string; 
 
 /** Save a new profile and return it as the saved row, with the revision a key binds; a refused save has already said why. */
 export async function createApprovalProfile(write: ApprovalProfileWriter, profile: ApprovalProfileContent): Promise<ReadableApprovalProfileV1 | null> {
-    const result = await write({ profileChange: { kind: 'create', profile } });
+    const created = await saveNewApprovalProfile(write, profile);
+    return created ? { ...created, access: 'owner' } : null;
+}
+
+export async function saveNewApprovalProfile(write: ApprovalProfileWriter, profile: ApprovalProfileContent, owner?: ArtifactTeamOwner) {
+    const result = await write({ profileChange: { kind: 'create', profile, ...(owner ? { owner } : {}) } });
     if (!result.ok) return null;
     const receipt = ApprovalProfileArtifactChangeResultV1Schema.safeParse(
         result.result && typeof result.result === 'object' && 'profileChange' in result.result
@@ -59,7 +65,7 @@ export async function createApprovalProfile(write: ApprovalProfileWriter, profil
         return null;
     }
     const { id, revision } = receipt.data;
-    return { id, profile: { ...profile, id }, access: 'owner', revision };
+    return { id, profile: { ...profile, id }, revision };
 }
 
 export async function renameApprovalProfile(write: ApprovalProfileWriter, row: ReadableApprovalProfileV1): Promise<void> {

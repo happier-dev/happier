@@ -5,6 +5,8 @@ import { HappierField, HappierRadioChoiceList, HappierTextField } from '@happier
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -18,7 +20,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
-import { buildNewApprovalProfileContent, createApprovalProfile, type ApprovalProfileSelectedActions, type ApprovalProfileStart, type ApprovalProfileWriter } from '../approvalProfileWrites';
+import { buildNewApprovalProfileContent, createApprovalProfile, saveNewApprovalProfile, type ApprovalProfileSelectedActions, type ApprovalProfileStart, type ApprovalProfileWriter } from '../approvalProfileWrites';
 import { readOnlyProfileActionIds } from './addApprovalProfileActions';
 import { useActionPolicyWriter } from '../useActionPolicyWriter';
 
@@ -26,16 +28,16 @@ type NewApprovalProfileProps = Readonly<{
     profileRows: readonly ReadableApprovalProfileV1[];
     /** The Account policy writer; the sheet uses its own when the caller has none at hand. */
     write?: ApprovalProfileWriter;
-    /** Opened on "Make a copy" of this profile. */
-    copyOf?: ApprovalProfileV1;
     /** Opened on another start than the empty one. */
     start?: 'readOnly';
     /** "Save as profile": these Actions are its start, so only its name is asked. */
     selection?: ApprovalProfileSelectedActions;
     /** What else creating it does, said before the person does it. */
     note?: string;
-    onCreated: (profile: ApprovalProfileV1, row: ReadableApprovalProfileV1) => void;
-}>;
+}> & (
+    | Readonly<{ ownerChoice?: undefined; onCreated: (profile: ApprovalProfileV1, row: ReadableApprovalProfileV1) => void }>
+    | Readonly<{ ownerChoice: { serverId: string; selected?: ArtifactTeamOwner }; onCreated: (profile: ApprovalProfileV1) => void }>
+);
 
 type NewProfileStart = Exclude<ApprovalProfileStart['kind'], 'selection'>;
 
@@ -51,18 +53,18 @@ export function showNewApprovalProfile(props: NewApprovalProfileProps): void {
 
 /** New profile: its name, and what it starts with. Everything it starts with can be changed on its page. */
 export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomModalInjectedProps) {
-    const { copyOf, onClose, onCreated, profileRows, selection } = props;
+    const { onClose, profileRows, selection } = props;
     const ownWriter = useActionPolicyWriter();
     const write = props.write ?? ownWriter;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const actionsSettings = useSetting('actionsSettingsV1');
-    const sources = React.useMemo(() => copyOf && !profileRows.some((row) => row.id === copyOf.id)
-        ? [copyOf, ...profileRows.map((row) => row.profile)] : profileRows.map((row) => row.profile), [copyOf, profileRows]);
-    const [name, setName] = React.useState(copyOf ? t('workflows.triggers.guided.profile.startCopyOf', { name: copyOf.name }) : '');
-    const [start, setStart] = React.useState<NewProfileStart>(copyOf ? 'copy' : props.start ?? 'selected');
-    const [sourceId, setSourceId] = React.useState<string | null>(copyOf?.id ?? sources[0]?.id ?? null);
+    const sources = React.useMemo(() => profileRows.map((row) => row.profile), [profileRows]);
+    const [name, setName] = React.useState('');
+    const [start, setStart] = React.useState<NewProfileStart>(props.start ?? 'selected');
+    const [sourceId, setSourceId] = React.useState<string | null>(sources[0]?.id ?? null);
     const [creating, setCreating] = React.useState(false);
+    const [owner, setOwner] = React.useState(props.ownerChoice?.selected);
     const source = sources.find((profile) => profile.id === sourceId) ?? null;
     const ready = name.trim().length > 0 && !creating && (start !== 'copy' || source !== null);
 
@@ -70,15 +72,23 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
         if (!ready) return;
         setCreating(true);
         try {
-            const created = await createApprovalProfile(write, buildNewApprovalProfileContent({
+            const content = buildNewApprovalProfileContent({
                 name: name.trim(),
                 start: selection ? { kind: 'selection', ...selection }
                     : start === 'copy' ? { kind: 'copy', source: source! } : { kind: start },
                 account: normalizeActionsSettingsV1(actionsSettings),
-            }));
-            if (!created) return;
-            onClose();
-            onCreated(created.profile, created);
+            });
+            if (props.ownerChoice) {
+                const created = await saveNewApprovalProfile(write, content, owner);
+                if (!created) return;
+                onClose();
+                props.onCreated(created.profile);
+            } else {
+                const created = await createApprovalProfile(write, content);
+                if (!created) return;
+                onClose();
+                props.onCreated(created.profile, created);
+            }
         } finally {
             setCreating(false);
         }
@@ -115,6 +125,8 @@ export function NewApprovalProfileModal(props: NewApprovalProfileProps & CustomM
                     placeholder={t('workflows.triggers.guided.profile.namePlaceholder')}
                 />
             </HappierField>
+            {props.ownerChoice ? <ArtifactCreateOwnerField serverId={props.ownerChoice.serverId}
+                owner={owner} onChange={setOwner} testID="approval-profile-create.owner" disabled={creating} /> : null}
             {selection?.wholeGroups ? <Text style={styles.note} testID="approval-profile-create.whole-groups">{t('approvalProfilePage.saveAsWholeGroups')}</Text> : null}
             {props.note ? <Text style={styles.note} testID="approval-profile-create.note">{props.note}</Text> : null}
             {selection ? null : <HappierRadioChoiceList<NewProfileStart>

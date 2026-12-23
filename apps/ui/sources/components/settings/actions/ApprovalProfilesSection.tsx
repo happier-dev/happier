@@ -1,6 +1,9 @@
 import * as React from 'react';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions';
 
+import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -32,6 +35,19 @@ export const ApprovalProfilesSection = React.memo(function ApprovalProfilesSecti
 }>) {
     const router = useRouter();
     const machineNames = useApprovalProfileMachineNames(props.machineApprovalProfiles);
+    const scope = useActiveServerAccountScope();
+    const groups = React.useMemo(() => {
+        const names = new Map<string, string>();
+        for (const { owner, ownerDisplayName } of props.profileRows) {
+            if (owner?.kind === 'team' && ownerDisplayName) names.set(owner.teamId, ownerDisplayName);
+        }
+        return groupArtifactsByOwner(props.profileRows, row => ({
+            teamId: row.owner?.kind === 'team' ? row.owner.teamId : null,
+            yours: row.access === 'owner',
+        }), teamId => names.get(teamId) ?? null);
+    }, [props.profileRows]);
+    const { owner, picker } = useArtifactOwnerFilter(groups, 'settings-actions:approval-profiles:ownerFilter');
+    const shown = owner ? groups.filter(group => group.key === owner) : groups;
     return (
         // A section of the page, in the column its list already keeps, though that list draws a picker's anatomy.
         <ListPresentationProvider value="page">
@@ -49,23 +65,25 @@ export const ApprovalProfilesSection = React.memo(function ApprovalProfilesSecti
                     // The glyph says it adds: stacked under the description on a phone, a bare label read as a heading.
                     leading={<Icon name="plus" size={ICON_SIZE.xs} />}
                     onPress={() => showNewApprovalProfile({ profileRows: props.profileRows, write: props.write,
-                        onCreated: (profile) => router.push(buildApprovalProfileSettingsRoute(profile.id)) })}
+                        ownerChoice: scope ? { serverId: scope.serverId } : undefined,
+                        onCreated: (profile: ApprovalProfileV1) => router.push(buildApprovalProfileSettingsRoute(profile.id)) })}
                 />
             )}
         >
+            {picker}
             {props.profileRows.length === 0 ? (
                 <Item testID="settings-actions:approval-profiles:empty" title={t('workflows.triggers.guided.profile.empty')}
                     mode="info" showChevron={false} />
-            ) : props.profileRows.map(({ profile }) => (
-                <Item
+            ) : shown.map(group => <ItemGroup key={group.key} title={group.title}>
+                {group.items.map(({ profile }) => <Item
                     key={profile.id}
                     testID={`settings-actions:approval-profile:${profile.id}`}
                     title={profile.name}
                     subtitle={describeProfile(profile, machineNames.defaultOn(profile.id))}
                     icon={<Icon name="list-checks" />}
                     onPress={() => router.push(buildApprovalProfileSettingsRoute(profile.id))}
-                />
-            ))}
+                />)}
+            </ItemGroup>)}
         </ItemGroup>
         </ListPresentationProvider>
     );

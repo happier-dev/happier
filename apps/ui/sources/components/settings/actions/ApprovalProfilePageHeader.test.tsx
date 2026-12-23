@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
+import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
 
 import { ApprovalProfilePageHeader } from './ApprovalProfilePageHeader';
 
@@ -46,7 +48,10 @@ vi.mock(
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
 );
 
-afterEach(() => standardCleanup());
+afterEach(() => {
+  storage.setState({ profileScope: null });
+  standardCleanup();
+});
 
 const row = (
   access: ReadableApprovalProfileV1['access'],
@@ -61,6 +66,7 @@ const row = (
 });
 
 async function renderHeader(access: ReadableApprovalProfileV1['access']) {
+  storage.setState({ profileScope: { serverId: 'home', accountId: 'account' } });
   return renderScreen(
     <ApprovalProfilePageHeader
       profileRow={row(access)}
@@ -96,7 +102,7 @@ describe('ApprovalProfilePageHeader access', () => {
     const itemIds = (menu.props.actions as ReadonlyArray<{ id: string }>).map(
       (item) => item.id,
     );
-    expect(itemIds).toEqual(['rename', 'delete']);
+    expect(itemIds).toEqual(['copyTo', 'rename', 'delete']);
     expect(screen.getTextContent()).not.toContain(
       'workflows.triggers.guided.profile.sharedBy',
     );
@@ -119,21 +125,18 @@ describe('ApprovalProfilePageHeader access', () => {
     const itemIds = (menu.props.actions as ReadonlyArray<{ id: string }>).map(
       (item) => item.id,
     );
-    expect(itemIds).toEqual(['rename']);
+    expect(itemIds).toEqual(['copyTo', 'rename']);
     await screen.unmount();
   });
 
-  it('lets a person it was shared with to use see who shared it and duplicate it, with no Rename or Delete', async () => {
+  it('shows who shared a view-only profile and offers Copy to without edit actions', async () => {
     const screen = await renderHeader('view');
     expect(
       screen.findByTestId('settings-actions:approval-profile-page:share'),
     ).toBeNull();
-    expect(
-      screen.findByTestId('settings-actions:approval-profile-page:duplicate'),
-    ).not.toBeNull();
-    expect(
-      screen.findByTestId('settings-actions:approval-profile-page:menu'),
-    ).toBeNull();
+    const menu = screen.tree.findAllByType(PageHeaderMenu)
+      .find(node => node.props.testID === 'settings-actions:approval-profile-page:menu');
+    expect(menu?.props.actions.map((action: { id: string }) => action.id)).toEqual(['copyTo']);
     expect(screen.getTextContent()).toContain(
       'workflows.triggers.guided.profile.sharedBy',
     );

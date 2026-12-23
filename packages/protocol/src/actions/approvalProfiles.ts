@@ -11,6 +11,7 @@ import type { ActionApprovalPolicyScopeV1 } from './actionApprovalPolicy.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { DatabaseAgentLevelV1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
+import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
@@ -270,9 +271,8 @@ export type ReadableApprovalProfileV1 = Readonly<{
   profile: ApprovalProfileV1;
   access: ArtifactCallerAccessV1;
   ownerAccountId?: string;
-  ownerDisplayName?: string | null;
   revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
-}>;
+}> & Pick<ArtifactSharingResourceV1, 'owner' | 'ownerDisplayName' | 'canManageGrants' | 'canDelete'>;
 
 /** One host-bound lookup, consumed by all admission and advertisement policy readers. */
 export type BoundApprovalProfileV1 = Readonly<{

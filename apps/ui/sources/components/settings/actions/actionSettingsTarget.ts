@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
   setApprovalProfileActionPolicyV1,
 } from '@happier-dev/protocol/actions/actionAudiencePolicy';
@@ -56,10 +57,9 @@ export type ActionSettingsTargetWrite = ActionPolicySetInput | ActionExecuteFail
 
 const FORBIDDEN_PROFILE_WRITE: ActionExecuteFailure = { ok: false, errorCode: 'forbidden', error: 'forbidden' };
 
-function readApprovalProfileCapabilities(access: ReadableApprovalProfileV1['access'] | null): ApprovalProfileCapabilities | null {
-  if (access === null) return null;
-  const isOwner = access === 'owner';
-  return { ...readArtifactAccessCapabilities({ access }), isOwner, canDelete: isOwner, canCopy: true };
+export function readApprovalProfileCapabilities(profile: ReadableApprovalProfileV1 | null): ApprovalProfileCapabilities | null {
+  if (profile === null) return null;
+  return { ...readArtifactAccessCapabilities(profile), canDelete: canDeleteArtifactV1(profile), canCopy: true };
 }
 
 /**
@@ -94,8 +94,7 @@ export function useActionSettingsForTarget(
   );
   const draft = useApprovalProfileDraft(useStorage(state => state.settingsScope, { settingsScope: true }), profileId);
   const profile = (profileRow ? draft?.profile : undefined) ?? selection?.profile ?? profileRow?.profile ?? null;
-  const profileAccess = profileRow?.access ?? null;
-  const profileCapabilities = React.useMemo(() => readApprovalProfileCapabilities(profileAccess), [profileAccess]);
+  const profileCapabilities = React.useMemo(() => readApprovalProfileCapabilities(profileRow), [profileRow]);
   const settings = React.useMemo(
     () => resolveProfiledActionsSettingsV1(account, profileId, profileId && profile
       ? { boundProfile: { profile, resolution: { status: 'available', requestedId: profileId } } }
@@ -154,13 +153,13 @@ export function resolveActionSettingsTargetWrite(
     if (change.kind === 'create' || change.kind === 'machine_default') return input;
     const row = profileRows.find(candidate => candidate.id === change.id);
     if (!row) return null;
-    const capabilities = readApprovalProfileCapabilities(row.access);
+    const capabilities = readApprovalProfileCapabilities(row);
     return (change.kind === 'delete' ? capabilities?.canDelete : capabilities?.canEdit)
       ? input : FORBIDDEN_PROFILE_WRITE;
   }
   const row = profileRows.find((candidate) => candidate.id === target.id);
   if (!row || ('scope' in input && input.scope !== undefined)) return null;
-  if (!readApprovalProfileCapabilities(row.access)?.canEdit) return FORBIDDEN_PROFILE_WRITE;
+  if (!readApprovalProfileCapabilities(row)?.canEdit) return FORBIDDEN_PROFILE_WRITE;
   const profile = row.profile;
   if ('edit' in input) return { profileChange: { kind: 'update', id: row.id, expectedRevision: row.revision,
     profile: toApprovalProfileContentV1(input.edit(profile, account)) } };
