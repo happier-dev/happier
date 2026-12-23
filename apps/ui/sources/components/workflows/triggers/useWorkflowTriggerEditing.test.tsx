@@ -748,31 +748,48 @@ describe('workflow trigger editing lifetime', () => {
         await hook.unmount();
     });
 
-    it('re-reads on a primary reconnect only while its own last read is not current', async () => {
+    it('re-reads once when the active Home recovers, only while its own last read failed', async () => {
         seed(set);
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { useActiveHomeSettling } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the real Account lifetime');
         const hook = await renderHook(() => useWorkflowTriggerSets({ scope: 'account_all' }, lifetime));
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        // The Home summary reads connected, so only the applied runtime's availability decides settling.
+        await act(async () => storage.setState({ endpointStatus: 'online', endpointReason: null, socketStatus: 'connected',
+            machineListStatusByServerId: { [serverId]: 'idle' } }));
+        const settling = await renderHook(() => useActiveHomeSettling());
+        await waitForHomeGovernance(() => expect(settling.getCurrent()).toBe(false));
         const reads = () => listRequests().length;
-        const primaryReconnect = () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+        // The Home summary reads "reconnecting" while its socket is down; the applied runtime stays available
+        // (an unavailable runtime retires the Account lifetime, which re-reads by itself).
+        const settle = async (answered: boolean) => {
+            await act(async () => storage.setState(answered
+                ? { endpointStatus: 'online', endpointReason: null, socketStatus: 'connected', machineListStatusByServerId: { [serverId]: 'idle' } }
+                : { endpointStatus: 'connecting', endpointReason: 'server_restarting', socketStatus: 'disconnected' }));
+            await waitForHomeGovernance(() => expect(settling.getCurrent()).toBe(!answered));
+        };
 
+        // A Home that reconnects while the last read is current costs no read.
         const currentReads = reads();
-        await act(async () => primaryReconnect());
+        await settle(false);
+        await settle(true);
         await flushHookEffects();
         expect(reads()).toBe(currentReads);
 
+        // A read that failed is read once more when the Home answers again.
         listReply = () => Promise.reject(new Error('home_unavailable'));
         await act(async () => publishHomeAccountChange(serverId));
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('failed'));
+        await settle(false);
         const failedReads = reads();
-
         listReply = undefined;
-        await act(async () => primaryReconnect());
+        await settle(true);
         await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(reads()).toBe(failedReads + 1);
+        await settling.unmount();
         await hook.unmount();
     });
 
