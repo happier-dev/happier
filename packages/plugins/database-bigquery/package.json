@@ -25,6 +25,7 @@
   ],
   "scripts": {
     "build": "happier plugins dev build .",
+    "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run",
     "typecheck": "happier plugins dev typecheck .",
     "pack:plugin": "happier plugins pack ."
   },
