@@ -85,6 +85,10 @@ export type PersonalSavedSecretsActionResultById = {
             name: string;
         }[];
         usedBy?: null | undefined | ActionDtoShape_37f93a8c6e61be59[];
+        unreadable?: undefined | {
+            secretId: string;
+            name: string;
+        }[];
     };
     readonly "secrets.usedBy": {
         references: null | ActionDtoShape_37f93a8c6e61be59[];

@@ -48,6 +48,10 @@ export type AccountApiTokensActionInputById = {
         tokenId: string;
         profileId: string;
     };
+    readonly "account.apiTokens.approvalProfile.retry": {
+        tokenId: string;
+        profileId: string;
+    };
     readonly "account.apiTokens.revoke": {
         tokenId: string;
     };
@@ -65,6 +69,7 @@ export type AccountApiTokensActionResultById = {
     };
     readonly "account.apiTokens.update": ActionDtoShape_6e0f0466a41c7a38;
     readonly "account.apiTokens.approvalProfile.bind": ActionDtoShape_6e0f0466a41c7a38;
+    readonly "account.apiTokens.approvalProfile.retry": ActionDtoShape_6e0f0466a41c7a38;
     readonly "account.apiTokens.revoke": {
         revoked: boolean;
     };

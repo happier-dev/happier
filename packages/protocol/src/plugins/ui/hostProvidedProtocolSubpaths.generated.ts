@@ -319,6 +319,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/executor/simulator',
     '@happier-dev/protocol/actions/executor/taskLinkedEvidence',
     '@happier-dev/protocol/actions/executor/teamSetup',
+    '@happier-dev/protocol/actions/executor/typedArtifactWrite',
     '@happier-dev/protocol/actions/executor/types',
     '@happier-dev/protocol/actions/executor/usageActions',
     '@happier-dev/protocol/actions/executor/usageCoachActions',
