@@ -69,7 +69,8 @@ describe('plugin change cancellation through real path preparation', () => {
             const decline = () => executePluginDevLoopAction({ actionId: 'plugins.change.decline',
                 input: { pendingChangeId: review.pendingChangeId }, happyHomeDir: fixture.happyHomeDir }, {
                 decideUserPluginChange: input => decideUserPluginChange(input, { ensureDaemon: async () => undefined,
-                    readStatus: fixture.service.statusPluginChange, decideChange: fixture.service.decidePluginChange }),
+                    readStatus: fixture.service.statusPluginChange,
+                    decideChange: (decision, options) => fixture.service.decidePluginChange(decision, options?.signal) }),
             });
             await expect(decline()).resolves.toEqual({ ok: true, kind: 'plugins_change_decline' });
             // A repeated answer finds the same released state.

@@ -106,7 +106,9 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     let confirmed = false;
     try {
         const preview = buildPreview
-            ? await buildPreview({ actionId, input: confirmationInput, context, defaultPreview: review.preview })
+            // The carried preview is wire data; its own fields win over these required defaults.
+            ? await buildPreview({ actionId, input: confirmationInput, context,
+                defaultPreview: { actionId, actionArgs: confirmationInput, summary: '', ...readRecord(review.preview) } })
             : review.preview;
         const previewFailure = readActionFailureEnvelope(preview);
         if (previewFailure) return previewFailure;
