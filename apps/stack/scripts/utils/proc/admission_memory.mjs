@@ -132,7 +132,7 @@ export function createJobScopeCpuObserver({ windowMs, read = readFileSync, now =
 
 const WORKING_SET_STAT_PATTERNS = [/^anon +(\d+)$/m, /^shmem +(\d+)$/m, /^kernel +(\d+)$/m];
 
-/** File cache is reclaimable. shmem stays charged. Report the scope even if its stat is unavailable. */
+/** File cache and reclaimable slab can be given back. shmem stays charged. Report the scope even if its stat is unavailable. */
 export function readProcessJobScopeWorkingSetKiB(pid, read = readFileSync, onScope) {
   try {
     const stat = readJobScopeStat(pid, 'memory.stat', read, onScope);
@@ -143,6 +143,7 @@ export function readProcessJobScopeWorkingSetKiB(pid, read = readFileSync, onSco
       if (!Number.isSafeInteger(value) || value < 0) return null;
       bytes += value;
     }
+    bytes -= Number(/^slab_reclaimable +(\d+)$/m.exec(stat)?.[1] ?? 0);
     return Number.isSafeInteger(bytes) && bytes > 0 ? Math.ceil(bytes / 1024) : null;
   } catch { return null; }
 }

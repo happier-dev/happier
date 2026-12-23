@@ -688,7 +688,13 @@ export function createAdmissionBroker({ root,
       peaks.set(key, row);
     };
     if (scopeKey) {
-      const peak = Math.ceil(slot.cgroupMemoryPeakBytes / 1024);
+      // The kernel's lifetime peak includes page cache, about 2 GiB of a compile.
+      // Price a closely sampled job by its working set. A gap can hide the real
+      // peak, so any other job keeps the kernel's value.
+      const sampleGapMs = Math.max(slot.maxGapMs, slot.terminalObservedAt - slot.lastSampleAt);
+      const kernelPeak = Math.ceil(slot.cgroupMemoryPeakBytes / 1024);
+      const peak = slot.peakWorkingSetKiB > 0 && sampleGapMs <= 2 * DEFAULT_FILE_CHANGE_CATCH_UP_MS
+        ? Math.min(slot.peakWorkingSetKiB, kernelPeak) : kernelPeak;
       append(scopeKey, peak);
       const focusedKey = focusedPeakKey(slot);
       if (focusedKey) append(focusedKey, peak);

@@ -2416,6 +2416,30 @@ for (const [resourceClass, component, other] of [
   }
 });
 
+for (const sampled of [true, false]) test(sampled
+  ? 'a closely sampled job is priced without its page cache'
+  : 'a job with a gap in its samples keeps its kernel peak', linux, async t => {
+  const gib = 1024 * 1024;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 48 * gib, totalMemoryKiB: 64 * gib }),
+    readSlotWorkingSetKiB: () => 3 * gib, readSlotMemoryPeakBytes: () => 5 * gib * 1024,
+  });
+  const identity = { className: 'source-bundle', component: '.', entry: 'node build.mjs', projects: ['.'] };
+  const job = await (await acquire(root, 8 * gib, t, identity)).start();
+  for (const elapsedMs of [1_000, sampled ? 1_000 : 10_000, 1_000]) {
+    now += elapsedMs;
+    await sampleHolderWorkingSet(root, t, 3 * gib);
+  }
+  await job.report({ kind: 'slot-completed', status: 0 });
+  await job.release();
+  while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  const next = await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...identity, resourceClass: identity.className, floorKiB: 8 * gib } });
+  assert.equal(next.identityFloorKiB, (sampled ? 3 : 5) * gib);
+});
+
 test('job-scope kernel peak sizes the next command in its class, across a broker restart', linux, async t => {
   const gib = 1024 * 1024;
   const { root, broker, memoryReaders } = await fixture(t, {
@@ -4331,12 +4355,12 @@ test('a retained legacy holder reports an exit without inventing its admission t
   assert.ok(!Object.hasOwn(record, 'executionId'));
 });
 
-test('working-set reads use anon, shmem and kernel and ignore the file cache and lifetime peak', linux, () => {
+test('working-set reads count only memory the kernel cannot simply give back', linux, () => {
   const scope = `/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice/happier-jobs-123-fixture.scope`;
   const files = new Map([
     ['/proc/123/cgroup', `0::${scope}\n`],
     ['/proc/self/cgroup', '0::/\n'],
-    [`/sys/fs/cgroup${scope}/memory.stat`, 'anon 1048576\nfile 104857600\nshmem 65536\nkernel 32768\n'],
+    [`/sys/fs/cgroup${scope}/memory.stat`, 'anon 1048576\nfile 104857600\nshmem 65536\nkernel 49152\nslab_reclaimable 16384\n'],
   ]);
   const read = file => {
     assert.ok(files.has(file), `unexpected read: ${file}`);

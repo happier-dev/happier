@@ -971,6 +971,9 @@ the job cgroup's lifetime `memory.peak` as `cgroupMemoryPeakBytes`, including
 on failed completion when the scope is still readable. An unavailable peak
 is `null`. Existing sampled RSS and working-set fields keep their own units
 and sampling semantics.
+A completed job sampled at least every two seconds records its peak working set
+as its price: anonymous, shared and unreclaimable kernel memory. A job with a
+larger gap records the cgroup's lifetime peak, which includes page cache.
 Working-set prices use successful completions only once a class has one, keeping failed and unterminated observations in the log and using them for pricing only while the class has no successful samples.
 
 In 0.3 development, `completedAt` records when the slot was released. Join
@@ -2887,9 +2890,10 @@ source for each phase and can use the same compatible dependency installation
 across phases. Disk admission covers a full checkout.
 
 On a rotational worker, an exact phase holds the write turn through checkout
-and dependency preparation. It yields the turn before running the test or
-compiler, while its checkout space, memory and CPU reservations remain active
-until the phase exits. Another checkout still has to fit the physical disk
+and dependency preparation. It yields the turn before running a test suite, in
+every resource class, while its checkout space, memory and CPU reservations
+remain active until the phase exits. Installs, builds, typechecks and suites
+marked as writing keep the turn. Another checkout still has to fit the physical disk
 budget and pass the broker's I/O pressure check.
 
 An ordinary focused CLI run proven to need only source files can share a
