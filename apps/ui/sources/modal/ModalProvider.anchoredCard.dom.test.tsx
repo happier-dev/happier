@@ -29,6 +29,7 @@ const { ModalProvider } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
 const { useIsInsideModalBoundary } = await import('./context/ModalBoundaryContext');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
 const { ChartTooltip } = await import('@/components/ui/charts/ChartTooltip');
 const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
@@ -698,6 +699,58 @@ it('stacks a card hung from a control inside a dialog above that dialog (Connect
         expect(layerOf(document.querySelector('[data-testid="key-sheet"]')!)).toBeGreaterThan(host);
         // The anchored card draws no scrim of its own, so the dialog under it keeps its scrim over the page.
         expect(document.querySelectorAll('[data-testid="modal-scrim"]')).toHaveLength(1);
+    } finally {
+        await act(async () => root.unmount());
+        measure.mockRestore();
+        container.remove();
+    }
+});
+
+it('keeps an anchored card open while a menu of the dialog above it is used (Copy to… → Team can\'t open this → Role)', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 600, y: 300, width: 80, height: 32, top: 300, left: 600, right: 680, bottom: 332, toJSON: () => ({}),
+    });
+    const get = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const press = async (target: Element) => {
+        await act(async () => { target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true })); });
+        await act(async () => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); });
+    };
+    const chosen = vi.fn();
+    const cardDismissed = vi.fn();
+    function ChoiceDialog() {
+        return <ValueFieldSelect testID="replacement" label="Role" selectedId="none" onSelect={id => chosen(id)}
+            items={[{ id: 'none', title: 'Leave out' }, { id: 'lead', title: 'Orchard lead' }]} />;
+    }
+    function CopyCard() {
+        return <button data-testid="copy-card" onClick={() => Modal.show({
+            component: ChoiceDialog, chrome: { kind: 'card', title: 'Replace or leave out' },
+        })}>Copy</button>;
+    }
+    function Harness() {
+        const anchorRef = React.useRef<HTMLButtonElement>(null);
+        return <ModalProvider>
+            <button ref={anchorRef} data-testid="more" onClick={() => Modal.show({
+                component: CopyCard, onRequestClose: cardDismissed, chrome: { kind: 'card', title: 'Copy to', anchor: { kind: 'view', ref: anchorRef } },
+            })}>More</button>
+            <p data-testid="page">Page</p>
+        </ModalProvider>;
+    }
+    try {
+        await act(async () => root.render(<Harness />));
+        await press(get('more')!);
+        await vi.waitFor(() => expect(get('copy-card')).not.toBeNull());
+        await press(get('copy-card')!);
+        await vi.waitFor(() => expect(get('replacement.trigger')).not.toBeNull());
+        await press(get('replacement.trigger')!);
+        await vi.waitFor(() => expect(get('replacement:lead')).not.toBeNull());
+        await press(get('replacement:lead')!);
+        expect(chosen).toHaveBeenCalledWith('lead');
+        expect(cardDismissed).not.toHaveBeenCalled();
+        await press(get('page')!);
+        expect(cardDismissed).toHaveBeenCalledOnce();
     } finally {
         await act(async () => root.unmount());
         measure.mockRestore();

@@ -403,6 +403,16 @@ function matchNestedWebPopover(owner: OpenWebPopoverEntry, role: WebPopoverEvent
     );
 }
 
+/** The dialog a popover hangs from. A menu portaled to the page is still its dialog's, through its anchor. */
+function resolveWebPopoverDialog(popover: OpenWebPopoverEntry, seen: readonly OpenWebPopoverEntry[] = []): Element | null {
+    const anchor = popover.getAnchorElement();
+    const dialog = anchor?.closest('[data-happy-modal-layer]');
+    if (!anchor || dialog) return dialog ?? null;
+    const visited = [...seen, popover];
+    const host = OPEN_WEB_POPOVERS.find(other => !visited.includes(other) && other.getContentElement()?.contains(anchor));
+    return host ? resolveWebPopoverDialog(host, visited) : null;
+}
+
 /** The portal and in-page boundaries that participate in this popover's interaction. */
 function getWebPopoverTargetScope(
     entry: OpenWebPopoverEntry,
@@ -418,6 +428,10 @@ function getWebPopoverTargetScope(
     // A notice floats above the menu in the same way: its Undo works while the menu stays open.
     const modalLayer = targetElement?.closest('[data-happy-modal-layer], [data-happy-notice-layer]');
     if (modalLayer && content && !modalLayer.contains(content)) return 'modal';
+    // So does the menu of a dialog opened above this popover, which the dialog portals beside itself.
+    const targetPopover = modalLayer ? undefined : OPEN_WEB_POPOVERS.find(other => other !== entry && other.getContentElement()?.contains(target));
+    const targetDialog = targetPopover ? resolveWebPopoverDialog(targetPopover) : null;
+    if (targetDialog && content && !targetDialog.contains(content) && targetDialog !== resolveWebPopoverDialog(entry)) return 'modal';
 
     // For pointer presses an open submenu owns dismissal, even for a press outside both popovers.
     if (role === 'pointer' && OPEN_WEB_POPOVERS.some(matchNestedWebPopover(entry, role))) return 'nested';
