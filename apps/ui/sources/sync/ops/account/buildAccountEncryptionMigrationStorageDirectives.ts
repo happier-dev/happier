@@ -205,8 +205,13 @@ async function openMachineRows(params: Readonly<{
         if (isPlainMachineDataKeyMarker(row.dataEncryptionKey)) return decodePlainMachineStoredContent;
         const encryption = requireEncryption(params.sourceEncryption, 'encrypted Machine storage');
         if (!row.dataEncryptionKey) {
-            legacyReader ??= encryption.beginLegacyMachineStoredContentRead({ ...readScope, recoveryHistory });
-            return legacyReader.read;
+            const reader = legacyReader ??= encryption.beginLegacyMachineStoredContentRead({ ...readScope, recoveryHistory });
+            return async (ciphertext: string): Promise<unknown> => {
+                const value = await reader.read(ciphertext);
+                assertAccountEncryptionMigrationScopeCurrent(params.scope);
+                if (value === null) throw new AccountEncryptionMachineKeyUnavailableError(row.id);
+                return value;
+            };
         }
         const key = await encryption.decryptEncryptionKey(row.dataEncryptionKey, {
             ...readScope, recoveryHistory, dataKeyPurpose: 'machine', workClass: 'interactive',

@@ -3,6 +3,7 @@ import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIX
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { HappyError } from '@/utils/errors/errors';
 import { createHash, randomBytes } from 'node:crypto';
@@ -563,14 +564,22 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         }
     });
 
-    it('converts a retained Machine registered by the released legacy Account writer without a wrapper', async () => {
+    it.each([
+        'available history', 'unavailable history', 'scope retired', 'malformed metadata',
+    ] as const)('handles a retained Machine registered without a wrapper (%s)', async scenario => {
         const predecessorSecret = new Uint8Array(32).fill(28);
         const replacementRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(29));
         const readContent = async () => ({ legacyContentKey: new Uint8Array(32).fill(31), predecessorContentRoots: [] });
-        const readSelected = vi.fn(async () => ({
-            ...await readContent(),
-            legacySecretboxKey: predecessorSecret.slice(),
-        }));
+        const historyStarted = createDeferred<void>();
+        const finishHistoryRead = createDeferred<void>();
+        const readSelected = vi.fn(async () => {
+            if (scenario === 'unavailable history') return null;
+            if (scenario === 'scope retired') {
+                historyStarted.resolve();
+                await finishHistoryRead.promise;
+            }
+            return { ...await readContent(), legacySecretboxKey: predecessorSecret.slice() };
+        });
         const reader = Encryption.createForRotatedAccount({
             contentKeyFingerprint: 'verified-rotation-fingerprint',
             readContentRoot: async () => replacementRoot.slice(),
@@ -580,16 +589,36 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             happyHomeDir: '/home/fixture/.happier', privateFixture: 'retained metadata' };
         const daemonState = { status: 'running', pid: 31, privateFixture: 'retained daemon state' };
         // The released legacy registration path writes SecretBox documents with no data-key field.
-        const [encodedMetadata, encodedState] = await new SecretBoxEncryption(predecessorSecret).encrypt([metadata, daemonState]);
+        const [encodedMetadata, encodedState] = await new SecretBoxEncryption(predecessorSecret).encrypt([
+            scenario === 'malformed metadata' ? 'not a Machine object' : metadata, daemonState,
+        ]);
+        let isCurrent = true;
         try {
-            const converted = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+            const conversion = buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+                scope: { ...emptyTransitionInventories.scope, isCurrent: () => isCurrent },
                 fromMode: 'e2ee', toMode: 'plain', sourceEncryption: reader, targetEncryption: null,
                 machines: [{ id: 'legacy', metadata: Buffer.from(encodedMetadata!).toString('base64'), metadataVersion: 3,
                     daemonState: Buffer.from(encodedState!).toString('base64'), daemonStateVersion: 4, dataEncryptionKey: null }],
                 todos: [], artifacts: [], sessions: [], sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: tokenOnlyCredentials,
-            }).catch(error => ({ machines: null, failure: error instanceof Error ? error.message : String(error) }));
+            });
+            if (scenario === 'unavailable history') {
+                await expect(conversion).rejects.toMatchObject({ code: 'machine_encryption_key_unavailable', machineId: 'legacy' });
+                return;
+            }
+            if (scenario === 'scope retired') {
+                await Promise.race([historyStarted.promise, conversion]);
+                isCurrent = false;
+                finishHistoryRead.resolve();
+                await expect(conversion).rejects.toThrow('Account Settings request scope changed');
+                return;
+            }
+            if (scenario === 'malformed metadata') {
+                await expect(conversion).rejects.toThrow('Invalid Machine metadata');
+                return;
+            }
+            const converted = await conversion;
             expect(converted).toMatchObject({ machines: { action: 'migrate', items: [{ expectedDataEncryptionKey: null }] } });
-            if (converted.machines?.action !== 'migrate') throw new Error('Missing Machine directive');
+            if (converted.machines.action !== 'migrate') throw new Error('Missing Machine directive');
             expect(decodePlainMachineStoredContent(converted.machines.items[0]!.metadata)).toEqual(metadata);
             expect(decodePlainMachineStoredContent(converted.machines.items[0]!.daemonState!)).toEqual(daemonState);
             expect(readSelected).toHaveBeenCalledTimes(1);
