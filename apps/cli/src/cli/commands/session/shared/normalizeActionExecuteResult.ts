@@ -6,6 +6,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
+import { logger } from '@/ui/logger';
 
 import { CliActionFailureError, throwCliActionFailure } from './cliActionFailureError';
 import { projectCliActionFailure, resolveActionFailureMessage, type CliActionFailure, type CliActionFailurePresentationOptions } from './projectCliActionFailure';
@@ -140,6 +141,8 @@ export function normalizeCliActionThrownError(error: unknown): Readonly<{ failur
     if (!mapped.unexpected) {
       return { failure: { errorCode: mapped.code, errorMessage: failure.error }, unexpected: false };
     }
+    // The person only gets a code for an unknown error; its text stays in this computer's log.
+    logger.fatal(error);
   }
   return { failure: { errorCode: failure.errorCode,
     errorMessage: resolveActionFailureMessage(unclassified ? undefined : failure.error, failure.failureCause, failure.errorCode, failure.details),

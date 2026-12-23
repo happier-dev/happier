@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { logger } from '@/ui/logger';
 import { MachinePoolDeleteWireInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { createDeferred } from '@/testkit/async/deferred';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -2097,12 +2099,13 @@ describe('actions root command', () => {
     expect(execute.mock.calls[1]?.[2]).toMatchObject({ signal: controller.signal });
   });
 
-  it('classifies an unexpected dependency exception as exit 2', async () => {
+  it('classifies an unexpected dependency exception as exit 2 and keeps its cause in the log file', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await handleActionsCommand(['search', 'machines'], {
       readCredentialsFn: async () => { throw new Error('dependency exploded'); },
       createExecutorFn: vi.fn() as any,
     });
     expect(process.exitCode).toBe(2);
+    expect(readFileSync(logger.logFilePath, 'utf8')).toContain('dependency exploded');
   });
 });
