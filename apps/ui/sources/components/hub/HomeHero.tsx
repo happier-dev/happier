@@ -38,6 +38,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { HubComposerSection } from './composer/HubComposerSection';
+import { isHomeArrivalMotionPending } from './homeArrival';
 import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 
 type Measured = Readonly<{ x: number; y: number; width: number; height: number }>;
@@ -54,6 +55,12 @@ type Frame = Readonly<{
 }>;
 
 const bottomOf = (box: Measured) => box.y + box.height;
+
+/**
+ * Where Home last stood in this window. Leaving Home unmounts it; coming back starts from here, so the first paint is
+ * already in place. The mount still measures, and a pane that changed meanwhile moves to its new placement.
+ */
+let lastPlacedFrame: Frame | null = null;
 
 function sameMeasurement(left: Measured | null, right: Measured | null): boolean {
   return left === right || (left !== null && right !== null
@@ -97,11 +104,15 @@ export function useHomeHeroFrame(
   const columnRef = React.useRef<View>(null);
   const scrollY = React.useRef(0);
   const fallbackHeight = useWindowDimensions().height;
-  const [pane, setPane] = React.useState<HomePane>({
-    width: 0,
-    height: fallbackHeight,
-  });
-  const [frame, setFrame] = React.useState<Frame | null>(null);
+  // Arriving from Welcome measures its own way: what Home mounts during that move follows from where the hero stands.
+  const [frame, setFrame] = React.useState<Frame | null>(() => isHomeArrivalMotionPending() ? null : lastPlacedFrame);
+  const [pane, setPane] = React.useState<HomePane>(() => frame
+    ? { width: frame.rect.width, height: frame.rect.height }
+    : { width: 0, height: fallbackHeight });
+  React.useEffect(() => {
+    // A hidden pane measures nothing; it is no placement to come back to.
+    if (frame?.headline && frame.rect.width > 0 && frame.rect.height > 0) lastPlacedFrame = frame;
+  }, [frame]);
   const generation = React.useRef(0);
   const writing = React.useRef(false);
   const measure = React.useCallback(() => {
