@@ -431,7 +431,6 @@ vi.mock('@/persistence', () => ({
 vi.mock('./controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('./controlClient')>(),
   cleanupDaemonState: vi.fn(async () => {}),
-  isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
   stopDaemon: vi.fn(async () => {}),
   // The daemon's SSH-tunnel system-task wiring (unrelated to spawn/resume) binds these
   // control-client functions when the live system-tasks runner is constructed during daemon

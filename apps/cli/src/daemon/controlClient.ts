@@ -13,11 +13,9 @@ export type { SessionActivityChangedResult } from './sessions/sessionActivityCha
 import type { ActionExecuteResult } from '@happier-dev/protocol';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
-import { projectPath, projectPathFromModuleUrl } from '@/projectPath';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readFileSync } from 'fs';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
@@ -1075,62 +1073,6 @@ export async function checkExecutionRunConnectedServicesGenerationCurrent(
   if (raw && typeof raw === 'object' && 'error' in raw && typeof raw.error === 'string') return { error: raw.error };
   return { error: 'Invalid connected-service generation response' };
 }
-
-/**
- * Check if the running daemon version matches the current CLI version.
- * This should work from both the daemon itself & a new CLI process.
- * Works via the daemon.state.json file.
- * 
- * @returns true if versions match, false if versions differ or no daemon running
- */
-export async function isDaemonRunningCurrentlyInstalledHappyVersion(params: Readonly<{
-  expectedMachineId?: string | null;
-}> = {}): Promise<boolean> {
-  const [{ logger }, { resolveComparableCliVersion }] = await Promise.all([
-    import('@/ui/logger'),
-    import('./resolveComparableCliVersion'),
-  ]);
-  logger.debug('[DAEMON CONTROL] Checking if daemon is running same version');
-  const runningDaemon = await inspectDaemonRunningStateAndCleanupStaleState();
-  if (runningDaemon.status === 'not-running') {
-    logger.debug('[DAEMON CONTROL] No daemon running, returning false');
-    return false;
-  }
-  if (!('state' in runningDaemon)) {
-    logger.debug('[DAEMON CONTROL] Daemon startup lock has no state yet, returning false');
-    return false;
-  }
-
-  const state = runningDaemon.state;
-
-  const expectedMachineId = typeof params.expectedMachineId === 'string' ? params.expectedMachineId.trim() : '';
-  if (expectedMachineId) {
-    const stateMachineId = typeof state.machineId === 'string' ? state.machineId.trim() : '';
-    if (!stateMachineId || stateMachineId !== expectedMachineId) {
-      logger.debug(
-        `[DAEMON CONTROL] Running daemon machine mismatch. expected=${expectedMachineId} actual=${stateMachineId || 'missing'}`,
-      );
-      return false;
-    }
-  }
-  
-  try {
-    const currentCliVersion = resolveComparableCliVersion({
-      fallbackVersion: configuration.currentCliVersion,
-      projectRootPath: projectPath(),
-      readFileSyncImpl: readFileSync,
-    });
-    
-    logger.debug(
-      `[DAEMON CONTROL] Current CLI version: ${currentCliVersion}, Daemon started with version: ${state.startedWithCliVersion}, status=${runningDaemon.status}`,
-    );
-    return currentCliVersion === state.startedWithCliVersion;
-  } catch (error) {
-    logger.debug('[DAEMON CONTROL] Error checking daemon version', error);
-    return false;
-  }
-}
-
 
 /** Stop captures exact publication ownership before requesting shutdown. */
 export function observePublishedDaemonOwner(

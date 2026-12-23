@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./controlClient', () => ({
-  inspectDaemonRunningStateAndCleanupStaleState: vi.fn(async () => ({ status: 'not-running' })),
-  isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(),
+  inspectDaemonRunningStateAndCleanupStaleState: vi.fn(),
 }));
 
 vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
@@ -10,66 +9,61 @@ vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
 }));
 
 import { ensureDaemonRunningForSessionCommand } from './ensureDaemon';
-import { inspectDaemonRunningStateAndCleanupStaleState, isDaemonRunningCurrentlyInstalledHappyVersion } from './controlClient';
+import { inspectDaemonRunningStateAndCleanupStaleState } from './controlClient';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
+
+const DAEMON_STATE = { pid: 4343, httpPort: 0, startedAt: 0, startedWithCliVersion: 'unused' };
+const spawned = (exitCode: number | null) =>
+  ({ unref: vi.fn(), pid: 4343, exitCode, signalCode: null }) as unknown as Awaited<ReturnType<typeof spawnDetachedDaemonStartSync>>;
 
 describe('ensureDaemonRunningForSessionCommand', () => {
   afterEach(() => {
     vi.useRealTimers();
-    vi.restoreAllMocks();
+    vi.resetAllMocks();
   });
 
-  it('polls daemon readiness after spawning', async () => {
-    const isRunning = vi.mocked(isDaemonRunningCurrentlyInstalledHappyVersion);
-    isRunning
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
-
-    const unref = vi.fn();
-    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref, pid: 4343, exitCode: null, signalCode: null } as any);
-
+  it('waits past the reporting checkpoint and past the unanswering start until the daemon answers', async () => {
     vi.useFakeTimers();
-    const promise = ensureDaemonRunningForSessionCommand();
-    await vi.advanceTimersByTimeAsync(1000);
-    await promise;
+    const startedAt = Date.now();
+    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue(spawned(null));
+    // Nothing yet, then the lock, then a published start that doesn't answer yet, then the daemon.
+    vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockImplementation(async () => {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 20_000) return { status: 'not-running' };
+      if (elapsed < 70_000) return { status: 'starting', pid: 4343 };
+      if (elapsed < 150_000) return { status: 'starting', state: DAEMON_STATE };
+      return { status: 'running', state: DAEMON_STATE };
+    });
 
-    expect(spawnDetachedDaemonStartSync).toHaveBeenCalledTimes(1);
-    expect(unref).toHaveBeenCalledTimes(1);
-    expect(isRunning).toHaveBeenCalledTimes(3);
-  });
-
-  it.each([
-    ['another start already holds the daemon', 'starting'],
-    ['the start is this one', 'not-running'],
-  ] as const)('waits until the daemon answers however long it starts, when %s', async (_name, status) => {
-    vi.useFakeTimers();
-    const readyAt = Date.now() + 150_000;
-    const ready = () => Date.now() >= readyAt;
-    vi.mocked(isDaemonRunningCurrentlyInstalledHappyVersion).mockImplementation(async () => ready());
-    vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockImplementation(async () =>
-      status === 'starting' && !ready() ? { status, pid: 4242 } : { status: 'not-running' });
-    // A second start ends at once when another one already holds the daemon.
-    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({
-      unref: vi.fn(), pid: 4343, exitCode: status === 'starting' ? 1 : null, signalCode: null,
-    } as any);
-
-    let settledAt: number | null = null;
-    const promise = ensureDaemonRunningForSessionCommand().then(() => { settledAt = Date.now(); });
+    let settledAfter: number | null = null;
+    const ensured = ensureDaemonRunningForSessionCommand().then(() => { settledAfter = Date.now() - startedAt; });
     await vi.advanceTimersByTimeAsync(160_000);
-    await promise;
-    expect(settledAt).toBeGreaterThanOrEqual(readyAt);
+    await ensured;
+    expect(settledAfter).toBeGreaterThanOrEqual(150_000);
+  });
+
+  it('joins a start already in progress instead of starting a second daemon', async () => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockImplementation(async () =>
+      Date.now() - startedAt < 10_000 ? { status: 'starting', pid: 4242 } : { status: 'running', state: DAEMON_STATE });
+
+    let settledAfter: number | null = null;
+    const ensured = ensureDaemonRunningForSessionCommand().then(() => { settledAfter = Date.now() - startedAt; });
+    await vi.advanceTimersByTimeAsync(12_000);
+    await ensured;
+    expect(settledAfter).toBeGreaterThanOrEqual(10_000);
+    expect(spawnDetachedDaemonStartSync).not.toHaveBeenCalled();
   });
 
   it('stops waiting when the start ends without a daemon', async () => {
     vi.useFakeTimers();
-    vi.mocked(isDaemonRunningCurrentlyInstalledHappyVersion).mockResolvedValue(false);
     vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValue({ status: 'not-running' });
-    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn(), pid: 4343, exitCode: 1, signalCode: null } as any);
+    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue(spawned(1));
     let settled = false;
-    const promise = ensureDaemonRunningForSessionCommand().then(() => { settled = true; });
+    const ensured = ensureDaemonRunningForSessionCommand().then(() => { settled = true; });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(settled).toBe(true);
-    await promise;
+    await ensured;
   });
 });

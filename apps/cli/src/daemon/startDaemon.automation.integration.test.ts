@@ -358,7 +358,6 @@ vi.mock('./controlClient', async importOriginal => ({
   ...await importOriginal<typeof import('./controlClient')>(),
   cleanupDaemonState: vi.fn(async () => {}),
   ensureDaemonSshTunnel: vi.fn(async () => ({ ok: true })),
-  isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
   listDaemonSshTunnels: vi.fn(async () => []),
   releaseDaemonSshTunnel: vi.fn(async () => ({ ok: true })),
   resolveDaemonSpawnSessionByNonce: vi.fn(async () => null),
@@ -644,18 +643,15 @@ describe('startDaemon automation wiring (integration)', () => {
     expect(retiredListener).not.toHaveBeenCalled();
   });
 
-  it('prepares the local identity after startup ownership without rechecking daemon compatibility', async () => {
+  it('prepares the local identity after startup ownership', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
 
     try {
-      const { isDaemonRunningCurrentlyInstalledHappyVersion } = await import('./controlClient');
-
       const { startDaemon } = await import('./startDaemon');
       await startDaemon();
 
       expect(harness.authAndPrepareDaemonMachineIfNeeded).toHaveBeenCalledTimes(1);
       expect(harness.authAndSetupMachineIfNeeded).not.toHaveBeenCalled();
-      expect(isDaemonRunningCurrentlyInstalledHappyVersion).not.toHaveBeenCalled();
       expect(harness.apiMachine.connect).toHaveBeenCalledOnce();
       expect(exitSpy).toHaveBeenCalledWith(0);
     } finally {

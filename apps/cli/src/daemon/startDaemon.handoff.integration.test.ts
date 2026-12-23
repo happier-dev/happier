@@ -557,7 +557,6 @@ vi.mock('@/persistence', async (importOriginal) => ({
 vi.mock('./controlClient', async (importOriginal) => ({
     ...await importOriginal<typeof import('./controlClient')>(),
     cleanupDaemonState: vi.fn(async () => {}),
-    isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
     resolveDaemonSpawnSessionByNonce: vi.fn(async () => ({
         status: 'success' as const,
         sessionId: 'c000000000000000000000000',

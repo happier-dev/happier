@@ -6,10 +6,7 @@ export {
   shouldEnsureDaemonForInvocation,
 } from '@/daemon/daemonAutostartPolicy';
 
-import {
-  inspectDaemonRunningStateAndCleanupStaleState,
-  isDaemonRunningCurrentlyInstalledHappyVersion,
-} from '@/daemon/controlClient';
+import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
 import {
@@ -49,9 +46,8 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
     return;
   }
 
-  if (await isDaemonRunningCurrentlyInstalledHappyVersion()) return;
-
-  const isAnyStartInProgress = async () => (await inspectDaemonRunningStateAndCleanupStaleState()).status === 'starting';
+  const readStatus = async () => (await inspectDaemonRunningStateAndCleanupStaleState()).status;
+  const isAnyStartInProgress = async () => await readStatus() === 'starting';
   // Sign-in may have started the daemon already. A second start would only find it and end.
   const daemonProcess = await isAnyStartInProgress() ? null : await spawnDetachedDaemonStartSync();
   if (daemonProcess) {
@@ -61,7 +57,7 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   const isStillStarting = async () => (daemonProcess !== null && hasObservableDaemonStartProcessRunning(daemonProcess))
     || await isAnyStartInProgress();
   await waitForDaemonRunningWithinBudget({
-    isRunning: isDaemonRunningCurrentlyInstalledHappyVersion,
+    isRunning: async () => await readStatus() === 'running',
     shouldAbort: async () => !await isStillStarting(),
     isStillStarting,
     onStillStarting: () => { logger.debug('Daemon is still starting; waiting for it'); },
