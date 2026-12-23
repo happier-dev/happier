@@ -70,7 +70,7 @@ it.each([390, 1440])('right-aligns the Machine action in the title row at %i px'
     }
 });
 
-it('gives a narrow Board title the row when a named Machine takes too much space', async () => {
+it.each([[322, 'Analytics view', 'Studio Mac for Product Analytics'], [366, 'Design panel', 'NLDW3-5-36-33']])('gives a phone Board title the row when a named Machine takes too much space (%i px, %s)', async (cardWidth, frameTitle, machineName) => {
     const width = 390;
     const height = 844;
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
@@ -79,13 +79,12 @@ it('gives a narrow Board title the row when a named Machine takes too much space
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    const cardWidth = 322;
     try {
         await act(async () => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="board-view" placement="board" frameStyle="card"
-            title="Analytics view" body={{ kind: 'content', children: (
+            title={frameTitle} menu={<View style={{ width: 60, height: 28 }} />} body={{ kind: 'content', children: (
                 <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{ id: 'run-on', label: 'Run on',
-                    valueLabel: 'Studio Mac for Product Analytics', testID: 'board-machine-chip',
-                    options: [{ id: 'studio', label: 'Studio Mac for Product Analytics' }], onChange: () => {},
+                    valueLabel: machineName, testID: 'board-machine-chip',
+                    options: [{ id: 'studio', label: machineName }], onChange: () => {},
                 }} />}</WidgetFrameHeaderAction>
             ) }} /></View>));
         const layout = await measureWebLayout(container, { viewport: { width, height }, settle: replay => act(replay) });

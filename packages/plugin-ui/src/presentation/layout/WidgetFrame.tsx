@@ -95,9 +95,9 @@ export const HAPPIER_WIDGET_FRAME_METRICS = Object.freeze({
   sourceHiddenBelowPx: 300,
   /** A row card (lab c7/c8): above and below its identity, tighter than a card that holds a body. */
   rowInsetYPx: 10,
-  /** Below this measured width a row card gives its title the line and moves wide controls beneath it. */
-  rowControlsBelowPx: 360,
-  /** Controls past this share of a narrow row card's width move beneath its title; a lone ⋯ or arrow stays. */
+  /** The room a row card keeps for its title beside its controls, at standard text size: a short name on one line. */
+  rowTitleRoomPx: 200,
+  /** Controls that leave less room and pass this share of the card move beneath its title; a lone ⋯ or arrow stays. */
   rowControlsBelowShare: 0.25,
   /** How many lines a row card's title may take once it has the line to itself. */
   rowTitleLines: 2,
@@ -469,7 +469,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const row = !plain && props.anatomy === 'row';
   // A row's controls are measured apart from the header's line, so moving them beneath never changes the answer.
   const controlsBelow = row && widthPx !== null && controlsWidthPx !== null
-    && widthPx < HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowPx
+    && widthPx - inset * 2 - controlsWidthPx < HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx * textScale
     && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
   // An item card stacks its description under its title; a widget's source stands beside the title (under it
   // on a phone, when asked), so a glance keeps one identity line.
