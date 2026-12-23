@@ -91,12 +91,12 @@ import { PLUGIN_ACCOUNT_STORAGE_HTTP_PATH, registerPluginAccountStorageRoutes } 
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
 import { mutatePluginCollection } from '@/app/plugins/data/collections/mutation';
 import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
@@ -125,7 +125,7 @@ import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/r
 import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/auth/registerAccountSessionsSignOutEverywhereRoute';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -1094,25 +1094,21 @@ describe('signed Account Action transport purpose', () => {
     } finally { await app.close(); }
   });
 
-  it('applies signed security mutations to the Session requester on a foreign Machine', async () => {
+  it('revokes only the Session requester’s API tokens from a foreign Machine, and leaves signing out everywhere to their own App', async () => {
     const { app, owner, guest, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
-      for (const { actionId, path, body, output } of [
-        { actionId: 'account.apiTokens.revokeAll', path: ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1,
-          body: {}, output: { revokedCount: 1 } },
-        { actionId: 'account.sessions.signOutEverywhere', path: ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1,
-          body: { revokeApiTokens: true }, output: { status: 'signed_out' } },
-      ] as const) {
-        await makeToken(guest.id);
-        const response = await signedPost(actionId, path, body);
-        expect(response.statusCode, `${actionId}: ${response.body}`).toBe(200);
-        expect(response.json()).toEqual(output);
-        expect(await db.accountApiToken.count({ where: { accountId: guest.id } })).toBe(0);
-        expect(await db.accountApiToken.count({ where: { accountId: owner.id } })).toBe(1);
-      }
-      const readEpoch = async (id: string) => (await db.account.findUniqueOrThrow({ where: { id }, select: { tokenEpoch: true } })).tokenEpoch;
-      expect(await readEpoch(guest.id)).toBe(guest.tokenEpoch + 1);
-      expect(await readEpoch(owner.id)).toBe(owner.tokenEpoch);
+      const tokens = (accountId: string) => db.accountApiToken.count({ where: { accountId } });
+      await makeToken(guest.id);
+      // 7dcd86cde7f: signing out everywhere takes the person's own App sign-in.
+      const signOut = await signedPost('account.sessions.signOutEverywhere', ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, { revokeApiTokens: true });
+      expect(signOut.statusCode, signOut.body).toBe(403);
+      expect(signOut.json()).toEqual({ error: 'present_user_required' });
+      expect(await tokens(guest.id)).toBe(1);
+      const revoked = await signedPost('account.apiTokens.revokeAll', ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, {});
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect(revoked.json()).toEqual({ revokedCount: 1 });
+      expect(await tokens(guest.id)).toBe(0);
+      expect(await tokens(owner.id)).toBe(1);
     } finally { await app.close(); }
   });
 
@@ -1343,14 +1339,10 @@ describe('signed Account Action transport purpose', () => {
     });
     const createRequesterMachine = async (options: Readonly<{ e2ee?: true; fullGrant?: true; actionsOnly?: true;
       extraActionIds?: readonly string[]; foreignCustodian?: true }> = {}) => {
-      const accountSigning = tweetnacl.sign.keyPair();
-      const content = tweetnacl.box.keyPair();
-      const account = await db.account.create({ data: options.e2ee ? {
-        publicKey: Buffer.from(accountSigning.publicKey).toString('hex'), encryptionMode: 'e2ee',
-        contentPublicKey: Buffer.from(content.publicKey),
-        contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({
-          accountSigningSecretKey: accountSigning.secretKey, contentPublicKey: content.publicKey })),
-      } : { publicKey: null, encryptionMode: 'plain' } });
+      const created = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+      // Home seals a new token label only for an enrolled E2EE Account.
+      if (options.e2ee) await createRotatedE2eeAccount({ existingAccountId: created.id });
+      const account = await db.account.findUniqueOrThrow({ where: { id: created.id } });
       const custodian = options.foreignCustodian
         ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
       const keys = tweetnacl.sign.keyPair();
@@ -1373,7 +1365,7 @@ describe('signed Account Action transport purpose', () => {
         : { ...API_TOKEN_FULL_GRANT_V1, actions, targets: { sessions: [], machines: [machine.id], environments: [] } };
       const tokenId = crypto.randomUUID();
       const token = await auth.createApiToken({ accountId: account.id, tokenId,
-        label: options.e2ee ? await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
+        label: options.e2ee ? await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Plugin storage')
           : plainPrivateLabel('Plugin storage'), grant });
       const principal = await auth.verifyPat(token.token);
       if (!principal.ok) throw new Error('Expected admitted API token');
@@ -1818,8 +1810,7 @@ describe('signed Account Action transport purpose', () => {
 
       const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-      app.setValidatorCompiler(validatorCompiler);
-      app.setSerializerCompiler(serializerCompiler);
+      enableSchemaValidation(app);
       app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
       enableAuthentication(app);
       pluginDataRoutes(app);
@@ -1964,8 +1955,7 @@ describe('signed Account Action transport purpose', () => {
         await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
         const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
         const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
         enableAuthentication(app);
         pluginDataRoutes(app);
@@ -2092,8 +2082,7 @@ describe('signed Account Action transport purpose', () => {
       await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: requester.account.id, input: { manifest } });
       const invoke = await requester.mint(ACTION_INVOKE_ACTION_ID_V1, invokeInput(pluginId));
       const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
-      app.setValidatorCompiler(validatorCompiler);
-      app.setSerializerCompiler(serializerCompiler);
+      enableSchemaValidation(app);
       app.decorate('resolveCurrentSessionMachine', async () => requester.machine.id);
       enableAuthentication(app);
       registerProjectAccountRowRoutes(app);
