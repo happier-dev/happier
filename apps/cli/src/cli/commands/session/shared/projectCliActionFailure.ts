@@ -40,6 +40,12 @@ export function resolveActionFailureMessage(
   if (errorCode === 'role_target_unavailable' && (!message || message === errorCode)) {
     return 'The selected Role is no longer available. Choose another Role before starting.';
   }
+  if (errorCode === 'role_runs_as_mismatch' && (!message || message === errorCode)) {
+    return 'This Role runs as a Session, so it can’t take a background task. Start a Session with it, or choose another Role.';
+  }
+  if (errorCode === 'workspace_unavailable' && options?.reviewStart && (!message || message === errorCode)) {
+    return 'A Review reads changes from a Git repository, and none was found in this Session’s folder.';
+  }
   if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
     && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
     return `The Preset “${details.presetName}” is unavailable. Choose another setup for this Crew member.`;

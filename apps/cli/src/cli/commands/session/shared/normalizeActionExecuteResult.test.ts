@@ -29,6 +29,15 @@ it('names the refused Crew row Preset and suggests choosing another setup', () =
   expect(projectCliActionFailure(failure)).toMatchObject({ code: failure.errorCode, details: failure.details });
 });
 
+it.each([
+  ['role_runs_as_mismatch', undefined, /runs as a Session/],
+  ['workspace_unavailable', { reviewStart: true }, /Git repository/],
+] as const)('says why %s stopped a Run instead of naming the code', (errorCode, options, text) => {
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode });
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(projectCliActionFailure(failure, undefined, options)).toMatchObject({ code: errorCode, message: expect.stringMatching(text) });
+});
+
 it('guides only unfinished recipient enrollment to the existing recovery sign-in', () => {
   const project = (reason: 'encryption_setup_required' | 'encryption_inconsistent') =>
     projectCliActionFailure(normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError(reason)).failure);

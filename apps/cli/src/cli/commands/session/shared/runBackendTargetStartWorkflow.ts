@@ -26,12 +26,13 @@ export type BackendTargetStartWorkflow = Readonly<{
   kind: string;
   usageLine: string;
   startedLabel: string;
-  /** `--agent` as a spelling of `--backends`, and the instructions positional. */
+  /** `--agent` as a spelling of `--backends`, `--role`, and the instructions positional. */
   delegateSpellings?: boolean;
 }>;
 
 const BACKEND_FLAGS = ['--backends', '--backend'] as const;
 const MACHINE_ID_FLAG = '--machine-id';
+const ROLE_FLAG = '--role';
 
 export async function runBackendTargetStartWorkflow(
   workflow: BackendTargetStartWorkflow,
@@ -47,7 +48,7 @@ export async function runBackendTargetStartWorkflow(
     usage,
     startIndex: 2,
     maxPositionals: workflow.delegateSpellings ? 2 : 1,
-    workflowValueFlags: [...backendFlags, MACHINE_ID_FLAG],
+    workflowValueFlags: [...backendFlags, MACHINE_ID_FLAG, ...(workflow.delegateSpellings ? [ROLE_FLAG] : [])],
     // The established spelling of the retention field (plan §13.3).
     fieldAliases: [{ path: 'retentionPolicy', aliases: ['--retention'] }],
     workflowOwnedFields: ['sessionId', 'backendTargetKeys'],
@@ -60,7 +61,12 @@ export async function runBackendTargetStartWorkflow(
   }
   const backendsRaw = backendFlags.map((flag) => args.readWorkflowValue(flag)).find((value) => value !== null) ?? null;
   const selectsBackends = hasBackendTargetSelectionFromCsv(backendsRaw);
-  if (!selectsBackends && !args.supplies('backendTargetKeys')) throw invalidCommandArguments(usage, 'Missing --backends.');
+  const roleId = workflow.delegateSpellings ? args.readWorkflowValue(ROLE_FLAG)?.trim() || null : null;
+  // A Role or a Crew row brings its own Agent; without one it runs on the Session's.
+  if (!selectsBackends && !args.supplies('backendTargetKeys')
+    && !(workflow.delegateSpellings && (roleId || args.supplies('roleId') || args.supplies('crewRowId')))) {
+    throw invalidCommandArguments(usage, workflow.delegateSpellings ? 'Missing --agent, --backends or --role.' : 'Missing --backends.');
+  }
   if (!positionalInstructions?.trim() && !args.supplies('instructions')) {
     throw invalidCommandArguments(usage, 'Missing instructions.');
   }
@@ -95,6 +101,7 @@ export async function runBackendTargetStartWorkflow(
   const { sessionId } = sessionTarget;
 
   const composed = args.compose({
+    ...(roleId ? { roleId } : {}),
     ...(selectsBackends
       ? {
           backendTargetKeys: await resolveBackendTargetKeysFromCsv({

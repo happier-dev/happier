@@ -218,7 +218,21 @@ describe('happier session delegate start command', () => {
     }
   });
 
+  it('hands work to a Role without asking for an Agent', async () => {
+    mockActionExecution([]);
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['delegate', 'start', 'sess-delegate', 'Find the file.', '--role', 'scout', '--json'],
+        { readCredentialsFn: async () => credentials });
+      expect(execute.mock.calls.map(call => call[0])).toEqual(['subagents.delegate.start']);
+      expect(execute.mock.calls[0]?.[1]).toMatchObject({ roleId: 'scout', instructions: 'Find the file.' });
+    } finally {
+      output.restore();
+    }
+  });
+
   it.each([
+    ['no Agent or Role', ['delegate', 'start', 'sess', 'Delegate.', '--json']],
     ['an unknown option', ['delegate', 'start', 'sess', '--agent', 'Acme Agent', 'Delegate.', '--bogus', '--json']],
     ['an invalid enum value', ['delegate', 'start', 'sess', '--agent', 'Acme Agent', 'Delegate.', '--run-class', 'forever', '--json']],
     ['instructions supplied twice', ['delegate', 'start', 'sess', '--agent', 'Acme Agent', 'Delegate.', '--instructions', 'Again.', '--json']],
