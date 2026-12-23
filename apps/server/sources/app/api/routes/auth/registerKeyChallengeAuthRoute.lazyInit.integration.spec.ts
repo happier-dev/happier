@@ -946,7 +946,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
-    it("fails Account-bound login generically for wrong Account, mode, key, or content binding with zero mutation", async () => {
+    it("fails Account-bound login generically for wrong Account, key, or content binding with zero mutation", async () => {
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
@@ -1036,28 +1036,6 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             });
         }
 
-        const plainAccount = await db.account.update({
-            where: { id: account.id },
-            data: { encryptionMode: "plain" },
-            select: {
-                updatedAt: true,
-            },
-        });
-        const plainResponse = await app.inject({
-            method: "POST",
-            url: "/v1/auth",
-            payload: createExpectedAccountLoginPayload({
-                signing,
-                contentPublicKey: contentKey.publicKey,
-                contentPublicKeySig,
-                expectedAccountId: account.id,
-            }),
-        });
-        expect(plainResponse.statusCode).toBe(401);
-        expect(plainResponse.json()).toEqual({
-            error: "Invalid token",
-        });
-
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: {
@@ -1068,9 +1046,9 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 contentPublicKeySig: true,
             },
         })).resolves.toEqual({
-            updatedAt: plainAccount.updatedAt,
+            updatedAt: account.updatedAt,
             publicKey: account.publicKey,
-            encryptionMode: "plain",
+            encryptionMode: "e2ee",
             contentPublicKey: account.contentPublicKey,
             contentPublicKeySig: account.contentPublicKeySig,
         });
@@ -1084,6 +1062,35 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                     ),
             },
         })).resolves.toBeNull();
+
+        await app.close();
+        harness.resetEnv();
+    });
+
+    it("lets a Plain Account in by its key alone, and nobody else", async () => {
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        const signing = tweetnacl.sign.keyPair();
+        const other = tweetnacl.sign.keyPair();
+        const contentKey = tweetnacl.box.keyPair();
+        const account = await db.account.create({
+            data: { publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain" },
+        });
+        const redeem = (key: typeof signing) => app.inject({ method: "POST", url: "/v1/auth",
+            payload: createExpectedAccountLoginPayload({
+                signing: key, contentPublicKey: contentKey.publicKey,
+                contentPublicKeySig: createContentKeyBinding(key.secretKey, contentKey.publicKey),
+                expectedAccountId: account.id,
+            }) });
+
+        const own = await redeem(signing);
+        expect(own.statusCode).toBe(200);
+        await expect(auth.verifyTokenForRoute(own.json().token)).resolves.toMatchObject({ userId: account.id, authTokenKind: "account" });
+        expect((await redeem(other)).statusCode).toBe(401);
+        await expect(db.account.findUniqueOrThrow({ where: { id: account.id } })).resolves.toMatchObject({
+            encryptionMode: "plain", contentPublicKey: null, contentPublicKeySig: null,
+        });
 
         await app.close();
         harness.resetEnv();

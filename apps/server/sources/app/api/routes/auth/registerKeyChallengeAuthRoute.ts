@@ -388,20 +388,21 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     !== request.body.expectedAccountId
                 || expectedAccount.publicKey !== publicKeyHex
                 || expectedCurrentness?.status !== "ready"
-                || expectedCurrentness.currentness
-                    .encryptionMode !== "e2ee"
-                || (contentKeyBinding === null && proofSuite !== "ml-dsa-65")
-                || !expectedCurrentness.currentness
-                    .contentPublicKey
-                || !expectedCurrentness.currentness
-                    .contentPublicKeySignature
-                || (contentKeyBinding !== null && (!bytesEqual(
-                    expectedCurrentness.currentness.contentPublicKey,
-                    contentKeyBinding.contentPublicKey,
-                ) || !bytesEqual(
-                    expectedCurrentness.currentness.contentPublicKeySignature,
-                    contentKeyBinding.contentPublicKeySignature,
-                )))
+                // A Plain Account's key proves who signs in. It has no current content key to match.
+                || (expectedCurrentness.currentness.encryptionMode === "e2ee" && (
+                    (contentKeyBinding === null && proofSuite !== "ml-dsa-65")
+                    || !expectedCurrentness.currentness
+                        .contentPublicKey
+                    || !expectedCurrentness.currentness
+                        .contentPublicKeySignature
+                    || (contentKeyBinding !== null && (!bytesEqual(
+                        expectedCurrentness.currentness.contentPublicKey,
+                        contentKeyBinding.contentPublicKey,
+                    ) || !bytesEqual(
+                        expectedCurrentness.currentness.contentPublicKeySignature,
+                        contentKeyBinding.contentPublicKeySignature,
+                    )))
+                ))
             ) {
                 return reply.code(401).send({
                     error: "Invalid token",
@@ -455,8 +456,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         actionId: "login",
                         mode: "keyed",
                     })) return null;
-                    await claimAccountProofInTx(tx, expectedAccount.id);
-                    if (contentKeyBinding === null) {
+                    const claimed = await claimAccountProofInTx(tx, expectedAccount.id);
+                    if (claimed.encryptionMode !== expectedAccount.encryptionMode) throw new InvalidAccountKeyChallengeProof();
+                    if (contentKeyBinding === null && claimed.encryptionMode === "e2ee") {
                         // Only the admitted rotated binding can rejoin without the immutable predecessor attestation.
                         const proof = await readAccountPqRecipientEnrollmentInTx(tx, expectedAccount.id);
                         if (proof?.binding.v !== 2) throw new InvalidAccountKeyChallengeProof();

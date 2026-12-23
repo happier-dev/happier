@@ -835,12 +835,9 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
-  it.each([
-    { mode: 'e2ee', redeemStatus: 200 },
-    { mode: 'plain', redeemStatus: 401 },
-  ] as const)(
+  it.each([{ mode: 'e2ee' }, { mode: 'plain' }] as const)(
     'preserves a live $mode Action through the focused pre-marker key exchange',
-    async ({ mode, redeemStatus }) => {
+    async ({ mode }) => {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
       let credentials = released.credentials;
@@ -856,16 +853,16 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       try {
         expect(await action.resolveAccountMode()).toBe(mode);
         screen = await renderScreen(<AuthProvider initialCredentials={credentials}><></></AuthProvider>);
-        const expectedExchange = [...classicalExchange.slice(0, -1), { path: '/v1/auth', status: redeemStatus }];
-        await vi.waitFor(() => expect(authPaths()).toEqual(expectedExchange), { timeout: integrationTimeout });
+        await vi.waitFor(() => expect(authPaths()).toEqual(classicalExchange), { timeout: integrationTimeout });
         await vi.waitFor(() => {
           const live = getCurrentAuth()?.credentials;
-          expect(Boolean(live && live.token !== credentials.token)).toBe(mode === 'e2ee');
-          expect(live && readLegacy(live.token)?.legacy).toBe(mode === 'plain');
+          expect(Boolean(live && live.token !== credentials.token)).toBe(true);
+          expect(live && readLegacy(live.token)?.legacy).toBe(false);
         }, { timeout: integrationTimeout });
         const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
-        expect(stored !== null).toBe(true);
-        expect(Boolean(stored && stored.token !== credentials.token)).toBe(mode === 'e2ee');
+        // Only the bearer changes: a Plain Account keeps its old key as history.
+        expect(stored).toEqual({ ...credentials, token: stored!.token });
+        expect(stored!.token !== credentials.token).toBe(true);
         expect.soft(action.accountLifetime.isCurrent()).toBe(true);
         const issued: string[] = [];
         const unrelated = 'Bearer unrelated-explicit-proof';
@@ -886,9 +883,8 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
         await expect.soft(action.request(path, inherited, options)).resolves.toMatchObject({ status: 200 });
         await expect.soft(action.requestHomeAction(path, inherited, options, async response => response.status)).resolves.toBe(200);
         await expect.soft(action.request(path, { headers: { Authorization: unrelated } }, options)).resolves.toMatchObject({ status: 401 });
-        const current = mode === 'e2ee' ? 'successor' : 'original';
-        expect(issued).toEqual([current, current, 'original', 'unrelated']);
-        expect(authPaths()).toEqual(expectedExchange);
+        expect(issued).toEqual(['successor', 'successor', 'original', 'unrelated']);
+        expect(authPaths()).toEqual(classicalExchange);
       } finally {
         action.dispose();
       }
