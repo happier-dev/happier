@@ -490,10 +490,10 @@ function EmbedOutput(
       const readImage = (imageTheme: 'light' | 'dark') => (embedTheme === imageTheme && syntax === 'url'
         ? snippetRead : read({ theme: imageTheme, syntax: 'url' })).then(result => result.kind === 'ready' ? result.url : result);
       const readPreviews = () => Promise.all([readImage('light'), readImage('dark')]);
-      const previewRead = shownOutput ? snippetRead.then(snippet => (
+      const previewRead = shownOutput ? snippetRead.then(async snippet => (
         snippet.kind === 'unavailable' || embedImageAddress(snippet.url) === embedImageAddress(shownOutput.snippet.url)
           ? [shownOutput.light, shownOutput.dark] as const
-          : readPreviews()
+          : await readPreviews()
       )) : readPreviews();
       const [snippet, [light, dark]] = await Promise.all([snippetRead, previewRead]);
       if (!execution.isCurrent()) return { ok: false as const, code: 'action_account_scope_changed', errorCode: 'action_account_scope_changed' };

@@ -1789,7 +1789,7 @@ it.each([342, 520])('explains a group of reset windows once and keeps future res
   const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
   const screen = await renderScreen(wrap(<WidgetPresentationProvider value={{ size: 'medium',
     footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 260 } }}>
-    <UsageProjectionsWidget {...bodyProps([read])} id="proj" testID="proj" />
+    <UsageProjectionsWidget {...bodyProps([read])} id="usage_projections" testID="proj" />
   </WidgetPresentationProvider>));
   expect(screen.findHostByTestId('proj.window.work.future.caption')?.props.children)
     .toBe(t('usage.board.plans.capacityResets', { time: t('connectedServicesCollection.meterResetsIn', { time: '23h' }) }));
