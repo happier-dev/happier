@@ -28204,6 +28204,7 @@ type EnglishNamespaces10 = TranslationOverlay<
     readonly voiceSurface: typeof enVoiceSurface;
     readonly voiceActivity: typeof enVoiceActivity;
     readonly devVoiceQa: typeof enDevVoiceQa;
+    readonly server: typeof enServer;
     readonly sessionTags: typeof enSessionTags;
     readonly sessionsList: typeof enSessionsList;
     readonly directSessions: typeof enDirectSessions;
