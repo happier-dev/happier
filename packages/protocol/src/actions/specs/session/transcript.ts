@@ -120,6 +120,7 @@ export const SessionTranscriptGetSemanticSuccessSchema = lazyZodSchema(() => z.s
     pagesFetched: z.number().check(z.int(), z.nonnegative()),
     scanLimitReached: z.boolean(),
     payloadTruncations: z.number().check(z.int(), z.nonnegative()),
+    inheritedHistoryIncomplete: z.optional(z.literal(true)),
   }),
 }));
 

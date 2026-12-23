@@ -6,7 +6,7 @@ import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { SessionForkVisualOriginV1Schema, SessionForkVisualsV1Schema, type SessionForkVisualCopyV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY, FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { readSessionInheritedTranscriptEdge, SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 const StoredSessionForkVisualsV1Schema = createStoredReadSchema(SessionForkVisualsV1Schema);
 const StoredSessionForkVisualOriginV1Schema = createStoredReadSchema(SessionForkVisualOriginV1Schema);
@@ -140,11 +140,10 @@ export function readForkedTranscriptLineage(state: Pick<MinimalState, 'sessions'
   segments.push({ sessionId: childSessionId, isReadOnlyContext: false, cutoffSeqInclusive: null });
 
   let current = childSessionId;
-  for (let depth = 0; depth < 20; depth += 1) {
-    const fork = readForkV1(state, current);
-    if (!fork || fork.strategy === FIRST_PROMPT_FORK_STRATEGY || fork.strategy === EXTERNAL_NATIVE_IMPORT_FORK_STRATEGY) break;
-    const parentSessionId = String(fork.parentSessionId);
-    const parentCutoffSeqInclusive = normalizeSeq(fork.parentCutoffSeqInclusive) ?? 0;
+  for (let depth = 0; depth < SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS; depth += 1) {
+    const edge = readSessionInheritedTranscriptEdge(readForkV1(state, current));
+    if (!edge) break;
+    const { parentSessionId, parentCutoffSeqInclusive } = edge;
     segments.push({ sessionId: parentSessionId, isReadOnlyContext: true, cutoffSeqInclusive: parentCutoffSeqInclusive });
     current = parentSessionId;
   }

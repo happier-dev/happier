@@ -1,3 +1,5 @@
+import { readSessionInheritedTranscriptEdge, SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { fetchForkTranscriptSegments } from '@/session/replay/fetchForkTranscriptSegments';
 import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { StoredCredentials } from '@/persistence';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
@@ -46,6 +48,8 @@ type GetSessionTranscriptParams = Readonly<{
   maxRawPayloadChars?: number | null;
   /** Internal single-row mode used only by Session-list last-message previews. */
   sessionListPreview?: true;
+  /** The standalone history snapshot has no per-Session cursor. */
+  includeInheritedHistory?: true;
   projection?: 'externalShareableV1';
   callerPluginId?: string | null;
   signal?: AbortSignal;
@@ -208,13 +212,67 @@ export async function getSessionTranscript(
     }
   }
 
-  return getSessionTranscriptWithContext(params, { ...sessionTarget, ownerMetadata });
+  const child = { ...sessionTarget, ownerMetadata };
+  const historyView = sessionTarget.historyView;
+  if (!params.includeInheritedHistory || !historyView?.ownerMetadata
+    || !readSessionInheritedTranscriptEdge(historyView.ownerMetadata.forkV1)) {
+    return getSessionTranscriptWithContext(params, child);
+  }
+
+  const limit = clampInt(params.limit, { min: 1, max: SESSION_TRANSCRIPT_GET_MAX_LIMIT, fallback: 20 });
+  const budget = { rowsRemaining: Math.max(40, limit * 20), payloadBytesSeen: { value: 0 } };
+  const result = await getSessionTranscriptWithContext(params, child, budget);
+  if (!result.ok || result.hasMore || result.items.length >= limit || budget.rowsRemaining === 0) return result;
+  const lineage = await fetchForkTranscriptSegments({
+    credentials: params.credentials,
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+    accountEncryptionMode: historyView.accountMode,
+    startingSessionId: child.sessionId,
+    startingRawSession: child.rawSession,
+    startingMetadata: historyView.ownerMetadata,
+    maxDepth: SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS + 1,
+  }).catch(() => {
+    params.signal?.throwIfAborted();
+    return null;
+  });
+  const pages = [result.items];
+  const diagnostics = { ...result.diagnostics };
+  if (!lineage?.chainTerminatedNaturally) diagnostics.inheritedHistoryIncomplete = true;
+  let remaining = limit - result.items.length;
+  for (const segment of lineage?.segments.slice(1) ?? []) {
+    if (budget.rowsRemaining === 0) break;
+    if (!segment.crypto || segment.upToSeqInclusive === undefined) {
+      diagnostics.inheritedHistoryIncomplete = true;
+      break;
+    }
+    const ancestor = await getSessionTranscriptWithContext(
+      { ...params, limit: remaining, cursor: String(segment.upToSeqInclusive + 1) },
+      { ...segment.crypto, sessionId: segment.sessionId, ownerMetadata: segment.metadata },
+      budget,
+    ).catch(() => {
+      params.signal?.throwIfAborted();
+      return null;
+    });
+    if (!ancestor?.ok) {
+      diagnostics.inheritedHistoryIncomplete = true;
+      break;
+    }
+    pages.unshift(ancestor.items);
+    diagnostics.rawRowsScanned += ancestor.diagnostics.rawRowsScanned;
+    diagnostics.pagesFetched += ancestor.diagnostics.pagesFetched;
+    diagnostics.payloadTruncations += ancestor.diagnostics.payloadTruncations;
+    diagnostics.scanLimitReached ||= ancestor.diagnostics.scanLimitReached;
+    remaining -= ancestor.items.length;
+    if (remaining <= 0 || ancestor.hasMore) break;
+  }
+  return { ...result, items: pages.flat(), diagnostics };
 }
 
 /** One logical paged read retains its admitted Session and crypto context. */
 export async function getSessionTranscriptWithContext(
   params: Omit<GetSessionTranscriptParams, 'idOrPrefix' | 'projection' | 'callerPluginId' | 'serverFeaturesSnapshot'>,
   sessionTarget: SessionStoredContentCryptoContext & Readonly<{ sessionId: string; ownerMetadata?: unknown }>,
+  historyBudget?: { rowsRemaining: number; payloadBytesSeen: { value: number } },
 ): Promise<GetSessionTranscriptResult> {
   const rollbackRanges = readSessionRollbackRangesV1FromMetadata(sessionTarget.ownerMetadata)?.ranges;
   const roles = normalizeTranscriptRoles(params.roles);
@@ -255,7 +313,8 @@ export async function getSessionTranscriptWithContext(
       rawPageLimit: params.sessionListPreview
         ? 1
         : includeRaw ? Math.min(50, Math.max(limit, 20)) : Math.min(100, Math.max(limit, 20)),
-      maxRawRowsToScan: params.sessionListPreview ? 1 : Math.max(40, limit * 20),
+      maxRawRowsToScan: historyBudget?.rowsRemaining ?? (params.sessionListPreview ? 1 : Math.max(40, limit * 20)),
+      ...(historyBudget ? { payloadBytesSeen: historyBudget.payloadBytesSeen } : {}),
       direction: normalizeDirection(params.direction),
       cursor: params.cursor ?? null,
       scope: normalizeScope(params.scope, 'main'),
@@ -274,6 +333,7 @@ export async function getSessionTranscriptWithContext(
       ...(rollbackRanges?.length ? { rollbackRanges } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
+    if (historyBudget) historyBudget.rowsRemaining -= page.diagnostics.rawRowsScanned;
     return { ok: true, sessionId: sessionTarget.sessionId, ...page };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error ?? '');

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { cmd, fail, ok } from '@happier-dev/cli-common/output';
+import { cmd, fail, ok, yellow } from '@happier-dev/cli-common/output';
 
 import type { StoredCredentials } from '@/persistence';
 import { invalidCommandArguments, readIntFlagValue, readFlagValue, hasFlag, hasFlagValue, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
@@ -256,6 +256,7 @@ export async function cmdSessionHistory(
 
   const actionExecutor = createCliActionExecutorFromCredentials({
     credentials,
+    ...(!follow ? { includeInheritedHistory: true as const } : {}),
     ...(machineId !== null ? { machineId } : {}),
   });
   const executor = deps.signal ? actionExecutor.bindInvocation(deps.signal) : actionExecutor;
@@ -323,15 +324,24 @@ export async function cmdSessionHistory(
     includeMeta,
     includeStructuredPayload,
   });
+  const inheritedHistoryIncomplete = readRecord(readRecord(normalized.data)?.diagnostics)?.inheritedHistoryIncomplete === true;
   if (json) {
     await printJsonEnvelope({
       ok: true,
       kind: 'session_history',
-      data: { sessionId: result.sessionId, format: result.format, messages: result.messages },
+      data: {
+        sessionId: result.sessionId,
+        format: result.format,
+        messages: result.messages,
+        ...(inheritedHistoryIncomplete ? { inheritedHistoryIncomplete } : {}),
+      },
     });
     return;
   }
 
+  if (inheritedHistoryIncomplete) {
+    console.warn(yellow('Earlier messages of the original Session could not be read.'));
+  }
   if (result.format === 'raw') {
     for (const message of result.messages) {
       await writeJsonStdout(message, { pretty: true });

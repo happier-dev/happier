@@ -498,7 +498,9 @@ describe('happier session history (plaintext integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   const sessionId = 'sess_integration_history_plain_123';
+  const childId = 'c1234567890123456789012345';
   let publishedRollback = false;
+  let parentUnavailable = false;
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-history-plain-');
@@ -527,6 +529,15 @@ describe('happier session history (plaintext integration)', () => {
       dataEncryptionKey: null,
       share: null,
     });
+    const childRow = {
+      ...sessionRow,
+      id: childId,
+      seq: 1,
+      metadata: JSON.stringify({
+        ...JSON.parse(metadataPlaintext),
+        forkV1: { v: 1, parentSessionId: sessionId, parentCutoffSeqInclusive: 3, createdAtMs: 1700000000500, strategy: 'native' },
+      }),
+    };
     const sessionListResponse = createCompactSessionListQueryResponseFixture({
       sessions: [sessionRow], nextCursor: null, hasNext: false,
       attentionNextCursor: null, attentionHasNext: false,
@@ -556,6 +567,11 @@ describe('happier session history (plaintext integration)', () => {
         return;
       }
       if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}`) {
+        if (parentUnavailable) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(
@@ -576,7 +592,25 @@ describe('happier session history (plaintext integration)', () => {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === `/v2/sessions/${childId}`) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ session: childRow }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === `/v1/sessions/${childId}/messages`) {
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(SessionMessagesPageV1Schema.parse({
+          messages: [{
+            id: 'child-message-1', seq: 1, createdAt: 1700000002000,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Child continuation' } } },
+          }],
+          hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        })));
+        return;
+      }
+
       if (req.method === 'GET' && url.pathname === `/v1/sessions/${sessionId}/messages`) {
+        const beforeSeq = url.searchParams.get('beforeSeq');
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(
@@ -619,7 +653,7 @@ describe('happier session history (plaintext integration)', () => {
                   },
                 },
               },
-            ],
+            ].filter(({ seq }) => beforeSeq === null || seq < Number(beforeSeq)),
             hasMore: false,
             nextBeforeSeq: null,
             nextAfterSeq: null,
@@ -680,6 +714,40 @@ describe('happier session history (plaintext integration)', () => {
     } finally {
       publishedRollback = false;
       output.restore();
+    }
+  });
+
+  it('shows the inherited prefix before the child continuation without showing the parent suffix', async () => {
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['history', childId, '--limit', '10', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }),
+      });
+      const result = output.json();
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result.data?.sessionId).toBe(childId);
+      expect(result.data?.messages?.map((message: { text?: string }) => message.text)).toEqual(['hello', 'Child continuation']);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('keeps the child history and reports the missing inherited prefix when its parent returns 404', async () => {
+    parentUnavailable = true;
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['history', childId, '--limit', '10', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }),
+      });
+      const result = output.json();
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result.data?.messages?.map((message: { text?: string }) => message.text)).toEqual(['Child continuation']);
+      expect(result.data?.inheritedHistoryIncomplete).toBe(true);
+    } finally {
+      output.restore();
+      parentUnavailable = false;
     }
   });
 

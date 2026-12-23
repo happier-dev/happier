@@ -223,6 +223,7 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
   token: string;
+  includeInheritedHistory?: true;
   /** The CLI presents this exact foreign Workflow Start; its signed owner retains the effect. */
   requesterWorkflowStart?: Readonly<{
     disclosure: ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').projectRequesterSessionCredentialDisclosure>

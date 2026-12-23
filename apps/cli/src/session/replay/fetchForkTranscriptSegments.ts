@@ -1,4 +1,4 @@
-import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -56,18 +56,10 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
                 ? { upToSeqInclusive: Math.max(0, Math.floor(currentCutoff)) } : {}) });
         if (params.afterSeqExclusive != null) { chainTerminatedNaturally = true; break; }
         if (!metadata) break;
-        const fork = metadata.forkV1;
-        if (!fork || typeof fork !== 'object' || Array.isArray(fork)) { chainTerminatedNaturally = true; break; }
-        const value = fork as Readonly<Record<string, unknown>>;
-        const parentSessionId = typeof value.parentSessionId === 'string' ? value.parentSessionId.trim() : '';
-        const cutoff = typeof value.parentCutoffSeqInclusive === 'number' && Number.isFinite(value.parentCutoffSeqInclusive)
-            ? Math.max(0, Math.floor(value.parentCutoffSeqInclusive)) : null;
-        if (value.v !== 1 || value.strategy === FIRST_PROMPT_FORK_STRATEGY || !parentSessionId || cutoff === null) {
-            chainTerminatedNaturally = true;
-            break;
-        }
-        currentSessionId = parentSessionId;
-        currentCutoff = cutoff;
+        const edge = readSessionInheritedTranscriptEdge(metadata.forkV1);
+        if (!edge) { chainTerminatedNaturally = true; break; }
+        currentSessionId = edge.parentSessionId;
+        currentCutoff = edge.parentCutoffSeqInclusive;
     }
     return { segments, chainTerminatedNaturally, ...(acquisitionError !== undefined ? { acquisitionError } : {}) };
 }

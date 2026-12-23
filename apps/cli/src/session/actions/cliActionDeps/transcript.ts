@@ -19,7 +19,7 @@ function homeRefusalResult(error: unknown): Readonly<{ ok: false; errorCode: str
 }
 
 export function createCliTranscriptActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot' | 'includeInheritedHistory'>,
   { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome }: Readonly<{
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   }> & Pick<CliProjectAdmission, 'projectHomeAdmission' | 'withProjectHome'>,
@@ -108,6 +108,8 @@ export function createCliTranscriptActionDeps(
         resolveAuthorizationHeaders,
         idOrPrefix: sessionId,
         ...(messageId !== undefined ? { messageId } : {}),
+        ...(params.includeInheritedHistory && !context?.externalActionExecutionAuthorization
+          ? { includeInheritedHistory: true as const } : {}),
         ...(projection ? { projection } : {}),
         ...(callerPluginId ? { callerPluginId } : {}),
         ...(typeof limit === 'number' ? { limit } : {}),

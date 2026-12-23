@@ -518,6 +518,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   readPluginVoiceProviders?: Parameters<typeof CreateCliActionExecutor>[0]['readPluginVoiceProviders'];
   /** Explicit CLI machine selector for public Action transport. */
   machineId?: string;
+  includeInheritedHistory?: true;
   readCredentials?: () => Promise<StoredCredentials | null>;
   /** In-process observation admitted by this host with its installed credentials and live Account policy. */
   installedAccountActionSignal?: AbortSignal;
@@ -1075,6 +1076,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.accountPluginActions ? { accountPluginActions: true as const } : {}),
       ...(params.executeInvokingUiAction ? { executeInvokingUiAction: params.executeInvokingUiAction } : {}),
       sessionId: 'cli-global',
+      ...(params.includeInheritedHistory ? { includeInheritedHistory: true as const } : {}),
       ...(params.sessionMessageReplyPublisher ? { sessionMessageReplyPublisher: params.sessionMessageReplyPublisher } : {}),
       ...(params.postAgentDiscussionMessage ? { postAgentDiscussionMessage: params.postAgentDiscussionMessage } : {}),
       ...(params.postWorkflowDiscussionMessage ? { postWorkflowDiscussionMessage: params.postWorkflowDiscussionMessage } : {}),

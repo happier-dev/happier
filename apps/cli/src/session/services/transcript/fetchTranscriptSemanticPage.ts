@@ -162,6 +162,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
   maxTextChars?: number | null;
   maxPayloadChars?: number | null;
   maxTotalPayloadBytes?: number;
+  payloadBytesSeen?: { value: number };
   rollbackRanges?: readonly SessionRollbackRangeV1[];
   fetchPage?: FetchTranscriptRawPage;
   signal?: AbortSignal;
@@ -187,7 +188,7 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
   let pagesFetched = 0;
   let scanLimitReached = false;
   let payloadTruncations = 0;
-  let totalPayloadBytes = 0;
+  const payloadBytesSeen = params.payloadBytesSeen ?? { value: 0 };
   const maxTotalPayloadBytes = Math.max(0, Math.floor(params.maxTotalPayloadBytes ?? 256 * 1024));
   const eventKinds = params.eventKinds?.filter((kind) => kind.trim().length > 0);
   const sequenceState = createTranscriptHistoryNormalizationSequenceState();
@@ -249,8 +250,8 @@ export async function fetchTranscriptSemanticPage(params: Readonly<{
         }
         if (extracted.payloadTruncated) payloadTruncations += 1;
         if (extracted.payloadBytes > 0) {
-          totalPayloadBytes += extracted.payloadBytes;
-          if (totalPayloadBytes > maxTotalPayloadBytes && extracted.item.raw !== undefined) {
+          payloadBytesSeen.value += extracted.payloadBytes;
+          if (payloadBytesSeen.value > maxTotalPayloadBytes && extracted.item.raw !== undefined) {
             payloadTruncations += 1;
             items.push({ ...extracted.item, raw: undefined, rawTruncated: true });
             continue;
