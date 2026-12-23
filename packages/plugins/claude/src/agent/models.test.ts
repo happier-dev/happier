@@ -14,6 +14,13 @@ function ultracodeOption(id: string) {
 }
 
 describe('CLAUDE_STATIC_MODELS usage labels', () => {
+    it.each(['claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6'])(
+        'offers the Claude Code effort levels and Medium default for %s', id => {
+            const effort = model(id).modelOptions?.find(option => option.id === 'reasoning_effort');
+            expect(effort?.options?.map(choice => choice.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+            expect(effort?.currentValue).toBe('medium');
+        },
+    );
     it('publishes a display name for the observed Sonnet 5.5 identity', () => {
         expect(model('claude-sonnet-5-5')).toMatchObject({ id: 'claude-sonnet-5-5', name: 'Sonnet 5.5' });
     });

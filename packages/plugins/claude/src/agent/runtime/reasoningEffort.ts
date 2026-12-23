@@ -94,7 +94,7 @@ function resolveClaudeEffortLevelsForKnownAliasOrModel(modelIdRaw: unknown): rea
 }
 
 export function resolveClaudeDefaultEffortLevelForModelId(modelIdRaw: unknown): ClaudeEffortLevel | null {
-    return resolveAnthropicDefaultEffortLevelForModelId(modelIdRaw);
+    return resolveAnthropicDefaultEffortLevelForModelId(modelIdRaw, 'claude-code');
 }
 
 // Read a catalog default for a known native model. A custom id containing

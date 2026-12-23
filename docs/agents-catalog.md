@@ -1810,6 +1810,15 @@ been observed, the existing catalog default remains a fallback, not proof of
 native application. Known aliases continue to use the plugin's canonical
 effort-support policy rather than catalog membership.
 
+Claude Code supports Low, Medium, High, XHigh and Max on Sonnet 5.5 and Haiku
+5.5, with Medium as the CLI default. Fable 5.2, Opus 5.6 and Sonnet 5.6 have the
+same options and CLI default. For Sonnet 5.5 and Fable 5.2 the Anthropic API
+default is High. The Agent's static catalog supplies fallback model facts.
+When an account catalog is available, it supplies the model list and offered
+levels, and the native Agent default applies when the catalog offers it.
+[Claude Code model configuration](https://code.claude.com/docs/en/model-config#adjust-effort-level)
+[Anthropic API effort](https://platform.claude.com/docs/en/build-with-claude/effort#default-effort-level)
+
 In 0.3 development, Claude's native model source starts without an observed model.
 Opening a Session or accepting configuration does not turn the selected model into
 runtime evidence. SDK launch controls acknowledge the next-query boundary through

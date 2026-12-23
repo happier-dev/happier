@@ -3,10 +3,10 @@ import {
     type AgentModelDescriptor,
 } from '@happier-dev/plugin-sdk/agents';
 
-import { ANTHROPIC_STATIC_MODELS } from '../provider/catalog.js';
+import { CLAUDE_CODE_STATIC_MODELS } from '../provider/catalog.js';
 import { CLAUDE_DEFAULT_CONTEXT_WINDOW_TOKENS } from './contextWindow.js';
 
-export const CLAUDE_STATIC_MODELS: readonly AgentModelDescriptor[] = ANTHROPIC_STATIC_MODELS.map((model) => (
+export const CLAUDE_STATIC_MODELS: readonly AgentModelDescriptor[] = CLAUDE_CODE_STATIC_MODELS.map((model) => (
     // Claude Code's standard window is independent of the Provider API's 1M
     // capacity; the declared variant is the native opt-in for these models.
     model.extendedContextModelId

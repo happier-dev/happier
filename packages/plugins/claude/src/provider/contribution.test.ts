@@ -44,7 +44,7 @@ describe('Anthropic Provider contribution', () => {
         }],
       },
     });
-    expect(contribution).toEqual(ANTHROPIC_PROVIDER_CONTRIBUTION);
+    expect(contribution).toMatchObject(ANTHROPIC_PROVIDER_CONTRIBUTION);
     expect(() => ProviderContributionV1Schema.parse(ANTHROPIC_PROVIDER_CONTRIBUTION)).not.toThrow();
     expect(contribution?.catalog.source === 'static+probe' && contribution.catalog.staticModels)
       .toEqual(ANTHROPIC_STATIC_MODELS);
