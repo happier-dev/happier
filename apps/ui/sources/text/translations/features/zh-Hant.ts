@@ -16880,6 +16880,8 @@ const zhHant: typeof en = {
         copyMine: '複製我的',
         copied: '已複製',
         copyFailed: '無法複製這個值。',
+        empty: '空',
+        unreadable: '無法在此顯示',
         field: {
             text: '訊息',
             mentions: '提及',

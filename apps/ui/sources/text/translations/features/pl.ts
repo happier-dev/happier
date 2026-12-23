@@ -17002,6 +17002,8 @@ const pl: typeof en = {
         copyMine: 'Kopiuj moją',
         copied: 'Skopiowano',
         copyFailed: 'Nie udało się skopiować tej wartości.',
+        empty: 'Puste',
+        unreadable: 'Nie można tego tutaj pokazać',
         field: {
             text: 'Wiadomość',
             mentions: 'Wzmianki',

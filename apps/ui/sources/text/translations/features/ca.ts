@@ -16972,6 +16972,8 @@ const ca: typeof en = {
         copyMine: 'Copia la meva',
         copied: 'Copiat',
         copyFailed: 'No s’ha pogut copiar aquest valor.',
+        empty: 'Buit',
+        unreadable: 'No es pot mostrar aquí',
         field: {
             text: 'Missatge',
             mentions: 'Mencions',

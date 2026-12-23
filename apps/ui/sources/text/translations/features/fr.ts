@@ -17010,6 +17010,8 @@ const fr: typeof en = {
         copyMine: 'Copier la mienne',
         copied: 'Copié',
         copyFailed: 'Impossible de copier cette valeur.',
+        empty: 'Vide',
+        unreadable: 'Ne peut pas être affiché ici',
         field: {
             text: 'Message',
             mentions: 'Mentions',

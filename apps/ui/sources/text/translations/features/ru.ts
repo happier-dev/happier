@@ -17012,6 +17012,8 @@ const ru: typeof en = {
         copyMine: 'Скопировать мою',
         copied: 'Скопировано',
         copyFailed: 'Не удалось скопировать это значение.',
+        empty: 'Пусто',
+        unreadable: 'Здесь нельзя показать',
         field: {
             text: 'Сообщение',
             mentions: 'Упоминания',

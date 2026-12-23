@@ -16860,6 +16860,8 @@ const zhHans: typeof en = {
         copyMine: '复制我的',
         copied: '已复制',
         copyFailed: '无法复制此值。',
+        empty: '空',
+        unreadable: '无法在此显示',
         field: {
             text: '消息',
             mentions: '提及',

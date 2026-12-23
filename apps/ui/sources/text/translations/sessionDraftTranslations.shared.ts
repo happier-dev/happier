@@ -67,6 +67,8 @@ export const en = {
         copyMine: 'Copy mine',
         copied: 'Copied',
         copyFailed: 'Could not copy this value.',
+        empty: 'Empty',
+        unreadable: 'Can’t be shown here',
         field: {
             text: 'Message',
             mentions: 'Mentions',

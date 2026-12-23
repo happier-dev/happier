@@ -16979,6 +16979,8 @@ const it: typeof en = {
         copyMine: 'Copia la mia',
         copied: 'Copiato',
         copyFailed: 'Impossibile copiare questo valore.',
+        empty: 'Vuoto',
+        unreadable: 'Non può essere mostrato qui',
         field: {
             text: 'Messaggio',
             mentions: 'Menzioni',

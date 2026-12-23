@@ -16920,6 +16920,8 @@ const ja: typeof en = {
         copyMine: 'この端末の値をコピー',
         copied: 'コピーしました',
         copyFailed: 'この値をコピーできませんでした。',
+        empty: '空',
+        unreadable: 'ここでは表示できません',
         field: {
             text: 'メッセージ',
             mentions: 'メンション',
