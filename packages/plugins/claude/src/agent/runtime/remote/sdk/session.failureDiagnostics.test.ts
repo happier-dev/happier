@@ -12,7 +12,7 @@ import {
 } from '../../engine.testkit.js';
 import { createClaudeAgentSdkTurnOperations } from './session.js';
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
-import type { AgentExecutionRunEvent, AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunEvent, AgentExecutionRunRuntimeContextV1, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
 describe('Claude SDK turn failure diagnostics', () => {
     it.each([
@@ -376,15 +376,77 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
     });
 
+    it.each(['create', 'resume'] as const)('leaves unselected effort to Claude on SDK Session and Run %s', async kind => {
+        const terminal = createTerminalHostFixture();
+        const boundary = createPluginContextFixture(terminal.service, createEventsFixture().service, { enabledFeatures: [] });
+        const signal = new AbortController().signal;
+        const runtime = createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
+            agent: { id: 'claude' }, signal });
+        const model = 'claude-opus-5-5';
+        const providerSessionId = 'native-checkpoint';
+        const cwd = '/tmp/claude-diagnostics';
+        const configuration = AgentSessionConfigurationSnapshotV1Schema.parse({
+            mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
+            permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {},
+        });
+        const services = (exec: ReturnType<typeof createDetachedClaudeExec>) => ({
+            exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage,
+        });
+        const sessionExec = createDetachedClaudeExec(createSdkExecFixture());
+        const runExec = createDetachedClaudeExec(createSdkExecFixture());
+        const sessionLaunch = vi.spyOn(sessionExec.clients, 'spawn');
+        const runLaunch = vi.spyOn(runExec.clients, 'spawn');
+        const sessionId = 'claude-effort-session';
+        const runId = 'claude-effort-run';
+        const session = await runtime.sessions.open({
+            ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd, configuration,
+        }, {
+            signal, services: services(sessionExec), session: { id: sessionId, services: {
+                features: boundary.features, terminalHost: terminal.service, sessionHooks: boundary.agentRuntime.sessionHooks,
+                transcripts: boundary.agentRuntime.transcripts, accountUsage: boundary.agentRuntime.accountUsage,
+                workflowActivity: boundary.sessions.current.workflowActivity, models: { bind: () => ({ dispose() {} }) },
+                activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
+            } },
+            workState: { publisher: () => ({ publish: async () => undefined }) },
+        } as unknown as AgentSessionRuntimeContext);
+        try {
+            const conversation = await runtime.sessions.executionRunContextV1!.openConversation({
+                ...(kind === 'resume' ? { kind, checkpointId: providerSessionId } : { kind, input: { text: 'first input' } }),
+                runId, cwd, profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, configuration,
+            }, {
+                signal, services: services(runExec), scope: { kind: 'execution_run', executionRunId: runId },
+                executionRun: { id: runId, services: {} },
+            } as AgentExecutionRunRuntimeContextV1);
+            try {
+                const input: AgentSessionSendRequest = { inputIds: ['input'], input: { text: 'first input' },
+                    delivery: { kind: 'newTurn', turnId: 'turn' } };
+                await expect(session.send(input)).resolves.toMatchObject({ status: 'admitted' });
+                await expect(conversation.send(input)).resolves.toMatchObject({ status: 'admitted' });
+                await vi.waitFor(() => {
+                    expect(sessionLaunch).toHaveBeenCalledOnce();
+                    expect(runLaunch).toHaveBeenCalledOnce();
+                });
+                const selectedArgs = (args: readonly string[]) => args.flatMap((arg, index) =>
+                    arg === '--model' || arg === '--effort' || arg === '--resume' ? [arg, args[index + 1]] : []);
+                const sessionArgs = selectedArgs(sessionLaunch.mock.calls[0]![0].launch.args ?? []);
+                const runArgs = selectedArgs(runLaunch.mock.calls[0]![0].launch.args ?? []);
+                expect(sessionArgs).toContain('--model');
+                expect(sessionArgs).toContain(model);
+                expect(sessionArgs).not.toContain('--effort');
+                expect(runArgs).toEqual(sessionArgs);
+            } finally { await conversation.dispose(); }
+        } finally { await session.dispose(); }
+    });
+
     it.each([
-        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: 'medium' },
-        { model: 'claude-opus-5-5[1m]', resume: true, requested: undefined, expected: 'medium' },
+        { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null },
+        { model: 'claude-opus-5-5[1m]', resume: true, requested: undefined, expected: null },
         { model: 'claude-opus-5-5', resume: true, requested: 'high', expected: 'high' },
         { model: 'claude-opus-5', resume: false, requested: 'medium', expected: 'medium' },
         { model: 'claude-haiku-4-5', resume: false, requested: undefined, expected: null },
         { model: 'custom-opus-4-7-preview', resume: false, requested: undefined, expected: null },
-        { model: 'opus', resume: false, requested: undefined, expected: 'medium' },
-        { model: 'claude-opus-4-7', resume: false, requested: undefined, expected: 'xhigh' },
+        { model: 'opus', resume: false, requested: undefined, expected: null },
+        { model: 'claude-opus-4-7', resume: false, requested: undefined, expected: null },
         { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'ultracode' },
         { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'gateway' },
         { model: 'claude-opus-5-5', resume: false, requested: undefined, expected: null, route: 'old-cli' },

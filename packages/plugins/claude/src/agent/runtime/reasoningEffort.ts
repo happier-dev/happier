@@ -97,9 +97,9 @@ export function resolveClaudeDefaultEffortLevelForModelId(modelIdRaw: unknown): 
     return resolveAnthropicDefaultEffortLevelForModelId(modelIdRaw);
 }
 
-// Automatic Run defaults require a catalog identity. A custom id containing
+// Read a catalog default for a known native model. A custom id containing
 // a family name is not evidence that the CLI accepts that family's default.
-export function resolveClaudeNativeModelDefaultEffort(modelIdRaw: unknown): ClaudeEffortLevel | null {
+function resolveClaudeNativeModelDefaultEffort(modelIdRaw: unknown): ClaudeEffortLevel | null {
     const modelId = normalizeModelId(modelIdRaw);
     return resolveClaudeDefaultEffortLevelForModelId(modelId === 'opus' ? CLAUDE_FLAGSHIP_MODEL_ID : modelId);
 }

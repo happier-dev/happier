@@ -87,7 +87,6 @@ import {
   isClaudeEffortSupportedForProviderModel,
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
-  resolveClaudeNativeModelDefaultEffort,
 } from './reasoningEffort.js';
 import { probeClaudeInstalledSupportRaw } from '../preflight/models.js';
 
@@ -1595,7 +1594,7 @@ async function openClaudeNativeAgentSdkExecutionRunConversation(input: Readonly<
     && isClaudeUltracodeSupportedModelId(initialModelId, providerModel);
   const initialEffort = input.supportsEffort ? resolveClaudeEffortForModel({
     modelId: initialModelId,
-    effort: requestedEffort ?? (providerModel || initialUltracode ? null : resolveClaudeNativeModelDefaultEffort(initialModelId)),
+    effort: requestedEffort,
     ...(providerModel ? { providerModel } : {}),
   }) : null;
   const operations = createClaudeAgentSdkTurnOperations({
