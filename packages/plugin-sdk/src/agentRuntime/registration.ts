@@ -438,6 +438,8 @@ export type AgentConnectedAccountNativeHomeV1 = Readonly<{
   requesterEnvironment?: Readonly<{
     paths?: Readonly<Record<string, string>>;
     values?: Readonly<Record<string, string>>;
+    /** The Agent's settings file in a project, and the variable that names it when the Agent's own search is off. */
+    projectFile?: Readonly<{ environmentKey: string; names: readonly string[] }>;
   }>;
   /** Selected purpose IDs that need a private home even when credentials arrive through environment or request auth. */
   purposes?: readonly string[];

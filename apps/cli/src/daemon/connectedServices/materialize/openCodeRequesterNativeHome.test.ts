@@ -27,6 +27,7 @@ async function prepareLaunch(input: Readonly<{ savedSecret?: boolean; vendorExec
     const dotConfig = join(home, '.opencode');
     const workspace = join(home, 'projects', 'test-project');
     await mkdir(workspace, { recursive: true });
+    await writeFile(join(workspace, 'opencode.json'), '{}');
     if (input.savedSecret) {
         const gitDir = join(workspace, '.git');
         await mkdir(join(gitDir, 'objects'), { recursive: true });
@@ -114,7 +115,7 @@ async function prepareLaunch(input: Readonly<{ savedSecret?: boolean; vendorExec
 
 describe('OpenCode requester native home', () => {
     it.each([false, true])('prepares private OpenCode state with a Saved Secret %s', async (savedSecret) => {
-        const { env, requesterRoot, nativeConfig, dotConfig } = await prepareLaunch({ savedSecret });
+        const { env, requesterRoot, nativeConfig, dotConfig, workspace } = await prepareLaunch({ savedSecret });
         expect(env.XDG_DATA_HOME).toBe(requesterRoot);
         const configPath = env.XDG_CONFIG_HOME && relative(requesterRoot, env.XDG_CONFIG_HOME);
         expect(configPath).toBeTruthy();
@@ -126,6 +127,7 @@ describe('OpenCode requester native home', () => {
         expect(env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1');
         expect(env.OPENCODE_DISABLE_EXTERNAL_SKILLS).toBe('1');
         expect(env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+        expect(env.OPENCODE_CONFIG).toBe(join(workspace, 'opencode.json'));
         expect(env.OPENAI_API_KEY).toBe(savedSecret ? requesterMarker : undefined);
         for (const path of [join(env.XDG_CONFIG_HOME!, 'opencode'), join(env.HOME!, '.opencode')]) {
             await expect(readFile(join(path, 'opencode.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });

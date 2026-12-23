@@ -10,7 +10,7 @@ import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe
 import { projectNativeCatalogModels } from './nativeCatalogModels';
 import { readAgentStructuredOutputCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import type { ResolvedAgentContribution, ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { CapabilitiesInvokeResponse } from '@/capabilities/types';
 import type { PreflightCatalogCleanupScope } from './preflightCatalogCleanupScope';
 import { ConnectedServicesProviderStateSharingSettingsV1Schema } from '@happier-dev/protocol/account/settings/connected-services';
@@ -44,6 +44,10 @@ import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connec
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { resolveQualifiedPurposeBindingsForAgentProbe, type AgentSpawnQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { parseConnectedServiceBindingSelections } from '@/daemon/connectedServices/parseConnectedServicesBindings';
+import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
+import { isCustodianRequesterAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { generateConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialization/identity';
 import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedServices/materialize/resolveConnectedServiceMaterializedRootDir';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -184,6 +188,42 @@ function buildConnectedServicePurposeSnapshotResolver(params: Readonly<{
     };
 }
 
+const resolveProbeMaterializationBaseDir = () =>
+    join(configuration.happyHomeDir, 'daemon', 'connected-services', 'materialized');
+
+/** The home and project settings a launch for someone other than this computer's owner gets, for this probe only. */
+async function prepareRequesterHomeProbeEnvironment(params: Readonly<{
+    agentId: string;
+    cwd: string;
+    runtimeSpec: ResolvedAgentContribution['runtimeSpec'] | undefined;
+    processEnv: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+}>): Promise<ConnectedServiceProbeEnvironment> {
+    const baseDir = resolveProbeMaterializationBaseDir();
+    const materializationKey = generateConnectedServiceMaterializationIdentityV1().id;
+    const home = await createExecutionRunRequesterHomePreparer({
+        activeServerDir: configuration.activeServerDir,
+        // An isolated person's probe already runs as their own OS user.
+        readIsolation: () => undefined,
+        resolveBaseDir: async () => baseDir,
+    })({ runKey: materializationKey, agentId: params.agentId, parentSessionId: null, sessionDirectory: params.cwd,
+        ...(params.signal ? { signal: params.signal } : {}) });
+    // The program itself stays the one installed on this computer, also when it lies in the owner's home.
+    const installed = params.runtimeSpec
+        ? resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv: params.processEnv, cwd: params.cwd }) : null;
+    return {
+        materializedEnv: { ...home?.env,
+            ...(params.runtimeSpec && installed ? { [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: installed.resolvedPath } : {}) },
+        unsetEnvKeys: home?.unsetEnvKeys ?? [],
+        connectedServiceSelectionCacheKey: null,
+        cleanup: async () => {
+            await Promise.allSettled([Promise.resolve(home?.cleanupOnExit?.())]);
+            await rm(resolveConnectedServiceMaterializedRootDir({ baseDir, agentId: params.agentId, materializationKey }),
+                { recursive: true, force: true });
+        },
+    };
+}
+
 async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     agentId: string;
     cwd: string;
@@ -218,12 +258,7 @@ async function resolveConnectedServiceProbeEnvironment(params: Readonly<{
     }
 
     const materializationIdentity = params.materializationIdentity ?? generateConnectedServiceMaterializationIdentityV1();
-    const materializationBaseDir = join(
-        configuration.happyHomeDir,
-        'daemon',
-        'connected-services',
-        'materialized',
-    );
+    const materializationBaseDir = resolveProbeMaterializationBaseDir();
     const registry = params.dependencies.agentRegistrySnapshot ?? readCurrentContributionRegistry();
     const consumer = registry.agentDefinitionsById.get(params.agentId)?.identity ?? null;
     const stateSharing = params.nativeCatalog
@@ -443,11 +478,19 @@ export async function invokeCliPreflightMethod(
         { requireCredentials: requiresMaterializedAuth, catalogEntry: dependencies.agentCatalogEntry, signal: operationSignal,
           accountContext: dependencies.accountContext },
     );
+    // Some Agents read other settings when they run for someone other than this computer's owner.
+    // Their lists are then read with the home that person's launch gets.
+    const privateHomeRequester = requestContext.machineAdmission
+        && !isCustodianRequesterAdmission({ machineAdmission: requestContext.machineAdmission })
+        && (await dependencies.agentCatalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.requesterEnvironment
+        ? requestContext.machineAdmission.actorAccountId : null;
     const acpCatalogSnapshot = dependencies.savedSecretOperationContext?.readSnapshot()?.acpCatalog;
     // Cache evidence per Account without changing the executable occurrence
     // supplied to the invocation-services owner for native preparation.
-    const runtimeCacheKey = probeContext.credentials
-        ? JSON.stringify([dependencies.agentRuntimeCacheKey ?? null, resolveAccountSettingsScopeKey(probeContext.credentials)])
+    const runtimeCacheKey = probeContext.credentials || privateHomeRequester
+        ? JSON.stringify([dependencies.agentRuntimeCacheKey ?? null,
+            probeContext.credentials ? resolveAccountSettingsScopeKey(probeContext.credentials) : null,
+            ...(privateHomeRequester ? [privateHomeRequester] : [])])
         : dependencies.agentRuntimeCacheKey;
     const modelConfig = method === 'probeModels' ? getAgentModelConfig(agentId) : null;
     if (method === 'probeModels' && !isDynamicModelProbeEnabled({
@@ -606,11 +649,15 @@ export async function invokeCliPreflightMethod(
                 if (options.cancellationSignal?.aborted || isAgentPreflightDeadlineAbort(options.signal)) throw error;
                 throw new PreflightPreparationResponseError(mapConnectedServicePreflightError(materializationAgentId, error));
             }
-            // Retain credential-home cleanup BEFORE launch preparation so
-            // LIFO disposal always stops the launch before releasing the home.
-            if (options.retainInCleanupScope && connectedEnv.cleanup && options.cleanupScope) {
-                await options.cleanupScope.retain(connectedEnv.cleanup);
-            }
+        } else if (privateHomeRequester) {
+            connectedEnv = await prepareRequesterHomeProbeEnvironment({ agentId, cwd,
+                runtimeSpec: registrySnapshot.agentDefinitionsById.get(agentId)?.runtimeSpec,
+                processEnv: profileProcessEnv, signal: options.signal });
+        }
+        // Retain credential-home cleanup BEFORE launch preparation so
+        // LIFO disposal always stops the launch before releasing the home.
+        if (options.retainInCleanupScope && connectedEnv.cleanup && options.cleanupScope) {
+            await options.cleanupScope.retain(connectedEnv.cleanup);
         }
 
         let preparedLaunch: Awaited<ReturnType<NonNullable<AgentCatalogEntry['preparePreflightLaunchEnvironment']>>> | undefined;

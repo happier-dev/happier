@@ -55,6 +55,7 @@ import type {
 } from '@/daemon/connectedServices/materialization/materializer';
 import { createBestEffortCleanupDirectory } from '@/daemon/connectedServices/materialization/materializer';
 import { settleStoppedConnectedServiceMaterializedHome } from './cleanup/createConnectedServiceMaterializedHomeCleanupScheduler';
+import { findRequesterProjectFile } from './findRequesterProjectFile';
 import { normalizeMaterializationKeyForPath } from './normalizeMaterializationKeyForPath';
 import { resolveMaterializedStoreRoot } from '@/daemon/sessionEncryption/requesterSessionRuntimeDirectories';
 import { copyConnectedServiceHomeEntry } from '../stateSharing/connectedServiceHomeEntrySync';
@@ -693,6 +694,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             for (const [key, relativePath] of Object.entries(nativeHome.requesterEnvironment.paths ?? {})) {
               env[key] = join(nativeRoot, relativePath);
             }
+            const { projectFile } = nativeHome.requesterEnvironment;
+            const projectPath = projectFile && params.sessionDirectory
+              ? await findRequesterProjectFile(params.sessionDirectory, projectFile.names) : null;
+            if (projectFile && projectPath) env[projectFile.environmentKey] = projectPath;
           }
           diagnostics.push(...stateSharing.diagnostics);
           if (identity && currentRuntime && stateSharing.linkedStateEntries.length > 0) {

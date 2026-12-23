@@ -12,11 +12,13 @@ export const OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR = Object.freeze({
         USERPROFILE: '.',
       },
       values: {
-        // Do not load native project settings from outside the requester's home.
+        // OpenCode searches every parent folder up to the root, so it would load
+        // the computer owner's private settings. The project's own file is named below.
         OPENCODE_DISABLE_PROJECT_CONFIG: '1',
         OPENCODE_CONFIG_PROJECT_DISABLE: '1',
         OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
       },
+      projectFile: { environmentKey: 'OPENCODE_CONFIG', names: ['opencode.jsonc', 'opencode.json'] },
     },
   },
   providerSupportStatus: 'supported',

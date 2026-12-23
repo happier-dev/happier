@@ -1,7 +1,7 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -13,7 +13,7 @@ describe('requester home of a Run', () => {
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'run-requester-home-'));
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [
-      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo'] } });
+      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo', 'happier.agent.opencode'] } });
   }, 120_000);
   afterAll(async () => {
     await runtime?.dispose();
@@ -41,6 +41,32 @@ describe('requester home of a Run', () => {
     const paths = Object.values(env).filter(value => value.startsWith('/'));
     expect(paths.length).toBeGreaterThan(1);
     expect(paths.every(value => value.startsWith(join(root, 'materialized')))).toBe(true);
+  });
+
+  it.each([
+    ['a file in the opened folder', { files: ['repo/opencode.json'], repository: 'repo', open: 'repo', expected: 'repo/opencode.json' }],
+    ['a file at the top of the project', { files: ['repo/opencode.jsonc'], repository: 'repo', open: 'repo/packages/app', expected: 'repo/opencode.jsonc' }],
+    ['the nearest of two files', { files: ['repo/opencode.json', 'repo/app/opencode.json'], repository: 'repo', open: 'repo/app', expected: 'repo/app/opencode.json' }],
+    ['a file in a folder without a repository', { files: ['plain/opencode.json'], open: 'plain', expected: 'plain/opencode.json' }],
+    ['nothing above a folder without a repository', { files: ['opencode.json', 'work/opencode.json'], open: 'work/plain' }],
+    ['nothing above the project', { files: ['opencode.json', 'work/opencode.json'], repository: 'work/repo', open: 'work/repo' }],
+    ["nothing from the computer owner's own folder", { files: ['opencode.json'], repository: '.', open: 'work' }],
+    ["nothing when the computer owner's own folder is open", { files: ['opencode.json'], open: '.' }],
+  ] as const)('lets OpenCode read %s', async (_name, input) => {
+    const ownerHome = await mkdtemp(join(root, 'owner-'));
+    vi.stubEnv('HOME', ownerHome);
+    vi.stubEnv('USERPROFILE', ownerHome);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    await mkdir(join(ownerHome, input.open), { recursive: true });
+    if ('repository' in input) await mkdir(join(ownerHome, input.repository, '.git'), { recursive: true });
+    for (const file of input.files) {
+      await mkdir(dirname(join(ownerHome, file)), { recursive: true });
+      await writeFile(join(ownerHome, file), '{}');
+    }
+    const home = await preparer()({ ...run(ownerHome, 'opencode'), sessionDirectory: join(ownerHome, input.open) });
+    expect(home!.env.OPENCODE_CONFIG).toBe('expected' in input ? join(ownerHome, input.expected) : undefined);
+    // The program's own search has no upper end and would find the computer owner's files.
+    expect(home!.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1');
   });
 
   it('sets the Windows user folder only when the Agent finds its home through HOME', async () => {
