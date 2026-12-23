@@ -34,7 +34,7 @@ function seedLegacySession(kind: FixtureKind = 'idle_user_action') {
         lastViewedSessionSeq: 1,
         latestTurnStatus: kind === 'working_user_action' ? 'in_progress' : undefined,
         latestTurnStatusObservedAt: kind === 'working_user_action' ? createdAt : undefined,
-        agentState: { requests: kind === 'message_user_action' ? {} : { ask_1: request }, completedRequests: {} },
+        agentState: { requests: { ask_1: request }, completedRequests: {} },
     });
     const completed = kind === 'completed_message_user_action';
     const messages = kind === 'message_user_action' || completed ? [createToolCallMessageFixture({

@@ -14,7 +14,7 @@ vi.mock('react-native-unistyles', async () => {
 
 afterEach(() => standardCleanup());
 
-it('renders the canonical ACP glyph for a configured Agent without a package brand', async () => {
+it('draws the first letter of a configured Agent without a package brand', async () => {
     const { resolveConfiguredAcpAgentCatalogProjection } = await import('@/agents/backendCatalog/agentCatalogProjection');
     const { AgentCatalogIdentityIcon } = await import('./AgentCatalogIdentityIcon');
     const definition = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
@@ -24,5 +24,6 @@ it('renders the canonical ACP glyph for a configured Agent without a package bra
     const entry = resolveConfiguredAcpAgentCatalogProjection(definition, { enabledAgentIds: [] });
     const screen = await renderScreen(<AgentCatalogIdentityIcon entry={entry} current={false}
         machineId={null} serverId={null} testID="configured-agent-mark" />);
-    expect(screen.findAll(node => node.props.testID === 'configured-agent-mark' && node.props.name === 'hard-drives')).not.toHaveLength(0);
+    expect(screen.findByTestId('configured-agent-mark')).not.toBeNull();
+    expect(screen.getTextContent()).toBe('R');
 });

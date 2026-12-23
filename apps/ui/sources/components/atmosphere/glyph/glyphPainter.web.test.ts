@@ -7,7 +7,8 @@ type FakeCanvasRecord = {
     canvas: HTMLCanvasElement;
     createImageDataCalls: number;
     drawImageCalls: number;
-    clearRectCalls: number;
+    /** Draws that replace the target's own pixels, so nothing painted earlier shows through. */
+    replacingDrawCalls: number;
     lastDrawnSource: unknown;
 };
 
@@ -18,7 +19,7 @@ function createFakeDocument() {
             canvas: null as unknown as HTMLCanvasElement,
             createImageDataCalls: 0,
             drawImageCalls: 0,
-            clearRectCalls: 0,
+            replacingDrawCalls: 0,
             lastDrawnSource: null,
         };
         const canvas = {
@@ -36,13 +37,12 @@ function createFakeDocument() {
                         return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
                     },
                     putImageData() {},
-                    drawImage(source: unknown) {
+                    drawImage(this: { globalCompositeOperation: string }, source: unknown) {
+                        if (this.globalCompositeOperation === 'copy') record.replacingDrawCalls++;
                         record.drawImageCalls++;
                         record.lastDrawnSource = source;
                     },
-                    clearRect() {
-                        record.clearRectCalls++;
-                    },
+                    clearRect() {},
                     save() {},
                     restore() {},
                     beginPath() {},
@@ -110,7 +110,7 @@ describe('paintWebStill bounded raster cache (B4)', () => {
         paintWebStill(targetB, frameB, atlas);
         expect(env.totalRasterPasses()).toBe(1);
         const targetBRecord = env.created.find(entry => entry.canvas === targetB)!;
-        expect(targetBRecord.clearRectCalls).toBe(1);
+        expect(targetBRecord.replacingDrawCalls).toBe(1);
         expect(targetBRecord.drawImageCalls).toBe(1);
     });
 

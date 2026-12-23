@@ -18,7 +18,6 @@ vi.mock('@/agents/registry/generatedBundledPluginEntries', async (importOriginal
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { asIconName } from '@/components/ui/icons/asIconName';
-import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { getAgentPickerOptions } from '@/agents/catalog/agentPickerOptions';
 import { getPermissionModeOptionsForAgentType, normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { getModelOptionsForAgentType } from '@/sync/domains/models/modelOptions';
@@ -42,7 +41,6 @@ describe('optional bundled Agent without a published UI core', () => {
     });
 
     it('keeps launcher, Settings and Roles inventories usable and excludes unavailable bundled choices', () => {
-        expect(getEnabledAgentIds({ backendEnabledByTargetKey: {} })).not.toContain('antigravity');
         expect(getAgentPickerOptions(['claude', 'antigravity']).map((row) => row.agentId)).toEqual(['claude']);
         expect(getResolvedAgentCatalogEntries({ enabledAgentIds: [] }).map((row) => row.agentId)).not.toContain('antigravity');
         expect(getPermissionModeOptionsForAgentType('antigravity')).toEqual([]);

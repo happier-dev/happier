@@ -1,3 +1,5 @@
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -183,8 +185,7 @@ describe('Artifacts browser storage numbers (owner 11-19, audit 42a/42b)', () =>
         expect(usageReads()).toBe(1);
         inventory.totalBytes += 100_000_000;
         await act(async () => {
-          const artifact = getStorage().getState().artifacts[LARGE]!;
-          getStorage().getState().updateArtifact({ ...artifact, bodyVersion: artifact.bodyVersion! + 1 });
+          publishHomeAccountChange(getActiveServerSnapshot().serverId, [LARGE], { feedPageConsumed: true, changeKinds: ['artifact'] });
         });
         await vi.waitFor(() => expect(textOf(screen.findHostByTestId('artifacts:storageTotal')))
           .toContain(`artifacts.browser.storage.total(size=${storage(inventory.totalBytes)})`));
@@ -195,6 +196,7 @@ describe('Artifacts browser storage numbers (owner 11-19, audit 42a/42b)', () =>
           const before = getStorage().getState().artifacts;
           getStorage().getState().applyArtifacts([...Object.values(before), { ...before[LARGE]!, id: 'later-document' }],
             before, 'browserListed');
+          publishHomeAccountChange(getActiveServerSnapshot().serverId, ['later-document'], { feedPageConsumed: true, changeKinds: ['artifact'] });
         });
         await vi.waitFor(() => expect(textOf(screen.findHostByTestId('artifacts:storageTotal')))
           .toContain(`artifacts.browser.storage.total(size=${storage(inventory.totalBytes)})`));

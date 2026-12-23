@@ -219,8 +219,8 @@ describe('pre-session composer catalog snapshot', () => {
         expect(machineRpc).toHaveBeenCalledTimes(1);
         machineRpc.mockRejectedValue(new Error('disconnected'));
         const failedSource = createPreflightComposerSuggestionCatalogSource(scope);
-        expect(await getSuggestions(null, '/clear', { kinds: ['slashCommand'], loadCatalogs: failedSource })).toEqual(expect.arrayContaining([
-            expect.objectContaining({ text: '/clear' }),
+        expect(await getSuggestions(null, '/goal', { kinds: ['slashCommand'], loadCatalogs: failedSource })).toEqual(expect.arrayContaining([
+            expect.objectContaining({ text: '/goal' }),
         ]));
     });
 
@@ -237,16 +237,16 @@ describe('pre-session composer catalog snapshot', () => {
             const handler = React.useCallback((query: string, signal: AbortSignal) => getSuggestions(null, query, {
                 kinds: ['slashCommand'], loadCatalogs: source.read, signal,
             }), [snapshot]);
-            return useActiveSuggestions('/clear', handler);
+            return useActiveSuggestions('/goal', handler);
         });
         try {
             await flushHookEffects();
-            expect(hook.getCurrent()[0]).toEqual(expect.arrayContaining([expect.objectContaining({ text: '/clear' })]));
+            expect(hook.getCurrent()[0]).toEqual(expect.arrayContaining([expect.objectContaining({ text: '/goal' })]));
             pending.resolve({ ok: true, result: {
-                ...nativeCatalogs, commands: { supported: true, items: [{ command: 'clear-project' }] },
+                ...nativeCatalogs, commands: { supported: true, items: [{ command: 'goal-project' }] },
             } });
             await flushHookEffects();
-            expect(hook.getCurrent()[0].map((suggestion) => suggestion.text)).toContain('/clear-project');
+            expect(hook.getCurrent()[0].map((suggestion) => suggestion.text)).toContain('/goal-project');
         } finally {
             pending.resolve({ ok: true, result: nativeCatalogs });
             await hook.unmount();

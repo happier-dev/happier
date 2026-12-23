@@ -6,7 +6,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // The harness installs the server socket boundary as it loads: import it before any runtime module.
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -114,7 +114,7 @@ function Wrapper({ children }: React.PropsWithChildren) {
     return <runtime.Wrapper><AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current',
         interactionEnabled: true, machineId: null, serverId: runtime.serverId, platform: surfaceState.platformOS,
-        accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        accountLifetime: useActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
         reloadConnectedAccountProjection: () => {},
     }}><PluginPageLaunchInputScope target={{ kind: 'app' }} pluginUiProjection={projection}>
         <UniversalSearchRuntimeProvider value={{ open: openUniversalSearch, buildCommands: () => [] }}>
@@ -135,6 +135,7 @@ function rowFor(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string
 async function renderActionRowStyle() {
     const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
     const screen = await render(<ColumnDestinationRows column="sessions" />);
+    await vi.waitFor(() => expect(rowIds(screen)).toContain('compact-app-destination:plugin:acme.notes:notes'));
     const row = rowFor(screen, 'compact-app-destination:plugin:acme.notes:notes');
     if (!row) throw new Error('Expected the notes destination row');
     const style = StyleSheet.flatten(row.props.style);
@@ -165,9 +166,8 @@ describe('ColumnDestinationRows', () => {
         const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
 
         const sessions = await render(<ColumnDestinationRows column="sessions" />);
-        expect(rowIds(sessions)).toEqual(['external-sessions-browse-button', 'compact-app-destination:plugin:acme.log:log']);
+        expect(rowIds(sessions)).toEqual(['compact-app-destination:plugin:acme.log:log']);
         expect(rowFor(sessions, 'compact-app-destination:plugin:acme.log:log')?.props.selected).toBe(true);
-        expect(rowFor(sessions, 'external-sessions-browse-button')?.props.selected).toBe(false);
         // Destinations are not sessions: quiet navigation rows on the column's surface, never a sheet.
         expect(sessions.findByType(ItemGroup).props.surface).toBe('none');
 
@@ -182,12 +182,12 @@ describe('ColumnDestinationRows', () => {
 
     it('fills only the open row, so a hovered row never reads more chosen than the open one', async () => {
         routeState.pathname = '/plugins/acme.log/log/today';
-        setCatalog({ pages: [page('log', { requestedPlacement: { kind: 'column', column: 'sessions' } })] });
+        setCatalog({ pages: ['log', 'notes'].map(id => page(id, { requestedPlacement: { kind: 'column', column: 'sessions' } })) });
         const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
         const screen = await render(<ColumnDestinationRows column="sessions" />);
         const fillOf = (testID: string) => StyleSheet.flatten(rowFor(screen, testID)?.props.pressableStyle)?.backgroundColor;
         expect(fillOf('compact-app-destination:plugin:acme.log:log')).toEqual(expect.any(String));
-        expect(fillOf('external-sessions-browse-button')).toBeUndefined();
+        expect(fillOf('compact-app-destination:plugin:acme.notes:notes')).toBeUndefined();
     });
 
     it.each([
@@ -216,6 +216,7 @@ describe('ColumnDestinationRows', () => {
         const context = { surface: 'agent' as const, serverId: runtime.serverId, expectedAccountId: 'account-a' };
         const screen = await render(<ColumnDestinationRows column="sessions" />);
         try {
+            await vi.waitFor(() => expect(rowIds(screen)).toContain('compact-app-destination:plugin:acme.notes:notes'));
             const height = () => StyleSheet.flatten(rowFor(screen, 'compact-app-destination:plugin:acme.notes:notes')?.props.style)?.height;
             const compactHeight = height();
             expect(compactHeight).toBe(resolveSessionListDensityViewState('narrow', { isTablet: false, platform: 'web', windowWidth: 1440 }).rowHeight);
@@ -292,7 +293,7 @@ describe('ColumnDestinationRows', () => {
         expect(row?.props.subtitle).not.toBe('feature_disabled');
     });
 
-    it('keeps column discovery visible when the rail icon is hidden', async () => {
+    it('keeps a page in its column when its rail icon is hidden', async () => {
         setCatalog({
             pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } })],
             navigationPlacements: { appRail: { orderedIds: ['plugin:acme.notes:notes'], placements: { 'plugin:acme.notes:notes': 'hidden' } } },
@@ -301,6 +302,5 @@ describe('ColumnDestinationRows', () => {
         const screen = await render(<ColumnDestinationRows column="sessions" />);
 
         expect(screen.findByTestId('compact-app-destination:plugin:acme.notes:notes')).not.toBeNull();
-        expect(rowIds(screen)[0]).toBe('external-sessions-browse-button');
     });
 });

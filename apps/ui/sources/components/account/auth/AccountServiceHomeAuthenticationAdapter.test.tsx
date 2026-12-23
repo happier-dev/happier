@@ -135,7 +135,7 @@ describe('AccountServiceHomeAuthenticationAdapter', () => {
         async (kind) => {
             const { fixture, input } = await createSavedHome(kind);
             const screen = await renderAdapter(input, fixture.home.homeServerIdentityId);
-            const { t: translate } = await vi.importActual<typeof import('@/text')>('@/text');
+            const { t: translate } = await import('@/text');
 
             await vi.waitFor(() => expect(screen.findByTestId('account-service-home-auth-unavailable')).not.toBeNull());
             expect(screen.findAllByType(HomeAuthenticationFlow)).toHaveLength(0);
