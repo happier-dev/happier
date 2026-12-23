@@ -590,6 +590,9 @@ describe('scoped Account workflow Artifact operations', () => {
             await expect(readBoundApprovalProfile(account, selectedId)).resolves.toMatchObject({
                 profile: { id: selectedId, name: 'Review' }, resolution: { status: 'available', requestedId: selectedId },
             });
+            await expect(readBoundApprovalProfile(account, 'builtin:read_only')).resolves.toMatchObject({
+                profile: { id: 'builtin:read_only' }, resolution: { status: 'available', requestedId: 'builtin:read_only' },
+            });
             expect(paths).toEqual(['/v1/artifacts/read']);
             expect(batches).toEqual([expect.objectContaining({ artifactIds: [selectedId] })]);
         } finally {

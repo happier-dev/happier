@@ -15,6 +15,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createForwardedSavedSecretOperationContext } from '@/settings/secrets/forwardedSavedSecretOperationContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -58,7 +59,7 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
   }
 
   /** The next Action admission, with the CLI's own approval profile reader. */
-  async function deployFromSession(): Promise<Readonly<{ result: unknown; effects: number }>> {
+  async function deployFromSession(approvalProfileId = teamProfileRow.id): Promise<Readonly<{ result: unknown; effects: number }>> {
     const serverHttpBaseUrl = 'http://approval-refresh.test';
     const actionsSettingsProvider = runWithServerHttpBaseUrl(serverHttpBaseUrl,
       () => createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials) }));
@@ -67,7 +68,7 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
     let effects = 0;
     const executor = createActionExecutor({
       // The Session metadata store and the deployment provider are process boundaries.
-      readActionApprovalProfileId: async () => ({ approvalProfileId: teamProfileRow.id, approvalProfileTeamOrGroupDerived: true }),
+      readActionApprovalProfileId: async () => ({ approvalProfileId, approvalProfileTeamOrGroupDerived: true }),
       readApprovalProfile,
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'environment' } }),
       prepareDeploymentAction: async () => ({ input: deployInput, preview: { sourceMethod: 'gitIntegration' } }),
@@ -123,6 +124,17 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
     serveHome({ rows: [teamProfileRow], listStatus: 429, readStatus: 429 });
     expect(await deployFromSession()).toEqual({ result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }), effects: 0 });
     expect(getActiveAccountSettingsSnapshot()?.approvalProfileCatalog).toBeUndefined();
+  });
+
+  it('applies a bundled profile on cold admission while the Home cannot serve Artifacts', async () => {
+    setActiveAccountSettingsSnapshot(snapshot);
+    serveHome({ rows: [], listStatus: 503, readStatus: 503 });
+    expect(await deployFromSession(READ_ONLY_APPROVAL_PROFILE_ID)).toEqual({
+      result: expect.objectContaining({ ok: false, errorCode: 'action_disabled' }), effects: 0 });
+    expect(axios.get).not.toHaveBeenCalled();
+    // A stored profile still needs the Home and refuses without it.
+    expect(await deployFromSession()).toEqual({
+      result: expect.objectContaining({ ok: false, errorCode: 'approval_context_unavailable' }), effects: 0 });
   });
 
   it('withdraws a profile that a successful re-read no longer returns', async () => {

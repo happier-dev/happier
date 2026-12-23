@@ -1,4 +1,4 @@
-import { bindApprovalProfileV1, listReadableApprovalProfilesV1, loadReadableApprovalProfilesV1,
+import { listReadableApprovalProfilesV1, readBoundApprovalProfileV1, loadReadableApprovalProfilesV1,
     executeApprovalProfileArtifactChangeV1, APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     type ApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeResultV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -253,12 +253,17 @@ export async function readApprovalProfileCatalog(account: Account) {
 }
 
 export async function readBoundApprovalProfile(account: Account, id: string, signal?: AbortSignal) {
-    const [opened] = await account.readArtifactContents([id], { signal });
+    const bound = await readBoundApprovalProfileV1(id, async artifactId => {
+        const [opened] = await account.readArtifactContents([artifactId], { signal });
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        if (!opened) throw new Error('approval_context_unavailable');
+        if (opened.status === 'rejected') throw opened.reason;
+        return opened.value;
+    });
     account.assertCurrent();
     signal?.throwIfAborted();
-    if (!opened) throw new Error('approval_context_unavailable');
-    if (opened.status === 'rejected') throw opened.reason;
-    return bindApprovalProfileV1(opened.value ? listReadableApprovalProfilesV1([opened.value]) : [], id);
+    return bound;
 }
 
 /** A write updates known display data without claiming an undemanded collection is complete. */
