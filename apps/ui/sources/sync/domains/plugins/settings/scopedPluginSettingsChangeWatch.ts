@@ -1,6 +1,9 @@
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
+import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
 
-import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import type { ScopedPluginSettingsAccountTarget } from './scopedPluginSettingsAdapter';
 
@@ -17,11 +20,16 @@ type ActiveScopedPluginSettingsChangeWatch = Readonly<{
      */
     target: ScopedPluginSettingsAccountTarget;
     lifetime: ActiveServerAccountScopeLifetime;
+    observeHome?: true;
     onInvalidated(): void;
 }>;
 
 const activeScopedPluginSettingsChangeWatches = new Set<ActiveScopedPluginSettingsChangeWatch>();
 const NOOP_WATCH: ScopedPluginSettingsChangeWatch = Object.freeze({ dispose(): void {} });
+
+function observesActiveAccount(watch: ActiveScopedPluginSettingsChangeWatch, active: ServerAccountScope | null | undefined): boolean {
+    return !watch.observeHome || areServerAccountScopesEqual(watch.lifetime.scope, active);
+}
 
 function notifyWatches(watches: Iterable<ActiveScopedPluginSettingsChangeWatch>): void {
     for (const watch of watches) {
@@ -41,30 +49,40 @@ function notifyWatches(watches: Iterable<ActiveScopedPluginSettingsChangeWatch>)
  * exact active target/lifetime before reaching this owner; this module merely
  * filters the incumbent AccountChange stream by the closed Settings hint.
  */
-export function watchActiveScopedPluginSettingsChanges(input: Readonly<{
-    pluginId: string;
-    target: ScopedPluginSettingsAccountTarget;
-    lifetime: ActiveServerAccountScopeLifetime;
-    onInvalidated(): void;
-}>): ScopedPluginSettingsChangeWatch {
+export function watchActiveScopedPluginSettingsChanges(input: ActiveScopedPluginSettingsChangeWatch): ScopedPluginSettingsChangeWatch {
     if (!input.lifetime.isCurrent()) return NOOP_WATCH;
     const watch: ActiveScopedPluginSettingsChangeWatch = Object.freeze({
         pluginId: input.pluginId,
         target: input.target,
         lifetime: input.lifetime,
+        ...(input.observeHome ? { observeHome: true } : {}),
         onInvalidated: input.onInvalidated,
     });
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | null = null;
+    let unsubscribeHome: (() => void) | undefined;
     const dispose = () => {
         if (disposed) return;
         disposed = true;
         activeScopedPluginSettingsChangeWatches.delete(watch);
+        unsubscribeHome?.();
         retirement?.dispose();
         retirement = null;
     };
 
     activeScopedPluginSettingsChangeWatches.add(watch);
+    if (input.observeHome) {
+        unsubscribeHome = subscribeHomeAccountChange(event => {
+            // Focused Sync already supplies this record's exact change and reset.
+            if (observesActiveAccount(watch, getActiveServerAccountScope())) return;
+            if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
+            if (event.entityIds && !event.entityIds.some(entityId => {
+                const identity = readPluginDomainAccountChangeIdentity(entityId);
+                return identity === null || (identity?.domain === 'settings' && identity.pluginId === watch.pluginId);
+            })) return;
+            notifyWatches([watch]);
+        }, { serverIds: [input.lifetime.scope.serverId] });
+    }
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
     return Object.freeze({ dispose });
@@ -77,6 +95,7 @@ export function watchActiveScopedPluginSettingsChanges(input: Readonly<{
  */
 export function publishActiveScopedPluginSettingsChanges(changes: readonly unknown[]): void {
     const affected = new Set<ActiveScopedPluginSettingsChangeWatch>();
+    const active = getActiveServerAccountScope();
     for (const rawChange of changes) {
         const parsed = PluginDomainChangeEntrySchema.safeParse(rawChange);
         if (
@@ -87,7 +106,7 @@ export function publishActiveScopedPluginSettingsChanges(changes: readonly unkno
             continue;
         }
         for (const watch of activeScopedPluginSettingsChangeWatches) {
-            if (watch.pluginId === parsed.data.hint.pluginId) affected.add(watch);
+            if (watch.pluginId === parsed.data.hint.pluginId && observesActiveAccount(watch, active)) affected.add(watch);
         }
     }
     notifyWatches(affected);
@@ -103,7 +122,7 @@ export function publishAcknowledgedScopedPluginSettingsChange(input: Readonly<{
     notifyWatches([...activeScopedPluginSettingsChangeWatches].filter(watch => (
         watch.pluginId === input.pluginId
         && watch.target.serverIdentityId === input.target.serverIdentityId
-        && watch.lifetime === input.lifetime
+        && areServerAccountScopesEqual(watch.lifetime.scope, input.lifetime.scope)
     )));
 }
 
@@ -118,6 +137,7 @@ export function resetActiveScopedPluginSettingsChangeWatches(): void {
 
 /** New observations read after the snapshot base and are covered by its subsequent replay. */
 export function captureActiveScopedPluginSettingsChangeReset(): () => void {
-    const watches = [...activeScopedPluginSettingsChangeWatches];
+    const active = getActiveServerAccountScope();
+    const watches = [...activeScopedPluginSettingsChangeWatches].filter(watch => observesActiveAccount(watch, active));
     return () => notifyWatches(watches);
 }

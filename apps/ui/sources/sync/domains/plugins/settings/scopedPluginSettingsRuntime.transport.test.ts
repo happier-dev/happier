@@ -3,7 +3,7 @@ import type { SettingsChange } from '@happier-dev/plugin-sdk/settings';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createDeferred, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -245,5 +245,84 @@ describe('Account plugin Settings HTTP issue admission', () => {
             expect(posts).toEqual([]);
             expect(result.status).toBe('unavailable');
         } finally { await connection.dispose(); bridge.dispose(); }
+    });
+
+    it('opens the retained GIF provider setting with the Discussion Account after another Home takes focus', async () => {
+        await loadSyncSingletonForTests();
+        const { KLIPY_PLUGIN_ID } = await import('@/components/plugins/mediaSources/resolvePluginMediaSources');
+        const { usePluginMediaSourceReadiness } = await import('@/components/plugins/mediaSources/usePluginMediaSourceReadiness');
+        const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+        const { PluginMediaSourceContributionV1Schema, pluginMediaSourcePresentationId } = await import('@happier-dev/protocol/plugins/contributions/media-source');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes/pluginDomain');
+        const writerUrl = 'https://linked-gif-writer.test';
+        const reads: { origin: string; writerCredential: boolean }[] = [];
+        let revision = 1;
+        let writerValue = 'discussion-account-fixture';
+        const readMode = (pathname: string) => {
+            if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            return null;
+        };
+        const original = await restoreServerAccountForTest({
+            serverUrl: writerUrl,
+            serverIdentityId: 'srv_linked_gif_writer',
+            accountId: 'gif-writer',
+            request: async url => readMode(new URL(String(url)).pathname),
+        });
+        const writer = await resolveServerCredentialAccountScope(original.serverId);
+        if (writer.kind !== 'bound') throw new Error('Expected the signed Discussion Account');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(writer);
+        const { serverId } = accountLifetime.scope;
+        const focused = await restoreServerAccountForTest({
+            serverUrl: 'https://linked-gif-focused.test',
+            serverIdentityId: 'srv_linked_gif_focused',
+            accountId: 'gif-focused',
+            activation: 'switch',
+            additionalRequestOrigins: [writerUrl],
+            request: async (url, init) => {
+                const { origin, pathname } = new URL(String(url));
+                if (pathname !== `/v1/account/plugin-settings/${KLIPY_PLUGIN_ID}`) return readMode(pathname);
+                const writerCredential = new Headers(init?.headers).get('authorization') === `Bearer ${original.credentials.token}`;
+                reads.push({ origin, writerCredential });
+                if (origin === writerUrl && !writerCredential) return new Response(null, { status: 401 });
+                return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1,
+                    values: { 'app-key': origin === writerUrl ? writerValue : '' },
+                } } });
+            },
+        });
+        onTestFinished(async () => {
+            deleteServerFeaturesSnapshot({ serverId });
+            try { await focused.dispose(); }
+            finally { await original.dispose(); }
+        });
+        expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: focused.serverId, accountId: 'gif-focused' });
+        expect(accountLifetime.scope.accountId).toBe('gif-writer');
+        expect(accountLifetime.isCurrent()).toBe(true);
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+            happierCloud: { builtInContentServices: { enabled: true } },
+        } }) } });
+        const id = pluginMediaSourcePresentationId(KLIPY_PLUGIN_ID, 'media');
+        const sources = { [id]: { id, pluginId: KLIPY_PLUGIN_ID, contributionKind: 'mediaSource',
+            mediaSource: PluginMediaSourceContributionV1Schema.parse({ id: 'media', kinds: ['gif'], search: 'search', acquire: 'acquire' }) } } as const;
+        const host = { accountLifetime, readProjection: () => null };
+        const hook = await renderHook(() => usePluginMediaSourceReadiness(host, sources));
+        try {
+            await expect.poll(() => hook.getCurrent().readKlipyConfigured?.()).toBe(true);
+            expect(reads).toEqual([{ origin: writerUrl, writerCredential: true }]);
+            writerValue = '';
+            revision++;
+            const changeId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'settings', pluginId: KLIPY_PLUGIN_ID, scope: 'account', revision });
+            publishHomeAccountChange(focused.serverId, [changeId], { changeKinds: ['pluginDomain'] });
+            await flushHookEffects();
+            expect(reads).toHaveLength(1);
+            publishHomeAccountChange(serverId, [changeId], { changeKinds: ['pluginDomain'] });
+            await expect.poll(() => hook.getCurrent().readKlipyConfigured?.()).toBe(false);
+            expect(reads).toEqual(Array.from({ length: 2 }, () => ({ origin: writerUrl, writerCredential: true })));
+        } finally {
+            await hook.unmount();
+        }
     });
 });
