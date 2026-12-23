@@ -97,7 +97,7 @@ export async function readRetainedNamedQaCuts({ repoDir, stacksRoot, env = proce
   if (env[RETAINED_QA_CUTS_ENV]) return new Set(JSON.parse(env[RETAINED_QA_CUTS_ENV]));
   let verified = null;
   if (repoDir) {
-    const { canResolveSourceRevisions } = await import('../build/source_revision.mjs');
+    const { canResolveSourceRevisions } = await import('../build/source_revision_selection.mjs');
     if (await canResolveSourceRevisions({ repoDir, env })) verified = await readVerifiedQaRevision({ repoDir, log: () => {} });
   }
   const { readdir } = await import('node:fs/promises');
