@@ -15,7 +15,7 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
-import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPersistenceStorage, usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
@@ -1693,7 +1693,8 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     if (!isOptionalPendingProviderPresentation(maybe.presentation)) return false;
     if (maybe.serverId !== undefined && !isNonEmptyString(maybe.serverId)) return false;
     if (maybe.serverUrl !== undefined && !isNonEmptyString(maybe.serverUrl)) return false;
-    if (maybe.returnTo !== undefined && !isInternalReturnTo(maybe.returnTo)) return false;
+    // Its readers open this path with the query kept opaque, so admission does the same: a link may name a Home by address.
+    if (maybe.returnTo !== undefined && admitOpaqueInternalReturnPath(maybe.returnTo) === null) return false;
     // Kept from the validated record so the invitation check below reads the
     // same Team the continuation names rather than re-narrowing the raw value.
     let continuationTeamId: unknown;
@@ -1744,7 +1745,7 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
         if (!isNonEmptyString(maybe.serverId) || !isNonEmptyString(maybe.serverUrl)) return false;
         if (maybe.teamContinuation === undefined
             && maybe.accountContinuation === undefined
-            && !isInternalReturnTo(maybe.returnTo)) return false;
+            && maybe.returnTo === undefined) return false;
     }
     if (maybe.accountEncryptionFirstKey !== undefined) {
         if (

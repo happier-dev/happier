@@ -341,6 +341,9 @@ describe('TokenStorage pending external auth (web)', () => {
 
     it.each([
         { returnTo: '/settings/account', readable: true },
+        // A link that names the Home carries its address as query data, not as a destination.
+        { returnTo: '/?server=https%3A%2F%2Fhome.example.test%3A8443', readable: true },
+        { returnTo: '/%2F%2Fattacker.example.test', readable: false },
         { returnTo: 'https://attacker.example.test/settings/account', readable: false },
         { returnTo: '//attacker.example.test/settings/account', readable: false },
     ])('reads back pending external auth returnTo $returnTo only when it is an internal path', async ({ returnTo, readable }) => {
@@ -350,6 +353,14 @@ describe('TokenStorage pending external auth (web)', () => {
         await TokenStorage.setPendingExternalAuth(pending);
 
         await expect(TokenStorage.getPendingExternalAuth()).resolves.toEqual(readable ? pending : null);
+    });
+
+    it('stores a certificate sign-in that returns to a link naming the Home', async () => {
+        await focusNoHome();
+        const pending = { provider: 'mtls', proof: 'p', returnTo: '/?server=https%3A%2F%2Fhome.example.test%3A8443' };
+
+        await expect(TokenStorage.setPendingExternalAuth(pending)).resolves.toBe(true);
+        await expect(TokenStorage.getPendingExternalAuth()).resolves.toEqual(pending);
     });
 
     it('round-trips an mTLS first-key continuation in the active server scope', async () => {
