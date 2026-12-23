@@ -10,6 +10,7 @@ vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 // speech-to-text and speech providers are replaced.
 import { createVoiceRealtimeBridge, type Message, type SttEvent } from '../../../../../voice-realtime-bridge/src/index.js';
 import { activateHappierHostedVoice } from './runtime.js';
+import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -23,12 +24,13 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const claims: string[] = [];
   let leaseOpen = false;
   const bridge = createVoiceRealtimeBridge({
+    nativeGemini: { pricedMedia: true },
     verifyLease: token => token === 'hosted-token' ? { leaseId: 'lease', exp: (Date.now() + 120_000) / 1000 } : null,
     async claimLease({ leaseId }) {
       if (leaseOpen) return { ok: false, reason: 'already_claimed' };
       leaseOpen = true;
       claims.push(leaseId);
-      return { ok: true, reservedSeconds: 120 };
+      return { ok: true, reservedSeconds: 120, ...(claims.length === 1 ? { supportsImageInput: true as const } : {}) };
     },
     async heartbeatLease() {},
     async closeLease() { leaseOpen = false; },
@@ -44,7 +46,9 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
       modelRequests.push(structuredClone(messages));
       yield { usage: { input: 10, output: 5, cached: 0 } };
       if (modelRequests.length === 1) {
-        yield { calls: [{ id: 'open_atlas', type: 'function', function: { name: 'openProject', arguments: '{"name":"Atlas"}' } }] };
+        yield { calls: [{ id: 'open_atlas', type: 'function', function: {
+          name: 'action_execute', arguments: '{"actionId":"computer.input","input":{"captureId":"picture","operation":{"kind":"click","x":220,"y":540}}}',
+        } }] };
       } else if (modelRequests.length === 2) {
         yield { text: 'Atlas is open.' };
       } else if (modelRequests.length === 3) {
@@ -72,14 +76,14 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   activateHappierHostedVoice({ voiceProviders: { register } });
   const leaf: RealtimeVoiceProviderRuntime = register.mock.calls[0]![1];
   const pcm = {
-    enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: {},
+    enqueueOutput: vi.fn(() => true), waitForOutputDrain: vi.fn(), clearOutput: vi.fn(), connection: { state: () => 'open' },
     captureOutputPlayback: () => ({ waitForDrain: async () => 'drained' as const }),
   };
   const media = {
     createPcmConnection: vi.fn((_input: Parameters<VoiceConnectionMediaHost['createPcmConnection']>[0]) => pcm),
     createWebRtcConnection: vi.fn(),
   };
-  const tool = { name: 'openProject', description: 'Open a project.', parameters: { type: 'object', properties: {} } };
+  const tool = { name: 'action_execute', description: 'Run an Action.', parameters: { type: 'object', properties: {} } };
   const signal = new AbortController().signal;
   vi.stubGlobal('WebSocket', WebSocket);
   const wire = vi.spyOn(WebSocket.prototype, 'send');
@@ -123,16 +127,36 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   const first = await connect('initial');
   await first.speak();
   await vi.waitFor(() => expect(first.decoded).toContainEqual(expect.objectContaining({
-    type: 'tool_calls', calls: [expect.objectContaining({ callId: 'open_atlas' })],
+    type: 'tool_calls', calls: [expect.objectContaining({ callId: 'open_atlas', arguments: {
+      actionId: 'computer.input', input: { captureId: 'picture', operation: { kind: 'click', x: 220, y: 540 }, coordinateSpace: 'normalized_1000' },
+    } })],
   })));
   // The Action runs once, and its result continues the first turn.
-  await first.driver.sendControl({ type: 'conversation.item.create',
-    item: { type: 'function_call_output', call_id: 'open_atlas', output: '{"opened":"Atlas"}' } });
+  const toolResult: VoiceRealtimeToolDelivery = {
+    v: 1, responseId: 'reply', callId: 'open_atlas', toolName: 'action_execute', order: 0,
+    status: 'success', output: { status: 'dispatched' },
+    image: { kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([3, 2, 1]) },
+  };
+  expect(leaf.encodeToolResults([toolResult])[0]).toHaveProperty('item.image');
+  for (const event of leaf.encodeToolResults([toolResult])) await first.driver.sendControl(event);
   await first.driver.sendControl({ type: 'response.create' });
   await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_audio_transcript.done', transcript: 'Atlas is open.',
   })));
-  for (const event of leaf.encodeTextTurn('Use the staging branch')) await first.driver.sendControl(event);
+  expect(modelRequests[1]).toContainEqual(expect.objectContaining({
+    role: 'tool', content: '{"status":"dispatched"}',
+    image: { type: 'image', mimeType: 'image/png', data: 'AwIB' },
+  }));
+  expect(modelRequests[1]?.find(message => message.role === 'tool')?.content).not.toContain('AwIB');
+  const picture = { width: 1440, height: 900, scale: 1 };
+  for (const event of leaf.encodeTextTurn('Use the staging branch', [{
+    kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]),
+    marks: { v: 1, image: picture, marks: [] },
+  }])) await first.driver.sendControl(event);
+  await vi.waitFor(() => expect(modelRequests[2]).toContainEqual(expect.objectContaining({
+    role: 'user',
+    parts: expect.arrayContaining([expect.objectContaining({ type: 'image' }), expect.objectContaining({ type: 'text', text: expect.stringContaining('[Marks on preceding image]') })]),
+  })));
   await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_audio_transcript.done', transcript: 'Noted.',
   })));
@@ -146,6 +170,7 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   await vi.waitFor(() => expect(leaseOpen).toBe(false));
   const beforeReconnect = wire.mock.calls.length;
   const second = await connect('reconnect');
+  expect(leaf.encodeToolResults([toolResult])[0]).not.toHaveProperty('item.image');
   expect(conversationFramesSince(beforeReconnect).map(frame => frame.type)).toEqual(Array(4).fill('conversation.item.create'));
   expect(modelRequests).toHaveLength(3);
   await second.speak();

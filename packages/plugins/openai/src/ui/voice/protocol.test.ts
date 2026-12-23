@@ -474,7 +474,7 @@ describe('OpenAI Realtime protocol adapter', () => {
       type: 'output_audio_buffer.started',
       event_id: 'output-started',
       response_id: 'response-1',
-    })).toEqual([{ type: 'assistant_output_started' }]);
+    })).toEqual([{ type: 'assistant_output_started', responseId: 'response-1' }]);
 
     expect(adapter.decodeControl({
       type: 'response.output_audio_transcript.done',
@@ -483,7 +483,7 @@ describe('OpenAI Realtime protocol adapter', () => {
       item_id: 'assistant-1',
       transcript: 'The persisted assistant reply.',
     })).toEqual([
-      { type: 'assistant_output_started', itemId: 'assistant-1' },
+      { type: 'assistant_output_started', itemId: 'assistant-1', responseId: 'response-1' },
       expect.objectContaining({
         type: 'transcript',
         event: expect.objectContaining({
@@ -509,7 +509,7 @@ describe('OpenAI Realtime protocol adapter', () => {
       event_id: 'future-event',
       item_id: 'user-1',
       audio_start_ms: 0,
-    })).toEqual([{ type: 'input_speech_started' }]);
+    })).toEqual([{ type: 'input_speech_started', itemId: 'user-1' }]);
   });
 
   it('projects WebRTC output-buffer edges and ignores direct audio-delta events', () => {
@@ -518,14 +518,14 @@ describe('OpenAI Realtime protocol adapter', () => {
     expect(adapter.decodeControl({
       type: 'input_audio_buffer.speech_started', event_id: 'speech-1', item_id: 'user-1', audio_start_ms: 0,
     }))
-      .toContainEqual({ type: 'input_speech_started' });
+      .toContainEqual({ type: 'input_speech_started', itemId: 'user-1' });
     expect(adapter.decodeControl({
       type: 'input_audio_buffer.speech_stopped', event_id: 'speech-2', item_id: 'user-1', audio_end_ms: 250,
     }))
-      .toContainEqual({ type: 'input_speech_stopped' });
+      .toContainEqual({ type: 'input_speech_stopped', itemId: 'user-1' });
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.started', event_id: 'audio-buffer-1', response_id: 'response-1',
-    })).toEqual([{ type: 'assistant_output_started' }]);
+    })).toEqual([{ type: 'assistant_output_started', responseId: 'response-1' }]);
     expect(adapter.decodeControl({
       type: 'response.output_audio.delta', event_id: 'audio-1', response_id: 'response-1',
       item_id: 'assistant-1', output_index: 0, content_index: 0, delta: 'AA==',
@@ -539,7 +539,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([{ type: 'assistant_output_stopped' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.started', event_id: 'audio-buffer-3', response_id: 'response-2',
-    })).toEqual([{ type: 'assistant_output_started' }]);
+    })).toEqual([{ type: 'assistant_output_started', responseId: 'response-2' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.cleared', event_id: 'audio-buffer-4', response_id: 'response-2',
     })).toEqual([{ type: 'assistant_output_stopped' }]);
@@ -604,7 +604,7 @@ describe('OpenAI Realtime protocol adapter', () => {
       event_id: 'speech-1',
       item_id: 'user-2',
       audio_start_ms: 0,
-    })).toEqual([{ type: 'input_speech_started' }]);
+    })).toEqual([{ type: 'input_speech_started', itemId: 'user-2' }]);
   });
 
   it('does not synthesize WebRTC output edges from direct-audio or response completion events', () => {
@@ -633,7 +633,7 @@ describe('OpenAI Realtime protocol adapter', () => {
     })).toEqual([{ type: 'response_finished', responseId: 'response-1' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.started', event_id: 'buffer-start', response_id: 'response-1',
-    })).toEqual([{ type: 'assistant_output_started' }]);
+    })).toEqual([{ type: 'assistant_output_started', responseId: 'response-1' }]);
     expect(adapter.decodeControl({
       type: 'output_audio_buffer.stopped', event_id: 'buffer-stop', response_id: 'response-1',
     })).toEqual([{ type: 'assistant_output_stopped' }]);
@@ -737,7 +737,7 @@ describe('OpenAI Realtime protocol adapter', () => {
       event_id: 'speech-additive',
       item_id: 'user-3',
       unreleased_provider_field: true,
-    })).toEqual([{ type: 'input_speech_started' }]);
+    })).toEqual([{ type: 'input_speech_started', itemId: 'user-3' }]);
   });
 
   it('does not publish or retain malformed input/output transcription finals', () => {

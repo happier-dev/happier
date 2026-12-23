@@ -355,8 +355,8 @@ export type VoiceRealtimeCanonicalEvent =
         /** End the host attempt and offer recovery, even if the provider socket remains usable. */
         terminal: boolean;
     }>
-    | Readonly<{ type: 'input_speech_started' }>
-    | Readonly<{ type: 'input_speech_stopped' }>
+    | Readonly<{ type: 'input_speech_started'; itemId?: string }>
+    | Readonly<{ type: 'input_speech_stopped'; itemId?: string }>
     | Readonly<{ type: 'input_audio_committed'; itemId: string }>
     | Readonly<{
         type: 'input_transcript_finished';
@@ -365,7 +365,7 @@ export type VoiceRealtimeCanonicalEvent =
     }>
     | Readonly<{ type: 'response_created'; responseId: string }>
     | Readonly<{ type: 'response_finished'; responseId: string }>
-    | Readonly<{ type: 'assistant_output_started'; itemId?: string }>
+    | Readonly<{ type: 'assistant_output_started'; itemId?: string; responseId?: string }>
     | Readonly<{ type: 'assistant_output_stopped' }>
     | Readonly<{ type: 'transcript'; event: VoiceTranscriptCanonicalEvent }>
     | Readonly<{

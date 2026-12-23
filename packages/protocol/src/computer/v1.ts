@@ -120,9 +120,11 @@ export type ComputerTargetSelectRequestV1 = z.infer<typeof ComputerTargetSelectR
 /** Without a display the machine lists its own (the daemon's desktop display); none means no screen to share. */
 export const ComputerTargetsListRequestV1Schema = lazyZodSchema(() => z.extend(ComputerMachineRequestV1Schema, { displayId: z.optional(IdSchema) }));
 export type ComputerTargetsListRequestV1 = z.infer<typeof ComputerTargetsListRequestV1Schema>;
+export const COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 = 'normalized_1000';
 export const ComputerInputRequestV1Schema = lazyZodSchema(() => z.extend(ComputerTargetRequestV1Schema, {
   captureId: IdSchema,
   operation: ComputerInputOperationV1Schema,
+  coordinateSpace: z.optional(z.literal(COMPUTER_NORMALIZED_COORDINATE_SPACE_V1)),
 }));
 export type ComputerInputRequestV1 = z.infer<typeof ComputerInputRequestV1Schema>;
 

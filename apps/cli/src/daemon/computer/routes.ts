@@ -346,7 +346,7 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         }
         if (actionId === 'computer.input') {
           const action = ComputerInputRequestV1Schema.parse(parsed.data);
-          return await source.input(action.captureId, action.operation, context.authority === 'present_user' ? 'human' : 'agent', context.signal);
+          return await source.input(action.captureId, action.operation, context.authority === 'present_user' ? 'human' : 'agent', context.signal, action.coordinateSpace);
         }
         if (actionId === 'computer.control.status') return await source.readStatus();
         if (actionId === 'computer.control.interrupt') {

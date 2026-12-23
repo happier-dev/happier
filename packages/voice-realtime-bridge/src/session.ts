@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { batchSpeechTextForSynthesis, createStreamingSpeechTextChunker, normalizeVoiceSpeechTextChunk, type VoiceSpeechTextState } from '@happier-dev/protocol/voice/speechText';
 import type { HostedVoiceConversationStopCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
+import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import WebSocket from 'ws';
 import { conversationPcmBytesPerSecond, createIngressBudget, geminiAudioTokensPerSecond, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
 import { record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputAudio, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
@@ -48,6 +50,20 @@ function readInputImage(part: Record<string, unknown>): VoiceInputImage {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,(.+)$/.exec(string(part.image_url));
   if (part.type !== 'input_image' || !match || !isCanonicalPaddedBase64(match[2]!)) throw new Error();
   return { type: 'image', mimeType: match[1]!, data: match[2]! };
+}
+
+function encodeToolArguments(call: ToolCall, nativeGemini: boolean): string {
+  const { name, arguments: args } = call.function;
+  if (!nativeGemini || name !== VOICE_ACTION_EXECUTE_TOOL_NAME) return args;
+  try {
+    const request = record(JSON.parse(args));
+    if (request.actionId === 'computer.input') {
+      return JSON.stringify({ ...request, input: { ...record(request.input), coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } });
+    }
+  } catch {
+    // Let the client report malformed tool arguments through its normal path.
+  }
+  return args;
 }
 
 function pcmByteLength(pcm: string): number {
@@ -411,7 +427,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         ? (message.content ? { type: 'output_text', text: message.content } : null)
         : (bytes ? { type: 'output_audio', transcript: message.content } : null);
       const toolItems = calls.map(call => ({
-        type: 'function_call', id: randomUUID(), call_id: call.id, name: call.function.name, arguments: call.function.arguments,
+        type: 'function_call', id: randomUUID(), call_id: call.id, name: call.function.name, arguments: encodeToolArguments(call, gemini !== undefined),
       }));
       toolItems.forEach((item, index) => {
         send('response.function_call_arguments.done', {
@@ -459,13 +475,14 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     }
     if (!input) return;
     const item_id = input.id;
-    if (event.type === 'start') {
-      if (detectTurns && !input.speaking) {
-        input.speaking = true;
-        send('input_audio_buffer.speech_started', { item_id });
-        if (interruptResponse) cancel();
-      }
-    } else if (event.type === 'partial') {
+    // Deepgram can transcribe a short utterance without reporting its start. The client answers only between these edges.
+    if (detectTurns && !input.speaking && !input.committed && (event.type === 'start' || event.text)) {
+      input.speaking = true;
+      send('input_audio_buffer.speech_started', { item_id });
+      if (interruptResponse) cancel();
+    }
+    if (event.type === 'start') return;
+    if (event.type === 'partial') {
       // Interim hypotheses can revise words. The append-only ladder can reconcile a revision at completion.
       if (event.text.startsWith(input.partial) && event.text.length > input.partial.length) {
         send('conversation.item.input_audio_transcription.delta', { item_id, delta: event.text.slice(input.partial.length) });
@@ -627,7 +644,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               send('error', { error: { code: hasImage ? 'voice_image_turn_started' : 'voice_audio_turn_started' } });
               return;
             }
-            const content = parts.map(part => string(part.text)).filter(Boolean).join(' ');
+            const firstImage = parts.findIndex(part => part.type === 'input_image');
+            const spokenParts = firstImage < 0 ? parts : parts.slice(0, firstImage);
+            const content = spokenParts.map(part => string(part.text)).filter(Boolean).join(' ');
             if (!content && !hasImage && !hasAudio) throw new Error();
             const message: Message = item.role === 'system' ? { role: gemini ? 'context' : 'system', content }
               : item.role === 'assistant' ? { role: 'assistant', content } : { role: 'user', content };

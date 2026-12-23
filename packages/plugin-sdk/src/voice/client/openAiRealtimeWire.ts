@@ -151,13 +151,18 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         const cause = !transcriptionFailed && (xai || options.hasSdkSocket?.()) ? event.failureCause : undefined;
         return [projectError(error.data?.code, transcriptionFailed ? 'voice_transcription_failed' : undefined, cause)];
       }
-      case 'input_audio_buffer.speech_started':
+      case 'input_audio_buffer.speech_started': {
         if (!admit(eventId)) return [];
+        const itemId = readId(event.item_id);
+        const started = { type: 'input_speech_started' as const, ...(itemId ? { itemId } : {}) };
         return options.stopOutput('speech_started')
-          ? [{ type: 'input_speech_started' }, { type: 'assistant_output_stopped' }]
-          : [{ type: 'input_speech_started' }];
-      case 'input_audio_buffer.speech_stopped':
-        return admit(eventId) ? [{ type: 'input_speech_stopped' }] : [];
+          ? [started, { type: 'assistant_output_stopped' }]
+          : [started];
+      }
+      case 'input_audio_buffer.speech_stopped': {
+        const itemId = readId(event.item_id);
+        return admit(eventId) ? [{ type: 'input_speech_stopped', ...(itemId ? { itemId } : {}) }] : [];
+      }
       case 'input_audio_buffer.committed': {
         const itemId = readId(event.item_id);
         return itemId && admit(eventId) ? [{ type: 'input_audio_committed', itemId }] : [];

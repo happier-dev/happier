@@ -18,6 +18,36 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it.each([
+    [1440, 900, { kind: 'click', x: 220, y: 540 }, 'click', { x: 317, y: 485 }],
+    [2560, 1440, { kind: 'move', x: 1000, y: 0 }, 'move_cursor', { x: 2559, y: 0 }],
+    [200, 100, { kind: 'drag', fromX: 0, fromY: 1000, toX: 500, toY: 0 }, 'drag', { from_x: 0, from_y: 99, to_x: 100, to_y: 0 }],
+    [200, 100, { kind: 'wheel', x: 1000, y: 500, deltaX: 0, deltaY: -3 }, 'scroll', { x: 199, y: 50, direction: 'down', amount: 3 }],
+  ] as const)('converts Hosted coordinates from the %sx%s capture before native %j', async (width, height, operation, tool, args) => {
+    const snapshot = observation();
+    const png = Buffer.from(snapshot.content[0]!.data, 'base64');
+    png.writeUInt32BE(width, 16);
+    png.writeUInt32BE(height, 20);
+    const selected = operation.kind === 'move' ? { kind: 'display', displayId: target.displayId } as const : target;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      if (name === 'get_screen_size') return { structuredContent: { width, height, scale_factor: 1 } };
+      if (name === 'get_window_state' || name === 'get_desktop_state') return {
+        content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+        structuredContent: { ...snapshot.structuredContent, screenshot_width: width, screenshot_height: height,
+          ...(name === 'get_desktop_state' ? { display: 'primary', screen_width: width, screen_height: height, scale_factor: 1 } : {}) },
+      };
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'hosted-coordinates', target: selected, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      expect(await source.input(capture.captureId, operation, 'agent', undefined, 'normalized_1000'))
+        .toMatchObject({ status: 'dispatched' });
+      expect(native.tools).toContainEqual({ name: tool, arguments: expect.objectContaining(args) });
+    } finally { await source.close(); }
+  });
+
   it.each(['window', 'display', 'legacy', 'at frame limit'] as const)('publishes the %s frame with only its authoritative native geometry', async kind => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
     const frameLimit = kind === 'at frame limit' ? Buffer.from(png, 'base64').length : undefined;

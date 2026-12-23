@@ -102,6 +102,10 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
   let closePromise: Promise<void> | undefined;
   let cancelPendingOpen: (() => void) | null = null;
   let earlyAudioBytes = 0;
+  let audioResponseId: string | null = null;
+  let waitingForResponse = false;
+  let discardPendingAudio = false;
+  const stoppedAudioResponses = new Set<string>();
   const earlyAudio: string[] = [];
   const listeners: Array<() => void> = [];
 
@@ -213,6 +217,20 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           if (!parsed || typeof parsed.type !== 'string') return;
           // The local close handler authors failure causes. Remote frames cannot supply them.
           if (parsed.type === 'error') delete parsed.failureCause;
+          if (parsed.type === 'response.created') {
+            const responseId = record(parsed.response)?.id;
+            if (typeof responseId === 'string') {
+              audioResponseId = responseId;
+              if (discardPendingAudio) stoppedAudioResponses.add(responseId);
+              waitingForResponse = false;
+              discardPendingAudio = false;
+            }
+          }
+          const audioDelta = normalizeOpenAiRealtimeEventType(parsed.type) === 'response.output_audio.delta';
+          if (audioDelta) {
+            const responseId = typeof parsed.response_id === 'string' ? parsed.response_id : audioResponseId;
+            if (discardPendingAudio || (responseId && stoppedAudioResponses.has(responseId))) return;
+          }
           handlers.onControl(event);
           const identity = readOpenAiRealtimeIdentity(parsed);
           if (identity) {
@@ -229,7 +247,7 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
               handlers.onTransport({ type: 'session_identity', sessionId: identity.id });
             }
           }
-          if (normalizeOpenAiRealtimeEventType(parsed.type) === 'response.output_audio.delta' && typeof parsed.delta === 'string') {
+          if (audioDelta && typeof parsed.delta === 'string') {
             try {
               if (input.onAudioDelta?.(parsed.delta) === false && !closing) {
                 handlers.onRemoteClose(`${input.diagnosticPrefix}_output_audio_backpressure`);
@@ -252,7 +270,18 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
         });
       });
     },
-    async sendControl(event: VoiceRealtimeJsonValue): Promise<void> { sendJson(event); },
+    async sendControl(event: VoiceRealtimeJsonValue): Promise<void> {
+      const type = record(event)?.type;
+      if (type === 'response.create') {
+        waitingForResponse = true;
+        discardPendingAudio = false;
+      }
+      if (type === 'response.cancel') {
+        if (audioResponseId) stoppedAudioResponses.add(audioResponseId);
+        discardPendingAudio = waitingForResponse;
+      }
+      sendJson(event);
+    },
     sendAudioChunk(base64Pcm16: string): void {
       if (!base64Pcm16) return;
       if (opened) { sendJson({ type: 'input_audio_buffer.append', audio: base64Pcm16 }); return; }

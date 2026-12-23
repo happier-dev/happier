@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { z } from '../../zodRuntimePolicy.js';
+import type { VoiceMediaImagePart } from '../voiceVisualFeatureContract.js';
 
 const REALTIME_ID_MAX_LENGTH = 256;
 const TRANSCRIPT_TEXT_MAX_LENGTH = 256 * 1024;
@@ -131,6 +132,9 @@ export const VoiceRealtimeToolResultV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type VoiceRealtimeToolResultV1 = z.infer<typeof VoiceRealtimeToolResultV1Schema>;
+
+/** In-process provider delivery. Images never enter the canonical result schema. */
+export type VoiceRealtimeToolDelivery = VoiceRealtimeToolResultV1 & Readonly<{ image?: VoiceMediaImagePart }>;
 
 /** Provider wire adapters serialize the host's already-redacted terminal result. */
 export function projectVoiceRealtimeToolResultOutput(result: VoiceRealtimeToolResultV1): VoiceRealtimeJsonValue {

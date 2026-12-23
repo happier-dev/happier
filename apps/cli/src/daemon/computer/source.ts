@@ -3,7 +3,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { computerTargetKeyV1, resolveComputerAccess, withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import { normalizeBrowserActiveTargetRect, BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { ComputerTargetV1, ComputerInputOperationV1, ComputerActionResultV1, ComputerAccessV1, BrowserActiveTargetV1, ComputerControlStatusResponseV1, ComputerCaptureGeometryV1, ComputerAccessibilityNodeV1, MachineLiveStreamControlSidebandV1, SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
-import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
+import type { ComputerClipboardOperationV1, ComputerClipboardResultV1, ComputerInputRequestV1, ComputerProviderIdV1, ComputerSourceIdentityV1 } from '@happier-dev/protocol/computer/v1';
 import { ComputerDriverError, createManagedComputerDriver, type ComputerDriverInputResult } from './driver/managedComputerDriver';
 import { createSurfaceInputControl, type SurfaceInputControl } from '../surfaces/inputControl';
 import { createSimulatorFrameProducerCaptureAdapter } from '../devices/simulator/capture/adapter';
@@ -148,12 +148,16 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     }
   }
 
-  async function execute(captureId: string | null, operation: ComputerInputOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal): Promise<ComputerActionResultV1> {
+  async function execute(captureId: string | null, requestedOperation: ComputerInputOperationV1, requestedBy: 'agent' | 'human',
+    signal?: AbortSignal, coordinateSpace?: ComputerInputRequestV1['coordinateSpace']): Promise<ComputerActionResultV1> {
     const identity = { target: input.target, sourceId, provider };
     if (requestedBy === 'agent' && access === 'see') return { ...identity, status: 'failed', code: 'computer_access_read_only' };
-    if ((requestedBy === 'agent' || operation.kind === 'element') && captureId !== modelCaptureId) {
-      return { ...identity, status: 'failed', code: operation.kind === 'element' ? 'computer_element_stale' : 'stale_capture' };
+    if ((requestedBy === 'agent' || requestedOperation.kind === 'element' || coordinateSpace) && captureId !== modelCaptureId) {
+      return { ...identity, status: 'failed', code: requestedOperation.kind === 'element' ? 'computer_element_stale' : 'stale_capture' };
     }
+    const operation = coordinateSpace && modelCapture
+      ? capturePixelOperation(requestedOperation, modelCapture.geometry) : requestedOperation;
+    if (!operation) return { ...identity, status: 'failed', code: 'point_outside_capture' };
     const clicked = requestedBy === 'agent' && operation.kind === 'click' && modelCapture
       ? clickedTarget(modelCapture, operation) : undefined;
     const targetLabel = clicked?.label;
@@ -286,7 +290,8 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     captureMedia: () => captureMedia,
     setCaptureMedia: (captureId: string, media: NonNullable<typeof captureMedia>['captureMedia']) => { captureMedia = { captureId, captureMedia: media }; },
     observe,
-    input: (captureId: string, operation: ComputerInputOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal) => execute(captureId, operation, requestedBy, signal),
+    input: (captureId: string, operation: ComputerInputOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal,
+      coordinateSpace?: ComputerInputRequestV1['coordinateSpace']) => execute(captureId, operation, requestedBy, signal, coordinateSpace),
     async clipboard(operation: ComputerClipboardOperationV1, requestedBy: 'agent' | 'human', signal?: AbortSignal): Promise<ComputerClipboardResultV1> {
       signal?.throwIfAborted();
       if (requestedBy === 'human') {
@@ -358,6 +363,24 @@ function clickedTarget(capture: Readonly<{ geometry: ComputerCaptureGeometryV1;
   });
   candidates.sort((left, right) => left.area - right.area);
   return candidates[0]?.target;
+}
+
+function capturePixelOperation(operation: ComputerInputOperationV1, geometry: ComputerCaptureGeometryV1): ComputerInputOperationV1 | null {
+  const { captureWidth, captureHeight } = geometry;
+  const inRange = (value: number) => value >= 0 && value <= 1000;
+  const x = (value: number) => Math.round(value * (captureWidth - 1) / 1000);
+  const y = (value: number) => Math.round(value * (captureHeight - 1) / 1000);
+  switch (operation.kind) {
+    case 'move':
+    case 'click':
+    case 'wheel':
+      return inRange(operation.x) && inRange(operation.y) ? { ...operation, x: x(operation.x), y: y(operation.y) } : null;
+    case 'drag':
+      return [operation.fromX, operation.fromY, operation.toX, operation.toY].every(inRange)
+        ? { ...operation, fromX: x(operation.fromX), fromY: y(operation.fromY), toX: x(operation.toX), toY: y(operation.toY) } : null;
+    default:
+      return operation;
+  }
 }
 
 function viewerOperation(control: MachineLiveStreamControlSidebandV1, capture: { geometry: { captureWidth: number; captureHeight: number } } | null): ComputerInputOperationV1 | null {

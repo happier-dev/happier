@@ -8,7 +8,6 @@ import type {
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
@@ -23,6 +22,7 @@ import {
   createOpenAiPcmSessionUpdate,
   createOpenAiToolSessionUpdate,
   encodeOpenAiRealtimeClientEvent,
+  encodeOpenAiInputImage,
   encodeOpenAiToolResult,
   type OpenAiRealtimeClientToolDefinition,
 } from './protocol.js';
@@ -364,7 +364,10 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         },
       });
     },
-    encodeToolResults: (results) => Object.freeze(results.map(encodeOpenAiToolResult)),
+    encodeToolResults: (results) => {
+      const allowsImage = hostedImageInputAvailable?.() === true;
+      return Object.freeze(results.map(result => encodeOpenAiToolResult(result, allowsImage)));
+    },
     encodeToolContinuation: () => encodeOpenAiRealtimeClientEvent({ type: 'response.create' }),
     // Cancel first, then reconcile the provider's buffered output or history.
     encodePostCancelControls: (playback) => {
@@ -396,8 +399,10 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       const content: ({ type: 'input_text'; text: string } | { type: 'input_image'; image_url: string })[] = [];
       if (text || !images?.length) content.push({ type: 'input_text', text });
       for (const image of images ?? []) {
-        if (image.bytes.length === 0 || !/^image\/(?:png|jpeg|webp)$/.test(image.mimeType)) return [];
-        content.push({ type: 'input_image', image_url: `data:${image.mimeType};base64,${encodeBase64(image.bytes)}` });
+        const picture = encodeOpenAiInputImage(image);
+        if (!picture) return [];
+        content.push(picture);
+        if (image.captureId) content.push({ type: 'input_text', text: `[captureId of preceding image] ${image.captureId}` });
         if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(image.marks)}` });
       }
       return Object.freeze([encodeOpenAiRealtimeClientEvent({
@@ -435,8 +440,9 @@ function readTypedUserTurn(event: unknown): string | null {
   const item = record(value?.item);
   if (value?.type !== 'conversation.item.create' || item?.type !== 'message' || item.role !== 'user'
     || !Array.isArray(item.content)) return null;
-  const text = item.content.map(part => record(part)?.text).filter((part): part is string => typeof part === 'string')
-    .join(' ').trim();
+  // The encoder puts the person's words first and associates later text with images.
+  const first = record(item.content[0]);
+  const text = first?.type === 'input_text' && typeof first.text === 'string' ? first.text.trim() : '';
   return text || null;
 }
 

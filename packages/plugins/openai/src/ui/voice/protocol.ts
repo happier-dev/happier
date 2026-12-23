@@ -7,8 +7,10 @@ import {
   normalizeOpenAiRealtimeEventType,
   VoiceRealtimeToolResultV1Schema,
   type VoiceRealtimeJsonValue,
-  type VoiceRealtimeToolResult as VoiceRealtimeToolResultV1,
 } from '@happier-dev/plugin-sdk/voice/client';
+import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
+import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
   createVoiceRecordSchema,
   withVoiceSchemaField,
@@ -37,7 +39,7 @@ const MAX_OUTPUT_ITEM_RESPONSE_IDENTITIES = 4_096;
 
 type OpenAiDecodedMediaEvent =
   | Readonly<{ type: 'session.created' | 'conversation.created' }>
-  | Readonly<{ type: 'response.output_audio.delta'; item_id: string; delta: string }>
+  | Readonly<{ type: 'response.output_audio.delta'; item_id: string; delta: string; response_id?: string }>
   | Readonly<{ type: 'output_audio_buffer.started'; response_id?: string }>
   | Readonly<{ type: 'conversation.item.input_audio_transcription.delta'; item_id: string; delta?: string }>
   | Readonly<{ type: 'conversation.item.input_audio_transcription.completed'; item_id: string; transcript: string }>
@@ -62,7 +64,7 @@ function decodeOpenAiMediaEvent(
       const itemId = candidate.item_id;
       const delta = candidate.delta;
       if (!nonEmptyString(itemId) || !nonEmptyString(delta)) return null;
-      return { type, item_id: itemId, delta };
+      return { type, item_id: itemId, delta, ...(nonEmptyString(candidate.response_id) ? { response_id: candidate.response_id } : {}) };
     }
     case 'output_audio_buffer.started': {
       const responseId = candidate.response_id;
@@ -132,11 +134,6 @@ const OpenAiSessionUpdateBaseSchema = zStrictObject({
   event_id: zOptional(OpenAiIdSchema),
   session: zNonoptional(zUnknown()),
 });
-const OpenAiFunctionCallOutputItemSchema = zStrictObject({
-  type: zLiteral('function_call_output'),
-  call_id: OpenAiIdSchema,
-  output: zString(),
-});
 const OpenAiInputTextContentSchema = zStrictObject({
   type: zLiteral('input_text'),
   text: zString().check(zMinLength(1)),
@@ -145,6 +142,17 @@ const OpenAiInputImageContentSchema = zStrictObject({
   type: zLiteral('input_image'),
   image_url: zString().check(zMinLength(1)),
 });
+const OpenAiFunctionCallOutputItemSchema = zStrictObject({
+  type: zLiteral('function_call_output'),
+  call_id: OpenAiIdSchema,
+  output: zString(),
+  image: zOptional(OpenAiInputImageContentSchema),
+});
+
+export function encodeOpenAiInputImage(image: VoiceMediaImagePart) {
+  if (image.bytes.length === 0 || !/^image\/(?:png|jpeg|webp)$/.test(image.mimeType)) return null;
+  return { type: 'input_image' as const, image_url: `data:${image.mimeType};base64,${encodeBase64(image.bytes)}` };
+}
 // Assistant message items carry text as output_text; the client cannot create assistant audio.
 const OpenAiOutputTextContentSchema = zStrictObject({
   type: zLiteral('output_text'),
@@ -351,8 +359,8 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
     }
     activeOutputItemId = identity;
     result.push(identity
-      ? { type: 'assistant_output_started', itemId: identity }
-      : { type: 'assistant_output_started' });
+      ? { type: 'assistant_output_started', itemId: identity, responseId }
+      : { type: 'assistant_output_started', responseId });
   };
 
   return Object.freeze({
@@ -410,13 +418,16 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
           ? outputItemByResponseId.get(event.response_id)
           : undefined;
         activeOutputItemId = typeof knownItemId === 'string' ? knownItemId : null;
-        result.push(activeOutputItemId
-          ? { type: 'assistant_output_started', itemId: activeOutputItemId }
-          : { type: 'assistant_output_started' });
+        result.push({
+          type: 'assistant_output_started',
+          ...(activeOutputItemId ? { itemId: activeOutputItemId } : {}),
+          ...(activeOutputResponseId ? { responseId: activeOutputResponseId } : {}),
+        });
       } else if (event.type === 'response.output_audio.delta') {
         if (input.usesPcm?.() && activeOutputItemId !== event.item_id) {
           activeOutputItemId = event.item_id;
-          result.push({ type: 'assistant_output_started', itemId: event.item_id });
+          result.push({ type: 'assistant_output_started', itemId: event.item_id,
+            ...(event.response_id ? { responseId: event.response_id } : {}) });
         }
       }
       if (event.type === 'conversation.item.input_audio_transcription.delta') {
@@ -465,14 +476,16 @@ export function createOpenAiRealtimeProtocolAdapter(input: Readonly<{
   });
 }
 
-export function encodeOpenAiToolResult(result: VoiceRealtimeToolResultV1): VoiceRealtimeJsonValue {
+export function encodeOpenAiToolResult({ image, ...result }: VoiceRealtimeToolDelivery, allowImage = false): VoiceRealtimeJsonValue {
   const parsedResult = VoiceRealtimeToolResultV1Schema.parse(result);
+  const picture = allowImage && image && parsedResult.status === 'success' ? encodeOpenAiInputImage(image) : null;
   return encodeOpenAiRealtimeClientEvent({
     type: 'conversation.item.create',
     item: {
       type: 'function_call_output',
       call_id: parsedResult.callId,
       output: JSON.stringify(projectVoiceRealtimeToolResultOutput(parsedResult)),
+      ...(picture ? { image: picture } : {}),
     },
   });
 }

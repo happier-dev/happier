@@ -212,6 +212,8 @@ export type VoiceMediaImagePart = Readonly<{
     /** Pixels prepared for disclosure by the source, including any redaction. */
     bytes: Uint8Array;
     marks?: ImageMarksDocumentV1;
+    /** The Computer capture these pixels come from, so input can address this picture. */
+    captureId?: string;
 }>;
 type ImagePart = VoiceMediaImagePart;
 type AudioPart = Readonly<{ kind: 'audio'; mimeType: `audio/${string}`; bytes: Uint8Array }>;

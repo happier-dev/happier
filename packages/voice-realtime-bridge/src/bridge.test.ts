@@ -180,8 +180,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       if (binary && options.streamTurns) {
         const marker = (message as Buffer)[0];
         if (marker === 0) return; // A healthy provider can consume silence without emitting a result.
-        socket.send(JSON.stringify({ type: 'SpeechStarted' }));
-        if (marker === 4) {
+        if (marker !== 5) socket.send(JSON.stringify({ type: 'SpeechStarted' }));
+        if (marker === 4 || marker === 5) {
           socket.send(JSON.stringify({
             type: 'Results', is_final: true, speech_final: false, channel: { alternatives: [{ transcript: 'approve order' }] },
           }));
@@ -868,6 +868,20 @@ it('finalizes Deepgram turns on UtteranceEnd when speech_final is absent and kee
     expect(client.events.find(event => event.type === 'error')).toBeUndefined();
   }
   expect(client.events.filter(event => event.type === 'conversation.item.input_audio_transcription.completed')).toHaveLength(1);
+});
+
+it('brackets a transcribed utterance with speech edges when Deepgram reports no speech start', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { streamTurns: true });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
+  await client.event('session.updated');
+  client.send({ ...append, audio: Buffer.alloc(4800, 5).toString('base64') });
+  await client.event('conversation.item.input_audio_transcription.completed');
+  // The App asks for an answer only after these edges.
+  expect(client.events.map(event => event.type).filter(type => type.startsWith('input_audio_buffer.'))).toEqual([
+    'input_audio_buffer.speech_started', 'input_audio_buffer.speech_stopped', 'input_audio_buffer.committed',
+  ]);
 });
 
 it.each(['stalled STT upgrade', 'uncommitted speech'] as const)('caps an audio burst with %s', async (scenario) => {
