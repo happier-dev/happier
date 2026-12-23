@@ -1009,8 +1009,9 @@ it('replays a same-Account Workflow policy approval for an Account-target contri
         );
         expect(crossAccount).toEqual({
             matched: true,
-            result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' },
+            result: { ok: false, errorCode: 'authorityChanged', error: expect.stringMatching(/sign-in no longer matches/u) },
         });
+        expect((crossAccount.result as { error?: string }).error).not.toBe('authorityChanged');
     } finally {
         restore();
         await app.close();

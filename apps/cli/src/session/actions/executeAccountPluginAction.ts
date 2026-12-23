@@ -42,6 +42,9 @@ import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttri
 import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
+/** The one text for `authorityChanged`; it covers several causes, so it names none of them. */
+const AUTHORITY_CHANGED_MESSAGE = 'This request\u2019s sign-in no longer matches this computer\u2019s Account. Sign in again or use a token from that Account, then retry.';
+
 type AccountPluginActionRuntimeRequest = Readonly<{
   host: Pick<Parameters<typeof createCliActionExecutorHarness>[0], 'credentials'
     | 'savedSecretOperationContext' | 'isCredentialCurrent' | 'happyHomeDir' | 'resolveServerFeaturesSnapshot'
@@ -131,7 +134,7 @@ export function replayAccountPluginAction(host: AccountPluginActionRuntimeReques
   if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
     && typeof context.runtimeAccountId === 'string' && context.runtimeAccountId.length > 0
     && context.runtimeAccountId !== hostAccountId) {
-    return Promise.resolve({ matched: true, result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' } });
+    return Promise.resolve({ matched: true, result: { ok: false, errorCode: 'authorityChanged', error: AUTHORITY_CHANGED_MESSAGE } });
   }
   return withAccountPluginActionRuntime({ host, actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action, input }, context },
     async (runtime, credentials) => ({
@@ -211,7 +214,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   const requester = readRequesterAccountActionContext(authorization) ?? undefined;
   const requesterOperation = requester?.savedSecretOperationContext;
   const authorityChanged = { matched: true as const,
-    result: { ok: false as const, errorCode: 'authorityChanged', error: 'authorityChanged' } };
+    result: { ok: false as const, errorCode: 'authorityChanged', error: AUTHORITY_CHANGED_MESSAGE } };
   const admittedBinding = authorization?.binding;
   if (detachedContext) {
     const accountId = readAccountIdFromToken((requesterOperation?.credentials ?? hostCredentials).token);

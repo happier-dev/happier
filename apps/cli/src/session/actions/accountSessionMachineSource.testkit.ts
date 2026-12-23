@@ -28,12 +28,14 @@ const plugin = definePlugin({
         'home-effects': { title: 'Make one Home read and one Home write', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema: emptyInputSchema,
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             run: async (_input, context) => {
-                const attempt = async (actionId: string, input: Record<string, unknown>) => {
-                    try { await context.services.actions.execute(actionId, input); return 'done'; }
+                const attempt = async (call: () => Promise<unknown>) => {
+                    try { await call(); return 'done'; }
                     catch (error) { return (error as { code?: string }).code ?? 'failed'; }
                 };
-                return { read: await attempt('scm.status.snapshot', { sessionId: 'spawned-on-machine', detail: 'facts' }),
-                    write: await attempt('session.archive', { sessionId: 'spawned-on-machine' }) };
+                return {
+                    read: await attempt(() => context.services.actions.execute('scm.status.snapshot', { sessionId: 'spawned-on-machine', detail: 'facts' })),
+                    write: await attempt(() => context.services.actions.execute('session.archive', { sessionId: 'spawned-on-machine' })),
+                };
             } },
         'account-only': { title: 'Read Account data for Session', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema,
             sessionTarget: { field: 'sessionId', cardinality: 'one' },
