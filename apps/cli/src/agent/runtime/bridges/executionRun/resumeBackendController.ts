@@ -24,7 +24,7 @@ import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunP
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunEnsureResult } from './ensureExecutionRun';
 import type { ExecutionRunConnectedServicesSelectionReport } from './runtime/create';
-import { projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
+import { projectExecutionRunError, readExecutionRunErrorCode, readExecutionRunErrorMessage } from './errors';
 import type { finishExecutionRun } from './finishExecutionRun';
 
 export type ExecutionRunResumeMaterializationHooks = Readonly<{
@@ -212,7 +212,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       });
     }
     return { ok: false, errorCode, error: message, ...(details ? { details } : {}),
-      resumeFailureKind: missing ? 'permanent' : 'indeterminate' };
+      resumeFailureKind: missing || errorCode === 'execution_run_protocol_unsupported' ? 'permanent' : 'indeterminate' };
   };
   let backend: ExecutionRunHostRuntime;
   try {
@@ -321,7 +321,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
   };
 
   try {
-    const canResume = await backend.readResumeSupport({ captureReplay: wantsReplayCapture });
+    const canResume = await backend.readResumeSupport({ captureReplay: wantsReplayCapture, required: true });
     if (!isCurrentResumeOccurrence()) {
       await retireResumeOccurrence();
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Resume was superseded', resumeFailureKind: 'indeterminate' };
@@ -411,7 +411,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     args.onPublicStateUpdated?.(args.runId);
     return { ok: true };
   } catch (error: unknown) {
-    if (isMissingProviderState(error)) {
+    if (isMissingProviderState(error) || readExecutionRunErrorCode(error) === 'execution_run_protocol_unsupported') {
       rollbackProvisionalResume();
       await retireResumeOccurrence();
       return resumeFailure(error);

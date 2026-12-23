@@ -25,37 +25,21 @@ export type ExecutionRunSessionAdapterInput = Readonly<{
     agentExposesDetachedConversation: boolean;
     /** The selected Agent generation's declared Session capabilities, if any. */
     sessionCapabilities: AgentSessionCapabilities | null;
-    intent: string | null | undefined;
-    runClass: string | null | undefined;
-    retentionPolicy: string | null | undefined;
 }>;
-
-function normalize(value: string | null | undefined): string {
-    return typeof value === 'string' ? value.trim() : '';
-}
 
 /**
  * The one owner of provider-native Session retention eligibility.
  *
- * Selection follows actual run lifecycle plus the Agent's declared Session
- * capability. It deliberately does not read an intent allowlist: the former
- * Voice-only branch would otherwise return as a longer list of intent names,
- * and `ioMode: 'streaming'` alone cannot discriminate because bounded streaming
- * jobs exist. Generic host code must never branch on Agent ids here.
+ * Every Session-derived Run needs an open conversation and an initial input.
+ * The Run controller owns completion for finite jobs and can dispose the same
+ * conversation when a job has finished.
  */
 export function selectExecutionRunSessionAdapter(
     input: ExecutionRunSessionAdapterInput,
 ): ExecutionRunSessionAdapterSelection {
     if (!input.agentExposesSessionRuntime) return 'native_execution_run';
     const capabilities = input.sessionCapabilities;
-    // Bounded jobs can need a profile's structured-output repair turn or a
-    // live intervention after their first native turn. The host's bounded
-    // loop owns completion/disposal; native turn completion must not retire
-    // the Session before that loop settles. This retains no cross-run state.
-    const runClass = normalize(input.runClass);
-    const needsSessionTurns = runClass === 'long_lived' || runClass === 'bounded';
     const retainable = capabilities !== null
-        && needsSessionTurns
         && capabilities.open.includes('create')
         && capabilities.delivery.includes('newTurn');
     if (!retainable) return 'finite_agent_session';

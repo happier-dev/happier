@@ -42,7 +42,7 @@ import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugin
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.js';
 import { createContextFixture, managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
 import { createExecutionRunProviderRefusal } from './errors';
-import { createNativeAgentSessionExecutionRunHostRuntime } from './nativeAgentExecutionRun';
+import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
@@ -277,7 +277,7 @@ it('issues one OpenCode server fork through the native Run adapter without prepa
   });
   const opened = vi.fn();
   const prepareReplay = vi.fn<() => Promise<void>>();
-  const host = createNativeAgentSessionExecutionRunHostRuntime({ runtime, supportsResume: true,
+  const host = createNativeAgentSessionInteractionHostRuntime({ runtime, sessionCapabilities: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: false },
     generationSignal: controller.signal,
     lease: { pluginId: 'happier.agent.opencode', pluginVersion: '0.0.0', agentId: 'opencode', localAgentId: 'opencode',
       occurrenceId: 'opencode-fork-run', isCurrent: () => true },

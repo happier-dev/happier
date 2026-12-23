@@ -1,12 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
+import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import * as controlClient from '@/daemon/controlClient';
 
-it.each(['finite', 'retained'] as const)('records delivered skill use from a %s Session-owned Run through the host projection', async mode => {
+it('records delivered skill use from a Session-owned Run through the host projection', async () => {
     const recorded = vi.spyOn(controlClient, 'recordDaemonSkillUse').mockResolvedValue();
     const skills = { pluginRoot: '/private/run', skillsRoot: '/private/run/skills', nativeDisables: [],
         items: [{ name: 'guide', skillId: 'library-guide', digest: `sha256:${'a'.repeat(64)}`, directory: '/private/run/skills/guide' }] };
@@ -34,7 +34,6 @@ it.each(['finite', 'retained'] as const)('records delivered skill use from a %s 
         options: { cwd: '/repo', runId: 'usage-run', scope: 'session_owned' as const,
             backendId: 'acme.skills/default', permissionMode: 'read_only' as const,
             start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } },
-        supportsResume: false,
         createSessionContext: ({ services, signal }: Parameters<import('./nativeAgentExecutionRun').NativeAgentSessionContextLeaseFactory>[0]) => ({
             ...createVoiceSessionContextLease({ services, signal, async dispose() {} }), skills,
             observeSkillUse: async (event: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
@@ -43,9 +42,8 @@ it.each(['finite', 'retained'] as const)('records delivered skill use from a %s 
             },
         }),
     };
-    const host = mode === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime(common)
-        : createNativeAgentSessionInteractionHostRuntime({ ...common,
-            sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } });
+    const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } });
     try {
         await host.provisionRuntime({ initialPrompt: 'Use the guide' });
         if (!admittedTurnId) throw new Error('Expected an admitted native turn');

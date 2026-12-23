@@ -17,18 +17,18 @@ import { createStablePluginExecService } from '@/plugins/runtime/invocation/serv
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
-import { createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime,
+import { createNativeAgentSessionInteractionHostRuntime,
   type NativeAgentSessionContextLeaseFactory } from './nativeAgentExecutionRun';
 
 // Daemon HTTP and the Agent runtime are external boundaries; host admission,
-// the SDK Run adapter and delivered-skill identity projection remain real.
+// the native conversation and delivered-skill identity projection remain real.
 const usageBoundary = vi.hoisted(() => ({ requests: [] as unknown[] }));
 vi.mock('@/daemon/controlClient', async importOriginal => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
   recordDaemonSkillUse: async (request: unknown) => { usageBoundary.requests.push(request); },
 }));
 
-it.each(['finite', 'retained'] as const)('records only the acknowledged %s Run delivery without a token-usage consumer', async kind => {
+it('records only acknowledged Run skill delivery without a token-usage consumer', async () => {
   const account = { accountId: 'run-account', serverHttpBaseUrl: 'https://run-home.example' };
   for (const delivery of ['acknowledged', 'refused', 'absent', 'index'] as const) {
     usageBoundary.requests = [];
@@ -84,14 +84,13 @@ it.each(['finite', 'retained'] as const)('records only the acknowledged %s Run d
     };
     const common = { runtime, createSessionContext,
       lease: { pluginId: 'acme.run', pluginVersion: '1.0.0', agentId: 'acme.run/default', localAgentId: 'default',
-        occurrenceId: `${kind}-${delivery}`, isCurrent: () => true },
+        occurrenceId: `skill-${delivery}`, isCurrent: () => true },
       options: { cwd: '/repo', runId: 'child-run', scope: 'session_owned' as const, backendId: 'acme.run/default',
-        permissionMode: 'read_only', start: { intent: 'review' as const, runClass: kind === 'finite' ? 'bounded' as const : 'long_lived' as const,
+        permissionMode: 'read_only', start: { intent: 'review' as const, runClass: 'bounded' as const,
           retentionPolicy: 'resumable' as const } },
     };
-    const host = kind === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: false })
-      : createNativeAgentSessionInteractionHostRuntime({ ...common,
-        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } });
+    const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
+      sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } });
     const unsubscribeMessages = host.subscribeMessages(message => { messages.push(message); });
     try {
       await host.provisionRuntime();
@@ -183,7 +182,7 @@ it.each(acpSkillLaunchAgents)('reports actual $agentId ACP skill delivery on Ses
       },
     } };
     const openResults: Array<{ scope: string; withSkills: boolean; skillsDelivered?: boolean; notices: unknown[] }> = [];
-    for (const scope of ['session', 'finite', 'retained'] as const) {
+    for (const scope of ['session', 'bounded', 'retained'] as const) {
       for (const withSkills of [false, true]) {
         const argvPath = join(directory, `${scope}-${withSkills}.jsonl`);
         const reopenedPath = join(directory, `${scope}-${withSkills}-reopened.jsonl`);
@@ -246,14 +245,13 @@ it.each(acpSkillLaunchAgents)('reports actual $agentId ACP skill delivery on Ses
               occurrenceId: `${agentId}-acp-${scope}`, isCurrent: () => true },
             options: { cwd: directory, runId: `child-${scope}`, scope: 'session_owned' as const, backendId: agentId,
               permissionMode: 'read_only', configuration, isolation: { env },
-              start: { intent: 'review' as const, runClass: scope === 'finite' ? 'bounded' as const : 'long_lived' as const,
+              start: { intent: 'review' as const, runClass: scope === 'bounded' ? 'bounded' as const : 'long_lived' as const,
                 retentionPolicy: 'resumable' as const } },
             createSessionContext,
           };
           const openRetainedHost = () => createNativeAgentSessionInteractionHostRuntime({ ...common,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } });
-          const host = scope === 'finite'
-            ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true }) : openRetainedHost();
+          const host = openRetainedHost();
           let checkpoint: string | null = null;
           try {
             try {
@@ -300,7 +298,7 @@ it.each(acpSkillLaunchAgents)('reports actual $agentId ACP skill delivery on Ses
     expect(openResults).toEqual([
       { scope: 'session', withSkills: false, notices: [] },
       { scope: 'session', withSkills: true, skillsDelivered: expectsDelivery, notices: [] },
-      ...(['finite', 'retained'] as const).flatMap(scope => [
+      ...(['bounded', 'retained'] as const).flatMap(scope => [
         { scope, withSkills: false, notices: [] },
         { scope, withSkills: true, notices: expectsDelivery ? [] : Array.from({ length: scope === 'retained' ? 2 : 1 }, () => ({ v: 1, items: [{
           kind: 'skill', name: 'child-review', itemId: 'child-review', code: 'skills_unavailable', detail: 'launch_path_unsupported',

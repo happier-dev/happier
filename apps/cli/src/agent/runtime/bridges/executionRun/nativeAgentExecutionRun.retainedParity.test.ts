@@ -10,7 +10,6 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
-    createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
     type NativeAgentSessionContextLeaseFactory,
 } from './nativeAgentExecutionRun';
@@ -276,21 +275,17 @@ describe('native Session Run parity', () => {
         }
     });
 
-    it.each(['finite', 'retained'] as const)('awaits the %s Session context cleanup before retirement', async adapter => {
+    it('awaits the Run’s Session context cleanup before retirement', async () => {
         const boundary = createNativeSessionBoundary();
         const cleanupEntered = createDeferred<void>();
         const releaseCleanup = createDeferred<void>();
         let cleanupFinished = false;
-        const createHost = adapter === 'finite'
-            ? createNativeAgentSessionExecutionRunHostRuntime
-            : createNativeAgentSessionInteractionHostRuntime;
-        const host = createHost({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime: { sessions: { open: boundary.open } },
             lease: { pluginId: 'acme.cleanup', pluginVersion: '1.0.0', agentId: 'acme.cleanup/default',
                 localAgentId: 'default', occurrenceId: 'cleanup-fixture', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'run-cleanup', scope: 'session_owned', backendId: 'acme.cleanup/default',
                 permissionMode: 'read_only', start: { intent: 'review' } },
-            supportsResume: false,
             sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal,
                 async dispose() { cleanupEntered.resolve(); await releaseCleanup.promise; cleanupFinished = true; } }),
@@ -308,22 +303,26 @@ describe('native Session Run parity', () => {
         expect(cleanupFinished).toBe(true);
     });
 
-    it.each(['bob', 'carol', null])('binds requester %s to the finite Run invocation without publishing it to the Agent', async accountId => {
+    it.each(['bob', 'carol', null])('carries requester %s privately on the first bounded Run input', async accountId => {
         const attribution = materializeActionRequestAttributionV1({ requestRef: 'finite-request',
             requester: accountId ? { serverId: 'home', accountId } : null,
             persona: { serverId: 'home', sessionId: 'session-parent' }, origin: null });
         const boundary = createNativeSessionBoundary();
-        const createSessionContext = vi.fn<Parameters<typeof createNativeAgentSessionExecutionRunHostRuntime>[0]['createSessionContext']>(
-            ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }));
-        const host = createNativeAgentSessionExecutionRunHostRuntime({ runtime: { sessions: { open: boundary.open } },
+        let readWitness: (() => AgentInvocationTurnAdmissionWitness | null) | undefined;
+        const host = createNativeAgentSessionInteractionHostRuntime({ runtime: { sessions: { open: boundary.open } },
             lease: { pluginId: 'acme.cause', pluginVersion: '1.0.0', agentId: 'acme.cause/default',
                 localAgentId: 'default', occurrenceId: 'finite-cause-fixture', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'finite-cause', scope: 'session_owned', backendId: 'acme.cause/default',
                 permissionMode: 'read_only', actionRequestAttributionV1: attribution, start: { intent: 'delegate' } },
-            supportsResume: true, createSessionContext });
+            sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            createSessionContext: ({ services, signal, readActiveTurnAdmissionWitness }) => {
+                readWitness = readActiveTurnAdmissionWitness;
+                return createVoiceSessionContextLease({ services, signal, async dispose() {} });
+            },
+        });
         try {
             await host.provisionRuntime({ initialPrompt: 'Execute admitted work' });
-            expect(createSessionContext.mock.calls[0]?.[0].actionRequestAttributionV1).toEqual(attribution);
+            expect(readWitness?.()?.actionRequestAttributionV1).toEqual(attribution);
             expect(boundary.opens[0]).not.toHaveProperty('actionRequestAttributionV1');
             expect(boundary.inputs[0]).not.toHaveProperty('actionRequestAttributionV1');
             boundary.complete();
@@ -530,7 +529,7 @@ describe('native Session Run parity', () => {
             await expect(host.waitForTurnCompletion!()).rejects.toMatchObject({ code: 'native_terminal_host_unavailable' });
         } finally { await host.dispose(); }
     });
-    it.each(['finite', 'retained'] as const)('projects only proven foreground text into a %s Run and preserves retained tool facts', async adapter => {
+    it('projects only proven foreground text and tool facts into the Run', async () => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         const turnId = 'run-scope-turn-1';
         // An arbitrary installed Agent is the external boundary; host admission and projection stay real.
@@ -545,16 +544,12 @@ describe('native Session Run parity', () => {
             watch(listener) { publishRuntimeEvent = listener; return { dispose() {} }; },
             async dispose() {},
         }; } } };
-        const createHost = adapter === 'finite'
-            ? createNativeAgentSessionExecutionRunHostRuntime
-            : createNativeAgentSessionInteractionHostRuntime;
-        const host = createHost({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime,
             lease: { pluginId: 'acme.scope', pluginVersion: '1.0.0', agentId: 'acme.scope/default',
                 localAgentId: 'default', occurrenceId: 'scope-fixture', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'run-scope', scope: 'session_owned', backendId: 'acme.scope/default',
                 permissionMode: 'read_only', start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
-            supportsResume: false,
             sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
         });
@@ -564,6 +559,11 @@ describe('native Session Run parity', () => {
             await host.provisionRuntime();
             await host.deliverInput('run-scope', { text: 'perform foreground work' }, { turnId });
             let sequence = 2;
+            publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'unrelated-session', emittedAtMs: sequence,
+                kind: 'turn-complete', turnId });
+            publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence,
+                kind: 'turn-complete', turnId: 'older-turn' });
+            expect(messages.filter(message => message.type === 'status')).toEqual([{ type: 'status', status: 'running' }]);
             for (const { label, scope } of [
                 { label: 'session', scope: {} },
                 { label: 'sidechain', scope: { turnId, sidechainId: 'child' } },
@@ -587,17 +587,24 @@ describe('native Session Run parity', () => {
                 { type: 'event', name: 'thinking', payload: { textDelta: 'foreground reasoning draft' } },
                 { type: 'model-output', fullText: 'foreground final answer', messageId: 'foreground-assistant' },
             ]);
-            expect(messages.filter(message => message.type === 'tool-call' || message.type === 'tool-result')).toEqual(adapter === 'retained' ? [
+            expect(messages.filter(message => message.type === 'tool-call' || message.type === 'tool-result')).toEqual([
                 { type: 'tool-call', callId: 'foreground-tool', toolName: 'read_file', args: ['README.md'] },
                 { type: 'tool-result', callId: 'foreground-tool', result: null },
-            ] : []);
+            ]);
+            publishRuntimeEvent!({ sequence: ++sequence, sessionId: 'session-parent', emittedAtMs: sequence,
+                kind: 'turn-complete', turnId });
+            await host.waitForTurnCompletion?.();
+            expect(messages.filter(message => message.type === 'status')).toEqual([
+                { type: 'status', status: 'running' },
+                { type: 'status', status: 'stopped' },
+            ]);
         } finally {
             unsubscribe();
             await host.dispose();
         }
     });
 
-    it.each(['finite', 'retained'] as const)('publishes %s Run usage to the Session and exact Workflow owners', async adapter => {
+    it('publishes Run usage to the Session and exact Workflow owners', async () => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         const publishUsage = vi.fn(async (_input: unknown) => undefined);
         const observeWorkflowUsage = vi.fn();
@@ -617,10 +624,7 @@ describe('native Session Run parity', () => {
             watch(listener) { publishRuntimeEvent = listener; return { dispose() {} }; },
             async dispose() {},
         }; } } };
-        const createHost = adapter === 'finite'
-            ? createNativeAgentSessionExecutionRunHostRuntime
-            : createNativeAgentSessionInteractionHostRuntime;
-        const host = createHost({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime,
             lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/default',
                 localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true },
@@ -628,7 +632,6 @@ describe('native Session Run parity', () => {
                 permissionMode: 'read_only', start: {
                     intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', observeWorkflowUsage,
                 } },
-            supportsResume: false,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal }) => ({
                 ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),

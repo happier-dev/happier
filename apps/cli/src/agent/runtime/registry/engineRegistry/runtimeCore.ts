@@ -44,7 +44,6 @@ import {
 import {
     createNativeAgentExecutionRunHostRuntime,
     createNativeAgentExecutionRunContextLeaseFactory,
-    createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
     createRunScopedWorkStateService,
     type NativeAgentRuntimeLeaseIdentity,
@@ -675,9 +674,6 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 agentExposesSessionRuntime: Boolean(nativeAgentRuntime.sessions),
                                 agentExposesDetachedConversation: executionRunContextV1 !== undefined,
                                 sessionCapabilities: effectiveSessionCapabilities ?? null,
-                                intent: options.start?.intent ?? null,
-                                runClass: options.start?.runClass ?? null,
-                                retentionPolicy: options.start?.retentionPolicy ?? null,
                             });
                         const adapterSelection = rolePolicy.surface;
                         if (rolePolicy.status === 'refused') {
@@ -693,6 +689,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             throw createExecutionRunCodedError(
                                 'execution_run_protocol_unsupported',
                                 `Agent runtime '${nativeIdentity.agentId}' does not support detached execution-run context v1`,
+                            );
+                        }
+                        if (adapterSelection === 'finite_agent_session') {
+                            throw createExecutionRunCodedError(
+                                'execution_run_protocol_unsupported',
+                                `Agent runtime '${nativeIdentity.agentId}' must declare Session create and newTurn support for an Execution Run`,
                             );
                         }
                         const transformNativeAgentRequest = async (
@@ -1207,18 +1209,6 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 ...(agentRetirementSignal ? { generationSignal: agentRetirementSignal } : {}),
                                 ...(services ? { services } : {}),
                                 createSessionContext: effectiveCreateSessionContext,
-                            }));
-                        }
-                        if (nativeAgentRuntime.sessions && options.scope === 'session_owned') {
-                            return retainProjectLaunch(createNativeAgentSessionExecutionRunHostRuntime({
-                                readMaxInputUnicodeCharacters,
-                                runtime: nativeAgentRuntime,
-                                lease: runtimeLease,
-                                options,
-                                supportsResume: sessionOpenCapabilities?.includes('resume') === true,
-                                ...(agentRetirementSignal ? { generationSignal: agentRetirementSignal } : {}),
-                                ...(services ? { services } : {}),
-                                createSessionContext: effectiveCreateSessionContext!,
                             }));
                         }
                         const executionRunRuntime = createNativeAgentExecutionRunHostRuntime({

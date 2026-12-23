@@ -82,7 +82,8 @@ export type ExecutionRunHostRuntime = Readonly<{
      * restrictions reported by the opened runtime.
      */
     interaction?: ExecutionRunInteractionV1;
-    readResumeSupport: (opts?: Readonly<{ captureReplay?: boolean }>) => Promise<boolean>;
+    /** A requested reopen may report the owner's typed refusal instead of a capability bit. */
+    readResumeSupport: (opts?: Readonly<{ captureReplay?: boolean; required?: true }>) => Promise<boolean>;
     /** Prepare this Run's exact host input prefix before profile sizing, without sending input. */
     prepareInputBudget?: () => Promise<number | undefined>;
     /** Published window of this runtime's prepared Provider/Team model; no default. */

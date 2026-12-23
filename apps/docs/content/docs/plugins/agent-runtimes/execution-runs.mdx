@@ -127,11 +127,13 @@ The adapter forwards the initial input's `localInputId`, `resultContract`, and
 `causalPermissionAuthority` to the conversation's `send` options, just as it does
 for subsequent sends.
 
-For a Session-capable Agent, register only `sessions`. The host automatically
-derives a finite Run projection from the same Session factory and owns sequence
-assignment, replay, terminalization, cancellation, and cleanup. The plugin owns
-Session opening and its Agent-native event/checkpoint mapping; it does not
-register a parallel execution-run lifecycle.
+For a Session-capable Agent, register `sessions`. In 0.3 development source,
+the host uses that factory for Runs attached to a Session, including Runs that
+need just one answer. Declare `create` and `newTurn` in the Session open and
+delivery capabilities. Declare `resume` to reopen a saved conversation. The
+host reports missing open or delivery support with
+`execution_run_protocol_unsupported`. The Agent owns native conversation
+opening and event mapping. The host owns Run completion and cleanup.
 
 A Session Agent can declare the optional detached `executionRunContextV1`
 facet. Its required `openConversation` member opens a conversation without

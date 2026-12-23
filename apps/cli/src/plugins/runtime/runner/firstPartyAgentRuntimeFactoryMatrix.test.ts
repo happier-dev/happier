@@ -12,16 +12,13 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type {
-    AgentExecutionRunEvent,
     AgentSessionOpenRequest,
     AgentSessionRuntime,
     AgentSessionRuntimeContext,
     AgentSessionRuntimeEvent,
     AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import {
-    createExecutionRunHostBackendFromSessionRuntime,
-} from '@/agent/runtime/bridges/executionRun/sessionAdapter';
+import { createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import type {
     JsonValue,
 } from '@happier-dev/plugin-sdk';
@@ -186,7 +183,7 @@ const createOpenRequest = (
         };
 };
 
-function createBoundarySession(): AgentSessionRuntime {
+function createBoundarySession(sessionId = 'matrix-boundary-session'): AgentSessionRuntime {
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     let sequence = 0;
     const publish = (event: UnsequencedSessionEvent<AgentSessionRuntimeEvent>): void => {
@@ -194,7 +191,7 @@ function createBoundarySession(): AgentSessionRuntime {
             listener({
                 ...event,
                 sequence: ++sequence,
-                sessionId: 'matrix-boundary-session',
+                sessionId,
                 emittedAtMs: sequence,
             } as AgentSessionRuntimeEvent);
         }
@@ -444,8 +441,8 @@ function createAcpBoundaryContext(
         ui: undefined,
         protocols: Object.freeze({
             acp: {
-                open: async () => {
-                    const session = createBoundarySession();
+                open: async request => {
+                    const session = createBoundarySession(request.sessionId);
                     sessions.push(session);
                     return session;
                 },
@@ -1282,10 +1279,10 @@ describe('first-party runner Agent factory matrix', () => {
                             // promises resume. Keying on the canonical
                             // Session capability (not an Agent id) keeps
                             // future same-contract peers covered.
+                            const capabilities = readAgentSessionCapabilities(agent.richDefinition?.definition);
+                            if (!capabilities) throw new Error(`Declarative ACP Agent '${agent.id}' does not declare Session capabilities`);
                             expect(
-                                readAgentSessionCapabilities(
-                                    agent.richDefinition?.definition,
-                                )?.open,
+                                capabilities.open,
                                 `${agent.id} declarative static resume`,
                             ).toContain('resume');
 
@@ -1337,29 +1334,34 @@ describe('first-party runner Agent factory matrix', () => {
                                 providerSessionId: `provider-${agent.id}`,
                             });
 
-                            const run = await createExecutionRunHostBackendFromSessionRuntime({
-                                request: {
-                                    kind: 'create',
-                                    runId: `${agent.id}-host-derived-run`,
-                                    cwd: '/workspace',
-                                    profile: { pluginId, localId: localAgentId },
-                                    input: { text: 'hello from the host-derived Run' },
-                                },
-                                sessionId: `${agent.id}-host-derived-run`,
-                                openSession: async (request) => await runtime.sessions!.open(
-                                    request,
-                                    context,
-                                ),
+                            const runId = `${agent.id}-host-derived-run`;
+                            const run = createNativeAgentSessionInteractionHostRuntime({
+                                runtime,
+                                lease: { pluginId, pluginVersion: context.plugin.version, agentId: agent.id, localAgentId,
+                                    occurrenceId: runId, isCurrent: () => true },
+                                options: { cwd: '/workspace', runId, scope: 'session_owned', backendId: agent.id,
+                                    permissionMode: 'read_only' },
+                                sessionCapabilities: capabilities,
+                                createSessionContext: ({ signal }) => ({ context: { ...context, signal }, dispose: async () => {} }),
                             });
-                            const runEvents: AgentExecutionRunEvent[] = [];
-                            const runWatch = run.watch((event) => runEvents.push(event));
+                            const runEvents: AgentSessionRuntimeEvent[] = [];
+                            const unsubscribe = run.subscribeRuntimeEvents?.(event => {
+                                if ('sessionId' in event) runEvents.push(event);
+                            });
                             try {
-                                expect(runEvents.map((event) => event.kind)).toContain('run-start');
-                                expect(runEvents.map((event) => event.kind)).toContain('run-complete');
+                                const { runtimeId } = await run.provisionRuntime();
+                                await expect(run.deliverInput(runtimeId, { text: 'hello from the host-derived Run' }))
+                                    .resolves.toEqual({ status: 'admitted' });
+                                await run.waitForTurnCompletion?.();
+                                const started = runEvents.find(event => event.kind === 'turn-start');
+                                expect(started).toMatchObject({ sessionId: context.session.id, turnId: expect.any(String) });
+                                expect(runEvents).toContainEqual(expect.objectContaining({
+                                    kind: 'turn-complete', sessionId: context.session.id, turnId: started?.turnId,
+                                }));
                                 expect(boundarySessions, `${agent.id} declarative create+resume+run`).toHaveLength(3);
                                 expect(openedRequests, `${agent.id} declarative composed opens`).toHaveLength(3);
                             } finally {
-                                runWatch.dispose();
+                                unsubscribe?.();
                                 await run.dispose();
                             }
                         } finally {

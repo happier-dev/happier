@@ -94,7 +94,7 @@ import { isExecutionRunControllerCurrent, settleExecutionRunController } from '.
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { assertExecutionRunStructuredAnalysisModelAllowed, usesExecutionRunProviderModel, readExecutionRunOfferedModel, readExecutionRunSelectedModelStructuredOutputSupport } from './structuredOutputAdmission';
 import { executionRunChildSelectionNeedsAppliedParent, readExecutionRunParentChoiceModel, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
-import { projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
+import { createExecutionRunCodedError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -1399,6 +1399,16 @@ async function startAdmittedExecutionRunInWorkspace(
       }
     }
     const { backend, controller: ctrl } = prepareBackendRuntime();
+    const resumeHandle = args.params.retentionPolicy === 'resumable' ? args.params.resumeHandle : undefined;
+    const resumeRuntimeId = resumeHandle?.kind === 'provider_session.v1'
+      && areExecutionRunBackendTargetsEqual(resumeHandle.backendTarget, args.params.backendTarget)
+      ? resumeHandle.providerSessionId : null;
+    const provisionSelectedRuntime = (supportsInitialResume: boolean) => {
+      if (resumeRuntimeId && !supportsInitialResume) {
+        throw createExecutionRunCodedError('execution_run_not_allowed', 'Backend does not support resume');
+      }
+      return backend.provisionRuntime(resumeRuntimeId ? { resumeRuntimeId } : undefined);
+    };
     // A lazy host runtime may have to spawn/connect to the native backend before it can
     // answer its resume capabilities. The run is already accepted and registered, so keep
     // that optional discovery inside controller-owned provisioning instead of withholding
@@ -1407,7 +1417,7 @@ async function startAdmittedExecutionRunInWorkspace(
       backendSupportsResume: boolean;
       backendSupportsInitialResume: boolean;
     }> | null> => {
-        const supportsInitialResume = await backend.readResumeSupport();
+        const supportsInitialResume = await backend.readResumeSupport(resumeRuntimeId ? { required: true } : undefined);
         const supportsResume = args.params.runClass === 'long_lived'
           ? await backend.readResumeSupport({ captureReplay: true })
           : supportsInitialResume;
@@ -1456,24 +1466,7 @@ async function startAdmittedExecutionRunInWorkspace(
             await prepareSideQuestionReplay();
             if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
           }
-          const runtimeId = await (async () => {
-            const handle = args.params.retentionPolicy === 'resumable' ? (args.params.resumeHandle ?? null) : null;
-            const wantsResume =
-              handle?.kind === 'provider_session.v1' && areExecutionRunBackendTargetsEqual(handle.backendTarget, args.params.backendTarget)
-                ? handle.providerSessionId
-                : null;
-            if (wantsResume) {
-              if (!backendSupportsInitialResume) {
-                const err: any = new Error('Backend does not support resume');
-                err.code = 'execution_run_not_allowed';
-                throw err;
-              }
-              const loaded = await backend.provisionRuntime({ resumeRuntimeId: wantsResume });
-              return loaded.runtimeId;
-            }
-            const started = await backend.provisionRuntime();
-            return started.runtimeId;
-          })();
+          const { runtimeId } = await provisionSelectedRuntime(backendSupportsInitialResume);
 
           // Stop may settle and remove this controller while backend provisioning is still in
           // flight. A runtime that appears afterwards must not receive the queued prompt or escape
@@ -1644,24 +1637,7 @@ async function startAdmittedExecutionRunInWorkspace(
             recordRetainedInitialPendingOutcomeUnknown(error);
           }
         }
-        const runtimeId = await (async () => {
-          const handle = args.params.retentionPolicy === 'resumable' ? (args.params.resumeHandle ?? null) : null;
-          const wantsResume =
-            handle?.kind === 'provider_session.v1' && areExecutionRunBackendTargetsEqual(handle.backendTarget, args.params.backendTarget)
-              ? handle.providerSessionId
-              : null;
-          if (wantsResume) {
-            if (!backendSupportsInitialResume) {
-              const error: Error & { code?: string } = new Error('Backend does not support resume');
-              error.code = 'execution_run_not_allowed';
-              throw error;
-            }
-            const loaded = await backend.provisionRuntime({ resumeRuntimeId: wantsResume });
-            return loaded.runtimeId;
-          }
-          const started = await backend.provisionRuntime();
-          return started.runtimeId;
-        })();
+        const { runtimeId } = await provisionSelectedRuntime(backendSupportsInitialResume);
         if (await retireProvisionedRuntimeWithoutDispatch({
           runId,
           runtimeId,

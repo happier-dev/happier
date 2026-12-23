@@ -15,7 +15,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchChangesAccountId } from '@/api/changes';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { createNativeAgentSessionExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import { createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import type { AgentSessionConfigurationUpdate } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectMcpToolLaunchPolicies } from './projectMcpToolLaunchPolicy';
@@ -60,7 +60,7 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     readCredentials: async () => ownerCurrent ? credentials : null, isOwnerCurrent: () => true, onSettings() {} });
   const socket = io(url, { auth: { token: credentials.token }, extraHeaders: { Authorization: `Bearer ${credentials.token}` } });
   let connection: ReturnType<typeof initializeSessionClientConnection> | undefined;
-  let nativeHost: ReturnType<typeof createNativeAgentSessionExecutionRunHostRuntime> | undefined;
+  let nativeHost: ReturnType<typeof createNativeAgentSessionInteractionHostRuntime> | undefined;
   try {
     await resolver({ mcpServerCatalog: true });
     const operation = resolver.readOperationContext();
@@ -75,7 +75,7 @@ it('captured Account socket and reconnect row changes update Session and Run pol
       return projectMcpToolLaunchPolicies({ catalog: current?.status === 'ready' ? current.catalog : { v: 1, servers: [], bindings: [] },
         mcpServerIdentities: getMcpToolContext().mcpServerIdentities, control: { off: 'blocked', approval: 'native' }, permissionMode: 'default' });
     };
-    nativeHost = createNativeAgentSessionExecutionRunHostRuntime({
+    nativeHost = createNativeAgentSessionInteractionHostRuntime({
       // Agent SDK and Session transport are fixtures. The captured Account,
       // context composition, projection and Session configuration owner are real.
       runtime: { sessions: { async open() { return { watch() { return { dispose() {} }; }, async send() { return { status: 'admitted' }; }, async dispose() {},
@@ -83,7 +83,7 @@ it('captured Account socket and reconnect row changes update Session and Run pol
       lease: { pluginId: 'acme.foreign', pluginVersion: '1.0.0', agentId: 'acme.foreign/agent', localAgentId: 'agent', occurrenceId: 'foreign-native-run', isCurrent: () => true },
       options: { cwd: '/repo', runId: 'foreign-native-run', backendId: 'acme.foreign/agent', scope: 'session_owned', permissionMode: 'default',
         configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
-        start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral' } }, supportsResume: false,
+        start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral' } }, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false, configuration: true },
       createSessionContext: async ({ services, signal }) => ({ ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),
         mcpToolPolicy: projectPolicy(), subscribeMcpToolPolicy: listener => operation.subscribeMcpCatalog(() => {
           const policy = projectPolicy(); if (policy) listener(policy);

@@ -8,7 +8,6 @@ const base: ExecutionRunSessionAdapterInput = {
     scope: 'detached', hasParentSessionCustody: false,
     agentExposesSessionRuntime: true, agentExposesDetachedConversation: true,
     sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' },
-    intent: 'agent', runClass: 'long_lived', retentionPolicy: 'resumable',
 };
 
 describe('selected execution surface Role policy', () => {

@@ -240,6 +240,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         loadedGoalServers.add(webSockets);
         error = options.threadStartFailure;
         result = { model: options.threadStartModel ?? 'fixture-model', thread: { id: 'fresh-thread', turns: [] }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low' };
+      } else if (message.method === 'thread/fork' && params.threadId === 'source-thread') {
+        result = { thread: { id: 'forked-thread', turns: [] } };
       } else if (message.method.startsWith('thread/goal/')) {
         // An independent native control process can find only a persisted rollout.
         if (options.goalFailure) error = options.goalFailure;

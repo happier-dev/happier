@@ -55,7 +55,6 @@ import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 
 import {
     createNativeAgentExecutionRunHostRuntime,
-    createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
     type NativeAgentSessionContextLeaseFactory,
 } from './nativeAgentExecutionRun';
@@ -114,13 +113,8 @@ it('keeps finite native cleanup and its credentials alive after host terminal re
 });
 
 it.each([
-    { retained: false, selectedModelSupportsStructuredOutput: true },
-    { retained: false, selectedModelSupportsStructuredOutput: false },
-    { retained: false, selectedModelSupportsStructuredOutput: undefined },
-    { retained: true, selectedModelSupportsStructuredOutput: true },
-    { retained: true, selectedModelSupportsStructuredOutput: false },
-    { retained: true, selectedModelSupportsStructuredOutput: undefined },
-])('uses a native output constraint only for a supported selected model (retained=$retained, supported=$selectedModelSupportsStructuredOutput)', async ({ retained, selectedModelSupportsStructuredOutput }) => {
+    true, false, undefined,
+])('uses a native output constraint only for a supported selected model (support=%s)', async (selectedModelSupportsStructuredOutput) => {
     const native = createNativeSessionBoundary();
     const outputSchema = { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'], additionalProperties: false } satisfies PluginJsonSchemaV2;
     const hostParams = {
@@ -132,14 +126,13 @@ it.each([
             start: { intent: 'review', runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const, structuredInput: { v: 1 as const } } },
         createSessionContext: (({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} })) satisfies NativeAgentSessionContextLeaseFactory,
     };
-    const host = retained
-        ? createNativeAgentSessionInteractionHostRuntime({ ...hostParams, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } })
-        : createNativeAgentSessionExecutionRunHostRuntime({ ...hostParams, supportsResume: false });
+    const host = createNativeAgentSessionInteractionHostRuntime({
+        ...hostParams, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+    });
     try {
         const { runtimeId } = await host.provisionRuntime();
         await expect(host.deliverInput(runtimeId, { text: 'Review with prompt fallback.', outputSchema })).resolves.toMatchObject({ status: 'admitted' });
         expect(native.inputs[0]?.input).toEqual({ text: 'Review with prompt fallback.',
-            ...(!retained ? { structuredInput: { v: 1 } } : {}),
             ...(selectedModelSupportsStructuredOutput === true ? { outputSchema } : {}) });
     } finally { await host.dispose(); }
 });
@@ -175,7 +168,8 @@ it.each(['session', 'detached', 'execution-only'] as const)(
         const intentInput = { engineId: 'native', engineIds: ['native'], instructions: 'Inspect the changed code',
             changeType: 'uncommitted', base: { kind: 'none' } };
         const prompt = buildStandardReviewPrompt({ instructions: 'Inspect the changed code', intentInput });
-        for (const admission of ['provision', 'delivery'] as const) {
+        const entryPoints = facet === 'session' ? ['delivery'] as const : ['provision', 'delivery'] as const;
+        for (const admission of entryPoints) {
             // A valid explicit media envelope is the known-good control for this boundary.
             for (const structuredInput of [{ v: 1 } as const, undefined]) {
                 const inputs: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput[] = [];
@@ -208,14 +202,15 @@ it.each(['session', 'detached', 'execution-only'] as const)(
                     runtime, supportsResume: false,
                     lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
                         localAgentId: 'default', occurrenceId: 'review-input-fixture', isCurrent: () => true },
-                    options: { cwd: '/repo', runId: 'review-input-run', scope: 'detached' as const,
+                    options: { cwd: '/repo', runId: 'review-input-run', scope: facet === 'session' ? 'session_owned' as const : 'detached' as const,
                         backendId: 'acme.native/default', permissionMode: 'read_only' as const,
                         start: { intent: 'review' as const, intentInput,
                             ...(structuredInput ? { structuredInput } : {}),
                             runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } },
                 };
                 const host = facet === 'session'
-                    ? createNativeAgentSessionExecutionRunHostRuntime({ ...common,
+                    ? createNativeAgentSessionInteractionHostRuntime({ ...common,
+                        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
                         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                     })
                     : createNativeAgentExecutionRunHostRuntime({ ...common,
@@ -224,20 +219,21 @@ it.each(['session', 'detached', 'execution-only'] as const)(
                 try {
                     await host.provisionRuntime(admission === 'provision' ? { initialPrompt: prompt } : undefined);
                     if (admission === 'delivery') {
-                        await expect(host.deliverInput('review-input-run', { text: prompt })).resolves.toMatchObject({ status: 'admitted' });
+                        await expect(host.deliverInput('review-input-run', {
+                            text: prompt,
+                            ...(facet === 'session' && structuredInput ? { structuredInput } : {}),
+                        })).resolves.toMatchObject({ status: 'admitted' });
                     }
                     expect(inputs).toEqual([{ text: prompt,
                         ...(structuredInput ? { structuredInput } : facet === 'execution-only' ? { structuredInput: intentInput } : {}),
                     }]);
-                    expect(inputs[0]?.text).toContain('Inspect the changed code');
-                    expect(inputs[0]?.text).toContain('uncommitted');
                 } finally { await host.dispose(); }
             }
         }
     },
 );
 
-it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
+it.each(['retained-session', 'detached', 'execution-only'] as const)(
     'delivers ordinary Review transcript input through %s', async (facet) => {
         for (const admission of ['provision', 'delivery'] as const) {
             const inputs: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput[] = [];
@@ -262,7 +258,7 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
                     async dispose() {},
                 };
             } };
-            const runtime: AgentRuntime = facet === 'session' || facet === 'retained-session'
+            const runtime: AgentRuntime = facet === 'retained-session'
                 ? { sessions: { async open(request) {
                     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
                     let sequence = 0;
@@ -287,16 +283,14 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
             const common = { runtime, supportsResume: false,
                 lease: { pluginId: 'acme.private', pluginVersion: '1.0.0', agentId: 'acme.private/default',
                     localAgentId: 'default', occurrenceId: 'private-review', isCurrent: () => true },
-                options: { cwd: '/repo', runId: 'private-review', scope: 'detached' as const,
+                options: { cwd: '/repo', runId: 'private-review', scope: facet === 'retained-session' ? 'session_owned' as const : 'detached' as const,
                     backendId: 'acme.private/default', permissionMode: 'read_only',
                     start: { intent: 'review' as const, runClass: 'bounded' as const, retentionPolicy: 'ephemeral' as const } } };
             const host = facet === 'retained-session'
                 ? createNativeAgentSessionInteractionHostRuntime({ ...common, createSessionContext,
                     sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } })
-                : facet === 'session'
-                    ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, createSessionContext })
-                    : createNativeAgentExecutionRunHostRuntime({ ...common, resolveStructuredInputForDispatch,
-                        ...(facet === 'detached' ? { executionRunContextV1: detached, retainedConversation: true } : {}) });
+                : createNativeAgentExecutionRunHostRuntime({ ...common, resolveStructuredInputForDispatch,
+                    ...(facet === 'detached' ? { executionRunContextV1: detached, retainedConversation: true } : {}) });
             const authoredInput = { text: 'Review the implementation against the request.\n\nSource Session transcript (partial):\nPreserve the original behavior.' };
             host.subscribeRuntimeEvents?.(event => { observedEvents.push(event); });
             try {
@@ -311,14 +305,10 @@ it.each(['session', 'retained-session', 'detached', 'execution-only'] as const)(
                         kind: 'transcript-message-committed', text: authoredInput.text,
                     }));
                 }
-                // A bounded Session Run has one active input; retained Sessions
-                // and finite execution runtimes expose ordinary follow-up sends.
-                if (facet !== 'session') {
-                    await expect(host.deliverInput('private-review', { text: 'Clarification: include the regression tests.' }, { localId: 'review-follow-up' }))
-                        .resolves.toMatchObject({ status: 'admitted' });
-                    expect(inputs).toHaveLength(2);
-                    expect(inputs[1]?.text).toBe('Clarification: include the regression tests.');
-                }
+                await expect(host.deliverInput('private-review', { text: 'Clarification: include the regression tests.' }, { localId: 'review-follow-up' }))
+                    .resolves.toMatchObject({ status: 'admitted' });
+                expect(inputs).toHaveLength(2);
+                expect(inputs[1]?.text).toBe('Clarification: include the regression tests.');
             } finally { await host.dispose(); }
         }
     },
@@ -516,11 +506,11 @@ it.each([
     }
 });
 
-it.each(['finite', 'retained'] as const)('persists the corrected Pi artifact through the %s native Run adapter', async (kind) => {
+it('persists the corrected Pi artifact from a bounded Session-derived Run', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-pi-corrected-artifact-'));
     vi.stubEnv('HAPPIER_HOME_DIR', root);
     reloadConfiguration();
-    const runId = `pi-artifact-${kind}`;
+    const runId = 'pi-artifact';
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     let sequence = 0;
     const projector = createPiRuntimeEventProjector();
@@ -566,9 +556,9 @@ it.each(['finite', 'retained'] as const)('persists the corrected Pi artifact thr
         createSessionContext: ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
             createVoiceSessionContextLease({ services, signal, async dispose() {} }),
     };
-    const host = kind === 'finite'
-        ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: false })
-        : createNativeAgentSessionInteractionHostRuntime({ ...common, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } });
+    const host = createNativeAgentSessionInteractionHostRuntime({
+        ...common, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    });
     const { runtimeId } = await host.provisionRuntime();
     const ctrl: ExecutionRunBackendController = {
         kind: 'backend', controllerOccurrenceId: 'pi-artifact-controller', backend: host, backendSupportsResume: false, runtimeId,
@@ -684,7 +674,7 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     } finally { unsubscribe(); await host.dispose(); }
 });
 
-it.each(['bounded', 'retained', 'finite'] as const)('follows the child native source in its own %s Run context', async kind => {
+it.each(['bounded', 'long_lived'] as const)('follows the child native source in its own %s Run context', async runClass => {
     const observed: unknown[] = [];
     const runWrites = vi.fn(async () => ({ persisted: true, delivered: true }));
     const runUserWrites = vi.fn(async () => ({ persisted: true, delivered: true }));
@@ -717,9 +707,8 @@ it.each(['bounded', 'retained', 'finite'] as const)('follows the child native so
         };
     } } };
     const host = createVoiceSessionRuntimeThroughNativeFactory({ runtime, modelId: 'child-model',
-        capabilities: { open: ['create'], delivery: kind === 'finite' ? ['steer'] : ['newTurn'], cancel: false },
-        start: { intent: 'delegate', runClass: kind === 'retained' ? 'long_lived' : 'bounded',
-            retentionPolicy: kind === 'retained' ? 'resumable' : 'ephemeral', ioMode: 'streaming' },
+        capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        start: { intent: 'delegate', runClass, retentionPolicy: runClass === 'long_lived' ? 'resumable' : 'ephemeral', ioMode: 'streaming' },
         session: { sessionId: 'session-parent', getMetadataSnapshot: () => ({ path: '/repo' }),
             updateMetadata: vi.fn(), updateAgentState: vi.fn(), enqueueAgentMessageCommitted: parentWrites,
             async fetchCommittedTranscriptLocalIdBaseline(input: { signal?: AbortSignal; deadlineAtMs?: number }) {
@@ -760,7 +749,7 @@ it.each(['bounded', 'retained', 'finite'] as const)('follows the child native so
         await host.provisionRuntime();
         await host.deliverInput('host-voice-run', { text: 'Follow child output' });
         await host.waitForTurnCompletion?.();
-        expect(observed).toEqual([{ providerSessionId: 'native-child', sourceId: 'child-source', row: sourceRow, phase: 'initial_replay' }]);
+        expect(observed).toMatchObject([{ providerSessionId: 'native-child', sourceId: 'child-source', row: sourceRow, phase: 'initial_replay' }]);
         expect(runWrites).toHaveBeenCalledOnce();
         expect(runWrites).toHaveBeenCalledWith('acme.voice/agents/default',
             expect.objectContaining({ type: 'message', message: 'Child source display' }),
@@ -768,12 +757,10 @@ it.each(['bounded', 'retained', 'finite'] as const)('follows the child native so
         expect(parentWrites).not.toHaveBeenCalled();
         expect(runUserWrites).toHaveBeenCalledWith('Child input', expect.objectContaining({ localId: 'child-input' }));
         expect(nativeContext?.session.id).toBe('session-parent');
-        if (kind === 'retained') {
-            const lost = new Error('child source channel lost');
-            failSource(lost);
-            await expect(sourceBinding?.failure).resolves.toBe(lost);
-            expect(nativeContext?.signal.aborted).toBe(false);
-        }
+        const lost = new Error('child source channel lost');
+        failSource(lost);
+        await expect(sourceBinding?.failure).resolves.toBe(lost);
+        expect(nativeContext?.signal.aborted).toBe(false);
     } finally { await host.dispose(); }
     expect(disposedFollow).toHaveBeenCalledOnce();
 });
@@ -793,7 +780,7 @@ const VOICE_INTERACTION_SESSION_CAPABILITIES: AgentSessionCapabilities = {
     cancel: true,
 };
 
-it.each(['finite', 'retained'] as const)('isolates %s child hook resources from the live parent Session', async kind => {
+it('isolates child Run hook resources from the live parent Session', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-child-run-hooks-'));
     const hooks = createSessionHooksService({ happyHomeDir, hasCapability: capability => capability === 'sessionHooks' });
     const identity = { providerId: 'acme.voice/agents/default', sessionId: 'session-parent',
@@ -817,15 +804,15 @@ it.each(['finite', 'retained'] as const)('isolates %s child hook resources from 
         runtime,
         lease: { pluginId: 'acme.voice', pluginVersion: '1.0.0', agentId: 'acme.voice/agents/default',
             localAgentId: 'default', occurrenceId: 'hook-fixture', isCurrent: () => true },
-        options: { cwd: '/repo', runId: `run-hooks-${kind}`, scope: 'session_owned' as const,
+        options: { cwd: '/repo', runId: 'run-hooks', scope: 'session_owned' as const,
             backendId: 'acme.voice/agents/default', permissionMode: 'no_tools' as const,
             start: { intent: 'scm_diff_summary' as const, runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const } },
         createSessionContext: ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
             createVoiceSessionContextLease({ services, signal, sessionHooks: hooks, async dispose() {} }),
     };
-    const host = kind === 'finite'
-        ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: false })
-        : createNativeAgentSessionInteractionHostRuntime({ ...common, sessionCapabilities: VOICE_INTERACTION_SESSION_CAPABILITIES });
+    const host = createNativeAgentSessionInteractionHostRuntime({
+        ...common, sessionCapabilities: VOICE_INTERACTION_SESSION_CAPABILITIES,
+    });
     try {
         await host.provisionRuntime({ initialPrompt: 'Propose commits without tools.' });
         expect(child.server).not.toBeNull();
@@ -1456,32 +1443,24 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             capabilities: VOICE_INTERACTION_SESSION_CAPABILITIES,
         });
 
-        // A finite Session-derived Run is not interactive and must not project one.
-        const finite = createNativeAgentSessionExecutionRunHostRuntime({
-            runtime,
-            lease: { pluginId: 'acme.voice', pluginVersion: '1.0.0', agentId: 'acme.voice/agents/default',
-                localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true },
-            options: { cwd: '/repo', runId: 'run-finite', scope: 'session_owned', backendId: 'acme.voice/agents/default',
-                permissionMode: 'read_only', start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
-            supportsResume: false,
-            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
-        });
-        expect(finite.interaction).toBeUndefined();
         await retained.dispose();
-        await finite.dispose();
     });
 
     it.each([
-        { kind: 'create' as const, resumeRuntimeId: undefined },
-        { kind: 'resume' as const, resumeRuntimeId: 'provider-checkpoint-1' },
-    ])('carries the exact Session MCP binding through the public finite Run request on $kind', async ({
+        { kind: 'create' as const, resumeRuntimeId: undefined, strict: false },
+        { kind: 'create' as const, resumeRuntimeId: undefined, strict: true },
+        { kind: 'resume' as const, resumeRuntimeId: 'provider-checkpoint-1', strict: false },
+        { kind: 'resume' as const, resumeRuntimeId: 'provider-checkpoint-1', strict: true },
+    ])('carries the MCP binding and policy through Session open on $kind (strict=$strict)', async ({
         kind,
         resumeRuntimeId,
+        strict,
     }) => {
         const opened: AgentSessionOpenRequest[] = [];
         const mcpServers = Object.freeze({
             review: Object.freeze({ command: '/managed/review-mcp', args: Object.freeze(['--stdio']) }),
         });
+        const mcpToolPolicy = { review: { unlisted: 'ask', tools: { read: 'allow', write: 'off' } } } as const;
         const runtime: AgentRuntime = { sessions: { async open(request) {
             opened.push(request);
             return {
@@ -1490,7 +1469,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 async dispose() {},
             };
         } } };
-        const host = createNativeAgentSessionExecutionRunHostRuntime({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime,
             lease: {
                 pluginId: 'acme.finite',
@@ -1508,10 +1487,12 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 permissionMode: 'read_only',
                 start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' },
             },
-            supportsResume: kind === 'resume',
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             createSessionContext: ({ services, signal }) => ({
                 ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                 mcpServers,
+                mcpServersStrictMode: strict,
+                mcpToolPolicy,
             }),
         });
 
@@ -1525,12 +1506,14 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             sessionId: 'session-parent',
             cwd: '/repo',
             mcpServers,
+            mcpServersStrictMode: strict,
+            mcpToolPolicy,
             ...(resumeRuntimeId ? { providerSessionId: resumeRuntimeId } : {}),
         });
         await host.dispose();
     });
 
-    it('exposes exact Session-context permission cleanup through the finite host runtime', async () => {
+    it('exposes exact Run-scoped permission cleanup through the shared Session host', async () => {
         const abortPendingPermissionRequests = vi.fn(async () => undefined);
         const createSessionContext = Object.assign(
             ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
@@ -1542,13 +1525,13 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             watch() { return { dispose() {} }; },
             async dispose() {},
         }; } } };
-        const host = createNativeAgentSessionExecutionRunHostRuntime({
+        const host = createNativeAgentSessionInteractionHostRuntime({
             runtime,
             lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/default',
                 localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true },
             options: { cwd: '/repo', runId: 'run-permission-cleanup', scope: 'session_owned', backendId: 'acme.finite/default',
                 permissionMode: 'default', start: { intent: 'delegate', runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral' } },
-            supportsResume: false,
+            sessionCapabilities: VOICE_INTERACTION_SESSION_CAPABILITIES,
             createSessionContext,
         });
 
@@ -1559,51 +1542,34 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
     });
 
     it('prevents a finite Session-derived Run from publishing the parent Session work state', async () => {
-        const publishParentWorkState = vi.fn(async () => ({
-            status: 'applied' as const,
-            revision: 'parent-work-state-1',
-            sourceSequence: 1,
-        }));
-        let openedContext: AgentSessionRuntimeContext | null = null;
+        let workState: AgentSessionRuntimeContext['workState'] | undefined;
         const runtime: AgentRuntime = { sessions: { async open(_request, context) {
-            openedContext = context;
+            workState = context.workState;
             return {
                 async send() { return { status: 'admitted' as const }; },
                 watch() { return { dispose() {} }; },
                 async dispose() {},
             };
         } } };
-        const host = createNativeAgentSessionExecutionRunHostRuntime({
-            runtime,
-            lease: { pluginId: 'acme.finite', pluginVersion: '1.0.0', agentId: 'acme.finite/default',
-                localAgentId: 'default', occurrenceId: 'fixture-occurrence', isCurrent: () => true },
-            options: { cwd: '/repo', runId: 'run-finite-work-state', scope: 'session_owned', backendId: 'acme.finite/default',
-                permissionMode: 'read_only', start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
-            supportsResume: false,
-            createSessionContext: ({ services, signal }) => {
-                const parent = createVoiceSessionContextLease({ services, signal, async dispose() {} });
-                return {
-                    ...parent,
-                    context: Object.freeze({
-                        ...parent.context,
-                        workState: Object.freeze({
-                            publisher: () => Object.freeze({ publish: publishParentWorkState }),
-                        }),
-                    }),
-                };
-            },
+        const host = createVoiceSessionRuntimeThroughNativeFactory({
+            runtime, modelId: 'fixture-model',
+            capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+            start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response' },
         });
 
-        await host.provisionRuntime();
-        await host.deliverInput('run-finite-work-state', { text: 'inspect without parent publication' });
-        const publication = await openedContext!.workState.publisher('finite-run').publish({} as never);
-
-        expect(publication).toMatchObject({
-            status: 'unavailable',
-            diagnostic: { code: 'agent_run_session_projection_unavailable' },
-        });
-        expect(publishParentWorkState).not.toHaveBeenCalled();
-        await host.dispose();
+        try {
+            await host.provisionRuntime();
+            expect(workState).toBeDefined();
+            const publication = await workState!.publisher('finite-run').publish({
+                sourceSequence: 1, observedAtMs: 1, items: [],
+            });
+            expect(publication).toMatchObject({
+                status: 'unavailable',
+                diagnostic: { code: 'agent_run_session_projection_unavailable' },
+            });
+        } finally {
+            await host.dispose();
+        }
     });
 
     it('waits for native cancellation before admitting a bounded replacement', async () => {

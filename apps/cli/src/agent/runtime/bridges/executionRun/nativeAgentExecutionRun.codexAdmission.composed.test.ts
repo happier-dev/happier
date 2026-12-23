@@ -1,17 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentExecutionRunEvent, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/native.js';
 import { withCodexNativeAttachFixture, codexNativePreparationFailureCases, codexNativeRetryProviderBinding } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support.js';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine.js';
 import { createVoiceSessionContextLease } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
-import { createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime,
+import { createNativeAgentSessionInteractionHostRuntime,
   type NativeAgentSessionContextLeaseFactory } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/executionRun/hostRuntime/cleanup';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '@happier-dev/plugins-codex/agent/lifecycle/preflight/sessionControls';
-import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorCode } from '@/agent/runtime/bridges/executionRun/errors';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 
 // Isolate only the OS-user startup lock; the client, native admission and host
 // lifecycle owners execute against the fixture's real JSON-RPC socket.
@@ -20,8 +19,30 @@ vi.mock('node:os', async importOriginal => {
   return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
 });
 
-describe('native start admission through the host Run adapter', () => {
-  it.each(['finite', 'retained'] as const)('opens one Codex app-server fork through the %s Run adapter', async adapter => {
+async function openRetainedCodexRun(runId: string, cwd: string, session: AgentSessionRuntime) {
+  const host = createNativeAgentSessionInteractionHostRuntime({
+    lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex',
+      localAgentId: 'codex', occurrenceId: runId, isCurrent: () => true },
+    runtime: { sessions: { open: () => session } },
+    options: { cwd, runId, scope: 'session_owned', backendId: 'codex', permissionMode: 'read_only' },
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+    createSessionContext: ({ services, signal }) => {
+      const fixture = createVoiceSessionContextLease({ services, signal, async dispose() {} });
+      return { ...fixture, context: { ...fixture.context, agent: { id: 'codex' },
+        session: { ...fixture.context.session, id: 'actual-happier-session' } } };
+    },
+  });
+  try {
+    await host.provisionRuntime({ resumeRuntimeId: 'fresh-thread' });
+    return host;
+  } catch (error) {
+    await host.dispose();
+    throw error;
+  }
+}
+
+describe('native start admission through the retained Run owner', () => {
+  it('opens one Codex app-server fork through the retained Run owner', async () => {
     await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests }) => {
       const controller = new AbortController();
       const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
@@ -32,14 +53,14 @@ describe('native start admission through the host Run adapter', () => {
         } }, signal, async dispose() {} });
       const opened = vi.fn();
       const prepareReplay = vi.fn<() => Promise<void>>();
-      const runId = `side-question-fork-${adapter}`;
+      const runId = 'side-question-fork';
       const common = { runtime, createSessionContext, generationSignal: controller.signal,
         lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex', localAgentId: 'codex',
           occurrenceId: runId, isCurrent: () => true },
         options: { cwd: directory, runId, scope: 'session_owned' as const, backendId: 'codex',
           permissionMode: 'read_only', isolation: { env: launchEnvironment.values },
           configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
-            permissionIntent: { value: 'read-only' as const, updatedAtMs: 1 }, unlistedTools: 'deny' as const, options: {} },
+            permissionIntent: { value: 'read-only' as const, updatedAtMs: 1 }, options: {} },
           start: { intent: 'side_question' as const, runClass: 'bounded' as const, retentionPolicy: 'resumable' as const,
             sideQuestionNativeFork: {
               source: { sessionId: 'parent-session', providerSessionId: 'source-thread', cwd: directory },
@@ -48,9 +69,7 @@ describe('native start admission through the host Run adapter', () => {
           },
         },
       };
-      const host = adapter === 'finite'
-        ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true })
-        : createNativeAgentSessionInteractionHostRuntime({ ...common,
+      const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
           sessionCapabilities: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: true } });
       try {
         await host.provisionRuntime();
@@ -67,10 +86,7 @@ describe('native start admission through the host Run adapter', () => {
     });
   });
 
-  it.each([
-    { adapter: 'finite', kind: 'create' }, { adapter: 'finite', kind: 'resume' },
-    { adapter: 'retained', kind: 'create' }, { adapter: 'retained', kind: 'resume' },
-  ] as const)('bounds custom Provider retries through the $adapter Session-owned Run entry ($kind)', async ({ adapter, kind }) => {
+  it.each(['create', 'resume'] as const)('bounds custom Provider retries through the Session-owned Run entry (%s)', async kind => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     const modelProvider = 'happier_0123456789abcdef0123456789abcdef';
     const providerBinding = codexNativeRetryProviderBinding();
@@ -83,7 +99,7 @@ describe('native start admission through the host Run adapter', () => {
         createVoiceSessionContextLease({ services: { ...services, exec, logger: {
           ...logger, info() {}, error() {},
         } }, signal, async dispose() {} });
-      const runId = `custom-retry-${adapter}-${kind}`;
+      const runId = `custom-retry-${kind}`;
       const common = { runtime, createSessionContext, generationSignal: controller.signal,
         lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex', localAgentId: 'codex',
           occurrenceId: runId, isCurrent: () => true },
@@ -94,9 +110,7 @@ describe('native start admission through the host Run adapter', () => {
           start: { intent: 'delegate' as const, runClass: 'bounded' as const,
             retentionPolicy: 'resumable' as const } },
       };
-      const host = adapter === 'finite'
-        ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true })
-        : createNativeAgentSessionInteractionHostRuntime({ ...common,
+      const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
           sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } });
       try {
         const { runtimeId } = await host.provisionRuntime(kind === 'resume' ? { resumeRuntimeId: 'fresh-thread' } : undefined);
@@ -132,13 +146,10 @@ describe('native start admission through the host Run adapter', () => {
       const session = createCodexNativeAppServerSessionRuntime(runtime, 'actual-happier-session');
       const events: AgentSessionRuntimeEvent[] = [];
       session.watch(event => events.push(event));
-      const run = await createExecutionRunHostBackendFromSessionRuntime({
-        request: { kind: 'resume', runId: 'preparation-cause-run', cwd: directory,
-          profile: { pluginId: 'happier.agent.codex', localId: 'codex' }, checkpointId: 'fresh-thread' },
-        sessionId: 'actual-happier-session', openSession: () => session,
-      });
+      const runId = 'preparation-cause-run';
+      const run = await openRetainedCodexRun(runId, directory, session);
       try {
-        const result = await run.send({ text: 'PRIVATE_PROMPT' }, { localInputId: 'preparation-input' });
+        const result = await run.deliverInput(runId, { text: 'PRIVATE_PROMPT' }, { localId: 'preparation-input' });
         expect(result).toMatchObject({ status: 'rejected', diagnostic: {
           code, details: { failureCause: { phase } },
         } });
@@ -165,40 +176,34 @@ describe('native start admission through the host Run adapter', () => {
       const failed = new Promise<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>>(resolve => {
         runtime.watch(event => { if (event.kind === 'turn-failed') resolve(event); });
       });
-      const run = await createExecutionRunHostBackendFromSessionRuntime({
-        request: { kind: 'resume', runId: 'native-auth-run', cwd: directory,
-          profile: { pluginId: 'happier.agent.codex', localId: 'codex' }, checkpointId: 'fresh-thread' },
-        sessionId: 'actual-happier-session', openSession: () => runtime,
-      });
-      const runFailed = new Promise<Extract<AgentExecutionRunEvent, { kind: 'run-failed' }>>(resolve => {
-        run.watch(event => { if (event.kind === 'run-failed') resolve(event); });
-      });
-      await expect(run.send({ text: 'hello' }, { localInputId: 'native-auth-input' }))
-        .resolves.toMatchObject({ status: 'admitted' });
-      const turnStart = requests.find(request => request.method === 'turn/start');
-      emitNotification('turn/completed', { threadId: turnStart?.params.threadId, turn: {
-        id: 'turn-1', status: 'failed', error: {
-          message: 'Missing bearer or basic authentication in header. PRIVATE_BODY',
-          codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
-        },
-      } });
-      const event = await failed;
-      expect(event.diagnostic).toMatchObject({ code: 'provider_endpoint_auth_required',
-        message: 'Sign in to Codex or choose a Codex account.', details: { source: 'auth_error',
-          failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } } });
-      const runEvent = await runFailed;
-      expect(runEvent.diagnostic).toMatchObject({ code: 'provider_endpoint_auth_required' });
-      const publicError = projectExecutionRunError(createExecutionRunDiagnosticError(runEvent.diagnostic, 1, 'codex'));
-      expect(publicError).toMatchObject({ code: 'provider_endpoint_auth_required', runtimeIssueV1: {
-        code: 'provider_endpoint_auth_required', source: 'auth_error',
-        failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
-      } });
-      expect(JSON.stringify(publicError)).not.toContain('PRIVATE_');
-      expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
-      await run.dispose();
+      const runId = 'native-auth-run';
+      const run = await openRetainedCodexRun(runId, directory, runtime);
+      try {
+        await expect(run.deliverInput(runId, { text: 'hello' }, { localId: 'native-auth-input' }))
+          .resolves.toMatchObject({ status: 'admitted' });
+        const completion = run.waitForTurnCompletion!().catch((error: unknown) => error);
+        const turnStart = requests.find(request => request.method === 'turn/start');
+        emitNotification('turn/completed', { threadId: turnStart?.params.threadId, turn: {
+          id: 'turn-1', status: 'failed', error: {
+            message: 'Missing bearer or basic authentication in header. PRIVATE_BODY',
+            codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+          },
+        } });
+        const event = await failed;
+        expect(event.diagnostic).toMatchObject({ code: 'provider_endpoint_auth_required',
+          message: 'Sign in to Codex or choose a Codex account.', details: { source: 'auth_error',
+            failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } } });
+        const publicError = projectExecutionRunError(await completion);
+        expect(publicError).toMatchObject({ code: 'provider_endpoint_auth_required', runtimeIssueV1: {
+          code: 'provider_endpoint_auth_required', source: 'auth_error',
+          failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
+        } });
+        expect(JSON.stringify(publicError)).not.toContain('PRIVATE_');
+        expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
+      } finally { await run.dispose(); }
     }, { turnIdForStart: () => 'turn-1' });
   });
-  it.each(['finite', 'retained'] as const)('reports the prepared %s Run prefix reservation at the provider scalar boundary', async kind => {
+  it('reports the prepared Run prefix reservation at the provider scalar boundary', async () => {
     const readMaxInputUnicodeCharacters = () => CODEX_PREFLIGHT_SESSION_CONTROLS.resolveMaxInputUnicodeCharacters({ accountSettings: null });
     const limit = readMaxInputUnicodeCharacters();
     if (limit === null) throw new Error('Native Codex input capacity is unavailable');
@@ -219,16 +224,15 @@ describe('native start admission through the host Run adapter', () => {
         };
         const common = { runtime, createSessionContext, readMaxInputUnicodeCharacters, generationSignal: controller.signal,
           lease: { pluginId: 'happier.agent.codex', pluginVersion: '0.0.0', agentId: 'codex', localAgentId: 'codex',
-            occurrenceId: `budget-${kind}-${overflow}`, isCurrent: () => true },
-          options: { cwd: directory, runId: `budget-${kind}-${overflow}`, scope: 'session_owned' as const, backendId: 'codex',
+            occurrenceId: `budget-${overflow}`, isCurrent: () => true },
+          options: { cwd: directory, runId: `budget-${overflow}`, scope: 'session_owned' as const, backendId: 'codex',
             permissionMode: 'read_only', isolation: { env: launchEnvironment.values },
             configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
               permissionIntent: { value: 'read-only' as const, updatedAtMs: 1 }, options: {} },
-            start: { intent: 'review' as const, runClass: kind === 'finite' ? 'bounded' as const : 'long_lived' as const,
+            start: { intent: 'review' as const, runClass: 'bounded' as const,
               retentionPolicy: 'resumable' as const } },
         };
-        const nativeHost = kind === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true })
-          : createNativeAgentSessionInteractionHostRuntime({ ...common,
+        const nativeHost = createNativeAgentSessionInteractionHostRuntime({ ...common,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } });
         const host = createLazyExecutionRunHostRuntime({ resolveRuntime: async () =>
           withExecutionRunHostRuntimeCleanup(nativeHost, async () => {}) });
@@ -247,10 +251,8 @@ describe('native start admission through the host Run adapter', () => {
           const delivery = host.deliverInput(runtimeId, input);
           if (!overflow) {
             await expect(delivery).resolves.toMatchObject({ status: 'admitted' });
-          } else if (kind === 'retained') {
-            await expect(delivery).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'provider_input_too_large' } });
           } else {
-            await expect(delivery.then(() => null, readExecutionRunErrorCode)).resolves.toBe('provider_input_too_large');
+            await expect(delivery).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'provider_input_too_large' } });
           }
           const turnStarts = requests.filter(request => request.method === 'turn/start');
           expect(turnStarts).toHaveLength(1);
@@ -284,34 +286,28 @@ describe('native start admission through the host Run adapter', () => {
         const observation = invariant.observe(event);
         if (observation.status === 'rejected') violations.push(observation.diagnostic.code);
       });
-      const run = await createExecutionRunHostBackendFromSessionRuntime({
-        request: { kind: 'resume', runId: 'refused-run', cwd: directory,
-          profile: { pluginId: 'happier.agent.codex', localId: 'codex' }, checkpointId: 'fresh-thread' },
-        sessionId: 'actual-happier-session', openSession: () => session,
-      });
-      const runEvents: AgentExecutionRunEvent[] = [];
-      run.watch(event => runEvents.push(event));
+      const runId = 'refused-run';
+      const run = await openRetainedCodexRun(runId, directory, session);
       try {
-        const result = await run.send({ text: 'x'.repeat(characters),
+        const result = await run.deliverInput(runId, { text: 'x'.repeat(characters),
           ...(structuredInput ? { structuredInput } : {}),
-        }, { localInputId: 'exact-refused-input' });
+        }, { localId: 'exact-refused-input' });
         expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: reason,
           details: { providerErrorCode: code, method: 'turn/start', messageClass: 'JsonRpcApplicationError' } } });
         expect(events.filter(event => event.kind === 'input-rejected')).toEqual([
           expect.objectContaining({ inputIds: ['exact-refused-input'], retryable: false, diagnostic: result.diagnostic }),
         ]);
         expect(events.filter(event => ['input-accepted', 'input-custody-unknown', 'turn-start', 'turn-failed', 'runtime-ended'].includes(event.kind))).toEqual([]);
-        expect(runEvents.filter(event => ['run-start', 'run-complete', 'run-failed'].includes(event.kind))).toEqual([
-          expect.objectContaining({ kind: 'run-start' }),
-          expect.objectContaining({ kind: 'run-failed', diagnostic: result.diagnostic }),
-        ]);
+        const failure = await run.waitForTurnCompletion!().catch((error: unknown) => error);
+        const publicError = projectExecutionRunError(failure);
+        expect(publicError).toMatchObject({ code: reason });
         expect(invariant.read()).toMatchObject({ activeTurnId: null, knownTurnCount: 0, pendingAcceptedTurnCount: 0 });
         expect(violations).toEqual([]);
         expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
         const input = requests.find(request => request.method === 'turn/start')?.params.input;
         expect(Array.isArray(input) && input[0]?.text.length).toBe(characters);
         if (structuredInput) expect(input).toContainEqual({ type: 'skill', name: 'review', path: '/skills/review/SKILL.md' });
-        expect(JSON.stringify([events, runEvents, result])).not.toContain('PRIVATE_PROVIDER_DETAIL');
+        expect(JSON.stringify([events, publicError, result])).not.toContain('PRIVATE_PROVIDER_DETAIL');
         if (reason === 'provider_input_too_large') expect(result.diagnostic?.details).toMatchObject({ maxChars: 1_048_576, actualChars: characters });
       } finally { await run.dispose(); }
     }, { turnStartFailure: { code, message: 'PRIVATE_PROVIDER_DETAIL', data } });
@@ -334,7 +330,7 @@ describe('native start admission through the host Run adapter', () => {
         options: { cwd: directory, runId, scope: 'session_owned', backendId: 'codex',
           permissionMode: 'read_only', isolation: { env: launchEnvironment.values },
           configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
-            permissionIntent: { value: 'read-only', updatedAtMs: 1 }, unlistedTools: 'deny', options: {} },
+            permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} },
           start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
         sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
       });

@@ -7,7 +7,6 @@ import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registr
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import {
-    createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
     type NativeAgentSessionContextLeaseFactory,
 } from './nativeAgentExecutionRun';
@@ -19,7 +18,7 @@ type EventInput = AgentSessionRuntimeEvent extends infer E
 type RecoveryResult = Readonly<{ status: 'continue'; input: string; prepareResume(): Promise<AgentLaunchEnvironment | undefined> }>
     | Readonly<{ status: 'failed' }>;
 
-describe.each(['finite', 'retained'] as const)('native %s Run recovery before terminalization', kind => {
+describe('native Session Run recovery before terminalization', () => {
     function fixture(prepareRuntimeFailureRecovery: (input: Readonly<{
         diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
         providerSessionId: string; interruptedOriginId: string; signal: AbortSignal;
@@ -89,9 +88,9 @@ describe.each(['finite', 'retained'] as const)('native %s Run recovery before te
             };
         } } };
         const options = {
-            cwd: '/repo', runId: `recovery-${kind}`, scope: 'session_owned' as const,
+            cwd: '/repo', runId: 'native-recovery', scope: 'session_owned' as const,
             backendId: 'acme.recovery/default', permissionMode: 'read_only',
-            start: { intent: 'review', runClass: kind === 'finite' ? 'bounded' as const : 'long_lived' as const, retentionPolicy: 'resumable' as const },
+            start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'resumable' as const },
             prepareRuntimeFailureRecovery,
             ...(connectedServiceRuntimeTurnCompleted ? { connectedServiceRuntimeTurnCompleted } : {}),
             configuration: {
@@ -111,9 +110,8 @@ describe.each(['finite', 'retained'] as const)('native %s Run recovery before te
                 },
             }),
         };
-        const host = kind === 'finite'
-            ? createNativeAgentSessionExecutionRunHostRuntime({ ...common, supportsResume: true })
-            : createNativeAgentSessionInteractionHostRuntime({ ...common, sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, configuration: true } });
+        const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, configuration: true } });
         const messages: AgentMessage[] = [];
         host.subscribeMessages(message => messages.push(message));
         return { host, opens, sends, messages, disposals, nativeListeners, policyUpdates, publishPolicy() { policyListener?.({}); } };

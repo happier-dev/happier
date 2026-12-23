@@ -29,18 +29,19 @@ import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } f
 import { createExecutionRunHostBackendFromConversationRuntime, type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunOpenRequest, type AgentExecutionRunConversationEventV1, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { createExecutionRunHostBackendFromSessionRuntime } from '@/agent/runtime/bridges/executionRun/sessionAdapter';
+import { createVoiceSessionContextLease } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
+import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createCodexAppServerRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime';
 import { createCodexNativeAppServerClient } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
 import { createCodexNativeAppServerSessionRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/native';
-import type { AgentSessionRuntimeEvent, AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { MachineAdmissionVerifyResponseV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
-import { createNativeAgentExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -410,6 +411,24 @@ it('refuses shared Machine launch without requester custody before using the ins
   expect(h.nativeEffects()).toBe(0);
 });
 
+async function openRetainedProjectRun(session: AgentSessionRuntime, cwd: string) {
+  const host = createNativeAgentSessionInteractionHostRuntime({
+    runtime: { sessions: { open: () => session } },
+    lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'codex', localAgentId: 'codex',
+      occurrenceId: 'run', isCurrent: () => true },
+    options: { cwd, runId: 'run', scope: 'session_owned', backendId: 'codex', permissionMode: 'read_only' },
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+    createSessionContext: ({ services, signal }) => {
+      const fixture = createVoiceSessionContextLease({ services, signal, async dispose() {} });
+      return { ...fixture, context: { ...fixture.context, agent: { id: 'codex' },
+        session: { ...fixture.context.session, id: 'session' } } };
+    },
+  });
+  onTestFinished(() => host.dispose());
+  await host.provisionRuntime({ resumeRuntimeId: 'thread' });
+  return host;
+}
+
 it('retains a known host executable-resolution refusal before native input dispatch', async () => {
   const controller = new AbortController();
   onTestFinished(() => controller.abort());
@@ -427,11 +446,8 @@ it('retains a known host executable-resolution refusal before native input dispa
       transport: { kind: 'daemonProxy' }, signal: controller.signal }),
   } });
   const native = createCodexNativeAppServerSessionRuntime(runtime, 'session');
-  const host = await createExecutionRunHostBackendFromSessionRuntime({ sessionId: 'session', openSession: () => native,
-    request: { kind: 'resume', checkpointId: 'thread', runId: 'run', cwd: process.cwd(),
-      profile: { pluginId: 'acme.agent', localId: 'delegate' } } });
-  onTestFinished(() => host.dispose());
-  const result = await host.send({ text: 'Start' }, { localInputId: 'input' });
+  const host = await openRetainedProjectRun(native, process.cwd());
+  const result = await host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
   expect(executableDispatches).toBe(0);
   expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'plugin_exec_system_tool_resolution_unavailable' } });
 });
@@ -474,23 +490,24 @@ it.each(['before_launch', 'after_dispatch'] as const)('preserves native input cu
     h.retireRunner();
     await expect(h.launch()).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
   }
-  const host = await createExecutionRunHostBackendFromSessionRuntime({ sessionId: 'session', openSession: () => native,
-    request: { kind: 'resume', checkpointId: 'thread', runId: 'run', cwd: h.cwd,
-      profile: { pluginId: 'acme.agent', localId: 'delegate' } } });
-  const runEvents: AgentExecutionRunEvent[] = [];
-  host.watch(event => runEvents.push(event));
-  onTestFinished(() => host.dispose());
-  const result = await host.send({ text: 'Start' }, { localInputId: 'input' });
+  const host = await openRetainedProjectRun(native, h.cwd);
+  const outcomes: SessionProviderInputOutcome[] = [];
+  const unsubscribe = host.subscribeProviderInputOutcomes?.(outcome => outcomes.push(outcome));
+  onTestFinished(() => unsubscribe?.());
+  const result = await host.deliverInput('run', { text: 'Start' }, { localId: 'input' });
   expect(result, nativeMethods.join(', ')).toMatchObject(phase === 'before_launch'
     ? { status: 'rejected', diagnostic: { code: 'project_requester_credentials_unavailable' } }
     : { status: 'unavailable', diagnostic: { code: 'codex_send_outcome_unknown' } });
   expect(turnDispatched, nativeMethods.join(', ')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-custody-unknown')).toBe(phase === 'after_dispatch');
   expect(events.some(event => event.kind === 'input-accepted')).toBe(false);
-  expect(runEvents).toContainEqual(expect.objectContaining({ kind: 'run-failed', diagnostic: expect.objectContaining({
-    code: phase === 'before_launch' ? 'project_requester_credentials_unavailable' : 'codex_send_outcome_unknown',
-    severity: 'error', message: expect.any(String),
-  }) }));
+  expect(outcomes).toContainEqual(expect.objectContaining(phase === 'before_launch'
+    ? { kind: 'rejected_before_effect', localId: 'input', diagnostic: expect.objectContaining({
+      code: 'project_requester_credentials_unavailable', severity: 'error', message: expect.any(String),
+    }) }
+    : { kind: 'effect_may_have_occurred', localId: 'input', issue: expect.objectContaining({
+      code: 'codex_send_outcome_unknown', severity: 'error', message: expect.any(String),
+    }) }));
   if (phase === 'before_launch') expect(h.nativeEffects()).toBe(0);
   if (phase === 'before_launch') await expect(h.launch()).rejects.toMatchObject({
     execLaunch: 'notStarted', data: { execLaunch: 'notStarted' } });

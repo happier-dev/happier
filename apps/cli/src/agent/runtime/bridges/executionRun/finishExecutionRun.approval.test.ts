@@ -20,7 +20,7 @@ import { settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunState } from './executionRunTypes';
 import { createTestExecutionRunHostRuntime } from './testkit';
 import type { AgentExecutionRunConversationEventV1, AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
+import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 
 let directory: string;
@@ -207,14 +207,13 @@ describe('terminal Run transcript mapping', () => {
 });
 
 describe('native Run transcript custody', () => {
-  it.each(['finite', 'interaction', 'conversation'] as const)('maps only independently created vendor ids from the %s Run open', async (adapter) => {
+  it.each(['interaction', 'conversation'] as const)('maps only independently created vendor ids from the %s Run open', async (adapter) => {
     const parentVendor = 'main-vendor';
     const mappingDirectory = join(directory, 'tmp',
       resolveReleaseRingScopedBasename('daemon-execution-runs', configuration.publicReleaseRing), 'transcript-map-v1');
     const readMappings = (): { runId: string; vendorSessionId: string }[] => existsSync(mappingDirectory)
       ? readdirSync(mappingDirectory).map(name => JSON.parse(readFileSync(join(mappingDirectory, name), 'utf8')))
       : [];
-    const createHost = adapter === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime : createNativeAgentSessionInteractionHostRuntime;
     for (const [kind, vendorId, expectMapping] of [
       ['create', 'created-vendor', true], ['resume', parentVendor, false],
       ['fork', 'child-vendor', true], ['fork', parentVendor, false],
@@ -256,12 +255,11 @@ describe('native Run transcript custody', () => {
         lease, supportsResume: true,
         options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read_only',
           start: { intent: 'side_question', runClass: 'long_lived', retentionPolicy: 'resumable' } },
-      }) : createHost({
+      }) : createNativeAgentSessionInteractionHostRuntime({
         runtime: { sessions: { open: boundary.open } },
         lease,
         options: { cwd: directory, runId, scope: 'session_owned', backendId: lease.agentId, permissionMode: 'read_only',
           start: { intent: 'side_question', ...(fork ? { sideQuestionNativeFork: fork } : {}) } },
-        supportsResume: true,
         sessionCapabilities: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: false },
         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
       });
@@ -271,10 +269,7 @@ describe('native Run transcript custody', () => {
         runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 };
       try {
         const { runtimeId } = await backend.provisionRuntime(kind === 'resume' ? { resumeRuntimeId: parentVendor }
-          : kind === 'fork' && adapter === 'finite' ? undefined : { initialPrompt: 'Open the owned fixture' });
-        if (kind === 'fork' && adapter === 'finite') {
-          await backend.deliverInput(runtimeId, { text: 'Open the fork input' });
-        }
+          : { initialPrompt: 'Open the owned fixture' });
         if (kind !== 'resume' && adapter !== 'conversation') {
           boundary.complete('Completed input');
           await backend.waitForTurnCompletion?.();

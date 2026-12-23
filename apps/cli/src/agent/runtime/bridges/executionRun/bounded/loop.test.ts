@@ -14,7 +14,7 @@ import { finishExecutionRun } from '../finishExecutionRun';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { executeBoundedBackendRun } from './loop';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createNativeAgentSessionExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from '../nativeAgentExecutionRun';
+import { createNativeAgentSessionInteractionHostRuntime } from '../nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from '../testkit/nativeSessionContext';
 import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from '../retainedState';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -198,13 +198,13 @@ describe('executeBoundedBackendRun', () => {
       // The canonical fixture controls only the external Agent SDK. Native
       // adaptation, message handling, terminalization and filesystem custody stay real.
       const boundary = createNativeSessionBoundary();
-      const host = createNativeAgentSessionExecutionRunHostRuntime({
+      const host = createNativeAgentSessionInteractionHostRuntime({
         runtime: { sessions: { open: boundary.open } },
         lease: { pluginId: 'acme.boundary', pluginVersion: '1.0.0', agentId: 'acme.boundary/default',
           localAgentId: 'default', occurrenceId: 'boundary-fixture', isCurrent: () => true },
         options: { cwd: directory, runId: 'boundary-run', scope: 'session_owned', backendId: 'acme.boundary/default',
           permissionMode: 'read_only', start: { intent: 'agent', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
-        supportsResume: false,
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
       });
       const { runtimeId } = await host.provisionRuntime();
@@ -280,9 +280,7 @@ describe('executeBoundedBackendRun', () => {
       expect(projectRetainedExecutionRunState(runs.get(state.runId)!).error).toBeUndefined();
     });
 
-    it.each([
-      ['finite', 42_000], ['finite', null], ['retained', 42_000], ['retained', null],
-    ] as const)('retains the native %s usage-limit failure with reported reset %s', async (adapter, resetAtMs) => {
+    it.each([42_000, null])('retains the native usage-limit failure with reported reset %s', async resetAtMs => {
       let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
       // Installed Agent execution is the external boundary; admission, terminalization and readers stay real.
       const runtime: AgentRuntime = { sessions: { async open(sessionRequest) { return {
@@ -300,13 +298,12 @@ describe('executeBoundedBackendRun', () => {
         },
         watch(listener) { emit = listener; return { dispose() {} }; }, async dispose() {},
       }; } } };
-      const createHost = adapter === 'finite' ? createNativeAgentSessionExecutionRunHostRuntime : createNativeAgentSessionInteractionHostRuntime;
-      const host = createHost({ runtime,
+      const host = createNativeAgentSessionInteractionHostRuntime({ runtime,
         lease: { pluginId: 'acme.limit', pluginVersion: '1.0.0', agentId: 'acme.limit/default',
           localAgentId: 'default', occurrenceId: 'limit-fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'run-limit', scope: 'session_owned', backendId: 'acme.limit/default',
           permissionMode: 'read_only', start: { intent: 'agent', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
-        supportsResume: false, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
         createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
       });
       const state: ExecutionRunState = { runId: 'run-limit', callId: 'call-limit', sidechainId: 'side-limit', sessionId: null,

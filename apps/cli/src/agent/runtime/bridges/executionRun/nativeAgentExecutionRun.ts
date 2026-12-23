@@ -33,6 +33,7 @@ import type {
     AgentSessionRuntime,
     AgentSessionRuntimeContext,
     AgentSessionRuntimeEvent,
+    AgentSessionSendResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createExecutionRunHostBackendFromConversationRuntime, createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -41,7 +42,6 @@ import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { sessionActionTransportUnavailable } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError } from './errors';
-import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 
@@ -84,7 +84,6 @@ import {
     createNativeAgentSessionInteractionOperations,
     createNativeAgentSessionUsageObserver,
     type NativeAgentSessionUsagePublisher,
-    applyNativeAgentConfigurationUpdate,
     projectNativeAgentProviderBindingConfiguration,
     assertNativeAgentSessionModeAvailable,
     resolveNativeAgentSessionNativeHomeService,
@@ -1146,8 +1145,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     options: CreateCliExecutionRunBackendParams;
     supportsResume: boolean;
     readMaxInputUnicodeCharacters?: () => number | null | Promise<number | null>;
-    /** Session-derived carriers intercept native turn failures before this projection. */
-    sessionTurnRecoveryOwned?: boolean;
     sessionFork?: NonNullable<CreateCliExecutionRunBackendParams['start']>['sideQuestionNativeFork'];
     generationSignal?: AbortSignal;
     services?: Promise<PluginServices>;
@@ -1165,7 +1162,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     // Only the explicit executionRuns facet (e.g. native review engines) consumes
     // intent metadata as its own structured payload; Session media is separate.
     const initialStructuredInput = params.options.start?.structuredInput
-        ?? (!params.executionRunContextV1 && !params.sessionTurnRecoveryOwned
+        ?? (!params.executionRunContextV1
             ? params.options.start?.intentInput : undefined);
 
     if (!params.executionRunContextV1 && !directExecutionRuns) {
@@ -1348,7 +1345,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ? createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId)
                     : undefined;
                 rejectTerminal(new ExecutionRunTurnCancelledError(error));
-            } else if (normalizedEvent.kind === 'run-complete' && !params.sessionTurnRecoveryOwned && params.options.connectedServiceRuntimeTurnCompleted) {
+            } else if (normalizedEvent.kind === 'run-complete' && params.options.connectedServiceRuntimeTurnCompleted) {
                 void params.options.connectedServiceRuntimeTurnCompleted().then(resolveTerminal, resolveTerminal);
             } else resolveTerminal();
         } else if (normalizedEvent.kind === 'run-failed') {
@@ -1489,7 +1486,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && normalizedEvent.diagnostic.code !== 'acp_input_custody_unknown'
             && normalizedEvent.diagnostic.code !== 'acp_input_rejected_before_effect'
             && params.supportsResume && params.options.prepareRuntimeFailureRecovery
-            && !params.sessionTurnRecoveryOwned && !recovery) {
+            && !recovery) {
             const attempt = new AbortController();
             recovery = attempt;
             void recoverNativeFailure(normalizedEvent, checkpointId, attempt);
@@ -1692,7 +1689,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         'Execution-run permission interaction target is unavailable', 'execution_run_interaction_unavailable'),
                     ...(initialActionAttribution ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                 }) : null;
-            if (bounded && !params.sessionTurnRecoveryOwned) {
+            if (bounded) {
                 const usagePublisher = resolveExecutionRunUsagePublisher({
                     start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionLease?.usagePublisher,
                 });
@@ -2148,10 +2145,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 }
                 const contextLease = executionRunContextLease;
                 executionRunContextLease = null;
-                if (contextLease) {
-                    if (params.sessionTurnRecoveryOwned) await contextLease.dispose();
-                    else void contextLease.dispose().catch(() => undefined);
-                }
+                if (contextLease) void contextLease.dispose().catch(() => undefined);
             });
             await disposePromise;
         },
@@ -2196,269 +2190,6 @@ async function openNativeSessionWithForkFallback(params: Readonly<{
 }
 
 /**
- * Host-owned finite Run projection for an Agent whose provider-native owner is
- * a Session runtime. A parent Session supplies its complete host context;
- * detached Runs supply only the run-scoped context required by the runtime.
- */
-export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly<{
-    runtime: AgentRuntime;
-    lease: NativeAgentRuntimeLeaseIdentity;
-    options: CreateCliExecutionRunBackendParams;
-    supportsResume: boolean;
-    readMaxInputUnicodeCharacters?: () => number | null | Promise<number | null>;
-    generationSignal?: AbortSignal;
-    services?: Promise<PluginServices>;
-    createSessionContext: NativeAgentSessionContextLeaseFactory;
-}>): ExecutionRunHostRuntime {
-    const sessions = params.runtime.sessions;
-    if (!sessions) {
-        throw new Error(`Agent runtime '${params.lease.agentId}' does not support sessions`);
-    }
-    let preparedSessionContext: Readonly<{
-        lease: NativeAgentSessionContextLease;
-        executionRunContext: AgentExecutionRunRuntimeContextV1;
-    }> | null = null;
-    let sourceSession: AgentSessionRuntime | null = null;
-    let ownedVendorSessionId: string | null = null;
-    const executionRuns: AgentExecutionRunRuntimeFactory = Object.freeze({
-        async open(
-            request: AgentExecutionRunOpenRequest,
-            executionContext: AgentExecutionRunRuntimeContextV1,
-        ) {
-                const fork = request.kind === 'fork' ? params.options.start?.sideQuestionNativeFork : undefined;
-                if (request.kind === 'fork' && !fork) {
-                    throw new Error('Session Run fork requires an admitted parent source');
-                }
-                const sessionContext = preparedSessionContext?.lease;
-                if (!sessionContext || preparedSessionContext?.executionRunContext !== executionContext) {
-                    throw new Error('Session Run context was not prepared by its host');
-                }
-                const readBoundaryError = (): Error | null => {
-                    if (!params.lease.isCurrent()) {
-                        return new Error(
-                            `Agent runtime '${params.lease.agentId}' belongs to a retired generation`,
-                        );
-                    }
-                    if (!executionContext.signal.aborted) return null;
-                    return executionContext.signal.reason instanceof Error
-                        ? executionContext.signal.reason
-                        : Object.assign(
-                            new Error('Agent execution run was aborted'),
-                            { name: 'AbortError' },
-                        );
-                };
-                const contextBoundaryError = readBoundaryError();
-                if (contextBoundaryError) {
-                    try {
-                        await sessionContext.dispose();
-                    } catch {
-                        // Preserve the currentness/abort refusal after host-context cleanup was attempted.
-                    }
-                    throw contextBoundaryError;
-                }
-                const usagePublisher = resolveExecutionRunUsagePublisher({
-                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
-                    keepsExistingSessionWorkflowUsage: true,
-                });
-                const observeUsage = usagePublisher
-                    ? createNativeAgentSessionUsageObserver(usagePublisher, () => !readBoundaryError())
-                    : undefined;
-                let execution: AgentExecutionRunRuntime;
-                const initialAdmission: { result?: Awaited<ReturnType<AgentSessionRuntime['send']>> } = {};
-                let unsubscribeMcpToolPolicy: (() => void) | undefined;
-                try {
-                    const runScopedContext: AgentSessionRuntimeContext = Object.freeze({
-                        ...withRunScopedSessionContext(sessionContext.context, request.runId),
-                        // A finite child Run may reuse its parent's Session context
-                        // services, but it never owns the parent's published work state.
-                        workState: createRunScopedWorkStateService(executionContext.signal),
-                    });
-                    const openNativeSession = async (sessionRequest: AgentSessionOpenRequest) => {
-                        sessionRequest = withSessionRunAgentEnvironment(sessionRequest, sessionContext.agentEnvironment);
-                        const opened = await sessions.open(sessionRequest, runScopedContext);
-                        sourceSession = opened;
-                        let boundaryError = readBoundaryError();
-                        if (!boundaryError) {
-                            try { assertNativeAgentSessionModeAvailable(sessionRequest.configuration, sessionContext.publications); }
-                            catch (error) {
-                                await opened.dispose('runtime_recovery');
-                                throw error;
-                            }
-                        }
-                        if (!boundaryError && opened.skillsDelivered === false && sessionContext.skills && sessionContext.capabilityNoticeSession) {
-                            await publishSkillLaunchNotice(sessionContext.capabilityNoticeSession, sessionContext.skills);
-                            boundaryError = readBoundaryError();
-                        }
-                        if (boundaryError) {
-                            void Promise.resolve().then(() => opened.dispose('runtime_recovery')).catch(() => undefined);
-                            throw boundaryError;
-                        }
-                        return opened;
-                    };
-                    let openedSessionRequest: AgentSessionOpenRequest | undefined;
-                    execution = await createExecutionRunHostBackendFromSessionRuntime({
-                        request: {
-                            ...request,
-                            ...(sessionContext.mcpServers ? { mcpServers: sessionContext.mcpServers } : {}),
-                            ...(sessionContext.mcpToolPolicy ? { mcpToolPolicy: sessionContext.mcpToolPolicy } : {}),
-                            ...(sessionContext.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: sessionContext.mcpServersStrictMode } : {}),
-                            ...(sessionContext.skills ? { skills: sessionContext.skills } : {}),
-                        },
-                        sessionId: sessionContext.context.session.id,
-                        ...(fork ? { fork: { source: fork.source, runtimeDescriptorV1: fork.runtimeDescriptorV1 } } : {}),
-                        openSession: async (initialRequest) => {
-                            const { session: native, request: sessionRequest } = await openNativeSessionWithForkFallback({
-                                request: initialRequest, fork,
-                                open: sessionRequest => openNativeSession(sessionRequest),
-                                assertCurrent() {
-                                    const boundaryError = readBoundaryError();
-                                    if (boundaryError) throw boundaryError;
-                                },
-                            });
-                            openedSessionRequest = sessionRequest;
-                            const opened = params.supportsResume && params.options.prepareRuntimeFailureRecovery
-                                ? createRecoveringAgentSessionRuntime({
-                                    session: native,
-                                    request: sessionRequest,
-                                    openSession: openNativeSession,
-                                    recover: params.options.prepareRuntimeFailureRecovery,
-                                    ...(params.options.connectedServiceRuntimeTurnCompleted ? { onTurnCompleted: params.options.connectedServiceRuntimeTurnCompleted } : {}),
-                                    signal: executionContext.signal,
-                                })
-                                : native;
-                            unsubscribeMcpToolPolicy = sessionContext.subscribeMcpToolPolicy?.(mcpToolPolicy => {
-                                if (readBoundaryError()) return;
-                                const configuration = sessionRequest.configuration;
-                                if (!configuration || !opened.updateConfiguration) {
-                                    logger.warn('[MCP] Native Session Run configuration update is unavailable');
-                                    return;
-                                }
-                                const update = applyNativeAgentConfigurationUpdate(configuration, { mcpToolPolicy });
-                                void opened.updateConfiguration(update.request).then(result => {
-                                    if (result.status !== 'applied' && result.status !== 'deferred') logger.warn('[MCP] Native Session Run policy update was not applied');
-                                }).catch(() => { logger.warn('[MCP] Native Session Run policy update failed'); });
-                            });
-                            return request.kind === 'create' ? Object.freeze({
-                                ...opened,
-                                async send(input: Parameters<AgentSessionRuntime['send']>[0], options?: Parameters<AgentSessionRuntime['send']>[1]) {
-                                    const result = await opened.send(input, options);
-                                    initialAdmission.result ??= result;
-                                    return result;
-                                },
-                            }) : opened;
-                        },
-                        readCheckpointId: (event) => {
-                            if (event.kind !== 'provider-session-id') return null;
-                            ownedVendorSessionId ??= readNewRunTranscriptVendorId(openedSessionRequest, event.providerSessionId);
-                            return event.providerSessionId;
-                        },
-                        ...(observeUsage || sessionContext.observeSkillUse ? {
-                            observeSessionUsage: (event: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' | 'skill-usage' }>) => {
-                                if (event.kind === 'skill-usage') {
-                                    if (!readBoundaryError() && sourceSession?.skillsDelivered !== false) {
-                                        void sessionContext.observeSkillUse?.(event).catch(() => undefined);
-                                    }
-                                    return;
-                                }
-                                observeUsage?.(event);
-                            },
-                        } : {}),
-                    });
-                    // The SDK retains a terminal Run handle on initial refusal.
-                    // Preserve the Session's actual admission result at this
-                    // host boundary instead of treating handle creation as acceptance.
-                    const initialInputResult = initialAdmission.result;
-                    if (initialInputResult && initialInputResult.status !== 'admitted') {
-                        if (initialInputResult.diagnostic) {
-                            throw createExecutionRunDiagnosticError(sanitizeNativeProviderDiagnostic(
-                                initialInputResult.diagnostic, params.options.sanitizeProviderDiagnosticText ?? (value => value),
-                            ), Date.now(), params.lease.agentId);
-                        }
-                        throw createExecutionRunCodedError('agent_execution_run_input_rejected', diagnosticMessage(undefined, value => value));
-                    }
-                } catch (error) {
-                    unsubscribeMcpToolPolicy?.();
-                    try {
-                        await sessionContext.dispose();
-                    } catch {
-                        // Preserve the Session open/admission failure after cleanup was attempted.
-                    }
-                    throw error;
-                }
-                let disposed = false;
-                return Object.freeze({
-                    send: (input: AgentSessionInput, options?: Parameters<AgentExecutionRunRuntime['send']>[1]) =>
-                        execution.send(withRunSkillIndex(input, sessionContext.skillIndex), options),
-                    stop: execution.stop.bind(execution),
-                    watch: execution.watch.bind(execution),
-                    async dispose() {
-                        if (disposed) return;
-                        disposed = true;
-                        unsubscribeMcpToolPolicy?.();
-                        // The SDK lifecycle has already settled terminal truth.
-                        // Provider cleanup cannot retain the controller. Session
-                        // authority must finish retiring before this lease returns.
-                        void Promise.resolve().then(() => execution.dispose())
-                            .catch(() => undefined);
-                        await sessionContext.dispose();
-                    },
-                });
-        },
-    });
-    const derivedRuntime: AgentRuntime = Object.freeze({
-        executionRuns,
-    });
-    const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: derivedRuntime,
-        sessionTurnRecoveryOwned: true,
-        sessionFork: params.options.start?.sideQuestionNativeFork,
-        lease: params.lease,
-        options: params.options,
-        supportsResume: params.supportsResume,
-        readMaxInputUnicodeCharacters: params.readMaxInputUnicodeCharacters,
-        async createExecutionRunContext(input) {
-            sourceSession = null;
-            const lease = await params.createSessionContext({
-                ...input,
-                readSessionRuntime: () => sourceSession,
-            });
-            let disposal: Promise<void> | null = null;
-            const sessionContext = Object.freeze({
-                ...lease,
-                get agentEnvironment() { return lease.agentEnvironment; },
-                get sessionMcpContext() { return lease.sessionMcpContext; },
-                dispose() {
-                    disposal ??= Promise.resolve().then(() => lease.dispose());
-                    return disposal;
-                },
-            });
-            const executionRunContext = createNativeAgentInvocationContext({
-                lease: params.lease,
-                onToolNormalizationSource: params.options.onToolNormalizationSource,
-                runId: readRequiredString(params.options.runId, 'a run id'),
-                signal: lease.context.signal,
-                services: lease.context.services,
-                invokedAtMs: lease.context.invokedAtMs,
-            });
-            preparedSessionContext = { lease: sessionContext, executionRunContext };
-            return { ...sessionContext, context: executionRunContext };
-        },
-        ...(params.generationSignal ? { generationSignal: params.generationSignal } : {}),
-        ...(params.services ? { services: params.services } : {}),
-        ...(params.createSessionContext.respondToPermissionRequest
-            ? { respondToPermissionRequest: params.createSessionContext.respondToPermissionRequest }
-            : {}),
-        ...(params.createSessionContext.abortPendingPermissionRequests
-            ? { abortPendingPermissionRequests: params.createSessionContext.abortPendingPermissionRequests }
-            : {}),
-        ...(params.createSessionContext.resolveStructuredInputForDispatch
-            ? { resolveStructuredInputForDispatch: params.createSessionContext.resolveStructuredInputForDispatch }
-            : {}),
-    });
-    return Object.freeze({ ...host, readOwnedVendorSessionId: () => ownedVendorSessionId });
-}
-
-/**
  * Host-owned retained Session interaction used by multi-turn consumers such as
  * Voice. It deliberately bypasses finite Execution Run terminal semantics and
  * reuses the canonical native Session turn/custody controller for every turn.
@@ -2482,6 +2213,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support sessions`);
     }
     const supportsResume = params.sessionCapabilities.open.includes('resume');
+    const requireResume = () => {
+        if (!supportsResume) throw createExecutionRunCodedError('execution_run_protocol_unsupported',
+            `Agent runtime '${params.lease.agentId}' must declare Session resume support to reopen this Run`);
+    };
     const runId = readRequiredString(params.options.runId, 'a run id');
     const launchEnvironment = buildLaunchEnvironment(params.options);
     const configuration = resolveNativeExecutionRunConfiguration(params.options);
@@ -2516,7 +2251,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let turnOrdinal = 0;
     let pendingTurnTerminalSettlement: Promise<void> | null = null;
     let pendingTurnInputId: string | null = null;
-    let pendingTurnAdmissionFailure: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> | null = null;
+    let pendingTurnAdmissionFailure: Exclude<AgentSessionSendResult, { status: 'admitted' }> | null = null;
     const readPendingTurnAdmissionFailure = () => pendingTurnAdmissionFailure;
     let transcriptOpenRequest: AgentSessionOpenRequest | undefined;
     let resumedProviderSessionId: string | null = null;
@@ -2683,8 +2418,12 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 operations.setOnPromptDeliveryOutcome((evidence) => {
                     const outcome = normalizeHostProviderInputOutcome(evidence);
                     if (!outcome) return;
-                    if (outcome.localId === pendingTurnInputId && outcome.kind === 'rejected_before_effect') {
-                        pendingTurnAdmissionFailure = outcome;
+                    if (outcome.localId === pendingTurnInputId) {
+                        if (outcome.kind === 'rejected_before_effect') {
+                            pendingTurnAdmissionFailure = { status: 'rejected', diagnostic: outcome.diagnostic, retryable: outcome.retryable };
+                        } else if (outcome.kind === 'effect_may_have_occurred') {
+                            pendingTurnAdmissionFailure = { status: 'unavailable', diagnostic: outcome.issue, retryable: false };
+                        }
                     }
                     for (const listener of inputOutcomeListeners) listener(outcome);
                 });
@@ -2735,7 +2474,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         }
         // A native refusal never started a turn. The Session owner returns to
         // idle, but this Run still owes its caller a failed operation/result.
-        if (!completionError && pendingTurnAdmissionFailure) {
+        if (!completionError && pendingTurnAdmissionFailure?.status === 'rejected') {
             completionError = createExecutionRunDiagnosticError(
                 pendingTurnAdmissionFailure.diagnostic, Date.now(), params.lease.agentId,
             );
@@ -2879,7 +2618,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         get interaction() {
             return readInteraction();
         },
-        async readResumeSupport() {
+        async readResumeSupport(options) {
+            if (options?.required) requireResume();
             return supportsResume;
         },
         async prepareInputBudget() {
@@ -2914,9 +2654,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         async provisionRuntime(options) {
             assertUsable();
             provisionPromise ??= (async () => {
-                if (options?.resumeRuntimeId && !supportsResume) {
-                    throw new Error('Backend does not support resume');
-                }
+                if (options?.resumeRuntimeId) requireResume();
                 await open(options?.resumeRuntimeId);
                 if (options?.initialPrompt !== undefined) {
                     const turnId = `${runId}-turn-${++turnOrdinal}`;
@@ -2986,8 +2724,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             } catch (error) {
                 const refusal = readPendingTurnAdmissionFailure();
                 if (!refusal) throw error;
-                return { status: 'rejected' as const, retryable: refusal.retryable,
-                    diagnostic: sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize) };
+                return { ...refusal, diagnostic: sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize) };
             }
             return { status: 'admitted' as const };
         },

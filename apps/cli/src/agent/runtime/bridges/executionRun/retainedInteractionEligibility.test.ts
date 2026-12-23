@@ -19,9 +19,6 @@ function input(overrides: Partial<ExecutionRunSessionAdapterInput> = {}): Execut
         agentExposesSessionRuntime: true,
         agentExposesDetachedConversation: true,
         sessionCapabilities: sessionCapable,
-        intent: 'delegate',
-        runClass: 'long_lived',
-        retentionPolicy: 'resumable',
         ...overrides,
     };
 }
@@ -29,47 +26,17 @@ function input(overrides: Partial<ExecutionRunSessionAdapterInput> = {}): Execut
 describe('selectExecutionRunSessionAdapter', () => {
     const cases: readonly (readonly [string, ExecutionRunSessionAdapterInput, ReturnType<typeof selectExecutionRunSessionAdapter>])[] = [
         [
-            'a non-Voice Session-owned long-lived resumable delegate selects the retained interaction',
+            'an attached Run with declared Session capabilities selects the retained interaction',
             input(),
             'retained_agent_session',
         ],
         [
-            'Voice keeps the retained interaction it already uses',
-            input({ intent: 'voice_agent', runClass: 'long_lived', retentionPolicy: 'resumable' }),
-            'retained_agent_session',
-        ],
-        [
-            'a bounded Review keeps its Session available for host repair turns',
-            input({ intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' }),
-            'retained_agent_session',
-        ],
-        [
-            'a long-lived ephemeral run retains input until host settlement',
-            input({ retentionPolicy: 'ephemeral' }),
-            'retained_agent_session',
-        ],
-        [
-            'a detached long-lived ephemeral run retains its conversation',
-            input({ scope: 'detached', hasParentSessionCustody: false, retentionPolicy: 'ephemeral' }),
-            'retained_agent_conversation',
-        ],
-        [
-            'a detached bounded run retains its conversation through host settlement',
-            input({ scope: 'detached', hasParentSessionCustody: false, runClass: 'bounded', retentionPolicy: 'ephemeral' }),
-            'retained_agent_conversation',
-        ],
-        [
-            'a resumable bounded run keeps its Session until host settlement',
-            input({ runClass: 'bounded' }),
-            'retained_agent_session',
-        ],
-        [
-            'a detached long-lived run retains its provider-native Session without parent custody',
+            'a detached Run with the declared facet retains its conversation',
             input({ scope: 'detached', hasParentSessionCustody: false }),
             'retained_agent_conversation',
         ],
         [
-            'a Session-owned long-lived run without exact parent custody stays finite',
+            'a Session-owned Run without exact parent custody stays finite',
             input({ scope: 'session_owned', hasParentSessionCustody: false }),
             'finite_agent_session',
         ],
@@ -116,12 +83,4 @@ describe('selectExecutionRunSessionAdapter', () => {
         });
     }
 
-    it('does not select retained interaction from an intent allowlist', () => {
-        // The former Voice-only special case must not come back as a longer list of
-        // intent names: lifecycle plus declared capability is the whole rule.
-        expect(selectExecutionRunSessionAdapter(input({ intent: 'voice_agent', runClass: 'bounded' })))
-            .toBe('retained_agent_session');
-        expect(selectExecutionRunSessionAdapter(input({ intent: 'scm_commit_message', runClass: 'long_lived' })))
-            .toBe('retained_agent_session');
-    });
 });

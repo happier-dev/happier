@@ -1,4 +1,6 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { startExecutionRun } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,8 +129,9 @@ vi.mock('@/daemon/identity/store', () => ({
     readOrCreateInstallationIdentity: readOrCreateInstallationIdentityMock,
 }));
 
-vi.mock('axios', () => ({
+vi.mock('axios', async (importOriginal) => ({
     default: {
+        isAxiosError: (await importOriginal<typeof import('axios')>()).isAxiosError,
         post: axiosPostMock,
         get: axiosGetMock,
         patch: axiosPatchMock,
@@ -757,6 +760,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
         executionRuns: boolean;
         externalSessions?: boolean;
         sessionOpen?: ReadonlyArray<SessionOpenCapabilityEntry>;
+        sessionDelivery?: ReadonlyArray<PluginAgentSessionCapabilitiesV2['delivery'][number]>;
         executionRunOpen?: ReadonlyArray<ExecutionRunOpenCapabilityEntry>;
     }>) {
         const agentId = 'primary-agent';
@@ -789,7 +793,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 capabilities: {
                     sessions: {
                         open: [...(params.sessionOpen ?? ['create'])],
-                        delivery: ['newTurn'],
+                        delivery: [...(params.sessionDelivery ?? ['newTurn'])],
                         cancel: true,
                     },
                     ...(params.externalSessions
@@ -3003,21 +3007,63 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
         await executionRuntime?.dispose();
     });
 
+    it('refuses a Session-derived Run when the Agent cannot admit a new turn', async () => {
+        const { agentId, backendId, pluginId, contributes } = seedExternalPrimaryAgentRegistry({
+            sessions: true,
+            executionRuns: false,
+            sessionDelivery: ['followUp'],
+        });
+        const open = vi.fn<NonNullable<AgentRuntime['sessions']>['open']>();
+        const registry = await resolveCliEngineRegistry({
+            contributes,
+            runtimeRegistry: completeLeaseRuntimeRegistryFixture(createRuntimeRegistry({
+                contributes, backendId, agentId, pluginId,
+                createRuntime: async () => ({ sessions: { open } }),
+            }), contributes),
+        });
+        const resolution = await registry.resolveForBackendId(backendId);
+        if (!resolution) throw new Error('Expected the Agent runtime to resolve');
+        const parentSession = createRuntimePlacementSessionClient('parent-session');
+        expect(() => resolution.engineAdapter.runtimeCore.createExecutionRunBackend({
+            cwd: '/repo',
+            runId: 'session-derived-run',
+            controllerOccurrenceId: 'controller',
+            callId: 'call',
+            sidechainId: 'sidechain',
+            scope: 'session_owned',
+            backendId,
+            permissionMode: 'read_only',
+            start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' },
+            sessionInteractionHost: {
+                session: parentSession,
+                machineId: 'machine-1',
+                permissionHandler: createDeniedRunPermissionHandler(),
+            },
+        })).toThrow(expect.objectContaining({
+            executionRunErrorCode: 'execution_run_protocol_unsupported',
+            message: expect.stringContaining('newTurn'),
+        }));
+        expect(open).not.toHaveBeenCalled();
+    });
+
     it.each([
         {
             label: 'resume-capable Session',
+            start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' } as const,
             sessionOpen: ['create', 'resume'] as const,
             supportsResume: true,
             resumeSessionId: 'provider-session-42',
         },
         {
-            label: 'create-only Session',
+            label: 'create-only Session with one initial input and no follow-up',
+            start: { intent: 'review' } as const,
             sessionOpen: ['create'] as const,
             supportsResume: false,
             resumeSessionId: null,
         },
-    ])('derives a finite Run from an external $label Agent with detached or parent Session custody', async ({
+    ])('delivers an answer from an external $label Agent through the admitted parent Session', async ({
         sessionOpen,
+        start,
         supportsResume,
         resumeSessionId,
     }) => {
@@ -3049,6 +3095,22 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                     publishSessionEvent?.({
                         sequence: 1,
                         sessionId: context.session.id,
+                        emittedAtMs: 8,
+                        kind: 'input-accepted',
+                        inputIds: request.inputIds,
+                        delivery: request.delivery,
+                    });
+                    publishSessionEvent?.({
+                        sequence: 2,
+                        sessionId: context.session.id,
+                        emittedAtMs: 9,
+                        turnId: request.delivery.turnId,
+                        kind: 'turn-start',
+                        startedBy: 'host',
+                    });
+                    publishSessionEvent?.({
+                        sequence: 3,
+                        sessionId: context.session.id,
                         emittedAtMs: 10,
                         turnId: request.delivery.turnId,
                         kind: 'message-delta',
@@ -3056,7 +3118,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                         text: 'Session-derived result',
                     });
                     publishSessionEvent?.({
-                        sequence: 2,
+                        sequence: 4,
                         sessionId: context.session.id,
                         emittedAtMs: 11,
                         turnId: request.delivery.turnId,
@@ -3215,7 +3277,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
             enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
         };
         const permissionHandler = createDeniedRunPermissionHandler();
-        const executionRuntime = daemonResolution?.engineAdapter.runtimeCore
+        const createRun = () => daemonResolution?.engineAdapter.runtimeCore
             .createExecutionRunBackend({
                 cwd: '/repo',
                 runId: 'session-derived-run',
@@ -3225,17 +3287,19 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 scope: 'session_owned',
                 backendId,
                 permissionMode: 'read_only',
-                start: { intent: 'review' },
+                start,
                 sessionInteractionHost: {
                     session: parentSession,
                     machineId: 'machine-1',
                     permissionHandler,
                 },
             });
+        const executionRuntime = createRun();
         const messages: unknown[] = [];
         executionRuntime?.subscribeMessages((message) => messages.push(message));
 
         await expect(executionRuntime?.readResumeSupport()).resolves.toBe(supportsResume);
+        expect(executionRuntime?.steerInput).toBeUndefined();
         await expect(executionRuntime?.provisionRuntime(
             resumeSessionId ? { resumeRuntimeId: resumeSessionId } : undefined,
         )).resolves.toEqual({
@@ -3298,6 +3362,35 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
 
         await executionRuntime?.dispose();
         await executionRuntime?.dispose();
+        if (!supportsResume) {
+            const unsupportedResume = createRun();
+            if (!unsupportedResume) throw new Error('Expected the external Agent Run host');
+            const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unexpected Voice Run'); } });
+            try {
+                const backendTarget = { kind: 'backend', backendId } as const;
+                const finishRun = vi.fn<Parameters<typeof startExecutionRun>[0]['finishRun']>(async () => {});
+                const result = await startExecutionRun({
+                    params: { sessionId: 'parent-session', backendTarget, intent: 'agent', permissionMode: 'read_only',
+                        instructions: 'Continue the earlier conversation', runClass: 'bounded', retentionPolicy: 'resumable',
+                        ioMode: 'request_response', resumeHandle: { kind: 'provider_session.v1', backendTarget,
+                            providerSessionId: 'old-provider-conversation' } },
+                    parentProvider: 'claude', createRuntime: () => unsupportedResume,
+                    runs: new Map(), controllers: new Map(), getNowMs: Date.now, budgetRegistry: null,
+                    sendAcp: async () => {}, streamedTranscriptSession: null, enqueueMarkerWrite: async () => {},
+                    writeActivityMarker: async () => {}, finishRun, executeBoundedRun: async () => {},
+                    send: async () => ({ ok: true }), voiceAgentManager,
+                });
+                await vi.waitFor(() => expect(finishRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({
+                    status: 'failed', error: expect.objectContaining({
+                        code: 'execution_run_protocol_unsupported', message: expect.stringContaining('Session resume'),
+                    }),
+                }), expect.objectContaining({ isError: true })));
+                expect(daemonSessionOpen).toHaveBeenCalledOnce();
+            } finally {
+                await voiceAgentManager.dispose();
+                await unsupportedResume.dispose();
+            }
+        }
         await createdSessionRuntime.operations.resetOrDisposeRuntime();
         expect(sessionRuntimeDispose).toHaveBeenCalledOnce();
         expect(modelSourceDispose).toHaveBeenCalledOnce();
