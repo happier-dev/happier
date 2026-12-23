@@ -14,7 +14,7 @@ describe('hosted Machine lifecycle decision', () => {
         const automationRuns: { replyHandoffState: string | null }[] = [
             { replyHandoffState: 'accepted' }, { replyHandoffState: 'ready' },
         ];
-        const input = { createdAt: startedAt, now: startedAt + 9 * minute,
+        const input = { startedAt, now: startedAt + 9 * minute,
             active: guest.active, lastActiveAt: guest.lastActiveAt,
             presenceTimeoutMs: minute, retention,
             activity: { kind: 'idle', since: startedAt } as const, automationRuns };
@@ -29,7 +29,7 @@ describe('hosted Machine lifecycle decision', () => {
     });
 
     it('retains a working guest, then stops only after its confirmed quiet window', () => {
-        const base = { createdAt: startedAt,
+        const base = { startedAt,
             active: true, presenceTimeoutMs: minute, retention };
         expect(decideHostedMachineLifecycle({ ...base, lastActiveAt: startedAt + 6 * minute, now: startedAt + 6 * minute,
             activity: { kind: 'busy' } })).toEqual({ kind: 'retain', nextAt: startedAt + 12 * minute });
@@ -40,7 +40,7 @@ describe('hosted Machine lifecycle decision', () => {
     });
 
     it('stops a silent or never-connected guest after the quiet window and presence grace', () => {
-        const base = { createdAt: startedAt, active: false, presenceTimeoutMs: minute, retention,
+        const base = { startedAt, active: false, presenceTimeoutMs: minute, retention,
             activity: { kind: 'busy' } as const };
         expect(decideHostedMachineLifecycle({ ...base, lastActiveAt: startedAt + minute,
             now: startedAt + 6 * minute })).toEqual({ kind: 'retain', nextAt: startedAt + 7 * minute });
@@ -50,8 +50,17 @@ describe('hosted Machine lifecycle decision', () => {
             now: startedAt + 6 * minute })).toEqual({ kind: 'stop', reason: 'never_connected' });
     });
 
+    it('gives a woken guest its whole quiet window before the earlier silence or quiet can stop it', () => {
+        const wokenAt = startedAt + 60 * minute;
+        const base = { startedAt: wokenAt, lastActiveAt: startedAt + minute, presenceTimeoutMs: minute, retention,
+            activity: { kind: 'idle', since: startedAt } as const, now: wokenAt + minute };
+        expect(decideHostedMachineLifecycle({ ...base, active: false })).toEqual({ kind: 'retain', nextAt: wokenAt + 6 * minute });
+        expect(decideHostedMachineLifecycle({ ...base, active: true, lastActiveAt: wokenAt + minute }))
+            .toEqual({ kind: 'retain', nextAt: wokenAt + 5 * minute });
+    });
+
     it('keeps persistent and still-connected unknown guests available', () => {
-        const base = { createdAt: startedAt, lastActiveAt: startedAt + 8 * minute,
+        const base = { startedAt, lastActiveAt: startedAt + 8 * minute,
             active: true, presenceTimeoutMs: minute, now: startedAt + 8 * minute };
         expect(decideHostedMachineLifecycle({ ...base, retention,
             activity: { kind: 'unknown' } })).toEqual({ kind: 'retain', nextAt: startedAt + 14 * minute });

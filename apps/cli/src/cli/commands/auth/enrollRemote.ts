@@ -3,7 +3,7 @@ import {
   createTransferableHomeTargetInput,
   type HomeTargetInput,
 } from '@happier-dev/cli-common/homeTarget';
-import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, ManagedRestrictedEnrollmentRegistrationV1Schema, type ManagedRestrictedEnrollmentRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachineEnrollmentCorrelationV1Schema, ManagedEnrollmentMachineMetadataV1Schema, ManagedBootstrapRegistrationV1Schema, type ManagedBootstrapRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachinePublishedMetadataV1Schema, DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineAdminAccessV1Schema, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 
@@ -81,7 +81,7 @@ export async function readManagedEnrollmentInputFromStdin(input?: Readable): Pro
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
-  bootstrapRegistration?: ManagedRestrictedEnrollmentRegistrationV1;
+  bootstrapRegistration?: ManagedBootstrapRegistrationV1;
 }>> {
   const value: unknown = JSON.parse(await readBoundedStdin(input));
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -91,7 +91,7 @@ export async function readManagedEnrollmentInputFromStdin(input?: Readable): Pro
   const envelope = value as Record<string, unknown>;
   return {
     homeTarget: parseHomeTargetInput(envelope.homeTarget),
-    ...(envelope.bootstrapRegistration !== undefined ? { bootstrapRegistration: ManagedRestrictedEnrollmentRegistrationV1Schema.parse(envelope.bootstrapRegistration) } : {}),
+    ...(envelope.bootstrapRegistration !== undefined ? { bootstrapRegistration: ManagedBootstrapRegistrationV1Schema.parse(envelope.bootstrapRegistration) } : {}),
     ...(envelope.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingV1Schema.parse(envelope.deploymentAppBinding) } : {}),
     managedEnrollment: MachineEnrollmentCorrelationV1Schema.parse(envelope.managedEnrollment),
     ...(envelope.initialMachineMetadata !== undefined ? { initialMachineMetadata: ManagedEnrollmentMachineMetadataV1Schema.parse(envelope.initialMachineMetadata) } : {}),

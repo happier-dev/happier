@@ -50,6 +50,7 @@ import {
 } from "./managedRows";
 import { hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
+import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readEndedManagedMachineRunAccountIdsInTx, settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
@@ -336,12 +337,15 @@ export async function admitManagedControl(params: Readonly<{
         if (request.action === "machines.managed.retire") {
             data.archivedAt = new Date();
             data.cleanup = { disposition: "unavailable", reason: "manual_responsibility" };
+            // Home gave up reaching a computer it had to delete. A person who takes one over keeps it signed in.
+            if (params.admittedCreationRecovery) await revokeManagedGuestSignInInTx(tx, row);
             data.admittedInput = withoutHostedTeardownCopyDataKey({ ...admitted, currentAdmission });
         } else if (request.action === 'machines.managed.delete'
             && !hasPossibleManagedNativeResource(row)) {
             // Admission owns allocation: unsubmitted and confirmed-absent
             // allocations need neither a provisioner nor a cleanup operation.
             data.allocation = 'confirmed-absent';
+            await revokeManagedGuestSignInInTx(tx, row);
             if (!row.enrolledMachineId) data.creationState = 'canceled';
             data.desired = 'delete';
             data.desiredWhen = 'now';
@@ -548,6 +552,14 @@ export async function updateManagedHostedLifecycleInTx(
     return current;
 }
 
+/** A deleted computer's sign-in goes with it. */
+async function revokeManagedGuestSignInInTx(tx: Tx, row: StoredManagedMachine): Promise<void> {
+    if (!row.enrolledMachineId) return;
+    const accountId = readManagedEnrollmentAccountId(row);
+    const guest = await tx.machine.findFirst({ where: { id: row.enrolledMachineId, accountId }, select: { signInId: true } });
+    if (guest?.signInId) await revokeAccountSignInInTx(tx, accountId, guest.signInId);
+}
+
 /** Store native resize observation under the active admitted job, without re-admitting approved work. */
 export async function reportManagedResize(canonical: ManagedControllerResizeReportV1) {
     return inManagedMachinePublicationTx(canonical, async tx => {
@@ -684,6 +696,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 presetPoolSelectionsBySession, ...(publishers !== undefined ? { publishers } : {}) });
             if (scope.deleted) {
                 await removeMachinePluginDeclarationsInTx(tx, { accountId: readManagedEnrollmentAccountId(row), machineId: scope.machineId });
+                await revokeManagedGuestSignInInTx(tx, row);
             }
             await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date() });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);

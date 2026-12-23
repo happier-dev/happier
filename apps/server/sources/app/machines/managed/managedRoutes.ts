@@ -25,6 +25,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
+import { isHomeRunManagedMachine } from "./managedMachineProjection";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -389,13 +390,15 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 retention: jsonPathEquals(['effect'], 'stop') };
             const placement = nativeCredentials ? installedController
                 : { OR: [installedController, guestStop, ...(accountAccess ? [controllerless] : [])] };
-            const readRows = (placement: Prisma.ManagedMachineWhereInput, ids?: readonly string[]) =>
-                tx.managedMachine.findMany({ where: { homeId, custodianAccountId: request.userId,
+            const readRows = async (placement: Prisma.ManagedMachineWhereInput, ids?: readonly string[]) =>
+                (await tx.managedMachine.findMany({ where: { homeId, custodianAccountId: request.userId,
                     // Exact observers need the terminal allocation fact to end a placed Session.
                     // Only the fleet census selects outstanding reconciliation work.
                     ...(selectedIds ? {} : { archivedAt: null, OR: [{ allocation: 'bound', creationState: 'active' },
                         { allocation: { in: ['bound', 'may-exist'] }, creationState: 'canceled', desired: 'delete', desiredWhen: 'now' }] }),
-                    ...(ids ? { id: { in: [...ids] } } : {}), AND: [placement] } });
+                    ...(ids ? { id: { in: [...ids] } } : {}), AND: [placement] } }))
+                    // Home stops the computers it runs. Offering the guest its own row would give that Stop a second owner.
+                    .filter(row => row.enrolledMachineId !== controller.machineId || !isHomeRunManagedMachine(row));
             // Reserve the Home, custody, placement, JSON and policy filter and pagination binds.
             const rows: StoredManagedMachine[] = [];
             if (selectedIds) {

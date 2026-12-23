@@ -185,6 +185,65 @@ describe('managed remote terminal enrollment', () => {
     });
   });
 
+  it.each([true, false])("saves a plain Account's sign-in only on the installation Home enrolled (matches=%s)", async matches => {
+    await withTempDir('happier-hosted-plain-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: descriptor.canonicalServerUrl, HAPPIER_API_TOKEN: undefined });
+      vi.resetModules();
+      const { default: transport } = await import('axios');
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const local = await readOrCreateInstallationIdentity();
+      const signIn = (issue: string) => `header.${Buffer.from(JSON.stringify({ sub: 'plain-account', sid: 'cloud-sign-in', issue,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+      const token = signIn('first');
+      const { controller: _controller, resource: _resource, ...managedEnrollment } = correlation;
+      const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+      let row: Record<string, unknown> | undefined;
+      // Only Home HTTP is substituted; installation proof, Machine content and credential files stay real.
+      vi.spyOn(transport, 'get').mockImplementation(async url => {
+        const path = String(url);
+        if (path.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return httpResult(createAccountEncryptionCurrentnessFixture({
+          mode: 'plain', recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }));
+        if (path.endsWith('/v1/account/encryption')) return httpResult({ mode: 'plain', updatedAt: 1 });
+        if (path.includes('/v1/machines/') && row) return httpResult({ machine: row });
+        throw new transport.AxiosError('Absent', 'ERR_BAD_REQUEST', undefined, undefined, {
+          status: 404, statusText: 'Not Found', data: {}, headers: {}, config: { headers: new AxiosHeaders() } });
+      });
+      const post = vi.spyOn(transport, 'post').mockImplementation(async (url, body, options) => {
+        if (!String(url).endsWith('/v1/machines')) throw new Error('Ordinary pairing opened');
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        expect(body).toMatchObject({ id: 'cloud-machine', installationId: local.installationId, managedEnrollment,
+          installationProof: expect.anything() });
+        row = { ...body as Record<string, unknown>, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, storageMode: 'plain' };
+        return httpResult({ machine: row });
+      });
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ features: {},
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
+      const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
+      const { readManagedEnrollmentInputFromStdin } = await import('@/cli/commands/auth/enrollRemote');
+      const enroll = async (bearer: string) => runRemoteTerminalEnrollment({
+        ...await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
+          homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' }, managedEnrollment,
+          bootstrapRegistration: { kind: 'hosted-plain', managedId: correlation.managedId, machineId: 'cloud-machine', token: bearer,
+            installationId: matches ? local.installationId : 'another-installation', installationEd25519Pk: local.publicKey },
+        }))])), target, timeoutMs: 5_000, onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
+      });
+      if (!matches) {
+        await expect(enroll(token)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
+        expect(post).not.toHaveBeenCalled();
+        expect((await readdir(homeDir, { recursive: true })).filter(path => path.endsWith('access.key'))).toEqual([]);
+        return;
+      }
+      const result = await enroll(token);
+      expect(result).toMatchObject({ success: true, machineId: 'cloud-machine', encryptionType: 'tokenOnly', pairingAuthentication: 'hostedPlain' });
+      const { readStoredCredentialsForServerId } = await import('@/persistence');
+      expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });
+      // Home repeats the hand-over after its own crash: the guest keeps the sign-in it already uses.
+      await expect(enroll(signIn('second'))).resolves.toEqual(result);
+      expect(post).toHaveBeenCalledOnce();
+      expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token });
+    });
+  });
+
   it('identifies cancellation at the terminal-auth owner before starting any request', async () => {
     const controller = new AbortController();
     controller.abort();

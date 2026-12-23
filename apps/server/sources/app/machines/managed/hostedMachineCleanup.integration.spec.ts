@@ -28,6 +28,7 @@ import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plu
 import { startAccountErasureTestProcess } from '@/app/plugins/data/accountErasureProcess.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { prismaRuntime } from '@/storage/prisma';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -761,6 +762,9 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
         sandboxId: sandboxB,
         hostedLifecycle: { state: 'stopped', stoppedAt, archiveAt: null, deleteAt },
     });
+    const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: fixtureB.account.id, kind: 'terminal', method: 'hosted_managed_enrollment' }));
+    const guest = await db.machine.create({ data: { id: randomUUID(), accountId: fixtureB.account.id, metadata: 'opaque', signInId } });
+    fixtureB.row = await db.managedMachine.update({ where: { id: fixtureB.row.id }, data: { enrolledMachineId: guest.id } });
     const deletedB: string[] = [];
     const unreachableFetch = createFakeE2bDeleteFetch({
         refuseDelete: () => true,
@@ -789,6 +793,8 @@ it('Proof 2: erases copyDataKey in the same transaction as terminal destroy and 
     expect(afterB.archivedAt).not.toBeNull();
     expect(afterB.cleanup).toEqual({ disposition: 'unavailable', reason: 'manual_responsibility' });
     expect(readManagedAdmissionState(afterB.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+    // The computer may still exist at its provider; it may no longer act for the Account.
+    expect(await db.accountSignIn.count({ where: { id: signInId } })).toBe(0);
 });
 
 it('F3: fallback +30d unreachable cleanup deadline is anchored on immutable createdAt, not updatedAt', async () => {

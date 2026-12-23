@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import type { RequesterWorkAttributionV1 } from './requesterWorkAttribution';
 import type { MachineServiceIdentityV1 } from '@happier-dev/protocol';
 import type { ActivityDecisionV1, MachineMaintenanceReasonV1, ManagedActivityReasonV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
@@ -325,6 +326,8 @@ export function createManagedActivityInventory(params: Readonly<{
             const decisionChanged = !sameActivityDecision(priorDecision, decision);
             if (decisionChanged) {
                 priorDecision = decision;
+                // What keeps a computer from being stopped as unused is otherwise invisible.
+                logger.infoFile('[managed-activity] Decision changed', decision);
                 if (!disposed) for (const listener of listeners) {
                     try { listener(decision); } catch { /* Observation cannot change work custody. */ }
                 }

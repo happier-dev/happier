@@ -4,7 +4,7 @@ import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminA
 import { createHash, randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { MachineEnrollmentCorrelationV1Schema, type ManagedRestrictedEnrollmentRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachineEnrollmentCorrelationV1Schema, type ManagedBootstrapRegistrationV1, type MachineEnrollmentCorrelationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
@@ -23,7 +23,7 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
-import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
+import { registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
   persistTerminalEnrollmentCredential,
   registerAndPersistTerminalEnrollmentCredential,
@@ -36,6 +36,8 @@ import {
 } from '@/features/serverFeaturesClient';
 import { retryHomeOperation, REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { configuration } from '@/configuration';
+import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
+import { readStoredCredentialCustodyForServerId } from '@/persistence';
 import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';
@@ -71,7 +73,7 @@ export type RemoteTerminalEnrollmentResult = Readonly<{
   homeServerIdentityId: string;
   machineId: string;
   encryptionType: 'dataKey' | 'tokenOnly';
-  pairingAuthentication: 'v3' | 'restrictedBootstrap';
+  pairingAuthentication: 'v3' | 'restrictedBootstrap' | 'hostedPlain';
   remoteProfileId: string;
 }>;
 
@@ -168,7 +170,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
   target: ResolvedHomeTarget;
   initialAdminAccess?: MachineAdminAccessV1;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
-  bootstrapRegistration?: ManagedRestrictedEnrollmentRegistrationV1;
+  bootstrapRegistration?: ManagedBootstrapRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   deploymentAppBinding?: DeploymentAppMachineBindingV1;
@@ -187,9 +189,12 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Managed enrollment does not match the selected Home.');
   }
   const { bootstrapRegistration } = params;
-  const restricted = bootstrapRegistration ? await (async () => {
+  const bootstrap = bootstrapRegistration ? await (async () => {
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
-      throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Restricted enrollment requires the admitted managed Home.');
+      throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Bootstrap registration requires the admitted managed Home.');
+    }
+    if ('kind' in bootstrapRegistration && bootstrapRegistration.kind === 'hosted-plain') {
+      return await verifyHostedPlainBootstrapEnrollment({ registration: bootstrapRegistration, enrollment: managedEnrollment });
     }
     return await verifyRestrictedBootstrapEnrollment({ registration: bootstrapRegistration, enrollment: managedEnrollment });
   })() : undefined;
@@ -221,9 +226,23 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       phase: 'first_contact',
     });
 
-    if (restricted) {
+    if (bootstrap?.kind === 'hosted-plain') {
       const remoteProfileId = configuration.activeServerId;
-      const completion = await registerAndPersistRestrictedBootstrapEnrollment({ verified: restricted,
+      const { token, machineId } = bootstrap.registration;
+      const stored = await readStoredCredentialCustodyForServerId(remoteProfileId);
+      // Home repeats an interrupted bootstrap. A guest that already saved this sign-in keeps it, with its renewal credential.
+      const completion = stored && sameAccountSignIn(stored.token, token)
+        ? { machineId, encryptionType: 'tokenOnly' as const }
+        : await registerAndPersistTerminalEnrollmentCredential({ token, opened: { type: 'tokenOnly' },
+          runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment, pairingMachineId: machineId,
+          machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata,
+          homeRetry, assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
+      return { success: true, homeServerIdentityId: verified.homeServerIdentityId, ...completion,
+        pairingAuthentication: 'hostedPlain', remoteProfileId };
+    }
+    if (bootstrap) {
+      const remoteProfileId = configuration.activeServerId;
+      const completion = await registerAndPersistRestrictedBootstrapEnrollment({ verified: bootstrap,
         runtimeOrigin: acquired.runtime.runtimeOrigin, serverId: remoteProfileId,
         machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata,
         timeoutMs: () => {

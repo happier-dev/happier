@@ -141,6 +141,13 @@ export function hasManagedHomeLifecycle(row: Pick<StoredManagedMachine, 'control
     return row.controllerMachineId === null && admitted.privateProvisionBroker !== undefined;
 }
 
+/** Home alone runs a controllerless preset computer: funded, or created with a provider key its owner let the Home use. */
+export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'presetId' | 'bootstrapCredentialRef' | 'admittedInput'>): boolean {
+    if (row.controllerMachineId !== null || row.presetId === null) return false;
+    return hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
+        || (row.bootstrapCredentialRef as { kind?: unknown } | null)?.kind === 'shared_resource';
+}
+
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const admission = readManagedAdmissionState(row.admittedInput);
     const submitted = admission.submittedEffect;

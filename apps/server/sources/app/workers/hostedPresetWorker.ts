@@ -53,6 +53,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import {
     admitHostedPresetSandbox,
+    assertHostedPlainGuestAccessInTx,
     assertHostedPresetRunStillQueuedInTx,
     bindHostedPresetSandboxToAutomationRunInTx,
     enrollHostedPresetSandboxInTx,
@@ -73,6 +74,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
+import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
     MachineProvisionerPowerResultV1Schema,
     MachineProvisionerRenewResultV1Schema,
@@ -295,7 +297,13 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     }
     const action = provisioner.actions?.power;
     if (!action) throw new ManagedMachineError('provider_unavailable');
-    const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent: input.effect }));
+    // A provider that only pauses its computers declares suspend and resume instead of stop and start.
+    const supportedIntents = provisioner.retention?.supportedIntents ?? [];
+    const stopIntent = resolveMachineRetentionNativeIntentV1('stop', supportedIntents);
+    const intent = input.effect === 'stop' ? stopIntent
+        : resolveMachineWakeNativeIntentV1(stopIntent === 'suspend' ? 'suspended' : 'stopped', supportedIntents);
+    if (!intent) throw new ManagedMachineError('provider_unavailable');
+    const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent }));
     if (result.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
     return input.effect === 'start' ? 'started' : 'stopped';
 }
@@ -410,6 +418,11 @@ async function commitRestoredHostedMachineInTx(
     });
 }
 
+function observedRunningAt(row: Pick<StoredManagedMachine, 'observation'>): number {
+    const observation = row.observation as { power?: unknown; observedAt?: unknown } | null;
+    return observation?.power === 'running' && typeof observation.observedAt === 'number' ? observation.observedAt : 0;
+}
+
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch;
     machineIds?: readonly string[];
@@ -462,6 +475,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const leaseNow = (input.now ?? (() => new Date()))().getTime();
         const fundedByRowId = new Map<string, boolean>();
         const leaseLookupIds: string[] = [];
+        const claimedStoppedRunIds: string[] = [];
         const fundedAccountIds: string[] = [];
         for (const row of eligible) {
             if (!row.enrolledMachine) continue;
@@ -470,8 +484,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
             fundedByRowId.set(row.id, isFunded);
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
             if (row.desired === 'start' || isFunded) leaseLookupIds.push(row.id);
+            if (!isFunded && row.desired === 'start' && (row.observation as { power?: unknown } | null)?.power === 'stopped'
+                && !isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })) claimedStoppedRunIds.push(row.admittedActionRequestId);
         }
-        const [leaseByManagedId, lapseByAccountId] = await Promise.all([
+        const [leaseByManagedId, lapseByAccountId, startingRunIds] = await Promise.all([
             leaseLookupIds.length > 0
                 ? (async () => {
                     const leases = new Map<string, {
@@ -494,6 +510,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
             fundedAccountIds.length > 0
                 ? inReadSnapshot(tx => readAccountsPlanLapseStateInTx(tx, fundedAccountIds, process.env, new Date(leaseNow)))
                 : Promise.resolve(null),
+            (async () => {
+                const ids = new Set<string>();
+                for (const chunk of portableQueryChunks({ values: claimedStoppedRunIds, bindingsPerValue: 1 })) {
+                    const runs = await db.automationRun.findMany({ where: { id: { in: [...chunk] } }, select: { id: true, state: true } });
+                    for (const run of runs) if (!isTerminalAutomationRunState(run.state)) ids.add(run.id);
+                }
+                return ids;
+            })(),
         ]);
         type StopDecision = Readonly<{
             kind: 'stop';
@@ -545,6 +569,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
                 const machine = row.enrolledMachine;
+                // Nothing to stop yet: the Run that claimed this stopped computer is about to start it.
+                if (startingRunIds.has(row.admittedActionRequestId)) continue;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
                     : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
@@ -666,7 +692,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         decision = { kind: 'revert-interrupted-restore' as const, deleteAt };
                     }
                 } else {
-                    decision = decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
+                    decision = decideHostedMachineLifecycle({ now, startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
                     if (lease && decision.kind === 'retain') {
@@ -758,7 +784,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             stopOptions: Readonly<{
                 endedAt?: Date;
                 buildHostedLifecycle?: (endedAtMs: number) => ManagedHostedLifecycleV1;
-                failQueuedRunOnLeaseExpired: boolean;
+                queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable';
             }>,
         ): Promise<void> => {
             if (input.stopHostedMachine && row.enrolledMachineId) {
@@ -791,13 +817,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     endedAt,
                     activeStatus: 'hibernated',
                 });
-                if (stopOptions.failQueuedRunOnLeaseExpired) {
+                if (stopOptions.queuedRunErrorCode) {
                     await failAutomationRunWithoutContentInTx({
                         tx,
                         runId: current.admittedActionRequestId,
                         accountId: current.custodianAccountId,
                         previousState: 'queued',
-                        errorCode: 'lease_unavailable',
+                        errorCode: stopOptions.queuedRunErrorCode,
                         settleWorkflowCustody: true,
                         where: { claimedByMachineId: null, assignments: { none: {} } },
                         now: endedAt,
@@ -964,7 +990,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                 deleteAt: decision.deleteAt,
                                 ...(decision.lapsedAt !== undefined ? { lapsedAt: decision.lapsedAt } : {}),
                             }),
-                            failQueuedRunOnLeaseExpired: decision.reason === 'lease_expired',
+                            ...(decision.reason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const } : {}),
                         });
                     }
                     if (!input.archiveHostedMachine || !row.enrolledMachineId) {
@@ -1045,7 +1071,9 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     );
                     await stopHostedMachineAndCommit(row, {
                         ...(isFunded ? { buildHostedLifecycle: buildStopLifecycle } : {}),
-                        failQueuedRunOnLeaseExpired: stopReason === 'lease_expired',
+                        // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
+                        ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
+                            : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
                     });
                     input.nextRenewAt.delete(row.id);
                     if (privateExpiresAt !== undefined) {
@@ -1150,7 +1178,6 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
                 choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
                 ...policy,
-                ...(escrow ? { requireRestrictedInstallation: true } : {}),
                 retainedResult: opened.nativeResult,
                 recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
                 async reportResult(nativeResult) {
@@ -1185,7 +1212,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, { resourceId, resourceRevision }),
             });
             const { installation, ...enrollment } = provisioned;
-            return installation ? { ...enrollment, hostedInstallation: installation } : enrollment;
+            return { ...enrollment, hostedInstallation: installation };
         }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();
         const response = await request(`${baseUrl.replace(/\/$/, '')}/v1/hosted-presets/provision`, {
@@ -1558,7 +1585,7 @@ export function startHostedPresetWorker(options: Readonly<{
     async function processJob(homeId: string, candidate: Candidate, signal: AbortSignal): Promise<void> {
         let managedId: string | undefined;
         try {
-            const { job, reusableCandidate, claimedReuse } = await inTx(async tx => {
+            const { job, reusableCandidate } = await inTx(async tx => {
                 const issuedJob = await issueHostedPresetControllerJobCapabilityInTx(tx, {
                     homeId, requesterAccountId: candidate.requesterAccountId,
                     requestId: candidate.runId, presetId: candidate.presetId,
@@ -1571,12 +1598,14 @@ export function startHostedPresetWorker(options: Readonly<{
                         runId: candidate.runId,
                         now: clockNow(),
                     });
-                const claimedReuse = reusable && reusable.fundingSource !== 'happier_compute_pool'
-                    ? await findAndClaimStoppedHostedPresetMachineInTx(tx, {
+                // Once claimed, the computer belongs to this Run: admission below replays onto it.
+                if (reusable && reusable.fundingSource !== 'happier_compute_pool') {
+                    await findAndClaimStoppedHostedPresetMachineInTx(tx, {
                         homeId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
                         runId: candidate.runId, selection: reusable.selection,
-                    }) : null;
-                return { job: issuedJob, reusableCandidate: reusable, claimedReuse };
+                    });
+                }
+                return { job: issuedJob, reusableCandidate: reusable };
             });
             if (signal.aborted) return;
             if (reusableCandidate) {
@@ -1740,31 +1769,6 @@ export function startHostedPresetWorker(options: Readonly<{
                         }
                         return;
                     }
-                } else {
-                    const reused = claimedReuse;
-                    if (reused) {
-                        managedId = reused.managedId;
-                        if (signal.aborted) return;
-                        await wakeStoppedHostedMachine({
-                            homeId,
-                            managedId: reused.managedId,
-                            enrolledMachineId: reused.enrolledMachineId,
-                            signal,
-                        });
-                        if (signal.aborted) return;
-                        if (await tryEmitReadyPlacementAndBind({
-                            homeId,
-                            managedId: reused.managedId,
-                            runId: candidate.runId,
-                            requesterAccountId: candidate.requesterAccountId,
-                            presetId: candidate.presetId,
-                            job,
-                            signal,
-                        }) === 'bound') {
-                            wake();
-                        }
-                        return;
-                    }
                 }
             }
             const admitted = await admitHostedPresetSandbox({ job });
@@ -1810,13 +1814,48 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (await tryEmitReadyPlacementAndBind(binding) === 'bound') wake();
                 return;
             }
-            const readyPlacement = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
-                && admitted.machine.hostedLifecycle?.state !== 'archived'
+            // The Run that claimed a stopped computer starts it, and hands over the sign-in below if that never happened.
+            if (admitted.replayed && admitted.machine.enrolledMachineId && admitted.machine.desired === 'start'
+                && admitted.machine.observation?.power === 'stopped' && admitted.machine.hostedLifecycle?.state !== 'archived') {
+                if (await tryEmitReadyPlacementAndBind({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    runId: candidate.runId,
+                    requesterAccountId: candidate.requesterAccountId,
+                    presetId: candidate.presetId,
+                    job,
+                    signal,
+                }) === 'bound') {
+                    wake();
+                    return;
+                }
+                if (signal.aborted) return;
+                const existingLease = await db.hostedSandboxLease.findUnique({
+                    where: { managedMachineId: admitted.machine.id },
+                    select: { status: true, expiresAt: true },
+                });
+                if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
+                    throw new SandboxCreditError('lease_unavailable');
+                }
+                await wakeStoppedHostedMachine({
+                    homeId,
+                    managedId: admitted.machine.id,
+                    enrolledMachineId: admitted.machine.enrolledMachineId,
+                    signal,
+                });
+                await inTx(tx => commitRestoredHostedMachineInTx(tx, { managedId: admitted.machine.id, startedAt: clockNow() }));
+            }
+            // A crash can separate enrollment from the guest's sign-in. A plain guest whose daemon already reported once keeps
+            // its sign-in, so only the ordinary wake below applies to it.
+            const enrolledMachineId = admitted.machine.enrolledMachineId;
+            const mayResumeNativeEnrollment = enrolledMachineId && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state !== 'archived'
+                && (job.hostedEscrowArmingGrantId || await db.machine.count({ where: { id: enrolledMachineId, daemonStateVersion: 0,
+                    signInId: { not: null }, accessClass: 'full' } }) === 1);
+            const readyPlacement = mayResumeNativeEnrollment
                 ? await inReadSnapshot(tx => readHostedPresetReadyPlacementInTx(tx, {
                     homeId, managedId: admitted.machine.id, runId: candidate.runId,
                 })) : null;
-            const resumeNativeEnrollment = job.hostedEscrowArmingGrantId && admitted.machine.enrolledMachineId
-                && admitted.machine.hostedLifecycle?.state !== 'archived' && !readyPlacement;
+            const resumeNativeEnrollment = mayResumeNativeEnrollment && !readyPlacement;
             let replayArchiveCleanupPromise: Promise<void> | undefined;
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 let reservedLease: Readonly<{ id: string; fenceToken: string }> | undefined;
@@ -1845,6 +1884,9 @@ export function startHostedPresetWorker(options: Readonly<{
                             reservedLease = { id: lease.id, fenceToken: lease.fenceToken };
                         }
                     }
+                }
+                if (!admitted.machine.enrolledMachineId) {
+                    await inReadSnapshot(tx => assertHostedPlainGuestAccessInTx(tx, { job, managedId: admitted.machine.id }));
                 }
                 const { nativeExecutor, ...provisioned } = await provisionSandbox({ job, managed: admitted.machine,
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
@@ -1984,34 +2026,6 @@ export function startHostedPresetWorker(options: Readonly<{
                     homeId,
                     managedId: admitted.machine.id,
                     recoveryRef: archivedLifecycle.recoveryRef,
-                    signal,
-                });
-            } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.observation?.power === 'stopped') {
-                if (await tryEmitReadyPlacementAndBind({
-                    homeId,
-                    managedId: admitted.machine.id,
-                    runId: candidate.runId,
-                    requesterAccountId: candidate.requesterAccountId,
-                    presetId: candidate.presetId,
-                    job,
-                    ...(readyPlacement ? { readyPlacement } : {}),
-                    signal,
-                }) === 'bound') {
-                    wake();
-                    return;
-                }
-                if (signal.aborted) return;
-                const existingLease = await db.hostedSandboxLease.findUnique({
-                    where: { managedMachineId: admitted.machine.id },
-                    select: { status: true, expiresAt: true },
-                });
-                if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
-                    throw new SandboxCreditError('lease_unavailable');
-                }
-                await wakeStoppedHostedMachine({
-                    homeId,
-                    managedId: admitted.machine.id,
-                    enrolledMachineId: admitted.machine.enrolledMachineId,
                     signal,
                 });
             }

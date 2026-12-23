@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { auth } from '@/app/auth/auth';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { db } from '@/storage/db';
+
+/**
+ * The `happier` command inside a provider's sandbox, the process boundary of the hosted worker specs. It registers through
+ * the real Machine route with the sign-in Home handed over, and comes online only after `daemon start`.
+ */
+export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.keyPair(), realFacts?: MachineInstallationPublicFactsV1) {
+    const facts = realFacts ?? { installationId: randomUUID(), installationEd25519Pk: encodeBase64(keys.publicKey, 'base64url'),
+        installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') };
+    const commands: string[] = [];
+    let registered: Readonly<{ machineId: string; token: string }> | undefined;
+
+    async function enroll(stdin: string): Promise<string> {
+        const input = JSON.parse(stdin);
+        const registration = ManagedBootstrapRegistrationV1Schema.parse(input.bootstrapRegistration);
+        if (!('kind' in registration) || registration.kind !== 'hosted-plain') throw new Error('Expected the plain registration');
+        const { token, machineId } = registration;
+        const accountId = (await auth.verifyTokenForRoute(token))?.userId;
+        if (!accountId) throw new Error('Home handed over an unusable sign-in');
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${token}`,
+                'x-happier-account-stored-content-protocol': '2' }, payload: {
+                id: machineId, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/root', happyHomeDir: '/root/.happier' }),
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: facts.installationId,
+                installationPublicKey: encodeBase64(keys.publicKey, 'base64url'), installationXWingPublicKey: facts.installationXWingPk,
+                installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, accountId, machineId,
+                    installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk } }),
+                managedEnrollment: input.managedEnrollment,
+            } });
+            if (response.statusCode !== 200) throw new Error(`Guest registration refused: ${response.statusCode} ${response.body}`);
+        }, { authentication: 'real' });
+        registered = { machineId, token };
+        return JSON.stringify({ kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true, homeServerIdentityId: homeId,
+            machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'hostedPlain', remoteProfileId: 'guest-home' });
+    }
+
+    return {
+        facts, commands,
+        registration: () => registered,
+        async run(command: string, stdin = ''): Promise<string> {
+            const name = ['installation-public-key', 'enroll-remote', 'daemon'].find(item => command.includes(item));
+            commands.push(name ?? command);
+            if (name === 'installation-public-key') return JSON.stringify(facts);
+            if (name === 'enroll-remote') return await enroll(stdin);
+            if (name !== 'daemon' || !registered) throw new Error(`Unexpected guest command: ${command}`);
+            const { machineId } = registered;
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
+            emitHostedPresetWake({ kind: 'machine', machineId });
+            return JSON.stringify({ ok: true });
+        },
+        /** E2B carries stdin in the environment of one shell command. */
+        async runE2b(process: Readonly<{ cmd: string; args: readonly string[]; envs?: Readonly<Record<string, string>> }>): Promise<string> {
+            const stdin = process.envs?.HAPPIER_E2B_STDIN_B64;
+            return await this.run([process.cmd, ...process.args].join(' '), stdin ? Buffer.from(decodeBase64(stdin)).toString('utf8') : '');
+        },
+    };
+}

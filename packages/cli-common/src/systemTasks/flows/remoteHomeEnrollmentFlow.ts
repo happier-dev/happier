@@ -11,7 +11,7 @@ import {
 import type { HappierJsonExecutor, HappierTextResult } from '../executors/happierJsonExecutor.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { MachineEnrollmentCorrelationV1, ManagedEnrollmentMachineMetadataV1, ManagedHostedPlainEnrollmentRegistrationV1, ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatGuestAuthCarrierFailure, formatRemoteEnrollmentCommandFailure, formatHomeAuthorityMismatchFacts, readGuestCliFailure, readGuestCliFailureOutput,
   type GuestCliFailureFacts } from '@happier-dev/protocol/ssh/commandFailure';
@@ -141,7 +141,7 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
   };
 }
 
-function parseResult<T extends 'v3' | 'restrictedBootstrap' = 'v3'>(value: unknown, authentication?: T):
+function parseResult<T extends 'v3' | 'restrictedBootstrap' | 'hostedPlain' = 'v3'>(value: unknown, authentication?: T):
   (Omit<RemoteHomeEnrollmentResult, 'pairingAuthentication'> & Readonly<{ pairingAuthentication: T }>) | null {
   if (!isRecord(value)
     || value.kind !== 'remote_home_enrollment_result'
@@ -180,7 +180,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   executor: HappierJsonExecutor;
   homeTargetInput: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
-  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1;
+  registration: ManagedBootstrapRegistrationSource | ManagedHostedRestrictedEnrollmentRegistrationV1 | ManagedHostedPlainEnrollmentRegistrationV1;
   machineDisplayName?: string;
   initialMachineMetadata?: ManagedEnrollmentMachineMetadataV1;
   assertCurrent(): Promise<void>;
@@ -198,17 +198,22 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
   if (!('managedId' in managedEnrollment) || ('managedId' in registration && managedEnrollment.managedId !== registration.managedId)) {
     throw new SystemTaskExecutionError('enrollment_retired', 'Registration does not name this managed allocation.');
   }
-  const binding = 'kind' in registration && registration.kind === 'hosted'
-    ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
-    : MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
-  if (!binding.success || ('installationId' in registration && binding.data.installationId !== registration.installationId)
-    || binding.data.homeId !== managedEnrollment.homeId || registration.token.length === 0) {
-    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Registration has no binding for the admitted guest.');
-  }
-  if (installation.data.installationId !== binding.data.installationId
-    || installation.data.installationEd25519Pk !== binding.data.installationEd25519Pk
-    || installation.data.installationXWingPk !== binding.data.installationXWingPk) {
-    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the Account binding.');
+  const plain = 'kind' in registration && registration.kind === 'hosted-plain';
+  const expected = plain ? { ...registration, homeId: managedEnrollment.homeId, installationXWingPk: installation.data.installationXWingPk }
+    : (() => {
+      const binding = 'kind' in registration && registration.kind === 'hosted'
+        ? MachineInstallationBindingV2Schema.safeParse(registration.installationBinding)
+        : MachineInstallationBindingV1Schema.safeParse(registration.installationBinding);
+      if (!binding.success || ('installationId' in registration && binding.data.installationId !== registration.installationId)
+        || binding.data.homeId !== managedEnrollment.homeId) {
+        throw new SystemTaskExecutionError('machine_identity_mismatch', 'Registration has no binding for the admitted guest.');
+      }
+      return binding.data;
+    })();
+  if (registration.token.length === 0 || installation.data.installationId !== expected.installationId
+    || installation.data.installationEd25519Pk !== expected.installationEd25519Pk
+    || installation.data.installationXWingPk !== expected.installationXWingPk) {
+    throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the admitted registration.');
   }
   await params.assertCurrent();
   signal?.throwIfAborted();
@@ -218,10 +223,10 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata }),
   });
   signal?.throwIfAborted();
-  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), 'restrictedBootstrap') : null;
-  if (!result || result.homeServerIdentityId !== binding.data.homeId || result.machineId !== binding.data.machineId
+  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), plain ? 'hostedPlain' : 'restrictedBootstrap') : null;
+  if (!result || result.homeServerIdentityId !== expected.homeId || result.machineId !== expected.machineId
     || result.encryptionType !== 'tokenOnly') {
-    throw new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted Restricted registration.');
+    throw new SystemTaskExecutionError('machine_registration_unconfirmed', 'The guest did not confirm the admitted registration.');
   }
   return result;
 }

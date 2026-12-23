@@ -21,7 +21,7 @@ import { readAutomationRunPresetPlacement } from '@/app/automations/automationRu
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV1, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { deriveManagedRestrictedMachineIdV1, type ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, type ManagedHostedPlainEnrollmentRegistrationV1, type ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
@@ -29,6 +29,8 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
+import { auth } from '@/app/auth/auth';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import {
@@ -43,7 +45,7 @@ import { assertHostedPoolFundingAdmitted, SandboxCreditError, type SandboxCreden
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { issueHostedRestrictedEnrollmentInTx } from './restrictedControllerEnrollment';
+import { issueHostedRestrictedEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
 import { readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
@@ -337,6 +339,38 @@ export async function admitHostedPresetSandbox(input: Readonly<{
 }
 
 /**
+ * Before a computer is created: Restricted needs the Account's signing key, which a plain Account doesn't have,
+ * and Home must not hand out a Full sign-in instead.
+ */
+export async function assertHostedPlainGuestAccessInTx(tx: Tx, input: Readonly<{
+    job: HostedPresetControllerJobCapability; managedId: string;
+}>): Promise<void> {
+    const { job, managedId } = input;
+    if (job.hostedEscrowArmingGrantId || job.privateProvisionArm) return;
+    const account = await tx.account.findUniqueOrThrow({ where: { id: job.requesterAccountId }, select: { encryptionMode: true } });
+    if (account.encryptionMode !== 'plain') return;
+    const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    if ((await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') {
+        throw new ManagedMachineError('no_trusted_machine_online');
+    }
+}
+
+/** The ordinary Machine sign-in of a plain Account's own cloud computer. Home already bound it to these pinned keys. */
+async function issueHostedPlainEnrollmentInTx(tx: Tx, input: Readonly<{
+    accountId: string; managedId: string; machineId: string; signInId: string; installation: MachineInstallationPublicFactsV1;
+}>): Promise<ManagedHostedPlainEnrollmentRegistrationV1> {
+    const { accountId, managedId, machineId, signInId, installation } = input;
+    const account = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { encryptionMode: true } });
+    // Encrypted since this computer was created: only the person's own device may admit it now.
+    if (account.encryptionMode !== 'plain') throw new ManagedMachineError('automation_rearm_required');
+    const token = await auth.createTokenInTx(tx, accountId, { session: signInId }, {
+        signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+    });
+    return { kind: 'hosted-plain', managedId, machineId, installationId: installation.installationId,
+        installationEd25519Pk: installation.installationEd25519Pk, token };
+}
+
+/**
  * Enrolls a newly provisioned sandbox Machine directly under Home's job-scoped
  * controller capability (idempotent on replay) and binds `ManagedMachine` to
  * the enrolled installation without creating a fake persistent controller Machine.
@@ -372,7 +406,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     enrolledMachineId: string;
     installationId: string;
     alreadyEnrolled?: boolean;
-    nativeRegistration?: ManagedHostedRestrictedEnrollmentRegistrationV1;
+    nativeRegistration?: ManagedHostedRestrictedEnrollmentRegistrationV1 | ManagedHostedPlainEnrollmentRegistrationV1;
     nativeRegistrationIntentRevision?: number;
 }>> {
     const { job } = input;
@@ -420,9 +454,10 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         throw new ManagedMachineError('automation_rearm_required');
     }
     if (hostedArmId && (restricted || !input.hostedInstallation)
-        || !hostedArmId && (input.hostedInstallation || (!privateReceipt && retained.data?.t === 'encrypted'))) {
+        || !hostedArmId && (restricted && input.hostedInstallation || (!privateReceipt && retained.data?.t === 'encrypted'))) {
         throw new ManagedMachineError('admission_unavailable');
     }
+    const plainInstallation = hostedArmId ? undefined : input.hostedInstallation;
     const hostedPlacement = hostedArmId ? await readHostedPresetPlacementPinCoreInTx(tx, {
         homeId: job.homeId, managedId: row.id, runId: job.requestId, escrowJob: job,
     }, { loadedManaged: row, homeIdVerified: true }) : null;
@@ -529,11 +564,15 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         const credential = hostedBinding ? await issueHostedRestrictedEnrollmentInTx(tx, {
             installationBinding: hostedBinding, requestId: job.requestId, managedId: row.id, boundSignInId: existingGuest.signInId,
         }) : undefined;
+        const plainRegistration = plainInstallation && existingGuest.signInId && existingGuest.installationId === plainInstallation.installationId
+            ? await issueHostedPlainEnrollmentInTx(tx, { accountId: job.requesterAccountId, managedId: row.id,
+                machineId: existingGuest.id, signInId: existingGuest.signInId, installation: plainInstallation }) : undefined;
         return {
             managedId: row.id,
             enrolledMachineId: existingGuest.id,
             installationId: existingGuest.installationId,
             alreadyEnrolled: true,
+            ...(plainRegistration ? { nativeRegistration: plainRegistration, nativeRegistrationIntentRevision: row.intentRevision } : {}),
             ...(hostedBinding && credential ? {
                 nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: credential.token },
                 nativeRegistrationIntentRevision: row.intentRevision,
@@ -549,6 +588,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (currentness?.status !== 'ready') throw new ManagedMachineError('admission_unavailable');
     const mode = currentness.currentness.encryptionMode;
     if (verifiedRestricted && mode !== 'e2ee') throw new ManagedMachineError('admission_unavailable');
+    const plainGuest = mode === 'plain' ? plainInstallation : undefined;
     const initialMetadata = {
         host: 'hosted-sandbox', platform: 'linux', happyCliVersion: 'hosted',
         homeDir: '/home/sandbox', happyHomeDir: '/home/sandbox/.happier',
@@ -610,7 +650,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         throw new ManagedMachineError('admission_unavailable');
     }
     const machineId = verifiedRestricted?.binding.machineId ?? randomUUID();
-    const installationId = verifiedRestricted?.binding.installationId ?? randomUUID();
+    const installationId = verifiedRestricted?.binding.installationId ?? plainInstallation?.installationId ?? randomUUID();
     const hostedBinding = verifiedRestricted?.binding.v === 2 ? verifiedRestricted.binding : undefined;
     const hostedCredential = hostedBinding ? await issueHostedRestrictedEnrollmentInTx(tx, {
         installationBinding: hostedBinding, requestId: job.requestId, managedId: row.id,
@@ -627,6 +667,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
                 installationBinding: verifiedRestricted.binding,
                 installationXWingPublicKey: new Uint8Array(decodeBase64(verifiedRestricted.binding.installationXWingPk, 'base64url')),
                 installationDataEncryptionKey,
+            } : plainInstallation ? {
+                installationXWingPublicKey: new Uint8Array(decodeBase64(plainInstallation.installationXWingPk, 'base64url')),
             } : {}),
             metadata,
             dataEncryptionKey,
@@ -643,7 +685,10 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             installationPublicKey: true,
         },
     });
-    const signInId = hostedCredential?.signInId ?? restricted?.signIn?.signInId;
+    const plainSignInId = plainGuest ? await createAccountSignInInTx(tx, {
+        accountId: job.requesterAccountId, kind: 'terminal', method: 'hosted_managed_enrollment',
+    }) : undefined;
+    const signInId = hostedCredential?.signInId ?? restricted?.signIn?.signInId ?? plainSignInId;
     if (signInId) {
         const credential = {
             tokenEpoch: restricted?.signIn?.tokenEpoch,
@@ -692,6 +737,11 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         managedId: row.id,
         enrolledMachineId: machineId,
         installationId,
+        ...(plainGuest && plainSignInId ? {
+            nativeRegistration: await issueHostedPlainEnrollmentInTx(tx, { accountId: job.requesterAccountId, managedId: row.id,
+                machineId, signInId: plainSignInId, installation: plainGuest }),
+            nativeRegistrationIntentRevision: refreshed.intentRevision,
+        } : {}),
         ...(hostedBinding && hostedCredential ? {
             nativeRegistration: { kind: 'hosted', installationBinding: hostedBinding, ...(verifiedRestricted ? { privateProvisionTrust: { accountMlDsa65Pk: verifiedRestricted.accountMlDsa65Pk } } : {}), token: hostedCredential.token },
             nativeRegistrationIntentRevision: refreshed.intentRevision,

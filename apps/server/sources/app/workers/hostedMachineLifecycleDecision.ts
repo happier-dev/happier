@@ -3,7 +3,8 @@ import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/m
 
 export function decideHostedMachineLifecycle(input: Readonly<{
     now: number;
-    createdAt: number;
+    /** Creation, or the last wake: silence and quiet from before it say nothing about this start. */
+    startedAt: number;
     lastActiveAt: number | null;
     active: boolean;
     presenceTimeoutMs: number;
@@ -23,14 +24,14 @@ export function decideHostedMachineLifecycle(input: Readonly<{
     const connected = input.active && input.lastActiveAt !== null
         && input.lastActiveAt + input.presenceTimeoutMs > now;
     if (!connected) {
-        const nextAt = (input.lastActiveAt ?? input.createdAt) + retention.afterMs + input.presenceTimeoutMs;
+        const nextAt = Math.max(input.lastActiveAt ?? 0, input.startedAt) + retention.afterMs + input.presenceTimeoutMs;
         return now >= nextAt
             ? { kind: retention.effect, reason: input.lastActiveAt === null ? 'never_connected' : 'silent' }
             : { kind: 'retain', nextAt };
     }
     if (input.activity?.kind !== 'idle') return { kind: 'retain',
         nextAt: input.lastActiveAt! + input.presenceTimeoutMs + retention.afterMs };
-    const idleSince = Math.min(now, Math.max(input.createdAt, input.activity.since));
+    const idleSince = Math.min(now, Math.max(input.startedAt, input.activity.since));
     const nextAt = idleSince + retention.afterMs;
     return now >= nextAt ? { kind: retention.effect, reason: 'quiet' } : { kind: 'retain', nextAt };
 }

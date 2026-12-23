@@ -70,7 +70,7 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
-        reconciliation?: Readonly<{ action: string }>;
+        reconciliation?: Readonly<{ action: string }>; retention?: MachineProvisionerContributionV1['retention'];
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 
@@ -186,7 +186,6 @@ export async function openHostedProvider(
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
-    requireRestrictedInstallation?: true;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
     reportResult(result: AcquireResultV1): Promise<void>;
@@ -195,21 +194,11 @@ type SandboxProvisionInput = Policy & Readonly<{
 type SandboxProvisionResult = Readonly<{
     nativeResource: JsonObject;
     installationPublicKey: Uint8Array;
-}>;
-type RestrictedSandboxProvisionResult = SandboxProvisionResult & Readonly<{
     installation: MachineInstallationPublicFactsV1;
     nativeExecutor: ReturnType<typeof createHappierJsonExecutorFromTextRunner>;
 }>;
-type SandboxProvisionOutcome = RestrictedSandboxProvisionResult | (SandboxProvisionResult & Readonly<{
-    installation?: never;
-    nativeExecutor?: never;
-}>);
 
-export function runManagedMachineProviderSandboxProvision(
-    input: SandboxProvisionInput & Readonly<{ requireRestrictedInstallation: true }>,
-): Promise<RestrictedSandboxProvisionResult>;
-export function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionOutcome>;
-export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionOutcome> {
+export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
     const { context, provisioner, invoke } = openManagedMachineProviderEffectHost(input);
     if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
         throw new PluginError({ code: 'provider_unavailable' });
@@ -277,40 +266,19 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
             stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
             stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
     });
-    const argv = input.requireRestrictedInstallation
-        ? [binary, 'machine', 'installation-public-key', '--format=installation']
-        : [binary, 'machine', 'installation-public-key'];
-    const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
-    let stdoutBase64: string;
-    if (input.requireRestrictedInstallation) {
-        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(executed);
-        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
-            || execution.data.termination.observed.kind !== 'exit' || execution.data.termination.observed.exitCode !== 0
-            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
-            throw new ManagedMachineNativeRefusal('provider_unavailable');
-        }
-        stdoutBase64 = execution.data.stdoutBase64;
-    } else {
-        if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0) {
-            throw new PluginError({ code: 'provider_unavailable' });
-        }
-        stdoutBase64 = executed.stdoutBase64;
-    }
-    let publicKey: Uint8Array;
+    const keys = await nativeExecutor.runHappierText(['machine', 'installation-public-key', '--format=installation']);
+    // Without the command this computer never becomes usable. Any other failure keeps the Run queued for the next attempt.
+    if (keys.status === 126 || keys.status === 127) throw new ManagedMachineNativeRefusal('provider_unavailable');
+    if (keys.status !== 0) throw new PluginError({ code: 'provider_unavailable' });
+    let installation: MachineInstallationPublicFactsV1;
     try {
-        const encoded = UTF8_DECODER.decode(decodeBase64(stdoutBase64, 'base64')).trim();
-        if (input.requireRestrictedInstallation) {
-            const installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(encoded));
-            return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor };
-        }
-        publicKey = decodeBase64(encoded, 'base64url');
-        if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
+        installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(keys.stdout));
     } catch {
         // The acquired resource is known and the guest returned an unusable key.
         // Settle the Run before the worker reaps it. A concurrent enrollment can still win.
         throw new ManagedMachineNativeRefusal('provider_unavailable');
     }
-    return { nativeResource, installationPublicKey: publicKey };
+    return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor };
 }
 
 /** One hosted guest bootstrap for the Home-native and Broker-funded paths: register with the Home, then start the daemon. */

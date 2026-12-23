@@ -12,7 +12,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import type { ManagedRestrictedEnrollmentRegistrationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import type { ManagedHostedPlainEnrollmentRegistrationV1, ManagedRestrictedEnrollmentRegistrationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import axios from '@/api/client/credentialAxios';
@@ -32,6 +32,19 @@ function mismatch(): never {
   throw Object.assign(new Error('Restricted enrollment does not match the admitted Home and installed guest.'), {
     code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH',
   });
+}
+
+/** The ordinary sign-in goes only to the installation and allocation Home admitted. */
+export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
+  registration: ManagedHostedPlainEnrollmentRegistrationV1;
+  enrollment: ManagedEnrollmentCorrelationV1;
+}>) {
+  const { registration, enrollment } = input;
+  const identity = await readOrCreateInstallationIdentity();
+  if (identity.installationId !== registration.installationId || identity.publicKey !== registration.installationEd25519Pk
+    || enrollment.managedId !== registration.managedId || enrollment.controller || 'resource' in enrollment
+    || readAuthTokenProvenance(decodeJwtPayload(registration.token), { allowLegacyHome: false })?.provenance.kind !== 'terminal') mismatch();
+  return { kind: 'hosted-plain' as const, registration };
 }
 
 /** Validate the private registration against the locally held keys before sending the bearer. */

@@ -1342,7 +1342,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 }
                 if (location.pathname === '/process.Process/Start') {
                     const command = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
-                    expect(command.process).toMatchObject({ cmd: 'happier',
+                    expect(command.process).toMatchObject({ cmd: '/opt/happier/bin/happier',
                         args: ['machine', 'installation-public-key', '--format=installation'] });
                     const retainedAllocation = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
                     expect(retainedAllocation).toMatchObject({ allocation: 'bound', resource: null });
@@ -3220,6 +3220,9 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(stoppedManagedIds).toEqual([managed.id]);
             const stoppedManaged = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
             expect(stoppedManaged.desired).toBe('stop');
+            // The Run cannot start on the stopped computer, so it ends visibly instead of waiting for ever.
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } }))
+                .toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
         } finally {
             await worker.stop();
         }

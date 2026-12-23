@@ -228,7 +228,6 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
         retention: { kind: 'deadline', at: input.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
-        requireRestrictedInstallation: true,
         requestId: input.arm.operationId,
         ...(input.retainedResult ? { retainedResult: input.retainedResult } : {}),
         ...(input.recoverUnreportedSubmission ? { recoverUnreportedSubmission: true } : {}),
@@ -237,7 +236,7 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
             nativeResult = result;
         },
     });
-    if (!('installation' in provisioned) || !nativeResult || nativeResult.kind !== 'bound'
+    if (!nativeResult || nativeResult.kind !== 'bound'
         || !sameStrictJsonValue(nativeResult.resource.value, provisioned.nativeResource)) {
         return null;
     }
@@ -324,12 +323,11 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         retention: { kind: 'deadline', at: verified.receipt.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
-        requireRestrictedInstallation: true,
         retainedResult: verified.receipt.nativeResult,
         requestId: verified.arm.operationId,
         reportResult: async () => { throw new Error('Receipt-bound private bootstrap must not acquire a second sandbox'); },
     });
-    if (!('installation' in provisioned) || !sameStrictJsonValue(provisioned.nativeResource, verified.receipt.nativeResult.resource.value)
+    if (!sameStrictJsonValue(provisioned.nativeResource, verified.receipt.nativeResult.resource.value)
         || createCanonicalJsonSigningInput(provisioned.installation) !== createCanonicalJsonSigningInput(verified.receipt.installation)) {
         return null;
     }

@@ -16,6 +16,7 @@ import { auth } from '@/app/auth/auth';
 import { db, initDbPostgres } from '@/storage/db';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
+import { storeOpaquePresetLaunch } from './managedRows';
 import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
@@ -690,6 +691,20 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(response.statusCode).toBe(200);
             expect(response.json().machines.map((machine: { id: string }) => machine.id)).toEqual([test.row.id]);
             expect(response.json().targets).toEqual([]);
+
+            // The same guest on a preset Home started with its own credential: Home stops it, so the guest gets no policy work.
+            const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud computer',
+                launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {} } } }, recipients: [] });
+            const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: test.account.id, name: '', launch } });
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { presetId: preset.id, presetRevision: 1, launch,
+                bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
+            const homeRun = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+                headers: { 'x-test-user-id': test.account.id }, payload: { homeId, controller,
+                    ...(exact ? { managedId: test.row.id } : {}),
+                    proof: createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: test.account.id,
+                        privateKey: test.guestKeys.secretKey }) } });
+            expect(homeRun.statusCode, homeRun.body).toBe(200);
+            expect(homeRun.json().machines).toEqual([]);
         });
     });
 

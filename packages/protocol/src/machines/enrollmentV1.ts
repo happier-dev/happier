@@ -86,6 +86,18 @@ export const ManagedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() 
 });
 export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRestrictedEnrollmentRegistrationV1Schema>;
 
+/** A plain Account has no signing key for an installation binding: Home enrolled these pinned keys and hands over an ordinary sign-in. */
+export const ManagedHostedPlainEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationEd25519Pk: id(), token: id(),
+}));
+export type ManagedHostedPlainEnrollmentRegistrationV1 = z.infer<typeof ManagedHostedPlainEnrollmentRegistrationV1Schema>;
+
+/** Every registration a guest accepts on its private enrollment stdin. */
+export const ManagedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.union([
+  ManagedRestrictedEnrollmentRegistrationV1Schema, ManagedHostedPlainEnrollmentRegistrationV1Schema,
+]));
+export type ManagedBootstrapRegistrationV1 = z.infer<typeof ManagedBootstrapRegistrationV1Schema>;
+
 /** Bind the Account-signed guest Machine identity to the retained managed allocation. */
 export function deriveManagedRestrictedMachineIdV1(input: Readonly<{
   homeId: string; accountId: string; managedId: string; installationId: string;

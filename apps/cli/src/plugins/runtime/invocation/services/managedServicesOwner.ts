@@ -3136,7 +3136,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     };
     const activity: LiveWorkProducerV1 = Object.freeze({
         read(): Omit<LiveWorkInventoryV1, 'idleSince'> {
-            const items: LiveWorkItemV1[] = [...semanticEntries.values()].map(entry => {
+            // Infrastructure is only observed here: it runs without Happier and is nobody's work.
+            const working = [...semanticEntries.values()].filter(entry => !isManagedServiceSemanticEntry(entry) || entry.authority !== 'infrastructure');
+            const items: LiveWorkItemV1[] = working.map(entry => {
                 if (!isManagedServiceSemanticEntry(entry)) return {
                     category: 'service', ownerRef: entry.operationId,
                     attribution: { kind: 'unknown' }, state: 'unknown',
@@ -3149,7 +3151,6 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     attribution: entry.authority === 'project' ? entry.project.kind === 'workspace' ? entry.project.requester : { kind: 'unknown' }
                         : entry.authority === 'plugin' ? entry.scope.requesterWorkAttributionV1 ?? { kind: 'unknown' } : { kind: 'unknown' },
                     ...(entry.authority === 'project' && entry.project.identity ? { serviceIdentity: entry.project.identity } : {}),
-                    ...(entry.authority === 'infrastructure' ? { serviceIdentity: entry.infrastructure.identity } : {}),
                     lifecyclePurpose: managedServiceLifecyclePurpose(entry),
                     serviceActivity: transitioning || !snapshot || snapshot.nativePhase === 'unknown' ? 'transition' : 'residency',
                     // Native exit does not settle an owner's in-flight establishment or cleanup.

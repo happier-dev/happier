@@ -20,6 +20,7 @@ import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import * as transactions from '@/storage/inTx';
@@ -35,6 +36,7 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { createPluginWebhookDeliveryIdentityDigestV1 } from '@/app/plugins/webhooks/deliveryIdentity';
+import { createHostedPlainGuest } from './hostedPlainGuest.testkit';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const homeId = `srv_${'b'.repeat(32)}`;
@@ -62,7 +64,8 @@ async function markEnrolledMachinesReady(): Promise<number> {
 // A worker drains all queued Runs for its Home. Give each case its own SQLite database.
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
-        initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
+        initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' } });
 }, 120_000);
 afterEach(async () => {
     try { await harness?.close(); } finally { restoreEnv(initialEnv); }
@@ -451,7 +454,7 @@ it.each([
     }));
     const opened = await admitHostedPresetSandbox({ job });
     expect(opened.machine.retention).toEqual(autoStopInterval === 0 ? { kind: 'until-delete' } : retention);
-    const key = tweetnacl.sign.keyPair().publicKey;
+    const guest = createHostedPlainGuest(homeId);
     const creates: unknown[] = [];
     // Only the third-party HTTP boundary is stubbed; admission, hosted dispatch,
     // credential materialization and the Daytona adapter all execute normally.
@@ -467,7 +470,7 @@ it.each([
         if (location.origin === 'https://proxy.app.daytona.io'
             && location.pathname === '/toolbox/daytona-owned/process/execute') {
             return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
-                stdoutBase64: encodeBase64(new TextEncoder().encode(encodeBase64(key, 'base64url')), 'base64'),
+                stdoutBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(guest.facts)), 'base64'),
                 stderrBase64: '',
             }) });
         }
@@ -477,14 +480,14 @@ it.each([
     await expect(provision({ job, managed: opened.machine,
         ...('presetContent' in opened ? { presetContent: opened.presetContent } : {}),
         signal: new AbortController().signal,
-    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, installationPublicKey: key });
+    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, hostedInstallation: guest.facts });
     expect(creates).toEqual([expect.objectContaining({
         autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
     })]);
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -511,7 +514,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                 headers: { 'x-test-user-id': account.id }, payload: {
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                    contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: scenario === 'quiet-stop' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
                         ...(scenario === 'missing-ref' || scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
@@ -586,13 +589,16 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
         const runGuestNode = (...args: string[]) => execFileAsync(process.execPath, [...guestNodeArgs, ...args], {
             cwd: workspaceRoot, env: guestEnvironment,
         });
-        const readGuestPublicKey = async () => (await runGuestNode('--input-type=module', '-e',
-            "import { readOrCreateInstallationIdentity } from './apps/cli/src/daemon/identity/store.ts'; process.stdout.write((await readOrCreateInstallationIdentity()).publicKey);",
-        )).stdout;
+        const readGuestIdentity = async () => JSON.parse((await runGuestNode('--input-type=module', '-e',
+            "import { readOrCreateInstallationIdentity } from './apps/cli/src/daemon/identity/store.ts'; process.stdout.write(JSON.stringify(await readOrCreateInstallationIdentity()));",
+        )).stdout);
+        const guest = guestHome ? createHostedPlainGuest(homeId,
+            tweetnacl.sign.keyPair.fromSecretKey(Buffer.from((await readGuestIdentity()).privateKey, 'base64url')),
+            JSON.parse((await runGuestNode('./apps/cli/src/index.ts', 'machine', 'installation-public-key', '--format=installation')).stdout))
+            : createHostedPlainGuest(homeId, sandboxKeys);
         const calls: string[] = [];
         let interruptBootstrap = scenario === 'interrupted' || scenario === 'concurrent';
         let allocationAtBootstrap: unknown;
-        let bootstrapCommand: unknown;
         const releaseInterruptedBootstrap = deferred();
         const frame = (value: unknown, flags = 0) => {
             const bytes = Buffer.from(JSON.stringify(value));
@@ -607,6 +613,8 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
         const releaseRecovery = deferred();
         let recoverySignal: AbortSignal | undefined;
         let deleted = false;
+        let sandboxState: 'running' | 'paused' = 'running';
+        let refuseResume = false;
         let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap' || scenario === 'retention-delete';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
@@ -642,10 +650,19 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                     return new Response(null, { status: 204 });
                 }
                 if (deleted) return new Response(null, { status: 404 });
-                return Response.json({ sandboxID: 'sandbox-1', state: 'running', endAt: new Date(Date.now() + 300_000).toISOString(),
+                return Response.json({ sandboxID: 'sandbox-1', state: sandboxState, endAt: new Date(Date.now() + 300_000).toISOString(),
                     envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': (await db.managedMachine.findFirstOrThrow({
                         where: { presetId }, select: { id: true },
                     })).id } });
+            }
+            if (location.pathname === '/sandboxes/sandbox-1/pause') {
+                sandboxState = 'paused';
+                return new Response(null, { status: 204 });
+            }
+            if (location.pathname === '/v2/sandboxes/sandbox-1/connect') {
+                if (refuseResume) return new Response(null, { status: 500 });
+                sandboxState = 'running';
+                return Response.json({ sandboxID: 'sandbox-1', envdAccessToken: 'guest-token' });
             }
             if (location.pathname === '/process.Process/Start') {
                 const interrupted = interruptBootstrap;
@@ -654,18 +671,12 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                     allocationAtBootstrap = readStoredOpaquePresetLaunch(row.launch).content;
                     if (scenario === 'concurrent') await releaseInterruptedBootstrap.promise;
                 }
-                let stdout = scenario === 'orphaned-bootstrap' ? 'invalid-key' : encodeBase64(sandboxKeys.publicKey, 'base64url');
-                if (guestHome || scenario === 'consented') {
-                    const { process: { cmd, args } } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
-                    if (guestHome) {
-                        stdout = (cmd === 'happier'
-                            ? await runGuestNode('./apps/cli/src/index.ts', ...args)
-                            : await execFileAsync(cmd, args, { cwd: guestHome, env: guestEnvironment })).stdout.trim();
-                    } else {
-                        bootstrapCommand = { cmd, args };
-                        stdout += '\n';
-                    }
-                }
+                const { process } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
+                let stdout: string;
+                if (scenario === 'orphaned-bootstrap') stdout = 'invalid-key';
+                else if (guestHome && process.args.includes('installation-public-key')) {
+                    stdout = (await runGuestNode('./apps/cli/src/index.ts', ...process.args)).stdout.trim();
+                } else stdout = interrupted ? '' : await guest.runE2b(process);
                 return new Response(Buffer.concat([
                     frame({ event: { start: { pid: 1 } } }),
                     frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(stdout), 'base64') } } }),
@@ -745,11 +756,12 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 expect(onError.mock.calls.slice(errorsBeforeFailure)).toContainEqual([expect.objectContaining({ code: 'provider_unavailable' })]);
                 expect(await db.automationRunAssignment.findMany({ where: { runId: admitted.run.id } })).toEqual([beforeFailure]);
                 expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
-                expect(calls.filter(url => new URL(url).pathname === '/process.Process/Start')).toHaveLength(2);
+                // One interrupted key read, then the competing worker's key read and bootstrap.
+                expect(calls.filter(url => new URL(url).pathname === '/process.Process/Start')).toHaveLength(5);
                 return;
             }
             await worker.settled();
-            if (scenario !== 'retention-delete' && scenario !== 'account-erasure' && await markEnrolledMachinesReady() > 0) {
+            if (scenario !== 'consented' && scenario !== 'retention-delete' && scenario !== 'account-erasure' && await markEnrolledMachinesReady() > 0) {
                 await worker.settled();
             }
             if (scenario === 'orphaned-bootstrap') {
@@ -848,7 +860,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 expect(row).toMatchObject({ allocation: 'bound', enrolledMachineId: null });
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
-                const originalKey = await readGuestPublicKey();
+                const { publicKey: originalKey } = await readGuestIdentity();
                 interruptBootstrap = false;
                 worker.wake();
                 await worker.settled();
@@ -857,7 +869,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
                 expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
                 const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
-                const restartedKey = await readGuestPublicKey();
+                const { publicKey: restartedKey } = await readGuestIdentity();
                 expect({ cliReused: restartedKey === originalKey,
                     keysMatch: encodeBase64(enrolled.installationPublicKey!, 'base64url') === restartedKey,
                 }).toEqual({ cliReused: true, keysMatch: true });
@@ -872,6 +884,7 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                 await db.machine.update({ where: { id: row.enrolledMachineId! }, data: {
                     lastActiveAt: new Date(Date.now() - resolvePresenceTimeoutConfig().machineTimeoutMs - 120_000),
                 } });
+                await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
                 worker.wake();
                 await worker.settled();
                 expect(deleted).toBe(false);
@@ -886,10 +899,13 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
                     expect(deleted).toBe(true);
                     expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }))
                         .toMatchObject({ allocation: 'confirmed-absent' });
+                    // Its sign-in ends with the computer, and the Run it never took stops waiting.
+                    expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(0);
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id } })).toMatchObject({ state: 'cancelled' });
                 } finally { await restarted.stop(); }
                 return;
             }
-            if (scenario !== 'consented' && !recoverSubmitted
+            if (scenario !== 'consented' && scenario !== 'quiet-stop' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' ? 'acquisition_disabled'
@@ -913,7 +929,14 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             if (scenario === 'consented') {
-                expect(bootstrapCommand).toEqual({ cmd: 'happier', args: ['machine', 'installation-public-key'] });
+                expect(guest.commands).toEqual(['installation-public-key', 'installation-public-key', 'enroll-remote', 'daemon']);
+                const machine = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
+                expect(machine).toMatchObject({ active: true, accessClass: 'full', installationId: guest.facts.installationId });
+                expect(run.assignments[0]?.machineId).toBe(machine.id);
+                const credential = guest.registration();
+                expect(await auth.verifyTokenForRoute(credential?.token ?? '')).toMatchObject({
+                    userId: account.id, authTokenKind: 'terminal', signIn: { id: machine.signInId, machineId: machine.id },
+                });
             }
             expect(run.assignments).toHaveLength(1);
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
@@ -927,6 +950,50 @@ it.each(['consented', 'retention-delete', 'unreported', 'unresolved-transient', 
             });
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario === 'quiet-stop') {
+                let errorsBeforeStop = onError.mock.calls.length;
+                await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+                await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 10 * 60_000) } });
+                await db.machine.update({ where: { id: enrolled.id }, data: { managedActivityKind: 'idle',
+                    managedActivityIdleSince: new Date(Date.now() - 6 * 60_000) } });
+                worker.wake();
+                await worker.settled();
+                expect(sandboxState).toBe('paused');
+                await db.machine.update({ where: { id: enrolled.id }, data: { active: false,
+                    lastActiveAt: new Date(Date.now() - 24 * 60 * 60_000) } });
+                const admitLater = async () => {
+                    const later = new Date();
+                    const next = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: automation.id,
+                        cause: { kind: 'manual', invokedAt: later.getTime() }, manualIdempotencyKey: randomUUID(),
+                        triggerEvidenceEnvelope: null, now: later }));
+                    if (next.kind !== 'admitted') throw new Error('Later Run admission failed');
+                    return next;
+                };
+                // A Run that ends before its computer could start doesn't keep the computer from the next one.
+                refuseResume = true;
+                const refused = await admitLater();
+                worker.wake();
+                await worker.settled();
+                await db.automationRun.update({ where: { id: refused.run.id }, data: { state: 'cancelled', workflowCustodyState: 'settled', finishedAt: new Date() } });
+                refuseResume = false;
+                worker.wake();
+                await worker.settled();
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'stop', archivedAt: null });
+                errorsBeforeStop = onError.mock.calls.length;
+                const next = await admitLater();
+                worker.wake();
+                await worker.settled();
+                expect(onError.mock.calls.slice(errorsBeforeStop)).toEqual([]);
+                expect(sandboxState).toBe('running');
+                expect(acquireRequests).toBe(1);
+                // The resumed computer reconnects and takes the waiting Run.
+                await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date() } });
+                worker.wake();
+                await worker.settled();
+                expect(await db.automationRunAssignment.findFirstOrThrow({ where: { runId: next.run.id } }))
+                    .toMatchObject({ machineId: enrolled.id });
+                expect(sandboxState).toBe('running');
+            }
         } finally {
             releaseRecovery.resolve();
             releaseInterruptedBootstrap.resolve();
@@ -989,6 +1056,8 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         }));
     expect(admitted.kind).toBe('admitted');
     const keys = tweetnacl.sign.keyPair();
+    const guest = createHostedPlainGuest(homeId, keys);
+    let command: string[] = [], stdin = '';
     const calls: string[] = [];
     let sandboxStatus: 'running' | 'stopped' = 'running';
     const fakeVercelFetch = vi.fn<typeof fetch>(async (url, init) => {
@@ -1011,7 +1080,14 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
             expect(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).projectId).toBe(projectId);
             return Response.json({ sandbox, session });
         }
-        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd`)
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd`) {
+            const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+            command = [body.command, ...body.args];
+            stdin = '';
+        }
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd/command-1/stdin`)
+            stdin = Buffer.from(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).data, 'base64').toString('utf8');
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd` || location.pathname.endsWith('/stdin'))
             return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: null } });
         if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd/command-1`)
             return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: 0 } });
@@ -1022,7 +1098,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         if (location.pathname === '/v2/sandboxes/snapshots/snapshot-1')
             return Response.json({ snapshot: { id: 'snapshot-1', status: 'created', sourceSessionId: session.id, createdAt: 1 } });
         if (location.pathname.endsWith('/cmd/command-1/logs'))
-            return new Response(JSON.stringify({ stream: 'stdout', data: encodeBase64(keys.publicKey, 'base64url') }) + '\n');
+            return new Response(JSON.stringify({ stream: 'stdout', data: await guest.run(command.join(' '), stdin) }) + '\n');
         throw new Error(`Unexpected Vercel request: ${location.href}`);
     });
     const onError = vi.fn();

@@ -230,6 +230,25 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), opened!)).toMatchObject({ host: 'hosted-sandbox', platform: 'linux' });
     });
 
+    it('hands a plain computer its sign-in again on replay, but not after its Account became encrypted', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId);
+        const signing = tweetnacl.sign.keyPair();
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+        const { machine: managed } = await admitHostedPresetSandbox({ job });
+        const enroll = () => inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationPublicKey: signing.publicKey,
+            nativeResource: { vmId: 'plain' }, hostedInstallation: { installationId: 'plain-guest',
+                installationEd25519Pk: Buffer.from(signing.publicKey).toString('base64url'),
+                installationXWingPk: Buffer.alloc(1216, 7).toString('base64url') } }));
+        expect((await enroll()).nativeRegistration).toMatchObject({ kind: 'hosted-plain' });
+        expect((await enroll()).nativeRegistration).toMatchObject({ kind: 'hosted-plain' });
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
+        await expect(enroll()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+    });
+
     it('seals new hosted Machine content to the enrolled recipient before the Home content switch', async () => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();

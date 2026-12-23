@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
@@ -15,12 +16,17 @@ const nativeRef = <T>(value: T) => ({
 });
 const reportResult = async () => {};
 
+const guestFacts = (key: Uint8Array) => JSON.stringify({ installationId: 'guest-installation',
+    installationEd25519Pk: encodeBase64(key, 'base64url'), installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') });
+const guestAnswer = (stdout: string) => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(stdout)), stderrBase64: '',
+    stdoutTruncated: false, stderrTruncated: false,
+    termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } });
+
 describe('managed provider effect host', () => {
     it.each([
         { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' }, binary: '/opt/happier/bin/happier' },
         { preparationGuest: undefined, binary: 'happier' },
     ] as const)('uses $binary for installation facts and native commands', async ({ preparationGuest, binary }) => {
-        const { default: tweetnacl } = await import('tweetnacl');
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const seed = new Uint8Array(32).fill(17);
         const recipient = await createXWingDraft11Recipient(seed);
@@ -50,7 +56,7 @@ describe('managed provider effect host', () => {
         } };
         const provision = runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult,
             bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(),
-            choices: { templateId: 'prepared' }, managedId: 'managed-prepared', requireRestrictedInstallation: true });
+            choices: { templateId: 'prepared' }, managedId: 'managed-prepared' });
         await expect(provision).resolves.toMatchObject({ installation: identity });
         const result = await provision;
         await expect(result.nativeExecutor.runHappierText(['--version'])).resolves.toMatchObject({ status: 0, stdout: 'native-ok' });
@@ -105,7 +111,7 @@ describe('managed provider effect host', () => {
     });
 
     it('reconciles an unreported submitted create without acquiring again', async () => {
-        const key = new Uint8Array(32).fill(13);
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey;
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
         const reconcile = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'recovered' }) }));
         const reports = vi.fn(reportResult);
@@ -117,8 +123,7 @@ describe('managed provider effect host', () => {
                 activateAccount(api) {
                     api.actions.register('acquire', acquire);
                     api.actions.register('reconcile', reconcile);
-                    api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                        encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                    api.actions.register('exec', async () => guestAnswer(guestFacts(key)));
                 },
             }, fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
             recoverUnreportedSubmission: true, requestId: 'original-request' });
@@ -142,8 +147,8 @@ describe('managed provider effect host', () => {
             activateAccount(api) {
                 api.actions.register('acquire', acquire);
                 api.actions.register('reconcile', reconcile);
-                api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                    encodeBase64(new Uint8Array(32).fill(13), 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                api.actions.register('exec', async () => guestAnswer(guestFacts(
+                    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey)));
             },
         };
         vi.useFakeTimers();
@@ -193,7 +198,7 @@ describe('managed provider effect host', () => {
         vi.useFakeTimers();
         try {
             const controller = new AbortController();
-            const key = new Uint8Array(32).fill(19);
+            const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19)).publicKey;
             const pending = { kind: 'pending', nativeOperationRef: nativeRef('operation') };
             const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'late' }) };
             const reports = vi.fn(reportResult);
@@ -212,8 +217,7 @@ describe('managed provider effect host', () => {
                             if (observations === 20 && outcome === 'cancelled') controller.abort();
                             return observations === 21 ? bound : pending;
                         });
-                        api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                            encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+                        api.actions.register('exec', async () => guestAnswer(guestFacts(key)));
                     },
                 },
             });
@@ -245,7 +249,7 @@ describe('managed provider effect host', () => {
     });
 
     it('materializes a credential and extracts only the sandbox public key', async () => {
-        const key = new Uint8Array(32).fill(7);
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
             { id: policy.localId, actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
@@ -255,8 +259,7 @@ describe('managed provider effect host', () => {
                     { kind: 'httpHeaders', origin: 'https://api.e2b.app', headerNames: ['x-api-key'] }, { signal });
                 return { kind: 'bound', resource: nativeRef({ sandboxId: 'sandbox-1' }) };
             });
-            api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+            api.actions.register('exec', async () => guestAnswer(guestFacts(key)));
         } };
         const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
@@ -266,14 +269,13 @@ describe('managed provider effect host', () => {
     });
 
     it('uses the provisioner declared acquire and exec actions', async () => {
-        const key = new Uint8Array(32).fill(9);
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
             { id: policy.localId, actions: { acquire: 'sandbox-acquire' },
                 bootstrapTransport: { kind: 'native', exec: 'sandbox-exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
             api.actions.register('sandbox-acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'sandbox-2' }) }));
-            api.actions.register('sandbox-exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+            api.actions.register('sandbox-exec', async () => guestAnswer(guestFacts(key)));
         } };
         await expect(runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
@@ -306,7 +308,6 @@ describe('managed provider effect host', () => {
         { response: 'aborted', accepted: false },
         { response: 'truncated', accepted: false },
     ] as const)('checks the pinned guest receiving keys ($response)', async ({ response, accepted }) => {
-        const { default: tweetnacl } = await import('tweetnacl');
         const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const seed = new Uint8Array(32).fill(17);
         const recipient = await createXWingDraft11Recipient(seed);
@@ -330,7 +331,6 @@ describe('managed provider effect host', () => {
         const provision = runManagedMachineProviderSandboxProvision({
             ...policy, reportResult, bindMaterializer: () => policy.materialize,
             fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
-            requireRestrictedInstallation: true,
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
                 id: policy.localId, actions: { acquire: 'acquire' },
                 bootstrapTransport: { kind: 'native', exec: 'exec' },
@@ -352,16 +352,14 @@ describe('managed provider effect host', () => {
 
     it('does not destroy a resource shared with another worker when bootstrap fails', async () => {
         const destroy = vi.fn(async () => ({ kind: 'confirmed' }));
-        const key = new Uint8Array(32).fill(11);
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
         const run = async (bootstrapSucceeds: boolean) => runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
                 { id: policy.localId, actions: { acquire: 'acquire', destroy: 'destroy' },
                     bootstrapTransport: { kind: 'native', exec: 'exec' } },
             ] } }, activateAccount(api) {
                 api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));
-                api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
-                    bootstrapSucceeds ? encodeBase64(key, 'base64url') : 'bad'), 'base64'),
-                    termination: { observed: { exitCode: 0 } } }));
+                api.actions.register('exec', async () => guestAnswer(bootstrapSucceeds ? guestFacts(key) : 'bad'));
                 api.actions.register('destroy', destroy);
             } } as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
