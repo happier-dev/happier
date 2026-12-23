@@ -8491,9 +8491,8 @@ const fr: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Cela supprime définitivement le compte et ses données sur ${home}. C’est irréversible. Toute propriété de Home ou d’équipe doit être transférée avant.`,
     deleteConfirm: 'Supprimer',
 
-    deleteIncompleteTitle: 'La suppression n’est pas terminée',
-    deleteIncompleteBody: 'L’accès a été révoqué et ce compte est maintenant retiré, mais le nettoyage n’est pas terminé. Réessaie la suppression pour la finir.',
-    deleteIncompleteMemberBody: 'L’accès a été révoqué, mais le nettoyage n’est pas terminé. Un propriétaire du Home ou l’opérateur du Home peut le finir.',
+    deleteIncompleteTitle: 'Le compte est en cours de suppression',
+    deleteIncompleteBody: 'L’accès a été révoqué, et le compte reste affiché comme retiré jusqu’à sa disparition. Le Home supprime les données restantes. Tu peux réessayer, mais ce n’est pas nécessaire.',
 
     errorForbidden: 'Tu n’as plus l’autorité pour cette modification sur ce Home.',
     errorOwnerTransferRequired: 'Ce Home a besoin d’au moins un propriétaire actif. Nomme d’abord un autre propriétaire.',

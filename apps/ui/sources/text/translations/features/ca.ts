@@ -8456,9 +8456,8 @@ const ca: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Això elimina permanentment el compte i les seves dades a ${home}. No es pot desfer. La propietat del Home o d’equips s’ha de transferir abans.`,
     deleteConfirm: 'Elimina',
 
-    deleteIncompleteTitle: 'L’eliminació no s’ha completat',
-    deleteIncompleteBody: 'L’accés s’ha revocat i aquest compte ara està retirat, però la neteja no ha acabat. Torna a provar l’eliminació per completar-la.',
-    deleteIncompleteMemberBody: 'L’accés s’ha revocat, però la neteja no ha acabat. Un propietari del Home o l’operador del Home la pot completar.',
+    deleteIncompleteTitle: 'El compte s’està eliminant',
+    deleteIncompleteBody: 'L’accés s’ha revocat i el compte consta com a retirat fins que desaparegui. El Home està eliminant les dades restants. Pots tornar-ho a provar, però no cal.',
 
     errorForbidden: 'Ja no tens autoritat per a aquest canvi en aquest Home.',
     errorOwnerTransferRequired: 'Aquest Home necessita almenys un propietari actiu. Fes propietari un altre compte primer.',

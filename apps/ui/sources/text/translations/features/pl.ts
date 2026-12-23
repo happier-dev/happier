@@ -8479,9 +8479,8 @@ const pl: typeof en = {
     deleteBody: ({ home }: { home: string }) => `To trwale usuwa konto i jego dane na ${home}. Nie można tego cofnąć. Własność Home lub zespołu trzeba wcześniej przekazać.`,
     deleteConfirm: 'Usuń',
 
-    deleteIncompleteTitle: 'Usuwanie nie zostało ukończone',
-    deleteIncompleteBody: 'Dostęp został odebrany i to konto jest teraz wycofane, ale czyszczenie się nie zakończyło. Ponów usuwanie, aby je dokończyć.',
-    deleteIncompleteMemberBody: 'Dostęp został odebrany, ale czyszczenie się nie zakończyło. Właściciel Home lub operator Home może je dokończyć.',
+    deleteIncompleteTitle: 'Konto jest usuwane',
+    deleteIncompleteBody: 'Dostęp został odebrany, a konto jest oznaczone jako wycofane, dopóki nie zniknie. Home usuwa pozostałe dane. Możesz ponowić próbę, ale nie musisz.',
 
     errorForbidden: 'Nie masz już uprawnień do tej zmiany w tym Home.',
     errorOwnerTransferRequired: 'Ten Home potrzebuje co najmniej jednego aktywnego właściciela. Najpierw uczyń właścicielem inne konto.',

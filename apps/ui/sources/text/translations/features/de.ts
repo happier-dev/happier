@@ -8467,9 +8467,8 @@ const de: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Das löscht das Konto und seine Daten auf ${home} dauerhaft. Es kann nicht rückgängig gemacht werden. Home- oder Team-Eigentum muss vorher übertragen werden.`,
     deleteConfirm: 'Löschen',
 
-    deleteIncompleteTitle: 'Löschen wurde nicht abgeschlossen',
-    deleteIncompleteBody: 'Der Zugriff wurde entzogen und dieses Konto ist jetzt stillgelegt, aber die Bereinigung wurde nicht abgeschlossen. Versuche das Löschen erneut.',
-    deleteIncompleteMemberBody: 'Der Zugriff wurde entzogen, aber die Bereinigung wurde nicht abgeschlossen. Ein Home-Eigentümer oder der Homebetreiber kann sie abschließen.',
+    deleteIncompleteTitle: 'Konto wird gelöscht',
+    deleteIncompleteBody: 'Der Zugriff wurde entzogen, und das Konto gilt als stillgelegt, bis es weg ist. Das Home löscht die restlichen Daten. Du kannst es erneut versuchen, musst es aber nicht.',
 
     errorForbidden: 'Du hast für diese Änderung auf diesem Home keine Berechtigung mehr.',
     errorOwnerTransferRequired: 'Dieses Home braucht mindestens einen aktiven Eigentümer. Mach zuerst ein anderes Konto zum Eigentümer.',

@@ -8372,9 +8372,8 @@ const zhHant: typeof en = {
     deleteBody: ({ home }: { home: string }) => `這會永久刪除 ${home} 上的該帳戶與其資料，且無法復原。Home 或團隊的擁有權必須先行轉移。`,
     deleteConfirm: '刪除',
 
-    deleteIncompleteTitle: '刪除未完成',
-    deleteIncompleteBody: '存取權已撤銷，這個帳戶現在已註銷，但清理未完成。請重試刪除以完成。',
-    deleteIncompleteMemberBody: '存取權已撤銷，但清理未完成。Home 擁有者或Home維運人員可以完成它。',
+    deleteIncompleteTitle: '正在刪除帳戶',
+    deleteIncompleteBody: '存取權已撤銷，帳戶在刪除完成前會顯示為已註銷。Home 正在刪除剩餘資料。你可以重試，但不是必須的。',
 
     errorForbidden: '你在這個 Home 上已不再具備進行此變更的權限。',
     errorOwnerTransferRequired: '這個 Home 至少需要一位有效的擁有者。請先讓另一個帳戶成為擁有者。',

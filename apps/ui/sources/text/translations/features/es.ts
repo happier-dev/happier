@@ -8351,9 +8351,8 @@ const es: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Esto elimina de forma permanente la cuenta y sus datos en ${home}. No se puede deshacer. La propiedad del Home o de un equipo debe transferirse antes.`,
     deleteConfirm: 'Eliminar',
 
-    deleteIncompleteTitle: 'La eliminación no se completó',
-    deleteIncompleteBody: 'El acceso se revocó y esta cuenta ahora está retirada, pero la limpieza no terminó. Reintenta la eliminación para completarla.',
-    deleteIncompleteMemberBody: 'El acceso se revocó, pero la limpieza no terminó. Un propietario del Home o el operador del Home puede completarla.',
+    deleteIncompleteTitle: 'La cuenta se está eliminando',
+    deleteIncompleteBody: 'El acceso se revocó y la cuenta aparece como retirada hasta que desaparezca. El Home está eliminando los datos restantes. Puedes reintentarlo, pero no hace falta.',
 
     errorForbidden: 'Ya no tienes autoridad para este cambio en este Home.',
     errorOwnerTransferRequired: 'Este Home necesita al menos un propietario activo. Haz propietario a otra cuenta primero.',

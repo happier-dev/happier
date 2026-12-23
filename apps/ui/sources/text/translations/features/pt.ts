@@ -8450,9 +8450,8 @@ const pt: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Isto elimina permanentemente a conta e os seus dados em ${home}. Não pode ser anulado. A propriedade do Home ou de equipas tem de ser transferida antes.`,
     deleteConfirm: 'Eliminar',
 
-    deleteIncompleteTitle: 'A eliminação não terminou',
-    deleteIncompleteBody: 'O acesso foi revogado e esta conta está agora retirada, mas a limpeza não terminou. Tenta eliminar novamente para concluir.',
-    deleteIncompleteMemberBody: 'O acesso foi revogado, mas a limpeza não terminou. Um proprietário do Home ou o operador do Home pode concluí-la.',
+    deleteIncompleteTitle: 'A conta está a ser eliminada',
+    deleteIncompleteBody: 'O acesso foi revogado e a conta aparece como retirada até desaparecer. O Home está a eliminar os dados restantes. Podes tentar novamente, mas não é preciso.',
 
     errorForbidden: 'Já não tens autoridade para esta alteração neste Home.',
     errorOwnerTransferRequired: 'Este Home precisa de pelo menos um proprietário ativo. Torna outra conta proprietária primeiro.',

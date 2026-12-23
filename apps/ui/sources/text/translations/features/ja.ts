@@ -8412,9 +8412,8 @@ const ja: typeof en = {
     deleteBody: ({ home }: { home: string }) => `${home} 上のアカウントとそのデータを恒久的に削除します。元に戻せません。Home やチームのオーナー権限は事前に移譲してください。`,
     deleteConfirm: '削除',
 
-    deleteIncompleteTitle: '削除が完了しませんでした',
-    deleteIncompleteBody: 'アクセスは取り消され、このアカウントは廃止済みになりましたが、クリーンアップが完了しませんでした。削除をやり直して完了させてください。',
-    deleteIncompleteMemberBody: 'アクセスは取り消されましたが、クリーンアップが完了しませんでした。Home のオーナーまたはHome運用者が完了できます。',
+    deleteIncompleteTitle: 'アカウントを削除しています',
+    deleteIncompleteBody: 'アクセスは取り消されました。アカウントは、削除が終わるまで廃止済みとして表示されます。Home が残りのデータを削除しています。再試行もできますが、必須ではありません。',
 
     errorForbidden: 'この Home でこの変更を行う権限がなくなりました。',
     errorOwnerTransferRequired: 'この Home には有効なオーナーが少なくとも 1 人必要です。先に別のアカウントをオーナーにしてください。',

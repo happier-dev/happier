@@ -8463,9 +8463,8 @@ const it: typeof en = {
     deleteBody: ({ home }: { home: string }) => `Questo elimina definitivamente l’account e i suoi dati su ${home}. Non è reversibile. La proprietà di Home o team va trasferita prima.`,
     deleteConfirm: 'Elimina',
 
-    deleteIncompleteTitle: 'L’eliminazione non è stata completata',
-    deleteIncompleteBody: 'L’accesso è stato revocato e questo account ora è ritirato, ma la pulizia non è terminata. Riprova l’eliminazione per completarla.',
-    deleteIncompleteMemberBody: 'L’accesso è stato revocato, ma la pulizia non è terminata. Un proprietario dell’Home o l’operatore dell’Home può completarla.',
+    deleteIncompleteTitle: 'L’account è in fase di eliminazione',
+    deleteIncompleteBody: 'L’accesso è stato revocato e l’account risulta ritirato finché non scompare. L’Home sta eliminando i dati rimanenti. Puoi riprovare, ma non è necessario.',
 
     errorForbidden: 'Non hai più l’autorità per questa modifica su questo Home.',
     errorOwnerTransferRequired: 'Questo Home ha bisogno di almeno un proprietario attivo. Rendi prima proprietario un altro account.',

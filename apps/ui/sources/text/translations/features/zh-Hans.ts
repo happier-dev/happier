@@ -8352,9 +8352,8 @@ const zhHans: typeof en = {
     deleteBody: ({ home }: { home: string }) => `这会永久删除 ${home} 上的该账户及其数据，且无法撤销。Home 或团队的所有权必须先行转移。`,
     deleteConfirm: '删除',
 
-    deleteIncompleteTitle: '删除未完成',
-    deleteIncompleteBody: '访问权限已撤销，此账户现已注销，但清理未完成。请重试删除以完成。',
-    deleteIncompleteMemberBody: '访问权限已撤销，但清理未完成。Home 所有者或Home运维人员可以完成它。',
+    deleteIncompleteTitle: '正在删除账户',
+    deleteIncompleteBody: '访问权限已撤销，账户在删除完成前显示为已注销。Home 正在删除剩余数据。你可以重试，但不是必须的。',
 
     errorForbidden: '你在此 Home 上已不再拥有进行此更改的权限。',
     errorOwnerTransferRequired: '此 Home 至少需要一位活跃的所有者。请先让另一个账户成为所有者。',

@@ -187,9 +187,8 @@ export const en = {
     deleteBody: ({ home }: { home: string }) => `This permanently deletes the account and its data on ${home}. It cannot be undone. Any Home or Team ownership must be transferred first.`,
     deleteConfirm: 'Delete',
 
-    deleteIncompleteTitle: 'Deletion did not finish',
-    deleteIncompleteBody: 'Access has been revoked and this account is now Retired, but the cleanup did not finish. Retry the deletion to complete it.',
-    deleteIncompleteMemberBody: 'Access has been revoked, but the cleanup did not finish. A Home owner or the Home operator can complete it.',
+    deleteIncompleteTitle: 'Account is being deleted',
+    deleteIncompleteBody: 'Access has been revoked, and the account shows as Retired until it is gone. The Home is deleting the remaining data. You can retry, but you don’t have to.',
 
     errorForbidden: 'You no longer have authority for this change on this Home.',
     errorOwnerTransferRequired: 'This Home needs at least one active owner. Make another account an owner first.',
