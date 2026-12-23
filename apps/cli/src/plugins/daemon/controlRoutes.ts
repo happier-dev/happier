@@ -183,7 +183,10 @@ export async function executeAppliedDaemonPluginActionWithController(
   try {
     return await executeContributedAction({
       daemonHoldsApprovalWaiter: true,
-      ...(runtimeAccountId ? { approvalContext: { runtimeAccountId } } : {}),
+      ...(runtimeAccountId || request.actionRequestId ? { approvalContext: {
+        ...(runtimeAccountId ? { runtimeAccountId } : {}),
+        ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
+      } } : {}),
       runtimeRegistry: lease.registry,
       actionId: request.actionId,
       input: request.input,
@@ -200,7 +203,6 @@ export async function executeAppliedDaemonPluginActionWithController(
         ...(signal ? { signal } : {}),
         ...(request.startedBy ? { startedBy: request.startedBy } : {}),
         ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
-        ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
       },
     });
   } finally {

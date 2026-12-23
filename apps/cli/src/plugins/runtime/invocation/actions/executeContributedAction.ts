@@ -468,6 +468,7 @@ export async function executeContributedAction(params: Readonly<{
   }>;
 }>): Promise<PluginActionExecutionAttempt> {
   const actionId = String(params.actionId);
+  const actionRequestId = params.approvalContext?.actionRequestId ?? params.approvalExecutionOrigin?.requestId;
   if (!params.runtimeRegistry && !params.registry && isBuiltInActionId(actionId)) {
     return { matched: false };
   }
@@ -894,7 +895,7 @@ export async function executeContributedAction(params: Readonly<{
             surface: originSurface,
             actionCaller: params.approvalContext?.actionCaller ?? params.context.initiatingActionCaller ?? { kind: 'host' },
             ...(placement ? { serverId: placement.serverId, executionRunTargetMachineId: placement.machineId } : {}),
-            actionRequestId: params.approvalContext?.actionRequestId ?? params.approvalExecutionOrigin?.requestId ?? randomUUID(),
+            actionRequestId: actionRequestId ?? randomUUID(),
           },
           targetSessionId: placement?.defaultSessionId ?? params.context.defaultSessionId ?? null,
         }));
@@ -944,7 +945,6 @@ export async function executeContributedAction(params: Readonly<{
         params.clientId ? 'client_not_available' : 'plugin_action_client_target_unavailable', 'No answering UI client is available',
       ) };
     }
-    const actionRequestId = params.approvalContext?.actionRequestId ?? params.context.actionRequestId;
     const request = UiContributedActionExecuteRequestV1Schema.safeParse({
       v: 1, action: { pluginId, localId: action.definition.id },
       input: params.input ?? null, surface: invocationSurface,
@@ -1059,7 +1059,7 @@ export async function executeContributedAction(params: Readonly<{
             : undefined;
           logger.warnLocalFile('Plugin Action contributor occurrence refused', {
             pluginId, localId: action.definition.id,
-            requestId: params.approvalContext?.actionRequestId ?? params.context.actionRequestId,
+            requestId: actionRequestId,
             expectedOccurrenceId: expectedContributorOccurrenceId,
             currentOccurrenceId: mismatch.currentOccurrenceId,
             code: failure?.code ?? 'plugin_action_generation_retired',

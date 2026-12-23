@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -29,6 +30,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createCommittedContributedActionSchemaReader } from './createCommittedContributedActionDeps';
 import { createClientActionMachineRpcExecutor } from './clientActionMachineRpc';
+import { executeContributedAction } from './executeContributedAction';
 
 // Credential files are outside the owning process. Client dispatch never
 // activates a daemon entrypoint or prepares a packaged plugin artifact.
@@ -87,6 +89,16 @@ describe('committed client Message Action delivery', () => {
       } else {
         expect(result).toEqual({ ok: true, result: { delivered: messageActionReference } });
         expect(effects).toEqual([expected]);
+
+        // This host route already has the original request in the replay origin.
+        const replay = await executeContributedAction({
+          runtimeRegistry: fixture.registry, actionId: buildQualifiedPluginContributionKey(action), input: {},
+          ...(clientId ? { clientId } : {}), messageActionReference,
+          approvalExecutionOrigin: { actionId: 'action.invoke', requestId: actionRequestId },
+          context: { surface: 'cli' },
+        });
+        expect(replay).toEqual({ matched: true, result: { ok: true, result: { delivered: messageActionReference } } });
+        expect(effects).toEqual([expected, expected]);
       }
       expect(await executor.execute('action.invoke', { action: { pluginId, localId: 'tasks/list-v1' },
         input: {}, clientId: 'app-b' }, { surface: 'cli' }))
