@@ -57,7 +57,9 @@ export async function executeSpokenAction(
   if (isVoiceSpokenDecisionAction(actionId, input)) {
     const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
     if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
-      return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
+      // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
+      const errorCode = decisionKey && decisionTurn && turnOrigin === 'person' ? 'spoken_decision_required' : 'present_user_required';
+      return { ok: false, errorCode, error: errorCode };
     }
   }
   const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {

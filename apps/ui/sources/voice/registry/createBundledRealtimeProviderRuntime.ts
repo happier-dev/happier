@@ -1520,6 +1520,7 @@ export function createBundledRealtimeProviderRuntime(
         bargeInCoordinator?.onInputSpeechStopped();
       }
     },
+    clientRequestsResponses: config.encodePostBargeInControls !== undefined,
     onInputCommitted: (connection, signal) => sendSpokenObservation(connection, signal),
     onConnectionReady: async ({ controlSessionId, attemptId, request, session, connection, signal }: Readonly<{
       controlSessionId: string;
@@ -1722,6 +1723,7 @@ export function createBundledRealtimeProviderRuntime(
     interrupt: interruptActiveResponse,
     ...(encodePostBargeInControls
       ? { continueAfterConfirmedSpeech: async () => {
+          runtime!.noteResponseRequested();
           const binding = visualConnection;
           if (binding && await sendSpokenObservation(binding.connection, binding.signal)) return;
           return sendEvents(encodePostBargeInControls());

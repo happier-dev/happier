@@ -120,6 +120,8 @@ export type VoiceConversationControllerDeps = Readonly<{
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
   onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
+  /** The provider never answers committed speech by itself; the App reports each request it makes. */
+  clientRequestsResponses?: boolean;
   onConnectionReady?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
@@ -198,6 +200,8 @@ export type VoiceConversationController = Readonly<{
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
   >;
   noteSyntheticResponseRequested(attemptId: number): void;
+  /** The App asked the provider to answer the person's committed speech. */
+  noteResponseRequested(): void;
   getActiveControlSessionId(): string | null;
   hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
@@ -262,6 +266,8 @@ type Attempt = {
   hasPersonInput: boolean;
   /** Input awaiting an independent provider response.created edge. */
   pendingResponseInput: ResponseInput | null;
+  /** Whether pending speech will be answered. Always true when the provider answers by itself. */
+  responseRequested: boolean;
   /** Last actual input for SDKs that expose call IDs but no response identity. */
   currentTurnInput: ResponseInput | null;
   responseInputs: Map<string, ResponseInput>;
@@ -306,7 +312,9 @@ function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthe
 function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
   if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
   if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
-  const pending = attempt.pendingResponseInput;
+  // An unanswered backchannel leaves no pending input to attribute to the next response.
+  const unanswered = !attempt.responseRequested && attempt.pendingResponseInput?.audioItemId !== undefined;
+  const pending = unanswered ? null : attempt.pendingResponseInput;
   if (opensResponse) {
     // response.created has no opening-input identity. Overlapping distinct
     // inputs therefore cannot grant person authority to either response.
@@ -865,6 +873,7 @@ export function createVoiceConversationController(
             maybeMarkPendingReadoutComplete(attempt);
           }
           if (event.type === 'response_created') {
+            attempt.responseRequested = !deps.clientRequestsResponses;
             attempt.currentResponseInterrupted = false;
             attempt.pendingReadoutForReply = attempt.decisionLedger.snapshotPendingReadout();
             attempt.replyFinishedForReadout = false;
@@ -1027,6 +1036,7 @@ export function createVoiceConversationController(
       connectionSequence: 0,
       hasPersonInput: false,
       pendingResponseInput: null,
+      responseRequested: !deps.clientRequestsResponses,
       currentTurnInput: null,
       responseInputs: new Map(),
       decisionLedger: (() => {
@@ -1300,6 +1310,7 @@ export function createVoiceConversationController(
     if (action === 'cancel_response' || action === 'truncate_playback') {
       invalidatePendingReadout(attempt);
     }
+    if (action === 'commit_input') attempt.responseRequested = true;
     const connection = attempt.connection;
     await connection.sendControl(encoded);
     if (action === 'commit_input') {
@@ -1347,6 +1358,10 @@ export function createVoiceConversationController(
     const attempt = current;
     if (!attempt || attempt.id !== attemptId || !owns(attempt)) return;
     recordResponseInput(attempt, { origin: 'synthetic' }, true);
+  };
+
+  const noteResponseRequested = (): void => {
+    if (current && owns(current)) current.responseRequested = true;
   };
 
   const getActiveControlSessionId = (): string | null => {
@@ -1478,6 +1493,7 @@ export function createVoiceConversationController(
     performTurnControl,
     sendClientControl,
     noteSyntheticResponseRequested,
+    noteResponseRequested,
     getActiveControlSessionId,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,

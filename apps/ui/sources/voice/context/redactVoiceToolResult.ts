@@ -116,6 +116,7 @@ const ACTION_RESULT_HANDLER_ERROR_CODES: ReadonlySet<string> = new Set([
   'tool_cancelled',
   'outcome_unknown',
   'present_user_required',
+  'spoken_decision_required',
 ]);
 
 /**

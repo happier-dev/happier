@@ -4,7 +4,7 @@ import { resolveSpokenActionOutcome } from './spokenActionOutcome';
 import { buildToolResultsFollowUpPrompt } from './buildVoiceToolResultsFollowUp';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
+import { isVoiceActionApprovalPending, projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { redactVoiceActionExecutionResultForProvider } from './redactVoiceToolResult';
 
 describe('spoken Action owner outcomes', () => {
@@ -177,5 +177,18 @@ describe('spoken Action owner outcomes', () => {
     expect(resolveSpokenActionOutcome({ ...action,
       result: { ok: false, errorCode: 'present_user_required', error: 'present_user_required' },
     })).toBe(t('voiceSurface.approvalTapRequired'));
+  });
+
+  it('reports a decision that still needs a spoken answer as open instead of asking for a tap', () => {
+    expect(resolveSpokenActionOutcome({ t: 'approval_request_decide', args: { artifactId: 'request-1', decision: 'approve' },
+      result: { ok: false, errorCode: 'spoken_decision_required', error: 'spoken_decision_required' },
+    })).toBe(t('approvals.status.open'));
+  });
+  it('waits on a request asked from a directly named tool as on one asked through action_execute', () => {
+    const asked = { ok: true, result: { kind: 'approval_request_created', actionId: 'browser.automation.click', artifactId: 'request-1' },
+      voiceApprovalGuidance: 'spoken_decision' } as const;
+    for (const canonicalResult of [true, false]) {
+      expect(isVoiceActionApprovalPending(JSON.parse(serializeVoiceActionExecuteResult('browser.automation.click', asked, { canonicalResult })))).toBe(true);
+    }
   });
 });

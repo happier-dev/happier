@@ -61,6 +61,9 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'present_user_required') {
     return t('voiceSurface.approvalTapRequired');
   }
+  if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'spoken_decision_required') {
+    return t('approvals.status.open');
+  }
   const owner = readSpokenActionOutcomeOwner(entry.t, entry.args);
   if (!owner) return null;
   const unknown = t('errors.scmOutcomeUnknown');

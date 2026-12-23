@@ -489,12 +489,12 @@ describe('Voice Action reference catalog', () => {
       const interruptedRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
         input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
       { serverId, effectId: 'model-permission-grant-interrupted', turnOrigin: 'person', personTurnSeq: interruptedTurn }));
-      expect(interruptedRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(interruptedRefusal).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
       // Plan approval (session.user_action.answer approve) in same turn fails closed.
       const planSameTurnRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.user_action.answer',
         input: { sessionId: session.id, requestId: 'plan-1', decision: 'approve' } },
       { serverId, effectId: 'plan-approve-same-turn', turnOrigin: 'person', personTurnSeq: interruptedTurn }));
-      expect(planSameTurnRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(planSameTurnRefusal).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
       // After read-out completes, a subsequent person turn reaches host read-back.
       decisionLedger.markObservedRequestsReadOut();
       const replyTurn = decisionLedger.beginPersonTurn();
@@ -1037,7 +1037,7 @@ describe('Voice Action reference catalog', () => {
       const sameTurnRefusal = JSON.parse(await handlers.action_execute!({
         actionId: 'approval.request.decide', input: { artifactId: ask.id, decision: 'approve' },
       }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
-      expect(sameTurnRefusal, 'Voice must refuse same-turn self-approval').toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(sameTurnRefusal, 'Voice must refuse same-turn self-approval').toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
       expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(ask.id) ?? 'null')).status)
         .toBe('open');
       expect(version).toBe(1);
@@ -1370,7 +1370,7 @@ describe('Voice Action reference catalog', () => {
         input: { artifactId, decision: 'approve' },
         voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'occ-1', turnId: 'turn-1', actionRequestId: 'req-same-turn' },
       }, { signal: new AbortController().signal });
-      expect(sameTurn.execution, JSON.stringify(sameTurn)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(sameTurn.execution, JSON.stringify(sameTurn)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
 
       // Spoken read-out finishes on the shared local conversation ledger, then person says yes in turn 2.
       localConv.ledger.markObservedRequestsReadOut(localConv.ledger.snapshotPendingReadout());

@@ -2417,7 +2417,7 @@ describe('VoiceConversationController', () => {
 
     await controller.start({ controlSessionId: 'controller-canonical-session' });
     await vi.waitFor(() => expect(submitResults).toHaveBeenCalledOnce());
-    expect(executeCall).toHaveBeenCalledWith(calls[0], expect.any(AbortSignal), 'synthetic');
+    expect(executeCall.mock.calls[0]?.slice(0, 3)).toEqual([calls[0], expect.any(AbortSignal), 'before_person_input']);
     expect(submitResults).toHaveBeenCalledWith('response-controller-1', [expect.objectContaining({
       callId: 'call-controller-1', status: 'success', output: { effectReceipt: 'controller-effect' },
     })], expect.any(AbortSignal));
@@ -2817,6 +2817,42 @@ describe('VoiceConversationController', () => {
     expect(ledger.consumeDecision('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(true);
     expect(ledger.canDecide('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(false);
 
+    await controller.stop();
+  });
+
+  it.each([
+    { name: 'the App never requested an answer to it', requested: false, expected: { turnOrigin: 'person', personTurnSeq: 2 } },
+    { name: 'its requested answer has not started', requested: true, expected: { turnOrigin: 'synthetic', personTurnSeq: undefined } },
+  ])('attributes an answer after an earlier utterance when $name', async ({ requested, expected }) => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const turns: unknown[] = [];
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      clientRequestsResponses: true,
+      createToolBarrier: () => ({
+        run: async ({ turnOrigin, personTurnSeq }) => { turns.push({ turnOrigin, personTurnSeq }); return { status: 'submitted' as const }; },
+        cancel: () => {},
+        dispose: () => {},
+      }),
+    });
+    await controller.start({ controlSessionId: 'client-driven' });
+    const emit = async (event: VoiceRealtimeJsonValue) => {
+      fixture.emitControl(event);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await emit({ type: 'input_audio_committed', itemId: 'mhm' });
+    await emit({ type: 'input_transcript_finished', itemId: 'mhm' });
+    if (requested) controller.noteResponseRequested();
+    await emit({ type: 'input_audio_committed', itemId: 'yes' });
+    await emit({ type: 'input_transcript_finished', itemId: 'yes' });
+    controller.noteResponseRequested();
+    await emit({ type: 'response_created', responseId: 'r1' });
+    await emit({ type: 'tool_calls', responseId: 'r1', calls: [] });
+    expect(turns).toEqual([expected]);
     await controller.stop();
   });
 });
