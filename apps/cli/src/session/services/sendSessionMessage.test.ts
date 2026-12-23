@@ -874,7 +874,7 @@ describe('sendSessionMessage', () => {
             idOrPrefix: 'sess-1',
             message: 'hello',
             wait: true,
-            timeoutMs: 10,
+            timeoutMs: 500,
             localId: 'local-user',
         })).resolves.toMatchObject({
             ok: false,
