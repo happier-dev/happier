@@ -34,7 +34,8 @@ describe('host input declarations read in the viewer’s language', () => {
       getActionSpec(ARTIFACT_FOLDER_SET_ACTION_ID_V1), getActionSpec(SECRET_REQUEST_ACTION_ID_V1),
       getActionSpec('artifact.delete'), getActionSpec('scm.hostingRepository.publish'),
     ];
-    const labels = new Map<string, string>();
+    // A Workflow Code step's Ask names its own rows.
+    const labels = new Map(['Workflow', 'Step', 'Code'].map(label => [label, 'Workflow Code step']));
     for (const spec of [...genericForms, ...additionalForms]) {
       for (const field of spec.inputHints?.fields ?? []) labels.set(field.title, `${spec.id}:${field.path}`);
     }
