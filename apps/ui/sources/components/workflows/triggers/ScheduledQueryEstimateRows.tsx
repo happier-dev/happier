@@ -24,7 +24,10 @@ type KnownInput = Readonly<Record<string, unknown>>;
 /** What the source answers: a View reports its own estimate, a saved question answers as a run that did not run. */
 function parseEstimateResult(value: unknown) {
     const view = AnalyticsViewSourceEstimateV1Schema.safeParse(value);
-    return view.success ? view.data : DatabaseOperationResultV1Schema.parse(value);
+    if (view.success) return { ok: true as const, cost: view.data.cost };
+    const result = DatabaseOperationResultV1Schema.parse(value);
+    if (!result.ok) return { ok: false as const, reason: 'reason' in result && result.reason ? result.reason : result.code };
+    return result.operation === 'statement.run' ? { ok: true as const, cost: result.cost } : { ok: false as const, reason: null };
 }
 const subscribeToNoDefinition = () => () => {};
 
@@ -107,16 +110,14 @@ function ScheduledQueryEstimateRow(props: Readonly<{
             });
             if (controller.signal.aborted) return;
             let value = t('workflows.triggers.editor.queryEstimateUnavailable');
-            if ('kind' in result || (result.ok && result.operation === 'statement.run')) {
+            if (result.ok) {
                 if (result.cost === undefined) value = t('workflows.triggers.editor.queryEstimateFree');
                 else if (result.cost.estimatedUsd !== undefined) {
                     const amount = formatUsageCost(result.cost.estimatedUsd, 'USD');
                     value = t(result.cost.estimatedBytesAccuracy === 'upper_bound'
                         ? 'workflows.triggers.editor.queryEstimateUpperBound' : 'workflows.triggers.editor.queryEstimateAmount', { amount });
                 }
-            } else if (!result.ok) {
-                value = 'reason' in result && result.reason ? result.reason : result.code;
-            }
+            } else if (result.reason) value = result.reason;
             setStatus({ lifetime: accountLifetime, value });
         } catch (error) {
             if (!controller.signal.aborted) {
