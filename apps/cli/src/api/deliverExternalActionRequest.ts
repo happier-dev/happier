@@ -19,7 +19,7 @@ export async function deliverExternalActionRequest(input: Readonly<{
   onIssued?: () => void;
 }>): Promise<ActionExecuteResult> {
   const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
-    ...(issuerPhase ? { failureCause: projectActionFailureCauseV1({ code: errorCode }, issuerPhase) } : {}) });
+    ...(issuerPhase ? { failureCause: projectActionFailureCauseV1({ code: errorCode }, issuerPhase, { allowUnknownErrorCode: true }) } : {}) });
   const failHttp = (errorCode: string, httpStatus: number): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
     failureCause: readActionFailureCauseV1({ phase: 'dispatch.delivery', errorClass: 'HttpStatusError', errorCode, httpStatus }) });
   input.signal?.throwIfAborted();
