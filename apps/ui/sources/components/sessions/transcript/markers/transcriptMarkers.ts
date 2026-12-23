@@ -65,13 +65,14 @@ export function projectTranscriptTurnEnds(
   turns: readonly SessionTurnV1[] | null | undefined,
 ): readonly TranscriptTurnEndFact[] {
   if (!turns || turns.length === 0) return EMPTY_TURN_ENDS;
-  type TurnEnd = Omit<TranscriptTurnEndFact, 'nextTurnStartSeq'> & { nextTurnStartSeq: number | null };
-  const orderedAnchors: { seq: number; end?: TurnEnd }[] = [];
+  type TurnEnd = Omit<TranscriptTurnEndFact, 'nextTurnStartSeq' | 'endSeq'> & { nextTurnStartSeq: number | null; endSeq: number | null };
+  const orderedAnchors: { seq: number; start?: { fact: TurnEnd; replySeq: number | null }; end?: TurnEnd }[] = [];
   const facts: TurnEnd[] = [];
   for (const turn of turns) {
     // A running turn can also mark the boundary of a settled turn's rows.
     const startSeq = readStartSeq(turn);
-    if (startSeq !== null) orderedAnchors.push({ seq: startSeq });
+    const startAnchor: (typeof orderedAnchors)[number] | null = startSeq === null ? null : { seq: startSeq };
+    if (startAnchor) orderedAnchors.push(startAnchor);
     const outcome =
       turn.status === 'completed'
         ? 'worked'
@@ -104,6 +105,7 @@ export function projectTranscriptTurnEnds(
       endedAtMs: turn.terminalAt,
     };
     facts.push(fact);
+    if (startAnchor) startAnchor.start = { fact, replySeq: finalAssistantSeq };
     if (endSeq !== null) orderedAnchors.push({ seq: Math.max(startSeq ?? endSeq, endSeq), end: fact });
   }
   if (facts.length === 0) return EMPTY_TURN_ENDS;
@@ -111,8 +113,19 @@ export function projectTranscriptTurnEnds(
   let nextStart: number | null = null;
   for (const anchor of orderedAnchors.sort((left, right) =>
     right.seq - left.seq || Number(right.end !== undefined) - Number(left.end !== undefined))) {
-    if (anchor.end) anchor.end.nextTurnStartSeq = nextStart;
-    else nextStart = anchor.seq;
+    if (anchor.end) {
+      anchor.end.nextTurnStartSeq = nextStart;
+      continue;
+    }
+    // A prompt that interrupts a turn is recorded before that turn's end; the turn still ends above it.
+    if (anchor.start && nextStart !== null && nextStart > anchor.seq) {
+      const { fact, replySeq } = anchor.start;
+      if (fact.endSeq !== null && nextStart <= fact.endSeq) {
+        fact.endSeq = replySeq !== null && replySeq < nextStart ? replySeq : nextStart - 1;
+        fact.nextTurnStartSeq = nextStart;
+      }
+    }
+    nextStart = anchor.seq;
   }
   return facts.sort((left, right) => (left.endSeq ?? Infinity) - (right.endSeq ?? Infinity));
 }

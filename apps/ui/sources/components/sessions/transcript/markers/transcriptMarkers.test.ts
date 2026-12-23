@@ -217,6 +217,18 @@ describe('transcript markers', () => {
     ]);
   });
 
+  it('ends a stopped turn before the prompt that interrupted it, though its end was recorded after that prompt', () => {
+    const { rows, getMessageById } = rowsFor([user(1), agent(3), user(4), agent(8)]);
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'stopped', status: 'cancelled', startedAt: 0, updatedAt: 29_000, terminalAt: 29_000,
+        transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 5, finalAssistantMessageSeq: 3 } },
+      { turnId: 'next', status: 'completed', startedAt: 30_000, updatedAt: 32_000, terminalAt: 32_000,
+        transcriptAnchors: { startSeqInclusive: 4, endSeqInclusive: 8, finalAssistantMessageSeq: 8 } },
+    ]);
+    const result = insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds });
+    expect(shape(result)).toEqual(['m1', 'm3', 'transcript-marker:turn-end:stopped', 'm4', 'm8', 'transcript-marker:turn-end:next']);
+  });
+
   it.each([100, 1_000, 2_500])('looks up later starts with linear visits for %i settled turns', (turnCount) => {
     const turns: SessionTurnV1[] = Array.from({ length: turnCount }, (_, index) => ({
       turnId: String(index), status: 'completed', startedAt: index * 2_000,
