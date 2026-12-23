@@ -3174,9 +3174,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const agentPickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (props.engineControls === 'none') return [];
-        if ((props.agentPickerOptions?.length ?? 0) > 0) {
-            return props.agentPickerOptions ?? [];
-        }
+        // A caller's list stands even when it is empty: a Machine may allow none of the Agents.
+        if (props.agentPickerOptions) return props.agentPickerOptions;
         const composeAgentPickerOptions = props.composeAgentPickerOptions;
         if (!composeAgentPickerOptions) {
             return internalAgentPickerOptions;
