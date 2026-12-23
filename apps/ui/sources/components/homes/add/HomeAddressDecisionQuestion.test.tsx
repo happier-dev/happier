@@ -48,6 +48,23 @@ it('requires selecting the suggested address before continuing at a different po
     }
 });
 
+it('asks on a device whose Promise has no withResolvers', async () => {
+    const withResolvers = Object.getOwnPropertyDescriptor(Promise, 'withResolvers');
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    let answer!: ReturnType<typeof confirmCanonicalHomeUrl>;
+    try {
+        Reflect.deleteProperty(Promise, 'withResolvers');
+        await act(async () => { answer = confirmCanonicalHomeUrl(undefined, { enteredUrl, canonicalUrl }); });
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:entered')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision:entered');
+        await screen.pressByTestIdAsync('home-address-decision.continue');
+        await expect(answer).resolves.toBe(false);
+    } finally {
+        if (withResolvers) Object.defineProperty(Promise, 'withResolvers', withResolvers);
+        await screen.unmount();
+    }
+});
+
 it('dismisses the address decision when its Connect attempt is superseded', async () => {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     const attempt = new AbortController();

@@ -46,12 +46,13 @@ function awaitDecision<T>(
     show: (finish: FinishDecision<T>, dismiss: () => void) => string,
 ): Promise<T | null> {
     if (signal?.aborted) return Promise.resolve(null);
-    const reply = Promise.withResolvers<T | null>();
+    let resolveReply!: (value: T | null) => void;
+    const reply = new Promise<T | null>(resolve => { resolveReply = resolve; });
     let settled = false;
     const settle = (readValue: () => T | null) => {
         if (settled) return false;
         settled = true;
-        reply.resolve(readValue());
+        resolveReply(readValue());
         return true;
     };
     const dismiss = () => settle(() => null);
@@ -64,7 +65,7 @@ function awaitDecision<T>(
     if (!id) return Promise.resolve(null);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
-    return reply.promise.finally(() => signal?.removeEventListener('abort', abort));
+    return reply.finally(() => signal?.removeEventListener('abort', abort));
 }
 
 function presentChoices(
