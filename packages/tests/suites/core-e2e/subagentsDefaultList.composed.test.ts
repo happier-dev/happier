@@ -189,13 +189,13 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
     expect(refused).toMatchObject({ requestId: userAttemptId });
   });
 
-  it.fails('refuses a deleted winning Project Preset before birth (Presets and Crews U1, U3, U5 and U11, F14)', async () => {
+  it('refuses a deleted winning Project Preset before birth (Presets and Crews U1, U3, U5 and U11, F14)', async () => {
     const projectKey = 'release-start-defaults-preset';
     const projectRef = { serverId: fixture.serverId, projectKey };
     const subagentsCrewId = await createList(`Reviewers for ${projectKey}`, project);
     const startAsPresetId = randomUUID();
     const now = Date.now();
-    const preset = await owner.executeReviewed('session_presets.create' as ActionId, { expectedRevision: 'absent', profile: {
+    const preset = await owner.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile: {
       v: 3, id: startAsPresetId, name: `Review for ${projectKey}`, createdAt: now, updatedAt: now,
       startsAs: { kind: 'role', roleId: 'assistant' },
     } });
@@ -209,13 +209,13 @@ describe('Default Subagents list through the signed CLI Action executor', () => 
       .toMatchObject({ ok: true, result: { personalDefaultsRow: { defaults } } });
     await startCode(projectRef);
 
-    expect(await owner.executeReviewed('launch_profiles.delete' as ActionId, { id: startAsPresetId, expectedRevision: preset.result.revision }))
+    expect(await owner.executeReviewed('launch_profiles.delete', { id: startAsPresetId, expectedRevision: preset.result.revision }))
       .toMatchObject({ ok: true, result: { status: 'updated' } });
     fixture.takeRequestObservations();
     const refused = await owner.executeAsPerson('session.spawn_new', { executionTarget: machine.target,
       directory: { kind: 'path', path: machine.workspaceDir }, projectContext: { projectRef } });
     expect(refused).toMatchObject({ ok: false, effectAttempted: false,
-      errorCode: expect.stringMatching(/preset.*(?:unavailable|not_shared|not_found)/),
+      errorCode: 'target_unavailable', details: { reason: 'profile_unavailable' },
     });
     expect(fixture.takeRequestObservations().filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
       .toEqual([]);
