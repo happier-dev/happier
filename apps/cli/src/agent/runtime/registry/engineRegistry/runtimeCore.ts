@@ -1215,7 +1215,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             readMaxInputUnicodeCharacters,
                             runtime: nativeAgentRuntime,
                             ...(executionRunContextV1 ? { executionRunContextV1 } : {}),
-                            ...(adapterSelection === 'retained_agent_conversation' ? { retainedConversation: true } : {}),
+                            ...(adapterSelection === 'retained_agent_conversation' ? {
+                                retainedConversation: true, retainedSessionCapabilities: effectiveSessionCapabilities,
+                            } : {}),
                             lease: runtimeLease,
                             options,
                             supportsResume: (detachedSessionPrimary ? sessionOpenCapabilities : openCapabilities)?.includes('resume') === true,
@@ -1238,19 +1240,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 ? { resolveStructuredInputForDispatch: detachedContextLeaseFactory.resolveStructuredInputForDispatch }
                                 : {}),
                         });
-                        return retainProjectLaunch(adapterSelection === 'retained_agent_conversation'
-                            ? Object.freeze({
-                                ...executionRunRuntime,
-                                interaction: Object.freeze({
-                                    kind: 'retained_agent_session.v1' as const,
-                                    capabilities: {
-                                        // Selection proved newTurn; this adapter has no steer/followUp delivery.
-                                        ...effectiveSessionCapabilities!,
-                                        delivery: ['newTurn'] satisfies AgentSessionCapabilities['delivery'],
-                                    },
-                                }),
-                            })
-                            : executionRunRuntime);
+                        return retainProjectLaunch(executionRunRuntime);
                     },
                 });
                 return { runtimeCore: withAgentEphemeralRunIsolation(runtimeCore, nativeAgentRuntime) };

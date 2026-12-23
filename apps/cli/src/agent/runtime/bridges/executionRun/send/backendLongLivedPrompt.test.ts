@@ -762,13 +762,18 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(providerEffects).toEqual(['first', 'after completion']);
   });
 
-  it('waits after implicit steer when unsupported, but immediately refuses an explicit steer', async () => {
+  it.each(['unavailable', 'turn ending'] as const)('waits after implicit steer when %s, but immediately refuses an explicit steer', async (reason) => {
     let completeFirstTurn!: () => void;
     const firstTurn = new Promise<void>(resolve => { completeFirstTurn = resolve; });
     const cancel = vi.fn(async () => {});
     const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
     const waitForTurnCompletion = vi.fn(async () => {}).mockReturnValueOnce(firstTurn);
-    const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, waitForTurnCompletion, cancel });
+    type Steer = NonNullable<ExecutionRunHostRuntime['steerInput']>;
+    const unsupported = { status: 'unsupported', diagnostic: { code: 'execution_run_steer_unsupported', severity: 'warning' }, retryable: false } as const;
+    const steer = vi.fn<Steer>().mockResolvedValue(unsupported);
+    const pendingSteer = Promise.withResolvers<Awaited<ReturnType<Steer>>>();
+    const { runtime } = createTestExecutionRunHostRuntime({ deliverInput, waitForTurnCompletion, cancel,
+      ...(reason === 'turn ending' ? { steerInput: steer } : {}) });
     const run = createLongLivedResumableRun({ status: 'running' });
     const controller: ExecutionRunBackendController = {
       kind: 'backend', controllerOccurrenceId: 'wait-for-turn', backend: runtime, backendSupportsResume: true,
@@ -787,18 +792,23 @@ describe('sendBackendLongLivedRun (resume)', () => {
     const stopWaiting = new AbortController();
     try {
       await expect(send({ message: 'first' })).resolves.toEqual({ ok: true });
-      const waiting = send({ message: 'after first' });
       const explicit = send({ message: 'steer only', delivery: 'steer', signal: stopWaiting.signal });
       // Leaving this decision until the first turn finishes would block the sender.
       queueMicrotask(() => stopWaiting.abort());
       await expect(explicit).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_steer_unsupported' });
+      steer.mockReturnValueOnce(pendingSteer.promise);
+      const waiting = send({ message: 'after first' });
+      if (reason === 'turn ending') await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(2));
       expect(deliverInput).toHaveBeenCalledOnce();
       expect(cancel).not.toHaveBeenCalled();
       completeFirstTurn();
+      if (reason === 'turn ending') await vi.waitFor(() => expect(controller.turnInFlight).toBe(false));
+      pendingSteer.resolve(unsupported);
       await expect(waiting).resolves.toEqual({ ok: true });
       expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(['first', 'after first']);
     } finally {
       completeFirstTurn();
+      pendingSteer.resolve(unsupported);
     }
   });
 

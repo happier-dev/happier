@@ -48,7 +48,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
     [`${agent}, Session: shows the Agent at work`, 'the turn is recorded only with the first words of the Agent; until then the Session looks idle and "Stop and send" stops nothing'])),
   ...Object.fromEntries(['Kimi', 'Qwen', 'Gemini', 'Kilo', 'Devin', 'CodeBuddy', 'Cursor', 'Grok', 'Auggie', 'Droid'].map(agent =>
     [`${agent}, Session: takes "Steer now"`, 'N12: a Session lets the message wait and says nothing'])),
-  '*, background Run: shows the answer to a message sent': 'A0: the turn of a message sent to a working Run is not recorded, so nobody can read its answer',
   'Kimi, background Run: runs a tool': 'A3: Run denial closes the native connection before delivering the refusal',
   ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
     [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),
@@ -210,7 +209,15 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
       expect({ steers: vendor.steers, stops: vendor.stops }).toEqual({ steers: [], stops: 1 });
       expect(vendor.prompts[1]).toMatchObject({ text: expect.stringContaining('Do this instead'), conversation: vendor.prompts[0]!.conversation });
+      if (surface === 'background Run') {
+        await vendor.say('The replacement answer');
+        await vi.waitFor(() => expect(conversation.working).toBe(true));
+      }
       await vendor.finishTurn();
+      if (surface === 'background Run') {
+        await vi.waitFor(() => expect(conversation.working).toBe(false));
+        expect(await conversation.outcome()).toEqual(COMPLETED);
+      }
     });
 
     scenario('shows the answer to a message sent while the Agent worked', async ({ vendor }, conversation) => {

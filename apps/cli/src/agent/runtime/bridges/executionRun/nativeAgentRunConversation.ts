@@ -1,4 +1,5 @@
 import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
+import { normalizeHostProviderInputOutcome, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type {
     AgentExecutionRunConversationEventV1,
@@ -17,6 +18,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     providerConversationId?: string;
     signal: AbortSignal;
     runtime: AgentExecutionRunConversationRuntimeV1;
+    supportsSteer?: boolean;
     publish(event: AgentExecutionRunConversationEventV1, runtimeEndedDuringTurn?: boolean): void;
 }>) {
     const { runId, runtime, signal } = params;
@@ -25,6 +27,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
     type InputDispatch = {
         options: AgentExecutionRunConversationSendOptionsV1;
         result?: AgentSessionSendResult;
+        outcome?: SessionProviderInputOutcome;
     };
     let dispatch: InputDispatch | null = null;
     const session: AgentSessionRuntime = {
@@ -71,7 +74,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
         expectedProviderSessionId: params.providerConversationId,
         conversation: {
             signal,
-            delivery: ['newTurn'],
+            delivery: params.supportsSteer ? ['newTurn', 'steer'] : ['newTurn'],
             cancellation: cancel ? {
                 declared: true,
                 async cancel(request) {
@@ -94,23 +97,40 @@ export function createNativeAgentRunConversation(params: Readonly<{
         if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') return;
         params.publish(event, event.kind === 'runtime-ended' && runtimeEndedDuringTurn);
     });
+    operations.setOnPromptDeliveryOutcome(evidence => {
+        if (!dispatch) return;
+        const outcome = normalizeHostProviderInputOutcome(evidence);
+        if (outcome && outcome.localId === dispatch.options.localInputId) dispatch.outcome = outcome;
+    });
 
     return {
         readActiveTurnAdmissionWitness: operations.readActiveTurnAdmissionWitness,
-        async send(input: AgentSessionInput, meta: RuntimeTurnPromptMeta, options: AgentExecutionRunConversationSendOptionsV1): Promise<AgentSessionSendResult> {
-            if (dispatch || !operations.canStartNewTurn?.()) return {
+        async send(input: AgentSessionInput, meta: RuntimeTurnPromptMeta, options: AgentExecutionRunConversationSendOptionsV1,
+            delivery: 'newTurn' | 'steer' = 'newTurn'): Promise<AgentSessionSendResult> {
+            if (delivery === 'steer' && !operations.readActiveTurnAdmissionWitness?.()) return {
+                status: 'unsupported', diagnostic: { code: 'execution_run_steer_unsupported', severity: 'warning' }, retryable: false,
+            };
+            if (dispatch || (delivery === 'newTurn' && !operations.canStartNewTurn?.())) return {
                 status: 'unavailable', diagnostic: { code: 'agent_runtime_turn_already_active', severity: 'warning' }, retryable: true,
             };
-            const attempt: InputDispatch = { options };
+            const attempt: InputDispatch = { options: meta.localId ? { ...options, localInputId: meta.localId } : options };
             dispatch = attempt;
             try {
-                await operations.sendTurnPrompt(input.text, {
+                const promptMeta = {
                     ...meta,
                     ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
                     ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-                });
+                };
+                if (delivery === 'steer') await operations.steerInFlightTurn(input.text, promptMeta);
+                else await operations.sendTurnPrompt(input.text, promptMeta);
                 return { status: 'admitted' };
             } catch (error) {
+                if (delivery === 'steer') {
+                    if (attempt.outcome?.kind === 'effect_may_have_occurred') throw error;
+                    if (!attempt.result && attempt.outcome?.kind === 'rejected_before_effect') return {
+                        status: 'rejected', diagnostic: attempt.outcome.diagnostic, retryable: attempt.outcome.retryable,
+                    };
+                }
                 if (attempt.result && attempt.result.status !== 'admitted') return attempt.result;
                 throw error;
             } finally {

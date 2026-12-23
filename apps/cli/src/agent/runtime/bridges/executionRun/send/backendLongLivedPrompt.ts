@@ -241,6 +241,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   };
 
+  const arrivedDuringTurn = ctrl2.turnInFlight;
   while (ctrl2.turnInFlight) {
     const exactRefusal = readExactInFlightRunInputRefusal(args.params);
     if (exactRefusal) return exactRefusal;
@@ -361,14 +362,16 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   }
 
   const thisEpoch = ctrl2.turnEpoch + 1;
-  const localInputId = args.params.localInputId?.trim() || null;
+  const submittedInputId = args.params.localInputId?.trim();
   const turnId = `${args.runId}-turn-${thisEpoch}`;
   const permissionRequestStore = args.permissionRequestStore ?? (run.sessionId === null
     && !ctrl2.workflowRunId && args.handlePermissionResponseTarget
     ? ctrl2.standalonePermissionRequestStore ??= createStandaloneExecutionRunPermissionStore(args.runId)
     : undefined);
-  // Correlate native evidence and permission custody even when the caller did not request a public receipt.
-  const nativeInputId = localInputId ?? (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
+  // A busy send can omit a caller ID. Once it starts a new turn, the host's
+  // existing native input ID also identifies its public result.
+  const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
+  const localInputId = submittedInputId || (arrivedDuringTurn ? nativeInputId : null);
   const previousTurnId = ctrl2.lastInputTurn?.turnId;
   const releaseTurnInteraction = (): void => {
     const binding = ctrl2.currentInputPermissionRequestStore;
@@ -463,7 +466,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     const resultPrompt = buildExecutionRunResultContractPrompt(args.params.resultContract);
     const profile = args.profileCatalog ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog,
       run.intent, run.profileId, run.profileSourceCustody) : resolveExecutionRunIntentProfile(run.intent);
-    if (localInputId) await profile.onBeforeRetainedInput?.({ start: run, localId: localInputId });
+    if (submittedInputId) await profile.onBeforeRetainedInput?.({ start: run, localId: submittedInputId });
     const initialContext = ctrl2.turnCount === 1 ? profile.buildInitialInputContext?.({ start: run, structuredMeta: run.structuredMeta }) : '';
     const text = [initialContext, args.params.message, resultPrompt].filter(Boolean).join('\n\n');
     const outputSchema = profile.buildNativeOutputSchema?.(run);
