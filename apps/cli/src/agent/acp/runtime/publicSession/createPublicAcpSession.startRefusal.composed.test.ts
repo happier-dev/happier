@@ -192,7 +192,6 @@ it('retains a native ACP authentication refusal through host publication, attest
       if (!agent?.identity) throw new Error('Missing installed ACP Agent identity');
       await assertStartupFailureThroughCli({ preparationCode: 'provider_endpoint_auth_required', settlementKind: 'returned',
         agent: { id: agent.id, identity: agent.identity },
-        expectedRetryable: false,
         expectedDiagnostic: '-32000: Authentication required',
         sessionId: h.sessionId,
         // The public ACP diagnostic owns this phase; strict startup attestation preserves it.

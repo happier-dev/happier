@@ -50,7 +50,8 @@ describe('durable creation after daemon startup refusal', () => {
         ['broker_unavailable', 'returned'],
     ] as const)('retains the typed startup cause after the webhook (%s, %s)', async (code, settlementKind) => {
         const failureCause = code === 'broker_unavailable'
-            ? { code, phase: 'authentication', failureReason: 'unknown' } as const
+            ? { code, phase: 'authentication', failureReason: 'unknown', actionCause: {
+                phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null } } as const
             : { code: code === 'agent_cli_not_runnable' ? 'EACCES' : code, phase: 'client_start',
             failureReason: code === 'agent_cli_not_runnable' ? 'permission_denied' : 'unclassified_provider_error' } as const;
         const error = code === 'broker_unavailable' ? new SessionTeamCredentialLaunchUnavailableError(code)
@@ -137,7 +138,7 @@ describe('durable creation after daemon startup refusal', () => {
                 response.end('{}');
                 return;
             }
-            if (request.url === '/v1/account/profile') response.end(JSON.stringify({ id: 'fixture-account' }));
+            if (request.url?.split('?')[0] === '/v1/account/profile') response.end(JSON.stringify({ id: 'fixture-account' }));
             else if (request.url === '/v1/account/encryption/currentness') response.end(JSON.stringify(createAccountEncryptionCurrentnessFixture()));
             else if (request.url?.split('?')[0] === `/v2/sessions/${sessionId}`) response.end(JSON.stringify({ session: row }));
             else if (request.url === '/v2/sessions/lookup-by-tags') {

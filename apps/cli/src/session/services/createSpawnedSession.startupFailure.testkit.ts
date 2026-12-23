@@ -51,7 +51,6 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
     expectedFailureCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>;
     /** The Agent's own sanitized code and sentence, shown after the general one. */
     expectedDiagnostic?: string;
-    expectedRetryable?: false;
     publishFailure?: (persist: (mutation: SessionTurnMutationV1) => Promise<void>) => Promise<void>;
 }>) {
     const { preparationCode, settlementKind } = input;
@@ -248,9 +247,10 @@ export async function assertStartupFailureThroughCli(input: Readonly<{
                 presentUserConfirmation: { actionId: 'session.spawn_new' } })) });
     };
     try {
-        const nonRetryableNativeFailure = input.expectedRetryable === false || preparationCode === 'agent_cli_not_runnable'
-            || preparationCode === 'connected_service_credential_reconnect_required'
-            || preparationCode === 'provider_compatibility_unverified';
+        // A classified refusal closes this birth, so its key reads the settled result.
+        // Only a runner that died without a cause may be tried again.
+        const nonRetryableNativeFailure = preparationCode !== null && preparationCode !== 'opened'
+            && preparationCode !== 'broker_unavailable';
         const observesCommit = (preparationCode === 'broker_unavailable' || preparationCode === 'opened'
             || nonRetryableNativeFailure) && settlementKind === 'returned';
         const initial = await invoke(observesCommit);
