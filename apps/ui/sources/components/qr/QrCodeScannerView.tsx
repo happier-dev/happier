@@ -160,6 +160,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'flex-start',
         gap: theme.space.s16,
     },
+    // A step's action and its quiet way stand on the column's centre, as every step's do.
+    refusedStep: {
+        alignItems: 'stretch',
+    },
     embeddedPermissionsBody: {
         ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
@@ -356,7 +360,7 @@ export const QrCodeScannerView = React.memo(function QrCodeScannerView(props: Qr
             ) : null}
         </>;
         return (
-            <View style={styles.embeddedPermissions}>
+            <View style={[styles.embeddedPermissions, refusedAction ? styles.refusedStep : null]}>
                 <View testID={`${props.testIDPrefix}-denied`} style={[styles.hostedPreview, styles.deniedWindow, { height: props.previewHeight }]}>
                     <Icon name="camera" size={24} color={theme.colors.text.secondary} />
                     {refusedAction ? null : <>
