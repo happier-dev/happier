@@ -6,7 +6,7 @@ import type { ActionOperationProjection } from '@/sync/domains/actionOperations/
 
 export type ActionOperationStopTarget = Pick<ActionOperationProjection, 'serverId' | 'snapshot'>;
 export type ActionOperationStopResponse = ActionOperationCancelV1Response | ReturnType<typeof ActionApprovalRequestCreatedResultSchema.parse>;
-export type ActionOperationStopContext = Readonly<{ expectedAccountId?: string; signal?: AbortSignal }>;
+export type ActionOperationStopContext = Readonly<{ expectedAccountId?: string; signal?: AbortSignal; confirmed?: true }>;
 
 export async function requestActionOperationStop(
     operation: ActionOperationStopTarget,
@@ -16,11 +16,14 @@ export async function requestActionOperationStop(
     if (context.expectedAccountId && context.expectedAccountId !== operation.snapshot.scope.accountId) {
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
     }
-    const result = await createDefaultActionExecutor().execute('action.operations.cancel', {
+    const { confirmed, ...actionContext } = context;
+    const executor = createDefaultActionExecutor();
+    const execute = confirmed ? executor.executeConfirmed : executor.execute;
+    const result = await execute('action.operations.cancel', {
         machineId: operation.snapshot.scope.machineId,
         operationId: operation.snapshot.operationId,
         serverId: operation.serverId,
-    }, { ...context, expectedAccountId: operation.snapshot.scope.accountId,
+    }, { ...actionContext, expectedAccountId: operation.snapshot.scope.accountId,
         surface: 'ui', authority: 'present_user', serverId: operation.serverId });
     if (!result.ok) throw createActionExecuteFailureError(result);
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);

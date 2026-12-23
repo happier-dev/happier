@@ -202,6 +202,16 @@ describe('requestActionOperationStop', () => {
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
+    it('does not ask again for a Stop the person already confirmed', async () => {
+        const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test',
+            accountId: 'alice', serverIdentityId: 'origin-identity' });
+        await harness.requireUiApproval(serverId, 'action.operations.cancel');
+        rpc.machine.mockResolvedValue({ kind: 'requested' });
+        await expect(requestActionOperationStop(operation(serverId), { confirmed: true })).resolves.toEqual({ kind: 'requested' });
+        expect(modalHost.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+        expect(rpc.machine).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['detail', 'row'] as const)('reveals the original Stop failure through %s Technical details', async surface => {
         const serverId = await addOriginHome({ name: 'Origin', serverUrl: 'https://origin.test', accountId: 'alice' });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
