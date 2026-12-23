@@ -29,6 +29,15 @@ describe('resolveToolActionFailure', () => {
         expect(resolveToolErrorSummary(tool)).toBe('Refused');
     });
 
+    it('reads the typed failure OpenCode keeps inside its own tool error', () => {
+        const message = 'This Session runs on someone else\'s computer without your Account sign-in.';
+        const outcome = { errorCode: 'requester_account_material_unavailable', error: message, effectAttempted: false };
+        const tool: ToolCall = { ...actionCall('widgets.catalog.list', {}), name: 'mcp__happier__action_spec_search', state: 'error',
+            result: { error: { type: 'tool.execution', message: JSON.stringify(outcome) }, metadata: {} } };
+        expect(resolveToolActionFailure(tool)).toMatchObject({ code: 'requester_account_material_unavailable', message });
+        expect(resolveToolErrorSummary(tool)).not.toContain('{');
+    });
+
     it('shows withdrawn Machine access for the issuer’s typed refusal', async () => {
         const { t } = await import('@/text');
         const tool = actionCall('computer.control.status', { ok: false, errorCode: 'credential_scope_denied',

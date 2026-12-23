@@ -98,6 +98,8 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
     if (isRecord(parsed) && parsed.structuredContent !== undefined) candidates.push(parsed.structuredContent);
     // Claude ACP stores a single-text MCP result as the text itself (`content: "<json>"`).
     if (isRecord(parsed) && typeof parsed.content === 'string') candidates.push(maybeParseJson(parsed.content));
+    // OpenCode keeps a failed MCP result's text as its own error's message.
+    if (isRecord(parsed) && isRecord(parsed.error)) candidates.push(maybeParseJson(parsed.error.message));
     const blocks = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(parsed.content) ? parsed.content : null;
     if (blocks?.length) {
         const texts: string[] = [];
