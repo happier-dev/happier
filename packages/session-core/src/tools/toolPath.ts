@@ -1,7 +1,8 @@
 import type { Metadata } from '../state/index.js';
 
 export function resolveToolPath(path: string, metadata: Metadata | null): string {
-    if (!metadata) {
+    // People a Session is shared with don't receive its folder.
+    if (!metadata?.path) {
         return path;
     }
     if (path.toLowerCase().startsWith(metadata.path.toLowerCase())) {
