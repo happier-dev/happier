@@ -175,6 +175,7 @@ import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externa
 import { offersAccountPluginRealm, projectAdmittedExternalActionMachineContext } from '@/daemon/externalActions/execution';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import * as processIdentity from '@/daemon/processIdentity';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 // Only database I/O and HTTP delivery are substituted. Home issuance, signature
 // verification, Session custody, scope admission and the transport readers run.
@@ -1467,12 +1468,15 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
   });
   class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[C7 answer]'; } }
   new QuestionHandler(worker);
-  const workerMcp = createHappierMcpServer({ ...worker,
+  // Each Session runner holds its own daemon authority; the worker reads its Agent policy through that one.
+  const workerPath = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
+  const workerMcp = runInHostedSessionScope({ environment: { ...process.env,
+    HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE: workerPath } }, () => createHappierMcpServer({ ...worker,
     getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
     getActiveTurnPermissionWitness: () => ({ turnId: 'worker-turn', inputId: 'worker-input',
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
   }, { authorityScope: 'session', sessionCredentials: { token: 'worker-session-token', encryption: null },
-    actionsSettingsProvider: f.actionsSettingsProvider });
+    actionsSettingsProvider: f.actionsSettingsProvider }));
   const command = 'node /runtime/.runner-snapshots/manager-answer/dist/index.mjs';
   const runner = { pid: process.pid, processStartTimeMs: 23349,
     processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:manager-answer' };
@@ -1486,6 +1490,8 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
       normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js',
     }) };
   await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31004, capability: 'C'.repeat(43) });
+  const workerAuthority = { ...authority, path: workerPath, sessionId: childId };
+  await publishAgentRuntimeDaemonServiceAuthority({ ...workerAuthority, httpPort: 31004, capability: 'D'.repeat(43) });
   vi.stubEnv('HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE', path);
   const witness = { turnId: 'manager-turn', inputId: 'manager-input', userMessageSeq: 1, userMessageSeqs: [1],
     callerPermissionMode: 'default' as const,
@@ -1496,13 +1502,14 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
   // daemon custody, authenticated Home reads, strict RPC and question owners real.
   stubUndiciFetch(async (_url: unknown, init?: RequestInit) => {
     const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
-    expect(request.context).toEqual({ token: 'C'.repeat(43), sessionId });
+    const fromWorker = request.context.sessionId === childId;
+    expect(request.context).toEqual(fromWorker ? { token: 'D'.repeat(43), sessionId: childId } : { token: 'C'.repeat(43), sessionId });
     if (request.operation.kind === 'agent_start.policy.read') {
-      // A restricted runner MCP reads the requester's Agent policy from the daemon before a cross-Session drive.
+      // A restricted runner MCP reads the requester's Agent policy from the daemon before it drives a Session.
       return Response.json({ ok: true, result: { kind: 'agent_start.policy',
         policy: projectRequesterAgentStartPolicyV1(accountSettingsParse({})) } });
     }
-    if (request.operation.kind !== 'action.execute') throw new Error('Expected Action envelope');
+    if (request.operation.kind !== 'action.execute' || fromWorker) throw new Error('Expected the manager Action envelope');
     expect(request.operation.toolCallId).toBe('native-manager-answer');
     const outcome = await f.execute(request.operation, { sessionId, isCurrent: async () => true });
     return Response.json({ ok: true, result: { kind: 'action.execution', requestId: request.operation.requestId, outcome } });
@@ -1576,6 +1583,7 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
   } finally {
     await client.close(); await runtime.mcp.close(); await workerClient.close(); await workerMcp.mcp.close();
     await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ ...authority, capabilityDigest: hashPrivateBearer('C'.repeat(43)) });
+    await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ ...workerAuthority, capabilityDigest: hashPrivateBearer('D'.repeat(43)) });
     await f.close();
   }
 });
@@ -2027,7 +2035,7 @@ export function activate(api) {
       const qualifiedId = `${pluginId}/actions/echo`;
       expect(list({ id: qualifiedId })).toMatchObject([{ id: qualifiedId, executionPlacement: 'machine' }]);
       f.authoredAccount!.setBundledFallback();
-      const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      const daemon = await createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
         execute: request => receiver(true)(request, { sessionId, isCurrent: async () => true }),
       });
       const witness = operation.witness;
