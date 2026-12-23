@@ -112,6 +112,8 @@ const host = vi.hoisted(() => ({
     requests: [] as Array<Readonly<{ method: string; body?: Record<string, unknown> }>>,
     access: 'owner' as import('@happier-dev/protocol/artifacts/artifactAccessV1').ArtifactCallerAccessV1 | null,
     ownerAccountId: 'owner',
+    /** Set while a Team owns the document; its rows name no owner Account. */
+    teamOwned: null as Readonly<{ owner: Readonly<{ kind: 'team'; teamId: string }>; canManageGrants: boolean; canDelete: boolean }> | null,
     revokeOnRemove: false,
     grants: [] as any[],
     grantStatus: 200,
@@ -512,7 +514,7 @@ async function serveHome(): Promise<void> {
             }
             if (request.method === 'DELETE') host.grants = host.grants.filter((row) => !same(row));
             if (request.method === 'DELETE' && host.revokeOnRemove) host.access = null;
-            return Response.json({ artifactId, ownerAccountId: host.ownerAccountId, access: host.access, grants: host.access === null ? [] : host.grants,
+            return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? [] : host.grants,
                 ...(request.method === 'GET' && request.url.searchParams.has('requestedAudience') && host.reviewedMissingAudience !== undefined
                     ? { missingAudience: host.reviewedMissingAudience } : {}),
                 ...(request.method === 'GET' ? {} : { changed: true }) });
@@ -849,6 +851,21 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().missingAudience).toEqual([]);
         expect(host.requests.filter(request => request.method === 'PUT').map(request => request.body?.principal)).toEqual([first, second, second]);
         await hook.unmount();
+    });
+    it.each([true, false])('follows the Home on who may share a Team-owned document (may share: %s)', async mayShare => {
+        host.access = 'admin';
+        host.teamOwned = { owner: { kind: 'team', teamId: 'studio' }, canManageGrants: mayShare, canDelete: mayShare };
+        try {
+            const hook = await renderHook(() => useDocumentShareController({ artifactId: 'wf-1', scope: { serverId: host.serverId, accountId: 'owner' } }));
+            await settle();
+            const { model, audience } = hook.getCurrent();
+            expect(model.editable).toBe(mayShare);
+            expect(model.owner).toBeNull();
+            expect(audience?.[0]).toEqual({ kind: 'team', teamId: 'studio' });
+            const level = model.grants.find(row => row.principal.ref.kind === 'account' && row.principal.ref.accountId === 'ana')?.level;
+            expect(level?.kind === 'editable' && level.options.includes('admin')).toBe(mayShare);
+            await hook.unmount();
+        } finally { host.teamOwned = null; host.access = 'owner'; }
     });
     it.each(['database_transaction_conflict_exhausted', 'database_transaction_timeout'])('keeps %s visible and retries an idempotent grant change', async code => {
         const hook = await renderHook(() => useDocumentShareController({ artifactId: 'wf-1', scope: { serverId: host.serverId, accountId: 'owner' } }));

@@ -329,11 +329,14 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
 
     const response = input === null ? null : state.response;
     const isOwner = response?.access === 'owner';
-    const editable = isOwner || response?.access === 'admin';
+    const editable = readArtifactAccessCapabilities(response).canShare;
+    const mayGrantAdmin = isOwner || response?.owner?.kind === 'team' && editable;
     const grants = response?.grants ?? NO_GRANTS;
     const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(() =>
         state.phase === 'ready' && state.reviewedIdentity === identity && response
-            ? [{ kind: 'account', accountId: response.ownerAccountId }, ...response.grants.map(row => row.principal)]
+            ? [...(response.owner?.kind === 'team' ? [response.owner]
+                : response.ownerAccountId === undefined ? [] : [{ kind: 'account' as const, accountId: response.ownerAccountId }]),
+                ...response.grants.map(row => row.principal)]
             : undefined, [state.phase, state.reviewedIdentity, identity, response]);
     const missingAudience = requestedAudience === undefined || state.phase !== 'ready' || state.reviewedIdentity !== identity
         ? undefined : response?.missingAudience;
@@ -395,7 +398,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             username: row.display.username, viewerAccountId: scope?.accountId,
             profile: row.principal.kind === 'account' && row.principal.accountId === scope?.accountId ? viewerProfile : null });
         const operation = state.operations[principal.key] ?? IDLE;
-        const options = isOwner ? ['view', 'edit', 'admin'] as const : ['view', 'edit'] as const;
+        const options = mayGrantAdmin ? ['view', 'edit', 'admin'] as const : ['view', 'edit'] as const;
         return {
             grant: row.principal,
             principal,
@@ -408,8 +411,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
                 ? { kind: 'confirming', consequences: removalConsequences(row.principal, principal.displayName, grants, dashboard) } : { kind: 'allowed' },
             operation,
         };
-    }), [grants, groupDisplayNames, isOwner, viewOnly, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
-    const owner = response && response.ownerAccountId === scope?.accountId ? { principal: presentSharePrincipal({
+    }), [grants, groupDisplayNames, mayGrantAdmin, viewOnly, state.operations, state.confirmingRemoval, scope?.accountId, viewerProfile, dashboard]);
+    const owner = response?.ownerAccountId !== undefined && response.ownerAccountId === scope?.accountId ? { principal: presentSharePrincipal({
         ref: { kind: 'account', accountId: response.ownerAccountId },
         profile: viewerProfile, viewerAccountId: scope?.accountId,
     }) } : null;
