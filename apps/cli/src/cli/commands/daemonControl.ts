@@ -160,8 +160,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         });
       } else {
         console.log(ok('Daemon already running'));
-        console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
-        console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
+        console.log(`  ${kv('Home:', configuration.serverUrl)}`);
       }
       process.exit(0);
     }
@@ -293,8 +292,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ...(account ? { account } : {}),
         });
       } else {
-        console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
-        console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
+        console.log(`  ${kv('Home:', configuration.serverUrl)}`);
         if (account) console.log(`  ${kv('Account:', account)}`);
       }
     } else {
@@ -314,8 +312,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           });
         } else {
           console.log(warn('Daemon is still starting in the background'));
-          console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
-          console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
+          console.log(`  ${kv('Home:', configuration.serverUrl)}`);
           if (latestDaemonLog?.path) {
             console.log(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
           }
@@ -398,8 +395,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     ) {
       await exitIfDaemonStartupOwnerUnverified(ownership.owner.status, false);
       console.log(ok('Daemon already running'));
-      console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
-      console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
+      console.log(`  ${kv('Home:', configuration.serverUrl)}`);
       process.exit(0);
     }
 
@@ -743,8 +739,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ...(sessionRunnerRestart ? { sessionRunnerRestart } : {}),
         });
       } else {
-        console.log(`  ${kv('Relay:', configuration.serverUrl)}`);
-        console.log(`  ${kv('Relay ID:', configuration.activeServerId)}`);
+        console.log(`  ${kv('Home:', configuration.serverUrl)}`);
         if (sessionRunnerRestart) {
           console.log(
             `  ${kv('Session runners:', `${sessionRunnerRestart.restartedCount} restarted, ` +

@@ -172,8 +172,7 @@ describe('happier daemon start output', () => {
 
       expect(stdout).toContain('- [..] Starting daemon');
       expect(stdout).toContain('- [✓] Started daemon');
-      expect(stdout).toContain('Relay: http://localhost:4321');
-      expect(stdout).toContain('Relay ID: env_test');
+      expect(stdout).toContain('Home: http://localhost:4321');
       expect(stdout).toContain('Account: account-123');
     } finally {
       envScope.restore();
@@ -304,7 +303,7 @@ describe('happier daemon start output', () => {
       const stdout = await runDaemonStartAndCapture(0);
 
       expect(stdout).toContain('Daemon is still starting in the background');
-      expect(stdout).toContain('Relay:');
+      expect(stdout).toContain('Home:');
       expect(stdout).toContain('/tmp/happier-daemon.log');
     } finally {
       envScope.restore();
