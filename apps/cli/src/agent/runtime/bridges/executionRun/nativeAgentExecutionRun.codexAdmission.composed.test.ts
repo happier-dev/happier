@@ -313,6 +313,40 @@ describe('native start admission through the retained Run owner', () => {
     }, { turnStartFailure: { code, message: 'PRIVATE_PROVIDER_DETAIL', data } });
   });
 
+  it.each([
+    { name: 'a refused command', status: 'denied', targetItemId: 'command-1', itemStatus: 'declined', refusedRow: 'command-1' },
+    { name: 'a refusal without an item', status: 'denied', targetItemId: null, itemStatus: 'completed', refusedRow: 'review-1' },
+    { name: 'an approval', status: 'approved', targetItemId: 'command-1', itemStatus: 'completed', refusedRow: null },
+    { name: 'an unknown status', status: 'some-later-status', targetItemId: 'command-1', itemStatus: 'completed', refusedRow: null },
+  ])("shows $name by Codex's own reviewer in the Run", async ({ status, targetItemId, itemStatus, refusedRow }) => {
+    await withCodexNativeAttachFixture(async ({ directory, openConfiguredSession, emitNotification }) => {
+      const host = await openRetainedCodexRun('reviewed-run', directory, await openConfiguredSession());
+      const messages: Array<Readonly<{ type: string }>> = [];
+      const unsubscribe = host.subscribeMessages(message => messages.push(message));
+      try {
+        await host.deliverInput('reviewed-run', { text: 'Remove the build.' }, { turnId: 'reviewed-turn' });
+        const turn = { threadId: 'fresh-thread', turnId: 'provider-turn-1' };
+        const item = { type: 'commandExecution', id: 'command-1', command: 'rm -rf build', cwd: directory, status: 'inProgress',
+          commandActions: [], processId: null, aggregatedOutput: null, exitCode: null, durationMs: null };
+        emitNotification('item/started', { ...turn, item });
+        // Shape from Codex CLI 0.177.3, which sends the item's own end right after it.
+        emitNotification('item/autoApprovalReview/completed', { ...turn, startedAtMs: 1, completedAtMs: 2, reviewId: 'review-1', targetItemId,
+          decisionSource: 'agent', review: { status, riskLevel: 'high', userAuthorization: 'low', rationale: 'It deletes files.' },
+          action: { type: 'command', source: 'shell', command: item.command, cwd: directory } });
+        emitNotification('item/completed', { ...turn, item: { ...item, status: itemStatus, ...(itemStatus === 'completed' ? { exitCode: 0 } : {}) } });
+        emitNotification('turn/completed', { threadId: turn.threadId, turn: { id: turn.turnId, status: 'completed' } });
+        await host.waitForTurnCompletion?.();
+        const refused = messages.filter(message => message.type === 'tool-result' && 'isError' in message && message.isError === true);
+        expect(refused).toEqual(refusedRow ? [expect.objectContaining({ callId: refusedRow, result: expect.objectContaining({
+          errorMessage: "Codex's automatic review refused this (high risk): It deletes files." }) })] : []);
+        expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-result', callId: 'command-1' }));
+      } finally {
+        unsubscribe();
+        await host.dispose();
+      }
+    });
+  });
+
   it('keeps a provider refusal private through the native retained Run host', async () => {
     await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests }) => {
       const controller = new AbortController();

@@ -1,8 +1,9 @@
-import { vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { withCodexEngine } from './codex';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
+import { openSession } from './host';
 
 // Isolate only the OS-user startup lock of the Codex client.
 vi.mock('node:os', async importOriginal => {
@@ -11,3 +12,54 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describeEngine('Codex', withCodexEngine, recording);
+
+/** Codex can let its own reviewer decide. Shapes and order from Codex CLI 0.177.3; its reviewer decides without the host. */
+describe('Codex automatic review in a Session', () => {
+  const command = { type: 'commandExecution', id: 'command-1', command: 'rm -rf build', cwd: '/work', processId: null, source: 'agent',
+    status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+  const turn = { threadId: '$conversation', turnId: '$turn' };
+  const frames = (status: string, targetItemId: string | null, itemStatus: string) => [
+    { method: 'item/started', params: { ...turn, item: command, startedAtMs: 1 } },
+    { method: 'item/autoApprovalReview/completed', params: { ...turn, startedAtMs: 1, completedAtMs: 2, reviewId: 'review-1', targetItemId,
+      decisionSource: 'agent', review: { status, riskLevel: 'high', userAuthorization: 'low', rationale: 'It deletes files.' },
+      action: targetItemId ? { type: 'command', source: 'shell', command: command.command, cwd: command.cwd }
+        : { type: 'networkAccess', target: 'https://example.com:443', host: 'example.com', protocol: 'https', port: 443 } } },
+    { method: 'item/completed', params: { ...turn, item: { ...command, status: itemStatus, ...(itemStatus === 'completed' ? { exitCode: 0 } : {}) }, completedAtMs: 2 } },
+  ];
+  const REFUSAL = "Codex's automatic review refused this (high risk): It deletes files.";
+
+  it.each([
+    ['a refused command', 'denied', 'command-1', 'declined', 'command-1'],
+    ['a refusal without an item', 'denied', null, 'completed', 'review-1'],
+    ['an approval', 'approved', 'command-1', 'completed', null],
+    ['an unknown status', 'some-later-status', 'command-1', 'completed', null],
+  ] as const)('shows %s as the person should read it, and leaves it so after reopening', async (_name, status, target, itemStatus, refusedRow) => {
+    await withCodexEngine(async engine => {
+      const { vendor } = engine;
+      const conversation = await openSession(engine, 'First message');
+      let reopened: Awaited<ReturnType<typeof conversation.reopen>> | undefined;
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+        await vendor.replay!(frames(status, target, itemStatus));
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+        expect(conversation.asked).toBe(0);
+        const shown = conversation.shown();
+        expect(shown).toContain('command-1');
+        if (refusedRow) {
+          expect(shown).toContain(REFUSAL);
+          expect(shown).toContain(refusedRow);
+        } else expect(shown).not.toContain('automatic review');
+        reopened = await conversation.reopen('Second message');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+        await vendor.finishTurn();
+        await reopened.outcome();
+        // The stored row stays as written: opening again writes no other version of it.
+        expect(conversation.shown()).toBe(shown);
+        expect(reopened.shown()).not.toContain('command-1');
+      } finally {
+        await (reopened ?? conversation).dispose();
+      }
+    });
+  });
+});

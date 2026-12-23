@@ -2621,6 +2621,7 @@ export function createCodexAppServerRuntime(
       'item/reasoning/textDelta',
       'item/started',
       'item/completed',
+      'item/autoApprovalReview/completed',
       'rawResponseItem/completed',
     ]) {
       nextClient.registerNotificationHandler(method, (notificationParams): void | Promise<void> => {

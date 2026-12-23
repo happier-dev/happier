@@ -2,6 +2,78 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createCodexAppServerToolEventProjector, projectCodexAppServerToolEventsFromNotification } from './toolEvents.js';
 
+// Shapes and order from Codex CLI 0.177.3 (`ItemGuardianApprovalReviewCompletedNotification`).
+describe('automatic approval review', () => {
+  const setup = () => {
+    const projector = createCodexAppServerToolEventProjector();
+    return (method: string, notificationParams: object) => projector.project({ method, scopeId: 'turn', notificationParams });
+  };
+  const command = { type: 'commandExecution', id: 'command-1', command: 'rm -rf build', cwd: '/work', status: 'inProgress', aggregatedOutput: null, exitCode: null };
+  const review = (status: string, overrides: object = {}) => ({ threadId: 'thread', turnId: 'turn', startedAtMs: 1, completedAtMs: 2,
+    reviewId: 'review-1', targetItemId: 'command-1', decisionSource: 'agent',
+    review: { status, riskLevel: null, userAuthorization: null, rationale: null },
+    action: { type: 'command', source: 'shell', command: 'rm -rf build', cwd: '/work' }, ...overrides });
+  const REVIEWED = 'item/autoApprovalReview/completed';
+
+  it.each([
+    ['denied', 'declined', { riskLevel: 'high', rationale: 'It deletes files.' }, "Codex's automatic review refused this (high risk): It deletes files."],
+    ['denied', 'declined', { riskLevel: 'unheard-of', rationale: null }, "Codex's automatic review refused this."],
+    ['timedOut', 'failed', {}, "Codex's automatic review took too long, so this was refused."],
+    ['aborted', 'declined', {}, "Codex's automatic review was stopped, so this was refused."],
+  ])('says on the command row that a review ended %s', (status, itemStatus, facts, errorMessage) => {
+    const project = setup();
+    const events = [
+      ...project('item/started', { item: command }),
+      ...project(REVIEWED, review(status, { review: { status, riskLevel: null, userAuthorization: null, rationale: null, ...facts } })),
+      ...project('item/completed', { item: { ...command, status: itemStatus } }),
+      ...project('turn/completed', { turn: { status: 'completed' } }),
+    ];
+    expect(events).toMatchObject([
+      { type: 'tool-call', callId: 'command-1', name: 'Bash' },
+      { type: 'tool-result', callId: 'command-1', isError: true, output: { status: itemStatus, errorMessage } },
+    ]);
+  });
+
+  it.each(['approved', 'inProgress', 'some-later-status'])('adds nothing for a review that is %s', status => {
+    const project = setup();
+    const run = (reviewed: boolean) => [
+      ...project('item/started', { item: command }),
+      ...(reviewed ? project(REVIEWED, review(status)) : []),
+      ...project('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } }),
+      ...project('turn/completed', { turn: { status: 'completed' } }),
+    ];
+    expect(run(true)).toEqual(run(false));
+  });
+
+  it.each([
+    [{ type: 'networkAccess', target: 'https://example.com:443', host: 'example.com', protocol: 'https', port: 443 }, null, 'WebFetch', { url: 'https://example.com:443' }],
+    [{ type: 'execve', source: 'shell', program: '/bin/rm', argv: ['rm', 'a'], cwd: '/work' }, null, 'Bash', { command: 'rm a', cwd: '/work' }],
+    // The item is the terminal that keeps running; only this input was refused.
+    [{ type: 'writeStdin', approvalId: 'a', processId: '1', stdin: 'yes\n', cwd: '/work' }, 'command-1', 'Bash', { command: 'yes\n', cwd: '/work' }],
+    [{ type: 'requestPermissions', reason: 'needs it', permissions: { network: null } }, null, 'codex_permissions', { reason: 'needs it' }],
+  ])('gives a refusal without a command row of its own its own row (%o)', (action, targetItemId, name, input) => {
+    const project = setup();
+    const started = project('item/started', { item: command });
+    expect(project(REVIEWED, review('denied', { action, targetItemId }))).toMatchObject([
+      { type: 'tool-call', callId: 'review-1', name, input },
+      { type: 'tool-result', callId: 'review-1', isError: true, output: { errorMessage: expect.stringContaining('refused this') } },
+    ]);
+    expect(started).toHaveLength(1);
+    const completed = project('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } });
+    expect(completed).toMatchObject([{ type: 'tool-result', callId: 'command-1', isError: false }]);
+  });
+
+  it('keeps a refusal whose item never completes when the turn ends', () => {
+    const project = setup();
+    expect(project(REVIEWED, review('denied', { targetItemId: 'mcp-1', action: { type: 'mcpToolCall', server: 'files', toolName: 'delete',
+      connectorId: null, connectorName: null, toolTitle: null } }))).toEqual([]);
+    expect(project('turn/completed', { turn: { status: 'completed' } })).toMatchObject([
+      { type: 'tool-call', callId: 'mcp-1', name: 'mcp__files__delete' },
+      { type: 'tool-result', callId: 'mcp-1', isError: true },
+    ]);
+  });
+});
+
 describe('projectCodexAppServerToolEventsFromNotification', () => {
   it('settles a yielded Script with its wait output and nested native calls', () => {
     const projector = createCodexAppServerToolEventProjector();

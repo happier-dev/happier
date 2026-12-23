@@ -330,6 +330,53 @@ function projectNativeCodexAppServerToolEvents(params: Readonly<{
   return [];
 }
 
+type RefusedReview = Readonly<{
+  reviewId: string;
+  /** The item this refusal ends. Absent when the reviewed action has no item, or its item keeps running. */
+  itemId: string | null;
+  tool: Readonly<{ name: string; input: Record<string, unknown> }>;
+  errorMessage: string;
+}>;
+
+function readReviewedAction(action: Readonly<Record<string, unknown>>): RefusedReview['tool'] {
+  const cwd = trimStringValue(action.cwd);
+  const command = (value: unknown) => ({ name: 'Bash', input: { command: value, ...(cwd ? { cwd } : {}) } });
+  switch (action.type) {
+    case 'command': return command(action.command);
+    case 'execve': return command(Array.isArray(action.argv) ? action.argv.join(' ') : action.program);
+    case 'writeStdin': return command(action.stdin);
+    case 'applyPatch': return { name: 'Patch', input: { files: action.files } };
+    case 'networkAccess': return { name: 'WebFetch', input: { url: action.target } };
+    case 'mcpToolCall': return { name: readMcpToolCallName(action) ?? 'mcp', input: {} };
+    default: return { name: 'codex_permissions', input: omitKeys(action, new Set(['type'])) };
+  }
+}
+
+/**
+ * Codex's own approval reviewer refused an action (`item/autoApprovalReview/completed`, Codex CLI 0.177.3).
+ * Codex never stores this event and its item carries no reason, so it is read here or lost.
+ * An approval and a status this version does not know say nothing.
+ */
+function readRefusedReview(notificationParams: unknown): RefusedReview | null {
+  const record = asRecord(notificationParams);
+  const review = asRecord(record?.review);
+  const action = asRecord(record?.action);
+  const reviewId = trimStringValue(record?.reviewId);
+  if (!record || !review || !action || !reviewId) return null;
+  const outcome = review.status === 'denied' ? 'refused this'
+    : review.status === 'timedOut' ? 'took too long, so this was refused'
+      : review.status === 'aborted' ? 'was stopped, so this was refused' : null;
+  if (!outcome) return null;
+  const risk = ['low', 'medium', 'high', 'critical'].find(level => level === review.riskLevel);
+  const rationale = trimStringValue(review.rationale);
+  return {
+    reviewId,
+    itemId: action.type === 'writeStdin' ? null : trimStringValue(record.targetItemId),
+    tool: readReviewedAction(action),
+    errorMessage: `Codex's automatic review ${outcome}${risk ? ` (${risk} risk)` : ''}${rationale ? `: ${rationale}` : '.'}`,
+  };
+}
+
 type InvertedMcpServerKeys = Readonly<{
   wireKeysByNativeKey: ReadonlyMap<string, string>;
   nativeKeys: ReadonlySet<string>;
@@ -353,8 +400,14 @@ function projectCodexAppServerToolEventsWithInvertedKeys(
   }>,
   inverted?: InvertedMcpServerKeys | null,
 ): CodexAppServerProjectedToolEvent[] {
-  const events = projectNativeCodexAppServerToolEvents(params);
-  const resolved = inverted ?? (params.mcpServerKeys?.size ? invertMcpServerKeys(params.mcpServerKeys) : null);
+  return nameToolsByWireKey(projectNativeCodexAppServerToolEvents(params),
+    inverted ?? (params.mcpServerKeys?.size ? invertMcpServerKeys(params.mcpServerKeys) : null));
+}
+
+function nameToolsByWireKey(
+  events: CodexAppServerProjectedToolEvent[],
+  resolved: InvertedMcpServerKeys | null,
+): CodexAppServerProjectedToolEvent[] {
   if (!resolved || !events.some(event => event.type === 'tool-call' && event.name.startsWith('mcp__'))) return events;
   const { wireKeysByNativeKey, nativeKeys } = resolved;
   return events.map(event => {
@@ -452,6 +505,13 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     children: Map<string, ScriptCell>;
   }>();
   const publishedChildParents = new Map<string, string>();
+  /** Refusals waiting for their item's result, by turn and item. */
+  const refusedReviews = new Map<string, Map<string, RefusedReview>>();
+  const projectRefusedReview = (callId: string, { tool, errorMessage }: RefusedReview, sidechainId: string | null,
+    keys: InvertedMcpServerKeys | null): CodexAppServerProjectedToolEvent[] => nameToolsByWireKey([
+    { type: 'tool-call', callId, ...tool, sidechainId },
+    { type: 'tool-result', callId, output: { errorMessage }, isError: true, sidechainId },
+  ], keys);
   const localKey = (type: string, callId: string) => `${type}:${callId}`;
   const childParentKey = (scopeId: string, callId: string) => `${scopeId.length}:${scopeId}:${callId}`;
   const getOrCreateScopePublished = (scopeId: string): Set<string> => {
@@ -520,6 +580,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       lateResultCallIdsByScope.clear();
       scopes.clear();
       publishedChildParents.clear();
+      refusedReviews.clear();
     },
     project(params: Parameters<typeof projectCodexAppServerToolEventsFromNotification>[0] & Readonly<{
       scopeId: string;
@@ -542,6 +603,11 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           }
           scopes.delete(scopeId);
         }
+        for (const [callId, refused] of refusedReviews.get(scopeId) ?? []) {
+          projected.push(...projectRefusedReview(callId, refused,
+            publishedChildParents.get(childParentKey(scopeId, callId)) ?? null, resolveInvertedMcpServerKeys(params.mcpServerKeys)));
+        }
+        refusedReviews.delete(scopeId);
         const admitted = admit(scopeId, projected);
         const scopePublished = publishedByScope.get(scopeId);
         if (scopePublished) {
@@ -559,6 +625,17 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           else lateResultCallIdsByScope.delete(scopeId);
         }
         return admitted;
+      }
+
+      if (params.method === 'item/autoApprovalReview/completed') {
+        const refused = readRefusedReview(params.notificationParams);
+        if (!refused) return [];
+        if (refused.itemId && !publishedByScope.get(scopeId)?.has(localKey('tool-result', refused.itemId))) {
+          const waiting = refusedReviews.get(scopeId) ?? new Map<string, RefusedReview>();
+          refusedReviews.set(scopeId, waiting.set(refused.itemId, refused));
+          return [];
+        }
+        return admit(scopeId, projectRefusedReview(refused.reviewId, refused, null, resolveInvertedMcpServerKeys(params.mcpServerKeys)));
       }
 
       const raw = params.method === 'rawResponseItem/completed';
@@ -616,7 +693,11 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
 
       const activePublished = publishedByScope.get(scopeId);
       const pendingLate = params.lateResultOnly && !activePublished ? lateResultCallIdsByScope.get(scopeId) : undefined;
-      for (const event of projectCodexAppServerToolEventsWithInvertedKeys(params, resolveInvertedMcpServerKeys(params.mcpServerKeys))) {
+      for (const native of projectCodexAppServerToolEventsWithInvertedKeys(params, resolveInvertedMcpServerKeys(params.mcpServerKeys))) {
+        const refused = native.type === 'tool-result' ? refusedReviews.get(scopeId)?.get(native.callId) : undefined;
+        const event = refused && native.type === 'tool-result' ? { ...native, isError: true,
+          output: { ...(asRecord(native.output) ?? { output: native.output }), errorMessage: refused.errorMessage } } : native;
+        if (refused) refusedReviews.get(scopeId)?.delete(native.callId);
         if (params.lateResultOnly) {
           if (event.type === 'tool-call') continue;
           if (activePublished ? activePublished.has(localKey(event.type, event.callId)) : !pendingLate?.has(event.callId)) continue;
