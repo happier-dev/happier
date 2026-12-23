@@ -301,13 +301,13 @@ describe('Browser consumers preserve the real scoped RPC refusal', () => {
     } finally { await home.close(); }
   });
 
-  it('retains the validated returned context refusal through the real annotation adapter and Action', async () => {
+  it('keeps the code of a returned context refusal, not the text of the Machine, through the real annotation adapter and Action', async () => {
     stored.token = tokenFor(ACCOUNT);
     const failure = { ok: false, errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_context_sensitive_origin' };
     const home = await createActiveHome({ result: { protocolVersion: 1, result: failure } });
     try {
       await applySync(home, createMachineFixture({ id: MACHINE, storageMode: 'plain', access: ownAccess('plain') }));
-      expect(await annotate(home)).toEqual(failure);
+      expect(await annotate(home)).toEqual({ ...failure, error: failure.errorCode });
     } finally { await home.close(); }
   });
 });
