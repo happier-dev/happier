@@ -1,15 +1,20 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
-import { measureMountedCollections, renderScreen, standardCleanup } from '@/dev/testkit';
+import { measureMountedCollections, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { Modal } from '@/modal';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { t } from '@/text';
 
@@ -20,10 +25,13 @@ import { CrewCollectionContext, useCrewCatalog, useScopedCrewActions } from './u
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
 afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
 
+const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
+    capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
 const lead = { rowId: 'lead', as: 'session' as const, label: 'Lead', job: 'Run it' };
 
 /** The route's catalog owner, as CrewSettingsLayout mounts it around the home and the rail. */
@@ -32,7 +40,7 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
     return <CrewCollectionContext.Provider value={catalog}>{children}</CrewCollectionContext.Provider>;
 }
 
-async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}) {
+async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -43,10 +51,29 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     }));
     for (const { id, access } of rows) if (access !== 'owner') store.seedAccountGrant(id, 'account', access);
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true }],
-        route: request => createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, {
-            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-        }) ?? undefined,
+        homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true,
+            ...(teams ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
+            }) } } : {}) }],
+        route: async request => {
+            if (teams && request.path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
+            }
+            if (teams && request.path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+            const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            const response = await (createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, init));
+            if (!teams || !response?.ok || request.method !== 'POST' || request.path !== '/v1/artifacts') return response ?? undefined;
+            const requestedOwner = request.body && typeof request.body === 'object' && 'owner' in request.body
+                ? ArtifactOwnerV1Schema.safeParse(request.body.owner) : undefined;
+            if (!requestedOwner?.success || requestedOwner.data.kind !== 'team') return response;
+            const { id } = await response.json() as { id: string };
+            const { ownerAccountId: _ownerAccountId, ...stored } = store.read(id)!;
+            const row = { ...stored, owner: requestedOwner.data, ownerDisplayName: team.name, access: 'admin' as const,
+                sharedTeamIds: [team.id], sharedWithTeamScope: 'team' as const, canManageGrants: true, canDelete: true };
+            store.replaceStoredRow(row);
+            store.seedAccountGrant(id, 'account', 'admin');
+            return Response.json({ ...projectArtifactBoundaryReadRow(row), created: true });
+        },
     });
     onTestFinished(served.dispose);
     const serverId = served.homes.home!.id;
@@ -56,6 +83,55 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 const shelf = (screen: Screen, group: string) => screen.findAllByType(RegistryShelf).find(node => node.props.testID === `settings.crews.group.${group}`);
+
+it('creates and copies a Crew for a Team, then filters the already loaded owner groups', async () => {
+    const { screen, serverId, store, requests } = await openCrews([
+        { id: 'personal', access: 'owner', crew: { name: 'Private crew', lead, members: [] } },
+    ], undefined, true);
+    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} />);
+    await act(async () => { draft.tree.changeTextByTestId('crew.name', 'Release crew'); });
+    await draft.pressByTestIdAsync('crew.owner.trigger');
+    const teamOption = `crew.owner:${team.id}`;
+    await vi.waitFor(() => expect(draft.findHostByTestId(teamOption)).not.toBeNull());
+    await draft.pressByTestIdAsync(teamOption);
+    expect(draft.getTextContent()).toContain('Release crew');
+    await draft.pressByTestIdAsync('crew.create');
+    const createdId = await vi.waitFor(() => {
+        const created = store.list().find(row => row.owner?.kind === 'team');
+        expect(created, draft.getTextContent() + JSON.stringify(requests.filter(request => request.method === 'POST').map(request => request.path))).toBeTruthy();
+        return created!.id;
+    });
+    const detail = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={createdId} />);
+    const menu = await vi.waitFor(() => {
+        const node = detail.findAll(candidate => candidate.props.testID === 'crew.menu' && Array.isArray(candidate.props.actions))[0];
+        expect(node).toBeTruthy();
+        return node!;
+    });
+    vi.mocked(Modal.show).mockClear();
+    await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+    const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+    expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+    if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
+    const copy = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+    const destinationOption = `artifact-copy-destination:${team.id}`;
+    await vi.waitFor(() => expect(copy.findByTestId(destinationOption)).toBeTruthy());
+    await copy.pressByTestIdAsync(destinationOption);
+    await copy.pressByTestIdAsync('artifact-copy-destination.copy');
+    await vi.waitFor(() => expect(store.list().filter(row => row.owner?.kind === 'team')).toHaveLength(2));
+    expect(store.read(createdId)?.bodyVersion).toBe(1);
+    expect(JSON.parse(store.readPlainBody(createdId)!)).toMatchObject({ name: 'Release crew' });
+    expect(requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(2);
+    await screen.unmount();
+    const rail = await renderScreen(<Crews serverId={serverId}><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={() => {}} /></Crews>);
+    await vi.waitFor(() => expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name })));
+    expect(rail.getTextContent()).toContain('Private crew');
+    const reads = requests.filter(request => request.method === 'GET' && request.path === '/v1/artifacts').length;
+    await rail.pressByTestIdAsync('settings.crews.ownerFilter');
+    await rail.pressByTestIdAsync(`settings.crews.ownerFilter:team:${team.id}`);
+    expect(rail.getTextContent()).not.toContain('Private crew');
+    expect(rail.getTextContent()).toContain('Release crew');
+    expect(requests.filter(request => request.method === 'GET' && request.path === '/v1/artifacts')).toHaveLength(reads);
+});
 
 it('groups crews by whose they are and starts one as an ordinary New Session draft with the Crew chosen', async () => {
     const { screen, serverId } = await openCrews([

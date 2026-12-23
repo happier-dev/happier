@@ -14,9 +14,10 @@ import {
 import type { CrewActionRequestV1 } from './crewActionsV1.js';
 import { buildCrewArtifactHeaderV1, CrewArtifactHeaderV1Schema, isCrewArtifactHeaderV1, readCrewArtifactV1 } from './crewArtifactV1.js';
 
-function projectCrewOwnership({ access, owner, canManageGrants, canDelete }: Pick<z.output<typeof ArtifactHeaderV1Schema>,
-  'access' | 'owner' | 'canManageGrants' | 'canDelete'>) {
-  return { access, ...(owner ? { owner } : {}), ...(canManageGrants === undefined ? {} : { canManageGrants }),
+function projectCrewOwnership({ access, owner, ownerDisplayName, canManageGrants, canDelete }: Pick<z.output<typeof ArtifactHeaderV1Schema>,
+  'access' | 'owner' | 'ownerDisplayName' | 'canManageGrants' | 'canDelete'>) {
+  return { access, ...(owner ? { owner } : {}),
+    ...(owner?.kind === 'team' && ownerDisplayName ? { ownerDisplayName } : {}), ...(canManageGrants === undefined ? {} : { canManageGrants }),
     ...(canDelete === undefined ? {} : { canDelete }) };
 }
 

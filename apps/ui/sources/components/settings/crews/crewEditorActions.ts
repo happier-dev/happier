@@ -1,4 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import {
@@ -24,7 +25,8 @@ export function readCrewCreation(result: ActionExecuteResult) {
 
 export function createCrewEditorActions(execute: CrewExecute) {
     return {
-        create: async (crew: CrewArtifactV1) => readCrewCreation(await execute(CREW_CREATE_ACTION_ID_V1, { crew })),
+        create: async (crew: CrewArtifactV1, owner?: ArtifactOwnerV1) =>
+            readCrewCreation(await execute(CREW_CREATE_ACTION_ID_V1, { crew, ...(owner ? { owner } : {}) })),
         get: async (crewId: string) => read(await execute(CREW_GET_ACTION_ID_V1, { crewId }), value => CrewActionOutputSchemasV1[CREW_GET_ACTION_ID_V1].parse(value)),
         update: async (crewId: string, expectedRevision: ArtifactRevisionV1, crew: CrewArtifactV1,
             sessionEdit?: Readonly<{ sessionId: string; editedRowIds: readonly string[] }>) =>

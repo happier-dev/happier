@@ -8,7 +8,7 @@ import { ARTIFACT_LIST_SORTS_V1 } from './artifactListPageV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
+import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
 import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
@@ -158,6 +158,7 @@ export function artifactRestoreRequiresContentOwnerV1(kind: string | null | unde
 export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, {
   ownerAccountId: z.optional(z.string().check(z.minLength(1))),
   owner: z.optional(ArtifactOwnerV1Schema),
+  ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
   access: ArtifactCallerAccessV1Schema,
   canManageGrants: z.optional(z.boolean()),
   canDelete: z.optional(z.boolean()),

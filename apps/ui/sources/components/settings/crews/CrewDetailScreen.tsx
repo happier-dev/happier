@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { getTempData } from '@/utils/sessions/tempDataStore';
 
+import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { Modal } from '@/modal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { invalidateRoleCatalog, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -18,7 +20,7 @@ import { t } from '@/text';
 import { CrewEditor } from './CrewEditor';
 import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
 import { readCrewOwnership } from './crewOwnerGroups';
-import type { CrewEditorActions } from './crewEditorActions';
+import { createCrewEditorActions, type CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
 import { CrewUsedBy } from './CrewUsedBy';
@@ -82,7 +84,19 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
             const result = await roleActions.create(role, execute);
             if (result.ok) invalidateRoleCatalog();
             return result;
-        }} onStart={onStart} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
+        }} onStart={onStart} onCopy={scope ? (crew, intent) => showArtifactCopyDestinationSheet({
+            scope, copy: async (owner, action) => {
+                const copy = { ...crew, name: t('roles.settings.duplicateName', { name: crew.name }) };
+                const result = await createCrewEditorActions(action.execute).create(copy, owner);
+                if (!result.ok) {
+                    const { reason } = presentActionExecutionFailure(result, t('crews.loadFailed'));
+                    Modal.alert(t('common.error'), reason);
+                    return false;
+                }
+                router.replace(crewSettingsHref(crewRoute(result.value.crewId), serverId));
+                return true;
+            },
+        }, intent?.anchor) : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
             scope, artifactId, kind: 'crew.v1', kindLabel: t('crews.crew'),
             name: crew.name, description: crew.description, linkPath: crewRoute(artifactId),
         }) : undefined} onOpenRole={roleId => router.push(roleRoute(roleId) as never)}

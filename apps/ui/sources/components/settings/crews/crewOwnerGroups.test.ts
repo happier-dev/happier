@@ -12,12 +12,12 @@ describe('Crews home owner groups (lab crewsHome:many)', () => {
         crew('Bug squad', 'owner', { kind: 'account', accountId: 'me' }),
         crew('Support desk', 'view', { kind: 'team', teamId: 'acme' }),
         crew('Website crew', 'view', { kind: 'account', accountId: 'mara' }),
-        crew('Release crew', 'edit', { kind: 'team', teamId: 'acme' }),
+        { ...crew('Release crew', 'edit', { kind: 'team', teamId: 'acme' }), ownerDisplayName: 'Acme' },
         crew('Docs desk', 'owner', { kind: 'account', accountId: 'me' }),
     ];
 
     it('lists yours, then each owning Team by name, then what was shared with you', () => {
-        const groups = groupCrewsByOwner(items, teamId => teamId === 'acme' ? 'Acme' : null);
+        const groups = groupCrewsByOwner(items);
         expect(groups.map(group => [group.title, group.items.map(item => item.crewId)])).toEqual([
             ['Yours', ['Bug squad', 'Docs desk']],
             ['From Acme', ['Support desk', 'Release crew']],
@@ -37,8 +37,8 @@ describe('Crews home owner groups (lab crewsHome:many)', () => {
         expect(readCrewOwnership(crew('Bug squad', 'owner'))).toEqual({ teamId: null, yours: true, canShare: true, canDelete: true });
     });
 
-    it('keeps a Team group while its name is unknown and drops groups the search empties', () => {
-        const groups = groupCrewsByOwner(items, () => null, 'desk');
-        expect(groups.map(group => [group.title, group.items.length])).toEqual([['Yours', 1], ['From your Team', 1]]);
+    it('keeps a Team group while its name is unknown', () => {
+        const groups = groupCrewsByOwner(items.map(item => ({ ...item, ownerDisplayName: undefined })));
+        expect(groups.map(group => [group.title, group.items.length])).toEqual([['Yours', 2], ['From your Team', 2], ['Shared with you', 1]]);
     });
 });

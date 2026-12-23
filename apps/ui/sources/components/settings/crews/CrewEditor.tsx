@@ -8,6 +8,8 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
+import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
@@ -17,7 +19,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
@@ -30,7 +32,6 @@ import { ManagedSectionCount } from '@/components/settings/machines/managed/Mana
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropTypes';
-import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { describeRolePurpose, roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
@@ -83,6 +84,7 @@ type CrewEditorProps = Readonly<{
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
     onPublish?: (crewId: string) => void;
+    onCopy?: (crew: CrewArtifactV1, intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => void;
     /** What starts this crew, after its rows. */
     usedBy?: React.ReactNode;
     createRole?: (role: RoleArtifactV1) => Promise<ActionExecuteResult>;
@@ -96,6 +98,7 @@ export function CrewEditor(props: CrewEditorProps) {
     // Without the Home nothing can be saved, so the page stays readable and says so once.
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
     const editable = !offline && (creating || hasResourceAccessLevelV1(saved.access, 'edit'));
+    const [owner, setOwner] = React.useState<ArtifactTeamOwner>();
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
@@ -262,13 +265,16 @@ export function CrewEditor(props: CrewEditorProps) {
             onPress: () => props.onStart?.(saved.crewId) }
         : undefined;
     const ownership = saved && readCrewOwnership(saved);
-    const teamName = useTeamsDirectoryRow(props.scope, ownership?.teamId ?? '')?.name;
-    const menu = ownership?.canDelete ? <PageHeaderMenu testID="crew.menu" actions={[
-        { id: 'delete', title: t('crews.deleteCrew'), destructive: true, disabled: offline, onSelect: async () => {
+    const teamName = saved?.ownerDisplayName;
+    const menuActions: PageHeaderMenuAction[] = [
+        ...(saved && props.onCopy ? [{ id: 'copyTo', title: t('artifacts.browser.actions.copyTo'), testID: 'crew.copyTo',
+            opensChooser: true, disabled: offline, onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => props.onCopy?.(crew, intent) }] : []),
+        ...(ownership?.canDelete ? [{ id: 'delete', title: t('crews.deleteCrew'), destructive: true, disabled: offline, onSelect: async () => {
             if (await Modal.confirm(t('crews.deleteCrew'), crew.name, { destructive: true, confirmText: t('common.delete') })) await model.remove();
-        } },
-        ...(ownership.yours && props.onPublish ? [{ id: 'publish', title: t('crews.publish'), disabled: offline, onSelect: () => { if (saved) props.onPublish?.(saved.crewId); } }] : []),
-    ]} /> : undefined;
+        } }] : []),
+        ...(ownership?.yours && props.onPublish ? [{ id: 'publish', title: t('crews.publish'), disabled: offline, onSelect: () => { if (saved) props.onPublish?.(saved.crewId); } }] : []),
+    ];
+    const menu = menuActions.length > 0 ? <PageHeaderMenu testID="crew.menu" actions={menuActions} /> : undefined;
     // Share stands beside Start session (lab crewPage:a); the rest stays in the ⋯.
     const share = saved && ownership?.canShare && props.onShare ? <RoundButton testID="crew.share" size="small" display="secondary"
         title={t('crews.share')} disabled={offline} onPress={() => props.onShare?.(saved.crewId, crew)} /> : undefined;
@@ -301,7 +307,8 @@ export function CrewEditor(props: CrewEditorProps) {
                     : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : t('crews.factShared') },
                 { key: 'sessions', text: t('crews.sessionCount', { count: sessionCount }) },
                 { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
-            ] : [{ key: 'owner', text: t('crews.factYours') }, { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
+            ] : [...(!props.scope || props.initial.save ? [{ key: 'owner', text: t('crews.factYours') }] : []),
+                { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
                 matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
                     accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}
@@ -313,7 +320,11 @@ export function CrewEditor(props: CrewEditorProps) {
                         const icon = choice ?? undefined;
                         void model.commit('identity', current => current.icon === icon ? current : { ...current, icon });
                     }} />} /> : mark}
-            actions={share} start={start} menu={menu} onClose={props.onClose} />}
+            actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
+        {creating && props.scope && !props.initial.save && !defaultSubagents ? <ItemGroup>
+            <ArtifactCreateOwnerField testID="crew.owner" serverId={props.scope.serverId}
+                owner={owner} onChange={setOwner} disabled={!editable} />
+        </ItemGroup> : null}
         {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t('memoryContext.memory.offlineHeld')} /> : null}
         <View style={styles.notice}>
@@ -355,6 +366,7 @@ function CrewEditorHeader(props: Readonly<{
     menu?: React.ReactNode;
     start?: Readonly<{ disabled: boolean; onPress: () => void }>;
     onClose: () => void;
+    owner?: ArtifactTeamOwner;
 }>) {
     const { model, editable } = props;
     const { crew, saved } = model.current;
@@ -391,7 +403,7 @@ function CrewEditorHeader(props: Readonly<{
     const create = () => {
         commitName();
         commitDescription();
-        void model.create();
+        void model.create(props.owner);
     };
     const primaryAction = creating
         ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || !name.trim() || model.pending === 'identity', onPress: create }

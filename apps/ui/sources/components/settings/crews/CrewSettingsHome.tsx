@@ -2,6 +2,7 @@ import * as React from 'react';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
+import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -48,7 +49,9 @@ export function CrewSettingsHome() {
     const router = useRouter();
     const catalog = useCrewSettingsCollection();
     const { describe } = useDescribeCrew();
-    const groups = useCrewOwnerGroups(catalog?.items ?? NO_CREWS);
+    const ownerGroups = useCrewOwnerGroups(catalog?.items ?? NO_CREWS);
+    const { owner, picker } = useArtifactOwnerFilter(ownerGroups, 'settings.crews.home.ownerFilter');
+    const groups = owner ? ownerGroups.filter(group => group.key === owner) : ownerGroups;
     const add = () => router.push(crewSettingsHref(newCrewRoute(), catalog?.serverId));
     const phone = useDeviceType() === 'phone';
     const [allYours, setAllYours] = React.useState(false);
@@ -80,6 +83,7 @@ export function CrewSettingsHome() {
         {failure || catalog.pending && catalog.items.length === 0 ? <SurfaceStateCard testID="settings.crews.state"
             kind={failure ? 'error' : 'loading'} title={failure?.reason ?? t('common.loading')}
             action={failure ? { label: t('common.retry'), onPress: catalog.refresh } : undefined} /> : null}
+        {picker}
         {/* Owner groups (lab crewsHome:many): Yours, From <Team> per owning Team, Shared with you. */}
         {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={roster} testID="settings.crews.row" onOpen={open} />
             : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
@@ -136,13 +140,21 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
     const [query, setQuery] = React.useState('');
     const items = catalog?.items ?? NO_CREWS;
     const searchable = items.length > COLLECTION_LIST_SEARCH_THRESHOLD || query.length > 0;
-    const groups = useCrewOwnerGroups(items, searchable ? query : '');
+    const ownerGroups = useCrewOwnerGroups(items);
+    const { owner, picker } = useArtifactOwnerFilter(ownerGroups, 'settings.crews.ownerFilter');
+    const needle = query.trim().toLocaleLowerCase();
+    const groups = ownerGroups.flatMap(group => {
+        if (owner && group.key !== owner) return [];
+        const matches = needle ? group.items.filter(item => item.name.toLocaleLowerCase().includes(needle)) : group.items;
+        return matches.length ? [{ ...group, items: matches }] : [];
+    });
     if (!catalog) return null;
     return <CollectionList testID="settings.crews.rail" title={t('crews.title')}
         count={catalog.pending && items.length === 0 ? undefined : items.length}
         headerAction={<CrewAddMenu onNew={props.onNew} />}
         search={searchable ? { value: query, onChangeText: setQuery, placeholder: t('crews.searchPlaceholder'),
             testID: 'settings.crews.rail.search' } : null}>
+        {picker}
         {props.selectedId === NEW_CREW_SEGMENT ? <CollectionDraftRow rowRole="item" testID="settings.crews.rail.draft"
             titles={draftTitle} placeholder={t('crews.newCrew')}
             mark={<HappierCollectionListMark><CrewMark agentIds={[]} size={20} /></HappierCollectionListMark>} /> : null}

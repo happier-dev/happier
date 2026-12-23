@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
@@ -11,7 +12,7 @@ type PreparedRow = Readonly<{ ok: true; apply: (row: CrewRowV1) => CrewRowV1 }> 
 type Change = (crew: CrewArtifactV1) => CrewArtifactV1;
 type Location = string;
 type Saved = Readonly<{ crewId: string; revision: ArtifactRevisionV1 }>
-    & Pick<CrewDetail, 'access' | 'owner' | 'canManageGrants' | 'canDelete' | 'storeCopy'>;
+    & Pick<CrewDetail, 'access' | 'owner' | 'ownerDisplayName' | 'canManageGrants' | 'canDelete' | 'storeCopy'>;
 /** An unsaved copy also carries what is saved with it and the listing it came from. */
 export type CrewEditorInitial = Readonly<{ crew: CrewArtifactV1; saved: Saved | null }>
     & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy'>>;
@@ -128,7 +129,7 @@ export function useCrewEditor(
         if (change) void commit(location, change);
     });
 
-    const create = useEventCallback(() => enqueue('identity', async () => {
+    const create = useEventCallback((owner?: ArtifactTeamOwner) => enqueue('identity', async () => {
         const base = acknowledged.current;
         if (base.saved) return;
         const candidate = CrewArtifactV1Schema.safeParse(base.crew);
@@ -136,12 +137,13 @@ export function useCrewEditor(
             showRefusal('identity', { result: { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' } });
             return;
         }
-        const result = base.save ? readCrewCreation(await base.save(candidate.data)) : await api.create(candidate.data);
+        const result = base.save ? readCrewCreation(await base.save(candidate.data))
+            : owner ? await api.create(candidate.data, owner) : await api.create(candidate.data);
         if (!result.ok) {
             showRefusal('identity', { result });
             return;
         }
-        accept({ crew: candidate.data, saved: { ...result.value, access: 'owner' } });
+        accept({ crew: candidate.data, saved: { ...result.value, ...(owner ? { owner, access: 'admin' } : { access: 'owner' }) } });
         if (active.current) onCreated(result.value.crewId);
     }));
 

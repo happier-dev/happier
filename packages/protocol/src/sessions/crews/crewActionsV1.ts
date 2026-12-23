@@ -10,8 +10,8 @@ import { CrewArtifactHeaderV1Schema, CrewArtifactV1Schema, CrewStoreCopyV1Schema
 const identity = { crewId: z.string().check(z.minLength(1)) };
 /** Whose it is, and what its manager may do. A Team's crew has no owner Account, so `access` alone can't say either. */
 const readOwnership = () => {
-  const { owner, canManageGrants, canDelete } = ArtifactHeaderV1Schema.shape;
-  return { access: ArtifactCallerAccessV1Schema, owner, canManageGrants, canDelete };
+  const { owner, ownerDisplayName, canManageGrants, canDelete } = ArtifactHeaderV1Schema.shape;
+  return { access: ArtifactCallerAccessV1Schema, owner, ownerDisplayName, canManageGrants, canDelete };
 };
 const saved = { ...identity, revision: ArtifactRevisionV1Schema };
 const CrewActionSummaryV1Schema = lazyZodSchema(() => {
