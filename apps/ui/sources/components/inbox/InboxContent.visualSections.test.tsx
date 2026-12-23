@@ -1165,6 +1165,32 @@ it('keeps Mark read visible with a disabled reason when selected Updates are alr
     expect(model.markRead).not.toHaveBeenCalled();
 });
 
+it('marks every unread update read, notices too, and keeps no room for recovery choices a notice lacks', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const artifact = createAccountNoticeArtifactFixture();
+    const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
+    const row = (key: string, read: boolean): InboxItem => ({ key, producer: 'notice', type: 'updated', view: 'updates',
+        title: 'New sign-in', context: null, createdAt: NOW, read,
+        focus: { kind: 'notice', id: artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
+        source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' } });
+    const opened: string[] = [];
+    const model = createModel({ needsYou: false, readySessionIds: ['ready-a'], extraItems: [row('notice:new', false), row('notice:seen', true)] });
+    const shared = { ...model, accountNotices: [entry], markItemOpened: async (item: InboxItem) => { opened.push(item.key); },
+        noticeInvestigation: { readRecoveryChoices: () => [] } as unknown as InboxModel['noticeInvestigation'] };
+    const screen = await renderScreen(<InboxContent model={shared} view="updates" />, { wrapper: PagePresentation });
+    expect(screen.findHostByTestId('inbox.item.notice:new')).toBeTruthy();
+    expect(screen.findHostByTestId('inbox.item.notice:new:below')).toBeFalsy();
+    await screen.pressByTestIdAsync('inbox.ready.mark_all_read');
+    expect(model.markRead).toHaveBeenCalledWith(model.sessionPresentation.markAllReadTargets);
+    expect(opened).toEqual(['notice:new']);
+
+    // Notices alone still offer it.
+    const only = { ...shared, sessionPresentation: { ...model.sessionPresentation, readySessions: [], markAllReadTargets: [] } };
+    const notices = await renderScreen(<InboxContent model={only} view="updates" />, { wrapper: PagePresentation });
+    await notices.pressByTestIdAsync('inbox.ready.mark_all_read');
+    expect(opened).toEqual(['notice:new', 'notice:new']);
+});
+
 it('confirms bulk notice dismissal and leaves approval requests out of its targets', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');

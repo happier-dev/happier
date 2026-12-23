@@ -187,7 +187,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             : item.pluginSessionRows?.length ? (
             <InboxPluginSessionLines rows={item.pluginSessionRows} invoke={props.invokePluginSessionControl}
                 testID={`inbox.item.${item.key}.plugin_rows`} />
-        ) : props.noticeEntry && props.noticeRecovery ? (
+        ) : props.noticeEntry && props.noticeRecovery?.readRecoveryChoices(props.noticeEntry).length ? (
             <AccountNoticeRecoveryChoices entry={props.noticeEntry} recovery={props.noticeRecovery}
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
@@ -461,10 +461,14 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     } } : undefined;
     const sourcesComplete = model.artifactSource.phase === 'current' && !sourcesIncomplete;
 
+    // A notice or another update is read by its own source; Sessions are read together.
+    const otherUnread = React.useMemo(() => view === 'updates' ? viewItems.filter(item => !item.read && item.source.kind !== 'session') : [], [view, viewItems]);
     const markAllReadDisabled = model.markAllPending || Boolean(model.markAllReadUnavailableReason);
     const markAllRead = React.useCallback(() => {
-        if (!markAllReadDisabled) void model.markRead(model.sessionPresentation.markAllReadTargets);
-    }, [markAllReadDisabled, model.markRead, model.sessionPresentation.markAllReadTargets]);
+        if (markAllReadDisabled) return;
+        if (model.sessionPresentation.markAllReadTargets.length > 0) void model.markRead(model.sessionPresentation.markAllReadTargets);
+        for (const item of otherUnread) void model.markItemOpened(item);
+    }, [markAllReadDisabled, model.markRead, model.markItemOpened, model.sessionPresentation.markAllReadTargets, otherUnread]);
     const markAllReadAction = React.useMemo(() => {
         const markAllReadControl = page ? (
             <SectionActionButton
@@ -516,7 +520,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         ? needsYouSections.map((section) => ({ key: `type:${section.type}`, items: section.items }))
         : daySections.map((section) => ({ key: `day:${section.key}`, items: section.items })), segmentSize),
     [daySections, needsYouSections, segmentSize, view]);
-    const markAllReadTargetCount = model.sessionPresentation.markAllReadTargets.length;
+    const markAllReadTargetCount = model.sessionPresentation.markAllReadTargets.length + otherUnread.length;
     const renderSegment = React.useCallback((segment: InboxRowSegment) => {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
