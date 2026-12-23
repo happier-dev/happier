@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from 'axios';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createLightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
@@ -72,8 +73,11 @@ describe('Session skill creation through durable approval replay', () => {
       await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId, data: 'opaque' } });
       await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId: serverIdentityId,
         accountId: account.id, sessionId: session.id, machineId, installationId: machine.installationId! } } });
-      const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation' }),
+      const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' }),
         credentialProvenance: 'stored_session' as const, encryption: null };
+      // A computer signs in for its own Machine; an unknown computer may not write into a Session.
+      const { signIn } = (await auth.verifyToken(credentials.token))!;
+      await db.machine.update({ where: { id: machineId }, data: { signInId: signIn!.id } });
       accountRoutes(app); artifactsRoutes(app); sessionRoutes(app); registerPluginAvailabilityRoutes(app); registerAccountSecurityRoutes(app);
       sessionPendingRoutes(app); registerAutomationActionIndexRoutes(app);
       featuresRoutes(app);
@@ -125,10 +129,9 @@ describe('Session skill creation through durable approval replay', () => {
           if (!('skillIds' in receipt)) throw new Error('Missing install receipt');
           expect(receipt.incomplete).toBeUndefined();
         } else {
-          expect(await pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-          const inventory = await db.artifact.findMany({ where: { accountId: account.id }, select: { id: true } });
-          const artifactId = inventory[0]?.id;
-          if (!artifactId) throw new Error('Missing approval Artifact');
+          const proposed = await pending;
+          expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+          const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.ok ? proposed.result : null);
           expect(ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId })).executionOriginV1)
             .toMatchObject({ caller: { kind: 'session', sessionId: session.id } });
           const decidingExecutor = createCliActionExecutorFromCredentials({ credentials, serverId: configuration.activeServerId,

@@ -70,7 +70,9 @@ import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction'
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createExternalActionHomeProcessForTests } from '../../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -93,6 +95,8 @@ vi.mock('@/daemon/ensureDaemon', () => ({ ensureDaemonRunningForSessionCommand: 
 vi.mock('@/configuration', () => ({ configuration: {
   apiServerUrl: 'http://plugin-approval.invalid', activeServerId: 'home-1',
   activeServerDir: '/tmp/happier-plugin-approval-test',
+  settingsFile: '/tmp/happier-plugin-approval-test/settings.json',
+  buildDefaultProfile: {},
   organizationPolicy: { status: 'absent' },
 } }));
 
@@ -107,7 +111,20 @@ let token = accountToken;
 function credentials(): StoredCredentials {
   return { token, encryption: accountMode === 'plain' ? null : {
     type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey,
+    contentRoot: deriveAccountContentRootV2(machineKey),
   } };
+}
+
+/** The Home names itself and publishes this Account's own enrolled content key. */
+function serveEnrolledAccountKey(custody = credentials(), homeId = 'srv_plugin_approval') {
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {},
+    capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const enrolled = createAccountSealCurrentnessFixture(custody, homeId);
+  const others = http.get.getMockImplementation()!;
+  http.get.mockImplementation(async (url: string, config: unknown) =>
+    new URL(url).pathname === '/v1/account/encryption/currentness'
+      ? { status: 200, data: await enrolled } : others(url, config));
 }
 
 const mcpContribution = { mcp: { servers: [{ id: 'fixture-mcp', title: 'Fixture',
@@ -217,7 +234,7 @@ function installRequest() {
     createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' }, requestedSurface: 'cli',
     executionOriginV1: {
       v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
-      serverId: 'home-1', serverIdentityId: 'home-identity', accountId: 'account-1',
+      serverId: 'home-1', serverIdentityId: 'srv_plugin_approval', accountId: 'account-1',
       machineId: 'machine-1', target: { kind: 'machine', machineId: 'machine-1' },
       actionId: 'plugins.install', requestId: 'observer-request',
     },
@@ -268,6 +285,7 @@ beforeEach(() => {
         uiArtifacts: [], packageAssets: [], managedResources: [], managedResourcesReviewed: true,
       }) };
     }
+    if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(body, id => rows.get(id) ?? null);
     if (url.endsWith('/v1/artifacts')) {
       if (!artifactIdScopeMatchesAccountV1({ artifactId: String(body.id), accountId: 'account-1', idScope: body.idScope }))
         return { status: 400, data: { error: 'Invalid parameters' } };
@@ -311,7 +329,7 @@ describe('plugin install approval Artifact rejoin', () => {
       actionAutomations: { ...port, wait: async () => ({ state: 'failed' }) },
     });
     const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-      serverId: 'home-1', serverIdentityId: 'home-identity', runtimeAccountId: 'account-1',
+      serverId: 'home-1', serverIdentityId: 'srv_plugin_approval', runtimeAccountId: 'account-1',
       externalActionTarget: { kind: 'machine', machineId: 'machine-1' } } as const;
     const invoke = (actionRequestId: string) => executor.execute('plugins.install',
       { kind: 'path', path: '/tmp/example', machineId: 'machine-1' }, { ...context, actionRequestId });
@@ -346,7 +364,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const happyHomeDir = join(root, 'home');
     const pluginArchive = join(root, 'plugin.tgz');
     const pluginId = 'acme.approval-decide';
-    const origin = { machineId: 'machine-1', serverIdentityId: 'home-identity' };
+    const origin = { machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' };
     const serverId = 'home-1';
     const serverApiUrl = 'http://plugin-approval.invalid';
     const store = createStore();
@@ -464,10 +482,10 @@ describe('plugin install approval Artifact rejoin', () => {
         token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 1,
           provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
         credentialProvenance: 'stored_session' }, serverId: 'home-1',
-        serverApiUrl: 'http://plugin-approval.invalid', serverIdentityId: 'home-identity' });
+        serverApiUrl: 'http://plugin-approval.invalid', serverIdentityId: 'srv_plugin_approval' });
       const result = await executor.execute('approval.request.decide', { artifactId: created.artifactId, decision: 'approve' },
         { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-          serverId: 'home-1', serverIdentityId: 'home-identity', runtimeAccountId: 'account-1', actionRequestId: 'decide-retained' });
+          serverId: 'home-1', serverIdentityId: 'srv_plugin_approval', runtimeAccountId: 'account-1', actionRequestId: 'decide-retained' });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
         execution: { ok: false, errorCode: 'plugin_change_expired' } } });
       expect(replay).toHaveBeenCalledTimes(1);
@@ -496,8 +514,8 @@ describe('plugin install approval Artifact rejoin', () => {
       approvalStore: store,
       connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
       managedResourcePreflight: { credentials: credentials(), serverUrl: 'http://plugin-approval.invalid',
-        homeId: 'home-identity', controller: { machineId: 'machine-1', installationId: 'installation-1' } },
-      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'home-identity' }),
+        homeId: 'srv_plugin_approval', controller: { machineId: 'machine-1', installationId: 'installation-1' } },
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' }),
     });
     const app = createDaemonControlApp({ machineId: 'machine-1', controlToken: 'test-control',
       getChildren: () => [], stopSession: async () => { throw new Error('Unexpected stop'); },
@@ -522,7 +540,7 @@ describe('plugin install approval Artifact rejoin', () => {
       const executor = createActionExecutor({ ...deps, ...store });
       const input = { machineId: 'machine-1', source: { kind: 'installed', pluginId } };
       const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
-        serverId: 'home-1', serverIdentityId: 'home-identity', runtimeAccountId: 'account-1',
+        serverId: 'home-1', serverIdentityId: 'srv_plugin_approval', runtimeAccountId: 'account-1',
         actionRequestId: 'installed-update', interactivePresentation: 'unavailable' as const };
       const review = await executor.execute('plugins.install', input, context);
       expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
@@ -530,7 +548,7 @@ describe('plugin install approval Artifact rejoin', () => {
         || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') throw new Error(JSON.stringify(review));
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
       const confirmed = await executor.execute('plugins.install', input, { ...context,
-        presentUserConfirmation: { actionId: 'plugins.install', accountId: 'account-1', serverId: 'home-identity',
+        presentUserConfirmation: { actionId: 'plugins.install', accountId: 'account-1', serverId: 'srv_plugin_approval',
           requestId: context.actionRequestId, inputDigest: computeActionInputApprovalDigestV1('plugins.install', input),
           reviewDigest: outcome === 'approve' ? review.details.reviewDigest : '0'.repeat(64) },
       });
@@ -555,6 +573,7 @@ describe('plugin install approval Artifact rejoin', () => {
 
   it.each(['plain', 'e2ee'] as const)('reads persisted %s mode for cold install approval without a supplied mode', async mode => {
     accountMode = mode;
+    if (mode === 'e2ee') serveEnrolledAccountKey();
     const store = createCliApprovalsArtifactStore({ credentials: credentials() });
     const created = await store.approvalsCreate({ request: installRequest(), serverId: 'home-1' });
     expect(await store.approvalsGet({ artifactId: created.artifactId, serverId: 'home-1' }))
@@ -615,6 +634,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const encryption = accountMode === 'e2ee' ? {
       type: 'dataKey' as const, machineKey,
       publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+      contentRoot: deriveAccountContentRootV2(machineKey),
     } : null;
     const installationPublicKey = Buffer.from(installation.publicKey, 'base64url');
     const machineContentKey = new Uint8Array(32).fill(13);
@@ -658,6 +678,7 @@ describe('plugin install approval Artifact rejoin', () => {
     });
     onTestFinished(() => home.close());
     const storedCredentials: StoredCredentials = { token: home.token, encryption, credentialProvenance: 'stored_session' };
+    if (encryption) serveEnrolledAccountKey(storedCredentials, origin.serverIdentityId);
     const store = createCliApprovalsArtifactStore({ credentials: storedCredentials, getAccountEncryptionMode: async () => accountMode });
     const reloadController = createPluginReloadController({ happyHomeDir });
     const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
@@ -781,7 +802,7 @@ describe('plugin install approval Artifact rejoin', () => {
     http.get.mockImplementation(async (url: string, ...args: unknown[]) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200,
         data: AccountSelfProfileV1Schema.parse({ id: 'account-1' }) };
-      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+      if (!encryption && url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
         data: createAccountEncryptionCurrentnessFixture({ mode: accountMode, settingsVersion: 1 }) };
       if (new URL(url).pathname === '/v2/changes') return { status: 200,
         data: ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }) };
@@ -991,7 +1012,8 @@ describe('plugin install approval Artifact rejoin', () => {
 
   it('rejoins an encrypted development approval stored under the historical current-rights key', async () => {
     accountMode = 'e2ee';
-    const origin = { machineId: 'machine-1', serverIdentityId: 'home-identity' };
+    serveEnrolledAccountKey();
+    const origin = { machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' };
     const serverId = 'home-1';
     const observation = {
       version: 1, observedAt: 1, daemonUid: 1000, daemonUsername: 'happier', daemonIdentity: 'nonRoot',
@@ -1049,11 +1071,12 @@ describe('plugin install approval Artifact rejoin', () => {
 
   it('reuses an open development install approval when the daemon restores the same source', async () => {
     accountMode = 'e2ee';
+    serveEnrolledAccountKey();
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-development-restored-approval-'));
     const pluginId = 'acme.restored-install-approval';
     const sourceRoot = join(happyHomeDir, 'plugins');
     const source = join(sourceRoot, 'ledger.ts');
-    const resolveOrigin = async () => ({ machineId: 'machine-1', serverIdentityId: 'home-identity' });
+    const resolveOrigin = async () => ({ machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' });
     const storedCredentials = credentials();
     const settingsContent = sealAccountSettingsV2RawContent({
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -1130,7 +1153,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const owner = createDaemonPluginRuntimeOwner({ happyHomeDir, staleCandidateCleanup: 'disabled', reloadController,
       connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
       approvalStore: store,
-      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'home-identity' }),
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' }),
     });
     try {
       await mkdir(happyHomeDir, { recursive: true });
@@ -1168,6 +1191,7 @@ describe('plugin install approval Artifact rejoin', () => {
     ['approved', 'plain'], ['successor', 'plain'], ['canceled', 'e2ee']] as const)(
     'settles the exact %s approval candidate in %s through the real daemon and approval lifecycle', async (outcome, mode) => {
     accountMode = mode;
+    if (mode === 'e2ee') serveEnrolledAccountKey();
     const root = await mkdtemp(join(tmpdir(), 'happier-plugin-approval-retirement-'));
     const pluginRoot = join(root, 'source');
     const happyHomeDir = join(root, 'home');
@@ -1178,8 +1202,8 @@ describe('plugin install approval Artifact rejoin', () => {
       connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
       approvalStore: store,
       managedResourcePreflight: { credentials: credentials(), serverUrl: 'http://plugin-approval.invalid',
-        homeId: 'home-identity', controller: { machineId: 'machine-1', installationId: 'installation-1' } },
-      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'home-identity' }),
+        homeId: 'srv_plugin_approval', controller: { machineId: 'machine-1', installationId: 'installation-1' } },
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine-1', serverIdentityId: 'srv_plugin_approval' }),
     });
     try {
       const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
@@ -1316,8 +1340,8 @@ describe('plugin install approval Artifact rejoin', () => {
       const readsBeforeRetirement = http.get.mock.calls.length;
       expect(await owner.changeService.statusPluginChange({ pendingChangeId: candidate.pendingChangeId }))
         .toMatchObject({ kind: 'terminal', result: { kind: 'cancelled' } });
-      // One terminal row, then the existing scoped/legacy lookup for its absent successor.
-      if (mode === 'plain') expect(http.get.mock.calls.length - readsBeforeRetirement).toBe(outcome === 'canceled' ? 3 : 0);
+      // The terminal row and its absent successor, each looked up once under its scoped and its legacy id.
+      if (mode === 'plain') expect(http.get.mock.calls.length - readsBeforeRetirement).toBe(outcome === 'canceled' ? 4 : 0);
       const readsAfterRetirement = http.get.mock.calls.length;
       await owner.changeService.statusPluginChange({ pendingChangeId: candidate.pendingChangeId });
       expect(http.get.mock.calls.length).toBe(readsAfterRetirement);
@@ -1352,7 +1376,10 @@ describe('plugin install approval Artifact rejoin', () => {
     await expect(afterRestart.approvalsCreate({ request: { ...request, actionArgs: { kind: 'path', path: '/tmp/other' } }, serverId: 'home-1' }))
       .rejects.toMatchObject({ code: 'approval_request_conflict' });
     expect(JSON.stringify(await afterRestart.approvalsGet({ artifactId: first.artifactId, serverId: 'home-1' })))
-      .not.toContain('/tmp/example');
+      .not.toContain('/tmp/other');
+    // The finished install still says which source the person reviewed.
+    expect(await afterRestart.approvalsGet({ artifactId: first.artifactId, serverId: 'home-1' }))
+      .toMatchObject({ actionArgs: request.actionArgs });
     expect(rows.size).toBe(1);
   });
 

@@ -5,7 +5,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { matchesApprovalRequestInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { createApprovalRequestArtifact } from '@happier-dev/protocol/approvals/creation';
@@ -37,9 +37,12 @@ import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/re
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { join } from 'node:path';
 
-const http = vi.hoisted(() => ({ defaults: {}, get: vi.fn(), post: vi.fn(), request: vi.fn() }));
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn() }));
 // Only authenticated HTTP/storage is substituted: codecs, approval transitions and Artifact CAS remain real.
-vi.mock('axios', () => ({ default: http }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: Object.assign(actual.default.create(), actual.default, http) };
+});
 // The listener is an OS boundary; daemon startup and its executor composition remain real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
 
@@ -330,7 +333,7 @@ describe('confidential continuation Artifact custody', () => {
     { name: 'unstamped Home origin', localHome: 'srv_verified_home', sessionId: undefined, unstampedOrigin: true },
     { name: 'global portable Home alias', localHome: 'local-home', sessionId: undefined },
     { name: 'global browser and daemon Home aliases differ', localHome: 'daemon-home', answerHome: 'browser-home', sessionId: undefined },
-    { name: 'Session portable Home alias', localHome: 'local-home', sessionId: 'session' },
+    { name: 'Session portable Home alias', localHome: 'local-home', sessionId: 'c123456789012345678901234' },
   ])('approves private declared Action inputs without changing the reviewed binding: $name', async ({ localHome, answerHome, sessionId, unstampedOrigin }) => {
     const definition: ActionDefinitionV1 = {
       kindVersion: 1, id: 'com.acme.credentials/actions/connect', title: 'Connect', description: 'Connect service',
@@ -357,8 +360,13 @@ describe('confidential continuation Artifact custody', () => {
       header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(approval)),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    http.get.mockImplementation(async (url: string) => ({ status: 200,
-      data: url.endsWith('/encryption') ? { mode: 'plain', updatedAt: 1 } : { ...record } }));
+    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+      if (sessionId && url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: {
+        ...createSessionNotificationContextFixture(sessionId), encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine' }) } } };
+      return { status: 200, data: url.endsWith('/encryption') ? { mode: 'plain', updatedAt: 1 } : { ...record } };
+    });
     http.post.mockImplementation(async (_url: string, input: { header: string; body: string; expectedHeaderVersion: number; expectedBodyVersion: number }) => {
       if (input.expectedHeaderVersion !== record.headerVersion || input.expectedBodyVersion !== record.bodyVersion) {
         return { status: 409, data: { success: false, error: 'version-mismatch' } };
@@ -413,10 +421,11 @@ describe('confidential continuation Artifact custody', () => {
     expect(effects).toBe(1);
     const stored = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: 'approval', serverId: localHome }));
     expect(stored.status).toBe('executed');
-    expect(stored.actionArgs).toEqual(reviewed);
+    // A finished request keeps the digest of what was reviewed, not the operands.
+    expect(stored.actionArgs).toBeNull();
+    expect(matchesApprovalRequestInput(stored, reviewed)).toBe(true);
+    expect(matchesApprovalRequestInput(stored, { ...reviewed, input: { destination: 'changed' } })).toBe(false);
     expect(stored.executionOriginV1).toEqual(approval.executionOriginV1);
-    expect(computeActionInputApprovalDigestV1(stored.actionId, stored.actionArgs))
-      .toBe(computeActionInputApprovalDigestV1(approval.actionId, approval.actionArgs));
     expect(JSON.stringify(stored)).not.toContain(value);
     expect(JSON.stringify(record)).not.toContain(value);
   });
