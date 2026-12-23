@@ -651,6 +651,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
         ...(request.initialTitle ? { title: request.initialTitle } : {}),
         ...(request.initialAccess ? { initialAccess: request.initialAccess } : {}),
+        ...(request.primaryTeamId !== undefined ? { primaryTeamId: request.primaryTeamId } : {}),
         ...(request.manager ? { manager: request.manager } : {}),
         ...(discussionParticipant ? { discussionParticipant } : {}),
         ...(request.organizationPlacement ? { organizationPlacement: request.organizationPlacement } : {}),
