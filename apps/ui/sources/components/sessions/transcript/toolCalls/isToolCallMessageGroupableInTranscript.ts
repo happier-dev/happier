@@ -24,6 +24,9 @@ export function isToolCallMessageGroupableInTranscript(message: Message): messag
     // stays in the reply column instead of inside a collapsed group.
     if (isSessionMessageInvocationAnchor(message)) return false;
 
+    // Files the agent hands to the person are part of its reply.
+    if (message.tool.name === 'SendUserFile') return false;
+
     // An unanswered permission, question or credential request owns interactive
     // controls; ordinary tool disclosure must never conceal those controls.
     return message.tool.permission?.status !== 'pending';

@@ -59,6 +59,12 @@ describe('transcript tool group admission', () => {
             .toEqual([['before'], 'check']);
     });
 
+    it.each(['running', 'completed'] as const)('keeps files the agent hands over outside collapsed groups (%s)', state => {
+        const tool = createToolCallMessageFixture().tool;
+        expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name: 'SendUserFile', state } }))).toBe(false);
+        expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({ tool: { ...tool, name: 'Read', state } }))).toBe(true);
+    });
+
     it('keeps malformed card metadata and an unsaved SCM result in ordinary tool disclosure', () => {
         expect(isToolCallMessageGroupableInTranscript(createToolCallMessageFixture({
             meta: { happier: { kind: 'plan_output.v1', payload: {} } },
