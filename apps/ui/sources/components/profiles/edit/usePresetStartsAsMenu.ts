@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { readTeamArtifactReferenceChoiceV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
@@ -53,15 +54,16 @@ export function usePresetStartsAsMenu(input: Readonly<{
         value: { kind: 'crew', crewId: crew.crewId },
     }));
     const teamChoices: Choice[] = teamCatalog.rows.flatMap((row): Choice[] => {
-        if (row.availability || (row.sharedWithTeamScope !== 'team' && row.sharedWithTeamScope !== 'team_and_group')) return [];
-        const { artifactId, header } = row;
-        if (header.kind === ROLE_ARTIFACT_KIND_V1 && typeof header.name === 'string') return [{
-            item: { id: `role:${artifactId}`, title: header.name, category: roleSourceTitle },
-            value: { kind: 'role', roleId: artifactId },
+        const choice = readTeamArtifactReferenceChoiceV1(row);
+        if (!choice) return [];
+        const { id, title, kind } = choice;
+        if (kind === ROLE_ARTIFACT_KIND_V1) return [{
+            item: { id: `role:${id}`, title, category: roleSourceTitle },
+            value: { kind: 'role', roleId: id },
         }];
-        if (header.kind === CREW_ARTIFACT_KIND_V1 && typeof header.title === 'string' && header.startable === true) return [{
-            item: { id: `crew:${artifactId}`, title: header.title, category: crewSourceTitle, testID: `${triggerTestId}:crew:${artifactId}` },
-            value: { kind: 'crew', crewId: artifactId },
+        if (kind === CREW_ARTIFACT_KIND_V1 && row.header.startable === true) return [{
+            item: { id: `crew:${id}`, title, category: crewSourceTitle, testID: `${triggerTestId}:crew:${id}` },
+            value: { kind: 'crew', crewId: id },
         }];
         return [];
     });

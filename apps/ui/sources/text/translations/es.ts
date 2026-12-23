@@ -18933,6 +18933,29 @@ settingsSession: {
 
     artifacts: {
         browser: artifactsBrowserTranslations.es,
+        teamReferences: {
+            title: 'Lo que el equipo no puede abrir',
+            description: 'Aquí se mencionan cosas que solo tú puedes abrir. Elige algo que tenga el equipo o quítalas.',
+            leaveOut: 'Quitar',
+            leftOut: 'Se quita',
+            invalid: 'Sin esto falta algo. Elige un reemplazo o vuelve y cambia el elemento.',
+            kinds: {
+                role: 'Rol',
+                preset: 'Preajuste',
+                crew: 'Equipo de agentes',
+                workflow: 'Flujo de trabajo',
+                prompt: 'Prompt',
+                skill: 'Habilidad',
+                approvalProfile: 'Perfil de aprobación',
+                agent: 'Agente personalizado',
+                model: 'Conexión de modelo',
+                account: 'Cuenta',
+                environmentVariable: 'Variable de entorno',
+                savedSecret: 'Secreto guardado',
+                teamCredential: 'Credencial del equipo',
+                session: 'Sesión',
+            },
+        },
     // Artifacts feature
     title: "Artefactos",
     countSingular: "1 artefacto",

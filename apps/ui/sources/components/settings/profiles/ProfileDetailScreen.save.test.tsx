@@ -690,6 +690,11 @@ describe('Profile editor acknowledged save', () => {
         await screen.pressByTestIdAsync('settings.profiles.draft.owner.trigger');
         await vi.waitFor(() => expect(screen.findHostByTestId(`settings.profiles.draft.owner:${team.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`settings.profiles.draft.owner:${team.id}`);
+        await vi.waitFor(() => {
+            expect(screen.findHostByTestId(`settings.profiles.draft.owner:${team.id}`)).toBeNull();
+            expect(screen.getTextContent()).toContain(team.name);
+        });
+        await act(async () => {});
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');
         const saveButton = screen.findByType(PageHeader).props.primaryAction;
         expect(saveButton?.disabled).toBe(false);

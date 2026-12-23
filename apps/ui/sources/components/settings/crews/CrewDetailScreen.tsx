@@ -7,6 +7,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { invalidateRoleCatalog, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
+import { collectCrewTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
+import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
+import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -85,6 +88,10 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     </ItemList>;
     if (initial) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
         initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}
+        prepareCreate={(body, owner) => prepareTeamArtifactDraft({
+            body, owner, scope, collect: collectCrewTeamReferencesV1, parse: value => CrewArtifactV1Schema.parse(value),
+            isCurrent: () => Boolean(binding?.isCurrent()),
+        })}
         rolesStatus={roles.status}
         {...engines} SetupControl={SetupControl} createRole={async role => {
             const result = await roleActions.create(role, execute);
@@ -92,8 +99,13 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
             return result;
         }} onStart={onStart} onCopy={scope ? (crew, intent) => showArtifactCopyDestinationSheet({
             scope, copy: async (owner, action) => {
-                const copy = { ...crew, name: t('roles.settings.duplicateName', { name: crew.name }) };
-                const result = await createCrewEditorActions(action.execute).create(copy, owner);
+                const body = await prepareTeamArtifactDraft({
+                    body: { ...crew, name: t('roles.settings.duplicateName', { name: crew.name }) },
+                    owner, scope, collect: collectCrewTeamReferencesV1, parse: value => CrewArtifactV1Schema.parse(value),
+                    isCurrent: action.isCurrent, signal: action.getSignal(),
+                });
+                if (!body) return false;
+                const result = await createCrewEditorActions(action.execute).create(body, owner);
                 if (!result.ok) {
                     const { reason } = presentActionExecutionFailure(result, t('crews.loadFailed'));
                     Modal.alert(t('common.error'), reason);

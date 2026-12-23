@@ -18869,6 +18869,29 @@ settingsSession: {
 
     artifacts: {
         browser: artifactsBrowserTranslations.ru,
+        teamReferences: {
+            title: 'Что команда не может открыть',
+            description: 'Здесь указано то, что можете открыть только вы. Выберите то, что есть у команды, или уберите это.',
+            leaveOut: 'Убрать',
+            leftOut: 'Будет убрано',
+            invalid: 'Без этого чего-то не хватает. Выберите замену или вернитесь и измените элемент.',
+            kinds: {
+                role: 'Роль',
+                preset: 'Набор настроек',
+                crew: 'Команда агентов',
+                workflow: 'Рабочий процесс',
+                prompt: 'Промпт',
+                skill: 'Навык',
+                approvalProfile: 'Профиль подтверждений',
+                agent: 'Свой агент',
+                model: 'Подключение модели',
+                account: 'Аккаунт',
+                environmentVariable: 'Переменная окружения',
+                savedSecret: 'Сохранённый секрет',
+                teamCredential: 'Учётные данные команды',
+                session: 'Сессия',
+            },
+        },
     // Artifacts feature
     title: "Артефакты",
     countSingular: "1 артефакт",

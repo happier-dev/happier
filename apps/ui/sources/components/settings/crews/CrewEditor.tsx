@@ -81,6 +81,7 @@ type CrewEditorProps = Readonly<{
     onCreated: (crewId: string) => void;
     onClose: () => void;
     initialOwner?: ArtifactTeamOwner;
+    prepareCreate?: Parameters<typeof useCrewEditor>[4];
     onOpenRole?: (roleId: string) => void;
     /** Opens the Store listing a copied crew came from. */
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
@@ -98,7 +99,8 @@ type CrewEditorProps = Readonly<{
 
 export function CrewEditor(props: CrewEditorProps) {
     const allowLeaving = React.useRef<() => void>(undefined);
-    const model = useCrewEditor(props.initial, props.api, crewId => { allowLeaving.current?.(); props.onCreated(crewId); }, props.onClose);
+    const model = useCrewEditor(props.initial, props.api, crewId => { allowLeaving.current?.(); props.onCreated(crewId); },
+        props.onClose, props.prepareCreate);
     const { crew, saved } = model.current;
     const creating = saved === null;
     // Without the Home nothing can be saved, so the page stays readable and says so once.

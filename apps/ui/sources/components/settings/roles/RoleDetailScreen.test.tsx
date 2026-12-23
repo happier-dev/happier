@@ -619,6 +619,48 @@ describe('Settings › Roles detail', () => {
         expect(home.artifacts.read(roleId)).toEqual(original);
     });
 
+    it('asks the maker before omitting a private reference from a Team copy', async () => {
+        const original = await createRole({ ...ownRole, instructions: [...ownRole.instructions, {
+            kind: 'reference', scope: 'user_prompt', id: 'private-doc-entry', enabled: true,
+            ref: { kind: 'doc', artifactId: 'private-doc' },
+        }] });
+        invalidateRoleCatalog();
+        const screen = await renderRole(original);
+        const before = home.artifacts.list();
+        await act(async () => { await menuActions(screen).find(action => action.id === 'copyTo')?.onSelect(); });
+        const destinationModal = vi.mocked(Modal.show).mock.lastCall?.[0];
+        if (!destinationModal?.component) throw new Error('Copy to must open its destination sheet');
+        const destination = await renderScreen(React.createElement(destinationModal.component, { ...destinationModal.props, onClose: () => {} }));
+        await vi.waitFor(() => expect(destination.findByTestId(`artifact-copy-destination:${teamOwner.teamId}`)).toBeTruthy());
+        await destination.pressByTestIdAsync(`artifact-copy-destination:${teamOwner.teamId}`);
+        let copy: Promise<void> | undefined;
+        await act(async () => { copy = destination.pressByTestIdAsync('artifact-copy-destination.copy'); });
+        const review = await vi.waitFor(() => {
+            const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(modal?.chrome?.testID).toBe('team-artifact-reference-review');
+            return modal!;
+        });
+        expect(home.artifacts.list()).toEqual(before);
+        if (!review.component) throw new Error('Reference review must open');
+        const setChrome = vi.fn();
+        const options = await renderScreen(React.createElement(review.component, { ...review.props, onClose: () => {}, setChrome }));
+        // The Team has no Prompt to offer, so leaving it out is already the answer.
+        expect(options.findByTestId('team-artifact-reference-review:0.trigger')?.props.accessibilityLabel)
+            .toBe('artifacts.teamReferences.kinds.prompt: artifacts.teamReferences.leftOut');
+        const footer = await renderScreen(setChrome.mock.lastCall![0].footer);
+        await footer.pressByTestIdAsync('team-artifact-reference-review.continue');
+        expect(vi.mocked(Modal.alert).mock.calls).toEqual([]);
+        await copy;
+        const created = await vi.waitFor(() => {
+            const rows = home.artifacts.list();
+            expect(rows).toHaveLength(before.length + 1);
+            return rows.find(row => !before.some(existing => existing.id === row.id));
+        });
+        expect(created?.owner).toEqual(teamOwner);
+        expect(storedRole(created!.id).instructions).toEqual(ownRole.instructions);
+        expect(home.artifacts.read(original)).toEqual(before.find(row => row.id === original));
+    });
+
     it('duplicates the effective role without editing its original source', async () => {
         const screen = await renderRole('orchestrator');
         await act(async () => { await menuActions(screen).find(action => action.id === 'duplicate')!.onSelect(); });

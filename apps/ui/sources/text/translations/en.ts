@@ -21552,6 +21552,29 @@ const enMarkdownEditorToolbar = {
 
 const enArtifacts = {
   browser: artifactsBrowserTranslations.en,
+  teamReferences: {
+    title: 'What the Team can’t open',
+    description: 'This names things only you can open. Choose something the Team has, or leave them out.',
+    leaveOut: 'Leave out',
+    leftOut: 'Left out',
+    invalid: 'Something is still missing without these. Choose a replacement, or go back and change the item.',
+    kinds: {
+      role: 'Role',
+      preset: 'Preset',
+      crew: 'Crew',
+      workflow: 'Workflow',
+      prompt: 'Prompt',
+      skill: 'Skill',
+      approvalProfile: 'Approval profile',
+      agent: 'Custom agent',
+      model: 'Model connection',
+      account: 'Account',
+      environmentVariable: 'Environment variable',
+      savedSecret: 'Saved secret',
+      teamCredential: 'Team credential',
+      session: 'Session',
+    },
+  },
   // Artifacts feature
   title: 'Artifacts',
   countSingular: '1 artifact',

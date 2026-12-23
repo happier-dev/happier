@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
   type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
@@ -70,6 +70,8 @@ import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
+import { collectRoleTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
+import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -307,9 +309,13 @@ const RoleDetail = React.memo(function RoleDetail(
           const scope = getActiveServerAccountScope();
           if (!scope) return;
           showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
-            const result = await roleActions.create({ ...resolvedRoleToArtifact(role),
-              name: t('roles.settings.duplicateName', { name: role.name }),
-            }, action.execute, owner);
+            const body = await prepareTeamArtifactDraft({
+              body: { ...resolvedRoleToArtifact(role), name: t('roles.settings.duplicateName', { name: role.name }) },
+              owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
+              isCurrent: action.isCurrent, signal: action.getSignal(),
+            });
+            if (!body) return false;
+            const result = await roleActions.create(body, action.execute, owner);
             if (!(await reportFailure(result)) || !result.ok) return false;
             const createdRoleId = readCreatedRoleId(result.result);
             if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.copied');
@@ -682,15 +688,21 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
   );
   const create = async () => {
     setSaving(true);
-    const result = await roleActions.create({
-      name: name.trim() || t('roles.settings.newRoleName'),
-      instructions: roleInstructionsFromTextV1(instructions),
-      runsAs: { kind: 'session' },
-      workspaceWrites: 'allow',
-      secondOpinion: 'off',
-      enabled: true,
-    }, action.execute, owner);
+    const body = await prepareTeamArtifactDraft<RoleArtifactV1>({
+      body: {
+        name: name.trim() || t('roles.settings.newRoleName'),
+        instructions: roleInstructionsFromTextV1(instructions),
+        runsAs: { kind: 'session' },
+        workspaceWrites: 'allow',
+        secondOpinion: 'off',
+        enabled: true,
+      },
+      owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
+      isCurrent: action.isCurrent, signal: action.getSignal(),
+    });
+    const result = body ? await roleActions.create(body, action.execute, owner) : null;
     setSaving(false);
+    if (!result) return;
     if (!(await reportFailure(result)) || !result.ok) return;
     const createdRoleId = readCreatedRoleId(result.result);
     leave(router, !fromTeam && createdRoleId ? roleRoute(createdRoleId) : collectionPath, 'RoleDraft.created');

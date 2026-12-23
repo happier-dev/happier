@@ -41,7 +41,7 @@ function projectPortableStartAutomations(
   removed.push('automations');
 }
 
-function isPersonalTarget(key: string) {
+export function isPersonalTarget(key: string) {
   const canonical = readBackendTargetKeyV2(key);
   if (!canonical) return false;
   const target = parseBackendTargetKeyV2(canonical);

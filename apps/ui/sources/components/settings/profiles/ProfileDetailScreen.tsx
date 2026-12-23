@@ -15,6 +15,8 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { collectPresetTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
+import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { isBuiltInLaunchProfile } from '@/components/profiles/edit/launchProfileSave';
@@ -395,7 +397,14 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         let result: Awaited<ReturnType<typeof saveLaunchProfile>>;
         setSaveRefusal(null);
         try {
-            result = await saveLaunchProfile(next, bindings, props.legacyCloneSource, isDraft ? createOwner : undefined);
+            const owner = isDraft ? createOwner : undefined;
+            const body = owner && isLaunchProfileV2(next) ? await prepareTeamArtifactDraft({
+                body: next, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
+                parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value),
+                isCurrent: () => Boolean(mountedRef.current && lifetime?.isCurrent()),
+            }) : next;
+            if (!body) return false;
+            result = await saveLaunchProfile(body, bindings, props.legacyCloneSource, owner);
         } finally {
             if (mountedRef.current) setPendingApproval(null);
         }
@@ -524,8 +533,13 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                             Modal.alert(t('common.error'), t('profilesPage.readFailedTitle'));
                             return false;
                         }
+                        const body = await prepareTeamArtifactDraft({
+                            body: draft.profile, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
+                            parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value), isCurrent: action.isCurrent, signal: action.getSignal(),
+                        });
+                        if (!body) return false;
                         const result = await action.execute('launch_profiles.create', { expectedRevision: 'absent',
-                            profile: createStoredReadSchema(LaunchProfileV2Schema).parse(draft.profile), ...(owner ? { owner } : {}) });
+                            profile: createStoredReadSchema(LaunchProfileV2Schema).parse(body), ...(owner ? { owner } : {}) });
                         if (!result.ok) {
                             setSaveRefusal(result);
                             return false;

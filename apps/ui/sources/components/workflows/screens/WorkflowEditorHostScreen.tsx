@@ -14,6 +14,8 @@ import { useDestinationInstanceKey } from '@/components/appShell/workspace/Desti
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
+import { collectWorkflowTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
+import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
@@ -45,7 +47,7 @@ import { getClipboardStringSafe } from '@/utils/ui/clipboard';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
-import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import { matchesWorkflowAcceptedDefinitionV1, validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
 import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers, removeWorkflowTriggerRow } from '../triggers/workflowTriggerStarts';
@@ -1520,7 +1522,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         history.commit();
         const { draft: openedDraft, description, projectTarget: project } = snapshot;
         const upgrading = canUpgradeDefinition;
-        const draft = upgrading && !openedDraft.name.trim() ? { ...openedDraft, name: t('workflows.page.untitled') } : openedDraft;
+        let draft = upgrading && !openedDraft.name.trim() ? { ...openedDraft, name: t('workflows.page.untitled') } : openedDraft;
         const { pending, edits } = snapshot.incompleteTriggers;
         const observationRows = pending.filter(row => row.nativeEvent !== undefined || row.deploymentEvent !== undefined);
         if (!triggers.complete && (copying || Object.keys(edits).length > 0 || observationRows.length !== pending.length)) {
@@ -1528,7 +1530,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         const definitionChanged = upgrading || canEditDefinition && (copying || saved === null
             || definitionHasChanges(draft) || description !== savedDescriptionRef.current);
-        const draftRevision = history.getRevision();
+        let draftRevision = history.getRevision();
         const lifetime = accountLifetime;
         if (!lifetime?.isCurrent()) return { status: 'unavailable' };
         // Same Account is not the same workflow: a save that resolves after this
@@ -1543,6 +1545,27 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             let preparedDraft;
             let eventProjection = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
             try {
+                const createIntent = copying ? 'copy' : 'save';
+                const retainedCreate = pendingDefinitionCreatesRef.current[createIntent];
+                if (!caller && createOwner && (copying || !persisted) && !retainedCreate) {
+                    const authored = buildWorkflowDefinitionCandidate(draft);
+                    const reviewed = await prepareTeamArtifactDraft({
+                        body: authored, owner: createOwner, scope: lifetime.scope, collect: collectWorkflowTeamReferencesV1,
+                        parse: value => WorkflowDefinitionV1Schema.parse(value), isCurrent, signal,
+                    });
+                    if (!reviewed || !isCurrent() || draftRevision !== history.getRevision()) {
+                        return { status: 'refused', reason: 'cancelled' };
+                    }
+                    if (reviewed !== authored) {
+                        draft = { ...draft, defaults: reviewed.defaults, blocks: reviewed.blocks, roles: reviewed.roles,
+                            onRunFailure: reviewed.onRunFailure, alwaysAtEnd: reviewed.alwaysAtEnd };
+                        // Keep the maker's choices in the unsaved draft so a retry cannot reapply the old references.
+                        if (sourceKind === 'new') {
+                            history.record(snapshot, { ...snapshot, draft }, t('artifacts.teamReferences.title'));
+                            draftRevision = history.getRevision();
+                        }
+                    }
+                }
                 if (observationRows.length > 0) {
                     let next = triggers.draft;
                     const machineId = observationRows.find(row => row.nativeEvent !== undefined)?.nativeEvent?.machineId;
@@ -1597,7 +1620,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     }
                 }
                 if (definitionChanged && validation.normalizedDefinition !== undefined) {
-                    const createIntent = copying ? 'copy' : 'save';
                     persisted = await saveWorkflowEditorDefinition({ draft, description, definition: validation.normalizedDefinition,
                         ...(eventProjection.intendedTriggers === undefined ? {} : { intendedTriggers: eventProjection.intendedTriggers }),
                         saved: persisted, baseline: { draft: savedDraftRef.current ?? initialDraftBaselineRef.current, description: savedDescriptionRef.current },
@@ -2709,14 +2731,27 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (saved === null || !accessResolved || savePending || !lifetime?.isCurrent()) return;
         const sourceIsCurrent = captureSourceGeneration();
         const isCurrent = () => lifetime.isCurrent() && sourceIsCurrent();
-        const copyIds = new Map<string | undefined, string>();
-        showArtifactCopyDestinationSheet({ scope: lifetime.scope, copy: async (owner) => {
+        const creates = new Map<string | undefined, Pick<Parameters<typeof createWorkflowDefinition>[0], 'definitionId' | 'definition'>>();
+        showArtifactCopyDestinationSheet({ scope: lifetime.scope, copy: async (owner, action) => {
             if (!isCurrent()) return false;
             const key = owner?.teamId;
-            const definitionId = copyIds.get(key) ?? randomUUID();
-            copyIds.set(key, definitionId);
             try {
-                const copied = await createWorkflowDefinition({ definitionId, owner, definition: saved.definition,
+                let create = creates.get(key);
+                if (!create) {
+                    const definition = await prepareTeamArtifactDraft({
+                        body: saved.definition, owner, scope: lifetime.scope, collect: collectWorkflowTeamReferencesV1,
+                        // Leaving out the Role that chose the Agent leaves a Step without one: say so here, before the create refuses it.
+                        parse: value => {
+                            const checked = validateWorkflowDefinition(value);
+                            if (!checked.valid || !checked.normalizedDefinition) throw new Error('workflow_definition_invalid');
+                            return checked.normalizedDefinition;
+                        }, isCurrent, signal: action.getSignal(),
+                    });
+                    if (!definition) return false;
+                    create = { definitionId: randomUUID(), definition };
+                    creates.set(key, create);
+                }
+                const copied = await createWorkflowDefinition({ ...create, owner,
                     metadata: { ...saved.metadata, title: t('workflows.copyName', { name: saved.metadata.title }) },
                     accountLifetime: lifetime });
                 if (!isCurrent()) return false;

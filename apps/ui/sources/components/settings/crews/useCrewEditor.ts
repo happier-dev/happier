@@ -26,6 +26,7 @@ export function useCrewEditor(
     api: Pick<CrewEditorActions, 'create' | 'get' | 'update' | 'remove'>,
     onCreated: (crewId: string) => void,
     onClose: () => void,
+    prepareCreate?: (crew: CrewArtifactV1, owner: ArtifactTeamOwner) => Promise<CrewArtifactV1 | null>,
 ) {
     const [current, setCurrent] = React.useState(initial);
     const acknowledged = React.useRef(initial);
@@ -138,8 +139,10 @@ export function useCrewEditor(
             showRefusal('identity', { result: { ok: false, error: 'invalid_parameters', errorCode: 'invalid_parameters' } });
             return;
         }
-        const result = base.save ? readCrewCreation(await base.save(candidate.data))
-            : owner ? await api.create(candidate.data, owner) : await api.create(candidate.data);
+        const body = !base.save && owner && prepareCreate ? await prepareCreate(candidate.data, owner) : candidate.data;
+        if (!body || !active.current) return;
+        const result = base.save ? readCrewCreation(await base.save(body))
+            : owner ? await api.create(body, owner) : await api.create(body);
         if (!result.ok) {
             showRefusal('identity', { result });
             return;
@@ -154,7 +157,7 @@ export function useCrewEditor(
                     accept({ crew, saved });
                 }
             } else {
-                accept({ crew: candidate.data, saved: { ...result.value, access: 'owner' } });
+                accept({ crew: body, saved: { ...result.value, access: 'owner' } });
             }
         } finally {
             if (active.current) onCreated(crewId);

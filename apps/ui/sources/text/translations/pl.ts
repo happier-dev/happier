@@ -18763,6 +18763,29 @@ settingsSession: {
 
     artifacts: {
         browser: artifactsBrowserTranslations.pl,
+        teamReferences: {
+            title: 'Czego zespół nie może otworzyć',
+            description: 'Są tu rzeczy, które możesz otworzyć tylko Ty. Wybierz coś, co ma zespół, albo je pomiń.',
+            leaveOut: 'Pomiń',
+            leftOut: 'Pominięte',
+            invalid: 'Bez tego nadal czegoś brakuje. Wybierz zamiennik albo wróć i zmień element.',
+            kinds: {
+                role: 'Rola',
+                preset: 'Ustawienie wstępne',
+                crew: 'Załoga agentów',
+                workflow: 'Przepływ pracy',
+                prompt: 'Prompt',
+                skill: 'Umiejętność',
+                approvalProfile: 'Profil zatwierdzania',
+                agent: 'Własny agent',
+                model: 'Połączenie z modelem',
+                account: 'Konto',
+                environmentVariable: 'Zmienna środowiskowa',
+                savedSecret: 'Zapisany sekret',
+                teamCredential: 'Dane logowania zespołu',
+                session: 'Sesja',
+            },
+        },
     // Artifacts feature
     title: "Artefakty",
     countSingular: "1 artefakt",

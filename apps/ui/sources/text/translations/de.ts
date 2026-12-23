@@ -19129,6 +19129,29 @@ settingsSession: {
 
     artifacts: {
         browser: artifactsBrowserTranslations.de,
+        teamReferences: {
+            title: 'Was das Team nicht öffnen kann',
+            description: 'Hier ist etwas genannt, das nur du öffnen kannst. Wähle etwas, das das Team hat, oder lass es weg.',
+            leaveOut: 'Weglassen',
+            leftOut: 'Wird weggelassen',
+            invalid: 'Ohne diese Angaben ist der Eintrag unvollständig. Wähle einen Ersatz oder geh zurück und ändere ihn.',
+            kinds: {
+                role: 'Rolle',
+                preset: 'Voreinstellung',
+                crew: 'Crew',
+                workflow: 'Workflow',
+                prompt: 'Prompt',
+                skill: 'Skill',
+                approvalProfile: 'Genehmigungsprofil',
+                agent: 'Eigener Agent',
+                model: 'Modellverbindung',
+                account: 'Konto',
+                environmentVariable: 'Umgebungsvariable',
+                savedSecret: 'Gespeichertes Geheimnis',
+                teamCredential: 'Team-Zugangsdaten',
+                session: 'Session',
+            },
+        },
         // Artifacts feature
         title: 'Artefakte',
         countSingular: '1 Artefakt',

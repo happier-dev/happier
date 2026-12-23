@@ -19216,6 +19216,29 @@ settingsSession: {
 
     artifacts: {
         browser: artifactsBrowserTranslations.ja,
+        teamReferences: {
+            title: 'チームが開けないもの',
+            description: 'あなただけが開けるものが含まれています。チームにあるものを選ぶか、外してください。',
+            leaveOut: '外す',
+            leftOut: '外されます',
+            invalid: 'これらを外すと内容が不足します。代わりを選ぶか、戻って項目を変更してください。',
+            kinds: {
+                role: 'ロール',
+                preset: 'プリセット',
+                crew: 'クルー',
+                workflow: 'ワークフロー',
+                prompt: 'プロンプト',
+                skill: 'スキル',
+                approvalProfile: '承認プロファイル',
+                agent: 'カスタムエージェント',
+                model: 'モデル接続',
+                account: 'アカウント',
+                environmentVariable: '環境変数',
+                savedSecret: '保存済みシークレット',
+                teamCredential: 'チームの認証情報',
+                session: 'セッション',
+            },
+        },
     // Artifacts feature
     title: "アーティファクト",
     countSingular: "1件のアーティファクト",
