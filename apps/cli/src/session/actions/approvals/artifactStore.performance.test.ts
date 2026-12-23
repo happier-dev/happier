@@ -1,3 +1,4 @@
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
@@ -321,11 +322,12 @@ it('completes a deferred E2EE Daemon approval decision within 5 Artifact HTTP re
 
       // Worst reachable F1 case: external version bump during executing (status unchanged) must not cause outcome_unknown.
       server2.bumpExternalVersion({ ...executing, updatedAtMs: 5 });
+      const execution = { ok: true as const, result: { status: 'accepted', localId: 'local-1' }, executedAtMs: 6 };
       const executed = ApprovalRequestV2Schema.parse({
-        ...executing,
+        ...settleApprovalRequestReplayInputs(executing, execution),
         status: 'executed',
         updatedAtMs: 6,
-        execution: { ok: true, result: { status: 'accepted', localId: 'local-1' }, executedAtMs: 6 },
+        execution,
       });
       expect(await store.approvalsUpdate({ artifactId: 'approval', request: executed, serverId: null })).toEqual({ ok: true });
       expect(server2.counts).toEqual({ gets: 3, posts: 5, recipients: 0, other: 0 });
