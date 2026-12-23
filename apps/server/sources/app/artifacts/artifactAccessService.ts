@@ -594,7 +594,7 @@ function projectArtifactHeader(row: StoredArtifactHeader, access: ArtifactAccess
 }
 
 /** Revision-bound private metadata is available in header inventories without loading document bodies. */
-function projectArtifactRevisionMetadata(header: ArtifactHeaderForCaller,
+export function projectArtifactRevisionMetadata(header: ArtifactHeaderForCaller,
     row: Readonly<{ bodyVersion: number; dataEncryptionKey: Uint8Array; provenance: Uint8Array | null }>):
     Readonly<{ ok: true; artifact: Omit<ArtifactListItemForCaller, "publicAudience"> }> | ArtifactReadFailure {
     const mayReadPrivate = header.owner.kind !== 'team' || header.canManageGrants;

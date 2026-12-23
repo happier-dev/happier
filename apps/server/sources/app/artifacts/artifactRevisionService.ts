@@ -3,13 +3,13 @@ import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/art
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
-import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
+import { acquireArtifactPublicationLocksInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { viewerMayTrimArtifactRevisions } from './artifactClassification';
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
-import { openArtifactStoredContentBytes, openArtifactProvenanceBytes } from "./artifactStoredContent";
+import { openArtifactStoredContentBytes } from "./artifactStoredContent";
 import { updateArtifactTx, type UpdateArtifactResult } from "./artifactWriteService";
 import { captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit } from './artifactBlobService';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
@@ -36,12 +36,11 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
         const body = openArtifactStoredContentBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
             mode: read.artifact.encryptionMode, field: "body", dataEncryptionKey: read.artifact.dataEncryptionKey, content: revision.body });
         if (!body) return { ok: false as const, error: "artifact_content_unavailable" as const };
-        const provenance = revision.provenance && (read.artifact.encryptionMode === 'plain' || read.artifact.provenanceDataEncryptionKey)
-            ? openArtifactProvenanceBytes({ owner: read.artifact.owner, artifactId: input.artifactId,
-                mode: read.artifact.encryptionMode, bodyVersion: revision.bodyVersion, dataEncryptionKey: read.artifact.dataEncryptionKey,
-                provenanceDataEncryptionKey: read.artifact.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-        if (revision.provenance && (read.artifact.encryptionMode === 'plain' || read.artifact.provenanceDataEncryptionKey) && !provenance) return { ok: false as const, error: 'artifact_content_unavailable' as const };
-        projected.push({ bodyVersion: revision.bodyVersion, body, provenance, createdAt: revision.createdAt,
+        // An earlier version tells who saved it to the same readers as the current one.
+        const metadata = projectArtifactRevisionMetadata(read.artifact, { bodyVersion: revision.bodyVersion,
+            dataEncryptionKey: read.artifact.dataEncryptionKey, provenance: revision.provenance });
+        if (!metadata.ok) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
             sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0) });
     }
     return { ok: true as const, revisions: projected, retentionCount: readArtifactStorageEnv(process.env).revisionRetentionCount };
