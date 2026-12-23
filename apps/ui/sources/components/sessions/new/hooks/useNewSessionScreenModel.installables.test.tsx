@@ -29,6 +29,9 @@ import {
     createMachineFixture,
     createSessionListRenderableSessionFixture,
 } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -42,7 +45,6 @@ import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/back
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
 import { resetDynamicConfigOptionsProbeCacheForTests } from '@/sync/domains/sessionControl/dynamicConfigOptionsProbeCache';
-import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { StorageState } from '@/sync/store/types';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
@@ -249,8 +251,9 @@ async function renderNewSessionScreenModel(options: Readonly<{ openAgentPicker?:
         });
         storageStore.getState().applySettingsLocal(settings);
         const machines = machineState.value.map(machine => createMachineFixture({
-            ...machine, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
+            storageMode: 'plain', ...machine, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
         }));
+        publishMachineActivityForTest(machines);
         storageStore.getState().applyMachines(machines, true, { sourceServerId: homeState.targetServerId });
         storageStore.setState({ sessionListRowsByServerId: storageState.sessionListRowsByServerId });
         const activeScope = storageStore.getState().settingsScope;
@@ -392,13 +395,16 @@ vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
 
 vi.mock('@/utils/platform/responsive', () => ({
     useHeaderHeight: () => 0,
+    useDeviceType: () => 'tablet',
 }));
 
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: 'Ionicons',
 }));
 
-vi.mock('expo-router/build/react-navigation/native/index', () => ({
+vi.mock('expo-router/build/react-navigation/native/index', async () => ({
+    // No navigator around the hook, as in an embedded composer.
+    NavigationContext: (await vi.importActual<typeof import('react')>('react')).createContext(undefined),
     useIsFocused: () => true,
     useFocusEffect: (_fn: any) => {},
 }));
@@ -501,7 +507,7 @@ vi.mock('@/components/sessions/new/modules/automationFeatureGate', async (import
 
 vi.mock('@/components/sessions/new/hooks/newSessionModelModePolicy', () => ({
     resolveInitialNewSessionModelMode: () => 'default',
-    coerceNewSessionModelMode: ({ modelMode }: any) => modelMode,
+    coerceNewSessionModelMode: ({ modelMode }: any) => modelMode ?? 'default',
 }));
 
 vi.mock('@/sync/domains/profiles/profileCompatibility', async (importOriginal) => {
@@ -578,6 +584,8 @@ const authoringMemoryHttp = createAuthoringMemoryHttpBoundary();
 let promptLibraryHttp = createPromptLibraryCatalogBoundary();
 let creationHome: Readonly<{ id: string; accountId: string; serverUrl: string }>;
 let creationConnectionActive = false;
+/** Machine Actions travel over the Account's Action carrier at the target Home. */
+let machineActions: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
 function spawnRequests() {
     return network.requests.filter(request => request.method === RPC_METHODS.SESSION_SPAWN_NEW);
 }
@@ -608,6 +616,8 @@ const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles
 const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
 const { activateStorageAccountScope } = await import('@/dev/testkit/mocks/storage');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+// The composer asks the running Sync for its rosters, as in the App.
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 afterEach(async () => {
     if (creationConnectionActive) {
         const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -705,7 +715,7 @@ describe('useNewSessionScreenModel (installables)', () => {
                 if (payload.method === 'probeConfigOptions') return { ok: true, result: { source: 'dynamic',
                     configOptions: preflightConfigOptionsByTargetKeyState.value[key] ?? [] } };
             }
-            if (method === 'capabilities.invoke' || method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST) return machineRpcResult.value;
+            if (method === 'capabilities.invoke') return machineRpcResult.value;
             return { jobs: [] };
         });
         createdSessions.clear();
@@ -713,6 +723,8 @@ describe('useNewSessionScreenModel (installables)', () => {
         promptLibraryHttp = createPromptLibraryCatalogBoundary();
         network.setHttpResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
+            const actionResponse = await machineActions?.handle(new URL(String(input)), init);
+            if (actionResponse) return actionResponse;
             const memory = await authoringMemoryHttp.handle(input, init);
             if (memory) return memory;
             const promptLibrary = await promptLibraryHttp.handle(path, init);
@@ -732,6 +744,8 @@ describe('useNewSessionScreenModel (installables)', () => {
                 sessions: [...createdSessions].filter(([key]) => key.startsWith(`${serverId}|`)).map(([, session]) => session),
                 nextCursor: null, hasNext: false,
             }));
+            // The boundary composes the batch wire from the per-Session rows below.
+            if (path === '/v2/sessions/read-batch') return null;
             const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
             if (sessionRead) {
                 const session = createdSessions.get(`${serverId}|${decodeURIComponent(sessionRead[1])}`);
@@ -829,6 +843,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         chromeSafeAreaInsetsState.value = { top: 0, bottom: 0, left: 0, right: 0 };
         routeParamsState.value = {};
         machineRpcResult.value = {};
+        machineActions = null;
     });
 
     it('enables workspace, native skill and slash suggestions before a session exists', async () => {
@@ -851,7 +866,7 @@ describe('useNewSessionScreenModel (installables)', () => {
             const nativeCalls = () => network.requests.filter(({ method, payload }) => method === 'capabilities.invoke'
                 && typeof payload === 'object' && payload !== null && 'method' in payload && payload.method === 'probeCatalogs');
             expect(nativeCalls()).toEqual([]);
-            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'composerReference', 'skill', 'slashCommand']);
+            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'composerReference', 'skill', 'slashCommand', 'expression']);
             await act(async () => {
                 const suggestions = await model?.simpleProps?.emptyAutocompleteSuggestions('/go');
                 expect(suggestions?.some((suggestion: { text?: string }) => suggestion.text === '/goal')).toBe(true);
@@ -1091,13 +1106,13 @@ describe('useNewSessionScreenModel (installables)', () => {
         const hook = await renderNewSessionScreenModel({ openAgentPicker: true });
         let model = hook.getCurrent();
 
-        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; onApply?: () => void; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
+        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
             option.id === buildConfiguredAcpBackendTargetKey('custom-preset'));
 
         expect(customPresetOption).toBeTruthy();
 
         const detailElement = (customPresetOption?.renderDetailContent?.({ onRequestClose: vi.fn() }) ?? customPresetOption?.detailContent) as React.ReactElement<{
-            onSelectionChange?: (selection: { modelId: string; sessionModeId: string }) => void;
+            onSelectionChange?: (selection: { modelId: string; sessionModeId: string; configOverrides: Record<string, string> }) => void;
         }> | undefined;
         expect(detailElement).toBeTruthy();
 
@@ -1105,8 +1120,9 @@ describe('useNewSessionScreenModel (installables)', () => {
             detailElement?.props.onSelectionChange?.({
                 modelId: 'default',
                 sessionModeId: 'plan',
+                configOverrides: {},
             });
-            customPresetOption?.onApply?.();
+            model?.simpleProps?.onAgentPickerSelect?.(customPresetOption?.id);
         });
 
         model = hook.getCurrent();
@@ -1164,10 +1180,10 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.modelMode).toBe('default');
         expect(model?.simpleProps?.acpSessionModeId).toBe('plan');
 
-        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; onApply?: () => void; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
+        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
             option.id === buildConfiguredAcpBackendTargetKey('custom-preset'));
         const detailElement = (customPresetOption?.renderDetailContent?.({ onRequestClose: vi.fn() }) ?? customPresetOption?.detailContent) as React.ReactElement<{
-            onSelectionChange?: (selection: { modelId: string; sessionModeId: string }) => void;
+            onSelectionChange?: (selection: { modelId: string; sessionModeId: string; configOverrides: Record<string, string> }) => void;
         }> | undefined;
         expect(detailElement).toBeTruthy();
 
@@ -1175,8 +1191,9 @@ describe('useNewSessionScreenModel (installables)', () => {
             detailElement?.props.onSelectionChange?.({
                 modelId: 'preset-fast',
                 sessionModeId: 'review',
+                configOverrides: {},
             });
-            customPresetOption?.onApply?.();
+            model?.simpleProps?.onAgentPickerSelect?.(customPresetOption?.id);
         });
 
         model = hook.getCurrent();
@@ -1357,7 +1374,7 @@ describe('useNewSessionScreenModel (installables)', () => {
 
         expect(model?.simpleProps?.acpConfigOptionOverrides).toBeNull();
 
-        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; onApply?: () => void; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
+        const customPresetOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string; renderDetailContent?: () => React.ReactNode; detailContent?: React.ReactNode }) =>
             option.id === buildConfiguredAcpBackendTargetKey('custom-preset'));
         const detailElement = (customPresetOption?.renderDetailContent?.({ onRequestClose: vi.fn() }) ?? customPresetOption?.detailContent) as React.ReactElement<{
             onSelectionChange?: (selection: { modelId: string; sessionModeId: string; configOverrides?: Record<string, string> }) => void;
@@ -1370,7 +1387,7 @@ describe('useNewSessionScreenModel (installables)', () => {
                 sessionModeId: 'default',
                 configOverrides: { speed: 'fast' },
             });
-            customPresetOption?.onApply?.();
+            model?.simpleProps?.onAgentPickerSelect?.(customPresetOption?.id);
         });
 
         model = hook.getCurrent();
@@ -1543,7 +1560,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.canCreate).toBe(false);
     });
 
-    it('switches to a configured ACP backend when the selected profile is only compatible with that backend target', async () => {
+    it('keeps the authored Agent and says why when the selected profile only fits another one', async () => {
         settingsState.lastUsedAgent = 'claude';
         settingsState.lastUsedBackendTarget = { kind: 'backend', backendId: 'claude' };
         settingsState.acpCatalogSettingsV1 = {
@@ -1606,9 +1623,12 @@ describe('useNewSessionScreenModel (installables)', () => {
         const hook = await renderNewSessionScreenModel();
         let model = hook.getCurrent();
 
-        expect(model?.simpleProps?.agentType).toBe(CUSTOM_ACP_AGENT_ID);
-        expect(model?.simpleProps?.agentLabel).toBe('Custom Preset');
-        expect(model?.simpleProps?.agentPickerSelectedOptionId).toBe(buildConfiguredAcpBackendTargetKey('custom-preset'));
+        // A profile never swaps the Agent a person authored: its row names the conflict, the fitting one stays selectable.
+        expect(model?.simpleProps?.agentPickerSelectedOptionId).toBe(buildBuiltInBackendTargetKey('claude'));
+        const options: ReadonlyArray<{ id: string; disabled?: boolean; subtitle?: string }> = model?.simpleProps?.agentPickerOptions ?? [];
+        expect(options.find(option => option.id === buildBuiltInBackendTargetKey('claude'))).toMatchObject({
+            disabled: true, subtitle: 'newSession.aiBackendNotCompatibleWithSelectedProfile' });
+        expect(options.find(option => option.id === buildConfiguredAcpBackendTargetKey('custom-preset'))?.disabled).toBe(false);
         expect(model?.simpleProps?.selectedProfileId).toBe('profile-1');
     });
 
@@ -1626,11 +1646,11 @@ describe('useNewSessionScreenModel (installables)', () => {
         let model = hook.getCurrent();
 
         expect(model?.simpleProps?.agentType).toBe('claude');
-        const geminiOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { label: string }) =>
-            option?.label === 'agentInput.agent.gemini');
+        const geminiOption = model?.simpleProps?.agentPickerOptions?.find?.((option: { id: string }) =>
+            option.id === buildBuiltInBackendTargetKey('gemini'));
         expect(geminiOption).toBeTruthy();
 
-        await invokeHookAction(() => model?.simpleProps?.onAgentPickerSelect?.(geminiOption?.id ?? buildBuiltInBackendTargetKey('gemini')));
+        await invokeHookAction(() => model?.simpleProps?.onAgentPickerSelect?.(geminiOption?.id));
 
         model = hook.getCurrent();
 
@@ -1686,17 +1706,15 @@ describe('useNewSessionScreenModel (installables)', () => {
         await invokeHookAction(() => { rendered.props.onPress?.(); });
 
         await waitForHomeGovernance(() => expect(spawnRequests()).toHaveLength(1));
-        await waitForHomeGovernance(() => expect(storageStore.getState().sessionActionDraftsByAddressKey[sessionAddressKey({
-            serverId: homeState.targetServerId, sessionId: 'session-created',
-        })]).toEqual([
-            expect.objectContaining({
-                actionId: 'review.start',
-                input: expect.objectContaining({
-                    permissionMode: 'read_only',
-                    changeType: 'uncommitted',
-                }),
-            }),
-        ]));
+        const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
+        const { executionRunLauncherDraftFieldPath, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        // The Run authoring of the new Session opens with the Action's own defaults.
+        await waitForHomeGovernance(() => {
+            const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' })?.document;
+            expect(getSessionDraftDocumentField(document, executionRunLauncherDraftFieldPath('review', 'selection'))?.value).toMatchObject({
+                actionInput: { permissionMode: 'read_only', changeType: 'uncommitted' },
+            });
+        });
     });
 
     it('defaults the storage chip from the global persistence setting', async () => {
@@ -1930,6 +1948,7 @@ describe('useNewSessionScreenModel (installables)', () => {
             'composerReference',
             'skill',
             'slashCommand',
+            'expression',
         ]);
 
         const suggestions = await model?.simpleProps?.emptyAutocompleteSuggestions?.('/happier');
@@ -1948,8 +1967,20 @@ describe('useNewSessionScreenModel (installables)', () => {
      */
     it('addresses the file search at the machine and folder the user picked', async () => {
         routeParamsState.value = { machineId: 'machine-1', path: '/repo' };
-        machineRpcResult.value = DaemonWorkspaceFileListResponseSchema.parse({ ok: true,
-            paths: ['README.md', 'src/index.ts'], truncated: false });
+        // Machine Actions go only to a Home that has told its identity.
+        const home = await network.addHome('https://installables-files.example.test', 'account-1',
+            { serverIdentityId: 'srv_installables_files' });
+        homeState.targetServerId = 'srv_installables_files';
+        homeState.targetServerUrl = home.serverUrl;
+        const fileList: Array<Readonly<{ machineId: string; input: unknown }>> = [];
+        machineActions = await createExternalActionAccountHttpBoundary({ serverUrl: homeState.targetServerUrl,
+            serverIdentityId: 'srv_installables_files', accountId: homeState.targetAccountId, machineId: 'machine-1',
+            actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, tokenEpoch: 0,
+            execute: (input, { target }) => {
+                fileList.push({ machineId: target.machineId, input });
+                return DaemonWorkspaceFileListResponseSchema.parse({ ok: true,
+                    paths: ['README.md', 'src/index.ts'], truncated: false });
+            } });
         const { fileSearchCache } = await import('@/sync/domains/input/suggestionFile');
         // Whole-cache clear: the index is keyed by this workspace address, and a warm entry
         // from an earlier case would serve rows without issuing the RPC this asserts on.
@@ -1967,12 +1998,8 @@ describe('useNewSessionScreenModel (installables)', () => {
             // The addressing, not just the presence of rows: without an explicit machine and
             // cwd the daemon searches its OWN working directory and would offer files from a
             // tree the user never chose.
-            const fileList = network.requests.filter((request) => request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST);
-            expect(fileList).toHaveLength(1);
-            expect(fileList[0]?.targetId).toBe('machine-1');
-            expect(fileList[0]?.payload).toMatchObject({ rootPath: '/repo' });
-            // The declared spawn target is deliberately not the active Home.
-            expect(fileList[0]?.serverUrl).toBe('https://installables-target.example.test');
+            // The carrier answers only at the spawn target, which is deliberately not the active Home.
+            expect(fileList).toEqual([{ machineId: 'machine-1', input: expect.objectContaining({ rootPath: '/repo' }) }]);
         } finally {
             fileSearchCache.clearCache();
         }
