@@ -41,7 +41,8 @@ describe('composeWelcomeEntryModel', () => {
         if (userHistory === 'first_time') expect(model.actions).toHaveLength(2);
     });
 
-    it.each(['home', 'restore', 'ways'] as const)('offers certificate enrollment beside Device-key setup (%s)', (kind) => {
+    it.each((['home', 'restore', 'ways'] as const).flatMap((kind) => (['first_time', 'returning'] as const).map((userHistory) => ({ kind, userHistory }))))(
+        'offers certificate sign-in and encrypted certificate sign-up once each beside Device-key setup ($kind, $userHistory)', ({ kind, userHistory }) => {
         const catalog = projectAuthEntryMethodCapabilities({
             v: 1,
             state: 'ready',
@@ -49,6 +50,7 @@ describe('composeWelcomeEntryModel', () => {
             actions: [
                 { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home' },
                 { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home' },
+                { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home' },
                 { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyed', origin: 'home' },
                 { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyless', origin: 'home' },
             ],
@@ -56,8 +58,9 @@ describe('composeWelcomeEntryModel', () => {
         });
         const model = composeWelcomeEntryModel({
             ...ownHome,
+            userHistory,
             context: { kind },
-            homePairingAvailable: false,
+            homePairingAvailable: true,
             homeMethods: catalog.authenticationActions.map((action) => ({
                 ...action,
                 authority: { purpose: 'home', target },
@@ -67,8 +70,10 @@ describe('composeWelcomeEntryModel', () => {
 
         const requests = model.actions.flatMap(({ action }) => action.kind === 'authenticate' ? [action.request] : []);
         expect(requests.some(({ execution }) => execution.kind === 'generated_key')).toBe(true);
-        expect(requests.filter(({ method, action }) => method.id === 'mtls' && action.id === 'provision')).toEqual([
-            expect.objectContaining({ execution: { kind: 'mtls', action: 'provision', mode: 'keyed' } }),
+        // A first launch keeps to its two doors, New here and Login; every other list also has certificate sign-in.
+        const signIn = kind === 'home' && userHistory === 'first_time' ? [] : [{ kind: 'mtls' }];
+        expect(requests.flatMap(({ execution }) => execution.kind === 'mtls' ? [execution] : [])).toEqual([
+            ...signIn, { kind: 'mtls', action: 'provision', mode: 'keyed' },
         ]);
     });
 

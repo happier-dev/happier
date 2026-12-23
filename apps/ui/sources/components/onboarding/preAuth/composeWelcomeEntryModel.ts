@@ -246,7 +246,10 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ? homeProvision.find((row) => row.execution.kind === 'generated_key')
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
-    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision);
+    // Certificate sign-in creates the Account when there is none, so an unencrypted certificate sign-up is that same way in.
+    const certificateSignIn = homeDirect.some((row) => row.execution.kind === 'mtls');
+    const remainingProvision = homeProvision.filter((row) => row !== primaryProvision
+        && !(certificateSignIn && row.execution.kind === 'mtls' && row.action.mode !== 'keyed'));
     const certificateEnrollment = remainingProvision.find((row) =>
         row.execution.kind === 'mtls' && row.execution.mode === 'keyed');
     const alternateProvision = remainingProvision.filter((row) => {
