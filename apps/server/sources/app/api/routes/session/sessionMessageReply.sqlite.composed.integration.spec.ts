@@ -474,6 +474,7 @@ describe('original Session input reply custody', () => {
         { reason: 'provider_rejected_before_acceptance', previouslyBlocked: false },
         { reason: 'provider_unavailable_before_acceptance', previouslyBlocked: false },
         { reason: 'provider_rejected_before_acceptance', previouslyBlocked: true },
+        { reason: 'delivery_outcome_uncertain', previouslyBlocked: false },
     ] as const)('settles only a definitive exact Workflow refusal before provider acceptance ($reason, retained block=$previouslyBlocked)', async ({ reason, previouslyBlocked }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
@@ -508,7 +509,12 @@ describe('original Session input reply custody', () => {
             await db.session.update({ where: { id: session.id },
                 data: { pendingBlockedCount: { increment: 1 }, pendingVersion: { increment: 1 } } });
         }
-        const block = () => blockPendingDelivery({ actorUserId: account.id, sessionId: session.id, localId, reason, authentication });
+        const block = () => blockPendingDelivery({ actorUserId: account.id, sessionId: session.id, localId, reason, authentication,
+            ...(reason === 'delivery_outcome_uncertain' ? { runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: Date.now(), code: 'cloud_initial_receipt_unknown',
+            } } : {}),
+        });
         expect(await block()).toMatchObject({ ok: true, didUpdate: !previouslyBlocked });
         await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
             const read = () => app.inject({ method: 'GET',

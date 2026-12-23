@@ -4930,7 +4930,7 @@ export async function blockPendingDelivery(params: {
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
-                if ((params.runtimeIssueV1 || definitiveRefusal)
+                if (reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)

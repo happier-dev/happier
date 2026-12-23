@@ -298,6 +298,7 @@ describe('Codex Cloud Session Exec boundary', () => {
     fixture.children[0]!.exit({ kind: 'signal', signal: 'SIGTERM' });
     await expect(first).resolves.toEqual({ status: 'admitted' });
     expect(events).toMatchObject([{ kind: 'provider-session-id', providerSessionId: threadId }, { kind: 'input-custody-unknown' }]);
+    expect(events.find(event => event.kind === 'input-custody-unknown')?.issue.message).not.toContain('second conversation');
 
     const next = session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
     await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
@@ -305,6 +306,34 @@ describe('Codex Cloud Session Exec boundary', () => {
     fixture.children[1]!.emit(threadStarted, turnStarted, turnCompleted);
     fixture.children[1]!.exit();
     await expect(next).resolves.toEqual({ status: 'admitted' });
+  });
+
+  it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {
+    const fixture = createExecFixture(2);
+    const { session, events } = kind === 'create'
+      ? await fixture.open({ ...fixture.request, kind, runtimeDescriptorV1: fixture.freshDescriptor })
+      : await fixture.open();
+    try {
+      const first = session.send(input);
+      await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+      fixture.children[0]!.loseProcess();
+      await expect(first).resolves.toEqual({ status: 'admitted' });
+      expect(fixture.spawn).toHaveBeenCalledOnce();
+      const uncertain = events.find(event => event.kind === 'input-custody-unknown');
+      expect(uncertain?.issue.details).toEqual(kind === 'create' ? { firstConversationMayStillBeRunning: true } : undefined);
+      expect(uncertain?.issue.message?.includes('second conversation')).toBe(kind === 'create');
+
+      const next = session.send({ input: { text: 'Different message' }, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next-turn' } });
+      await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledTimes(2));
+      const launches = fixture.spawn.mock.calls.map(([call]) => call);
+      expect(launches.every(call => call.args.includes('resume') === (kind === 'resume'))).toBe(true);
+      expect(launches.map(call => new TextDecoder().decode(call.stdin))).toEqual([input.input.text, 'Different message']);
+      fixture.children[1]!.emit(threadStarted, turnStarted, turnCompleted);
+      fixture.children[1]!.exit();
+      await expect(next).resolves.toEqual({ status: 'admitted' });
+    } finally {
+      await session.dispose();
+    }
   });
 
   it.each(['--cloud', '--env'])('returns update required when Codex rejects %s', async (flag) => {

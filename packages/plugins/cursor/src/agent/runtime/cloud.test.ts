@@ -26,10 +26,11 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal }:
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
-        submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> } } = {},
+        submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> };
+        resume?: boolean } = {},
   ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
@@ -71,7 +72,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           if (path === submitRefusal?.path) {
             return { status: submitRefusal.status ?? 400, finalUrl: request.url, headers: submitRefusal.headers, body: json(submitRefusal.body) };
           }
-          if (outcome === 'ambiguous') throw new Error('Connection lost after the vendor received the body');
+          if (outcome === 'ambiguous' && submissions.length === 1) throw new Error('Connection lost after the vendor received the body');
         }
         const run = (id: string) => ({ id, agentId, status: 'CREATING' });
         const payload = path === '/v1/environments/saved-one' ? { id: 'saved-one', name: 'Named environment' }
@@ -114,7 +115,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     } satisfies Pick<HttpService, 'request' | 'requestStream'>;
     const signal = new AbortController().signal;
     const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
-    const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
+    const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.(resume
+      ? { kind: 'resume', providerSessionId: agentId }
+      : { kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
     expect(descriptor).toMatchObject({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } });
     const configuration = modelId === undefined && modeId === null && thinking === undefined ? undefined : {
       model: { value: modelId ?? null, updatedAtMs: 1, selectionSource: 'explicit' },
@@ -129,7 +132,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         return source.subscribe(snapshot => observedModes.push(snapshot));
       },
     };
-    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration }, {
+    const session = await runtime.sessions.open({
+      ...(resume ? { kind: 'resume', providerSessionId: agentId } : { kind: 'create' }),
+      sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration,
+    }, {
       signal, services: { http }, session: { id: 'session', services: { modes, inputFiles } },
     } as AgentSessionRuntimeContext);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -425,11 +431,28 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'input-custody-unknown', issue: expect.objectContaining({
             code: 'cursor_cloud_http_failed',
-            details: { httpStatus: 503, requestId: 'req-cloud-503', vendorCode: 'service_unavailable' },
+            details: { httpStatus: 503, requestId: 'req-cloud-503', vendorCode: 'service_unavailable', firstConversationMayStillBeRunning: true },
           }),
         }));
         expect(JSON.stringify(events)).not.toContain('private upstream message');
       }
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each(['create', 'resume'] as const)('reports the scope of a lost %s receipt before a new send', async (kind) => {
+    const { session, calls, submissions, events, send } = await openFixture('ambiguous', { resume: kind === 'resume' });
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      expect(submissions).toEqual(['Start here']);
+      const uncertain = events.find(event => event.kind === 'input-custody-unknown');
+      expect(uncertain?.issue.message?.includes('second conversation')).toBe(kind === 'create');
+
+      await expect(send('second', 'Different message')).resolves.toEqual({ status: 'admitted' });
+      const path = kind === 'create' ? '/v1/agents' : `/v1/agents/${agentId}/runs`;
+      expect(calls.filter(([method]) => method === 'POST').map(([, target]) => target)).toEqual([path, path]);
+      expect(submissions).toEqual(['Start here', 'Different message']);
     } finally {
       await session.dispose();
     }

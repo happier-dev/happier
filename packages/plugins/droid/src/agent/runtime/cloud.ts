@@ -153,7 +153,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {
           return reject(issue(code, 'Factory declined the turn.'));
         }
-        publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic: issue('input_custody_unknown', 'Factory may have received this turn. Check Factory before retrying.') }, emit);
+        const diagnostic = target.kind === 'session'
+          ? issue('input_custody_unknown', 'Factory may have received this turn. Check Factory before retrying.')
+          : { ...issue('input_custody_unknown', 'The first conversation may still be running. Check Factory before sending a new message, which could start a second conversation.'),
+            details: { firstConversationMayStillBeRunning: true } };
+        publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic }, emit);
         return { status: 'admitted' };
       } finally {
         sending = false;

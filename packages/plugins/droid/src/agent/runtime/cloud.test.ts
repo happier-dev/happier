@@ -6,6 +6,7 @@ import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepa
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
 import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
+import { normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '../../../../../agent-session-host/src/providerInputOutcome.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { createDroidAgentRuntime } from './factory.js';
@@ -296,6 +297,11 @@ describe('Factory hosted Droid Session', () => {
     });
     const events: AgentSessionRuntimeEvent[] = [];
     operations.subscribeRuntimeEvents(event => events.push(event));
+    const pendingIssues: unknown[] = [];
+    operations.setOnPromptDeliveryOutcome?.(evidence => {
+      const outcome = normalizeHostProviderInputOutcome(evidence);
+      if (outcome) pendingIssues.push(projectSessionProviderInputRuntimeIssue(outcome, 1));
+    });
     try {
       expect(factory.request).not.toHaveBeenCalled();
       factory.request.mockRejectedValueOnce(new Error('Connection lost after request body'));
@@ -306,6 +312,12 @@ describe('Factory hosted Droid Session', () => {
         kind: 'input-custody-unknown',
         issue: expect.objectContaining({ code: 'input_custody_unknown', message: expect.stringContaining('Check Factory') }),
       }));
+      const uncertain = events.find(event => event.kind === 'input-custody-unknown');
+      expect(uncertain?.issue.message?.includes('second conversation')).toBe(kind === 'create');
+      expect(pendingIssues).toEqual([kind === 'create' ? {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+        occurredAt: 1, code: 'cloud_initial_receipt_unknown',
+      } : undefined]);
       cloudProviderConformance.ambiguousSubmit(events, submittedPrompts(factory.request), 'first', input.input.text);
       await expect(operations.sendTurnPrompt(input.input.text, original)).rejects.toThrow();
       expect(factory.request).toHaveBeenCalledTimes(1);

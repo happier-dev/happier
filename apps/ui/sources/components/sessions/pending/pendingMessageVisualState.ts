@@ -365,8 +365,11 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const startFailure = !cause && reason === 'provider_unavailable_before_acceptance' && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true,
             queuedInputDeliverable: true }) : null;
+    const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
+        && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
-        labelKey: blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
+        labelKey: lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
+            : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
         ...(providerMessage ? { message: providerMessage } : {}),
         ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),

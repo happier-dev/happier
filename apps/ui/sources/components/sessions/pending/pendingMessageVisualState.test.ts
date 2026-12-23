@@ -8,6 +8,7 @@ import { t } from '@/text';
 import {
     createSessionInputFailureError,
     getPendingMessageVisualState,
+    getPendingDeliveryBlockedReasonPresentation,
     canUseDirectPendingDeliveryActions,
     getSessionInputFailureLabelKey,
     offersPendingDeliverAndResume,
@@ -37,6 +38,21 @@ function pendingMessage(overrides: Partial<PendingMessage> = {}): PendingMessage
 }
 
 describe('getPendingMessageVisualState', () => {
+    it('warns that a new message can start another conversation after an uncertain initial delivery', () => {
+        const blocked = pendingMessage({
+            pendingDeliveryBlockedReason: 'delivery_outcome_uncertain',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: 123, code: 'cloud_initial_receipt_unknown',
+            },
+        });
+        const presentation = getPendingDeliveryBlockedReasonPresentation(blocked);
+        expect(t(presentation.labelKey)).toContain('second conversation');
+        expect(getPendingDeliveryBlockedReasonPresentation({
+            ...blocked, pendingDeliveryRuntimeIssue: undefined,
+        }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain');
+    });
+
     it('resolves a split queue once and reads only each visible record when deriving its row presentation', () => {
         let recordReads = 0;
         const messages = Array.from({ length: 24 }, (_, index) => {

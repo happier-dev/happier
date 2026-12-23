@@ -11632,6 +11632,8 @@ const enSession = {
       payloadTooLarge: 'Message is too large',
       deliveryOutcomeUncertain:
         'This may already have reached the agent — check before resending',
+      initialCloudDeliveryUncertain:
+        'The first conversation may still be running. Check the provider before sending a new message, which could start a second conversation.',
       unknown: 'Delivery status needs review',
     },
     admissionRejected: {

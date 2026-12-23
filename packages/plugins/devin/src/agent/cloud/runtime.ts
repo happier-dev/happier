@@ -143,7 +143,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             return reject(providerFailure(error));
                         }
                         publishAgentSessionInputCustody(input, {
-                            kind: 'unknown', diagnostic: issue('custody_unknown', 'Check Devin before sending this message again.'),
+                            kind: 'unknown',
+                            diagnostic: providerSessionId
+                                ? issue('custody_unknown', 'Check Devin before sending this message again.')
+                                : { ...issue('custody_unknown', 'The first conversation may still be running. Check Devin before sending a new message, which could start a second conversation.'),
+                                    details: { firstConversationMayStillBeRunning: true } },
                         }, emit);
                     }
                     return { status: 'admitted' };

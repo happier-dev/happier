@@ -167,6 +167,13 @@ export function projectSessionProviderInputRuntimeIssue(
     outcome: SessionProviderInputOutcome,
     occurredAt: number,
 ): SessionRuntimeIssueV1 | undefined {
+    if (outcome.kind === 'effect_may_have_occurred' && isRecord(outcome.issue.details)
+        && outcome.issue.details.firstConversationMayStillBeRunning === true) {
+        return {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            occurredAt, code: 'cloud_initial_receipt_unknown',
+        };
+    }
     if (outcome.kind !== 'rejected_before_effect' || !outcome.diagnostic) return undefined;
     const { diagnostic } = outcome;
     const details = isRecord(diagnostic.details) ? diagnostic.details : undefined;
