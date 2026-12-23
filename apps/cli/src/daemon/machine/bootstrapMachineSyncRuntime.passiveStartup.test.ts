@@ -253,6 +253,7 @@ it('publishes the installation key of an upgraded computer before it looks for i
   try {
     bootstrap = await bootstrapMachineSyncRuntime({
       cliVersion: 'test', machineId: machine.id, machine, preferredHost: 'host.local',
+      daemonServerWorkScheduler: {} as never,
       happyHomeDir: root, happyLibDir: root, filesystemAccessPolicy: { kind: 'osUser' },
       takeoverRequested: false, isShuttingDown: () => false,
       createConnectedApiMachine: () => apiMachine, attachTransferRuntimeStatePublisher: async () => {},
