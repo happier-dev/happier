@@ -718,6 +718,11 @@ function processUsageData(state: ReducerState, usage: UsageData, row: Transcript
     const cacheCreation = usage.cache_creation_input_tokens ?? 0;
     const cacheRead = usage.cache_read_input_tokens ?? 0;
     const contextWindowTokens = updateWindow ? reportedWindow : previousUsage?.contextWindowTokens;
+    const updatedObservations = {
+        totals: updateTotals ? observation : observations.totals,
+        contextSize: updateContext ? observation : observations.contextSize,
+        contextWindow: updateWindow ? observation : observations.contextWindow,
+    };
     state.latestUsage = {
         inputTokens: updateTotals ? usage.input_tokens : previousUsage?.inputTokens ?? 0,
         outputTokens: updateTotals ? usage.output_tokens : previousUsage?.outputTokens ?? 0,
@@ -726,13 +731,13 @@ function processUsageData(state: ReducerState, usage: UsageData, row: Transcript
         contextSize: updateContext ? reportedContext ?? usage.input_tokens + cacheCreation + cacheRead : previousUsage?.contextSize ?? 0,
         contextSizeIsReported: updateContext ? reportedContext !== null : previousUsage?.contextSizeIsReported ?? false,
         ...(contextWindowTokens != null ? { contextWindowTokens } : {}),
-        timestamp: Math.max(previousUsage?.timestamp ?? row.createdAt, row.createdAt),
+        timestamp: Math.max(
+            updatedObservations.totals?.createdAt ?? -Infinity,
+            updatedObservations.contextSize?.createdAt ?? -Infinity,
+            updatedObservations.contextWindow?.createdAt ?? -Infinity,
+        ),
     };
-    state.latestUsageObservations = {
-        totals: updateTotals ? observation : observations.totals,
-        contextSize: updateContext ? observation : observations.contextSize,
-        contextWindow: updateWindow ? observation : observations.contextWindow,
-    };
+    state.latestUsageObservations = updatedObservations;
 }
 
 

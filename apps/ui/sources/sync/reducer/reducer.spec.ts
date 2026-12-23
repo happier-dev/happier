@@ -586,6 +586,29 @@ describe('reducer', () => {
             });
         });
 
+        it('reports the timestamp of surviving usage observations when transcript order differs from wall time', () => {
+            const older: NormalizedMessage = {
+                id: 'older-seq',
+                seq: 1,
+                createdAt: 3000,
+                localId: null,
+                role: 'agent',
+                isSidechain: false,
+                content: [],
+                usage: { input_tokens: 100, output_tokens: 10, context_used_tokens: 200, context_window_tokens: 500 },
+            };
+            const newer = { ...older, id: 'newer-seq', seq: 2, createdAt: 1000 };
+            const chronological = createReducer();
+            const paged = createReducer();
+
+            reducer(chronological, [older, newer]);
+            reducer(paged, [newer]);
+            reducer(paged, [older]);
+
+            expect(chronological.latestUsage).toMatchObject({ timestamp: 1000 });
+            expect(paged.latestUsage).toEqual(chronological.latestUsage);
+        });
+
         it('orders a context reset and usage recorded in the same millisecond by transcript sequence', () => {
             const reset: NormalizedMessage = {
                 id: 'reset',
