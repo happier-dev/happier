@@ -4752,6 +4752,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.preview.network'
     | 'plugins.social.compose.preview.none'
     | 'plugins.social.compose.previewImages'
+    | 'plugins.social.compose.previewLinks'
     | 'plugins.social.compose.previewUnavailable'
     | 'plugins.social.compose.project'
     | 'plugins.social.compose.project.cloudDescription'
@@ -4768,8 +4769,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.retryKeywordLists'
     | 'plugins.social.compose.schedule'
     | 'plugins.social.compose.scheduled'
+    | 'plugins.social.compose.site.none'
     | 'plugins.social.compose.text'
     | 'plugins.social.compose.title'
+    | 'plugins.social.compose.trackLinks'
     | 'plugins.social.compose.unconfirmed'
     | 'plugins.social.compose.undoRemove'
     | 'plugins.social.compose.visuals'
@@ -4819,6 +4822,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.loading'
     | 'plugins.social.loadingAccounts'
     | 'plugins.social.metric.bookmarks'
+    | 'plugins.social.metric.conversions'
     | 'plugins.social.metric.impressions'
     | 'plugins.social.metric.likes'
     | 'plugins.social.metric.notMeasured'
@@ -4826,6 +4830,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.metric.reposts'
     | 'plugins.social.metric.signUps'
     | 'plugins.social.metric.site.chooseGoal'
+    | 'plugins.social.metric.site.coverage'
     | 'plugins.social.metric.site.missing'
     | 'plugins.social.metric.site.missing.reason'
     | 'plugins.social.metric.site.none'
@@ -11264,6 +11269,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.preview.network",
   "plugins.social.compose.preview.none",
   "plugins.social.compose.previewImages",
+  "plugins.social.compose.previewLinks",
   "plugins.social.compose.previewUnavailable",
   "plugins.social.compose.project",
   "plugins.social.compose.project.cloudDescription",
@@ -11280,8 +11286,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.retryKeywordLists",
   "plugins.social.compose.schedule",
   "plugins.social.compose.scheduled",
+  "plugins.social.compose.site.none",
   "plugins.social.compose.text",
   "plugins.social.compose.title",
+  "plugins.social.compose.trackLinks",
   "plugins.social.compose.unconfirmed",
   "plugins.social.compose.undoRemove",
   "plugins.social.compose.visuals",
@@ -11331,6 +11339,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.loading",
   "plugins.social.loadingAccounts",
   "plugins.social.metric.bookmarks",
+  "plugins.social.metric.conversions",
   "plugins.social.metric.impressions",
   "plugins.social.metric.likes",
   "plugins.social.metric.notMeasured",
@@ -11338,6 +11347,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.metric.reposts",
   "plugins.social.metric.signUps",
   "plugins.social.metric.site.chooseGoal",
+  "plugins.social.metric.site.coverage",
   "plugins.social.metric.site.missing",
   "plugins.social.metric.site.missing.reason",
   "plugins.social.metric.site.none",
