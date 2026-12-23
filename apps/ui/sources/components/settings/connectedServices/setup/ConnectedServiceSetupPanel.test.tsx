@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { measureMountedCollections } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ConnectedServiceSetupPanel, presentConnectedServiceSetupHeading, type ConnectedServiceSetupCatalogEntry } from './ConnectedServiceSetupPanel';
@@ -217,6 +218,8 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
             renderPool={() => { throw new Error('No pool exists in this diagnostic sheet'); }} renderStar={() => null}
             onAddAccount={() => {}} onSignInAgain={reconnect} onOpenAccount={() => {}} onOpenPool={() => {}}
         />);
+        // The cards are the Collection's grid: they stand once the page has measured its width.
+        if (presentation === 'grid') await measureMountedCollections(screen);
         expect(screen.getTextContent()).toContain('connectedServicesSettings.signedOut');
         expect(screen.findHostByTestId('connected-services-service:happier.agent.codex/openai-codex:add-account')).toBeNull();
         const action = screen.findHostByTestId('connected-services-account:happier.agent.codex/openai-codex:work:sign-in-again');
