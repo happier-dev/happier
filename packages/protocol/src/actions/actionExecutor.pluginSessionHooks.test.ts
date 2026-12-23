@@ -138,10 +138,9 @@ describe('createActionExecutor (plugin session hooks)', () => {
       .toMatchObject({ ok: true, result: { ok: true } });
     const writes = transport.mock.calls.length;
     const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
-    // This isolated host deliberately has no approval store. Explicit Ask must
-    // refuse before native effects; the rendered UI suite proves real custody.
+    // A person's explicit Ask is answered in place; declining it stops before native effects.
     expect(await executor.execute(actionId, input, { ...context, actionsSettings: ask }))
-      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(transport).toHaveBeenCalledTimes(writes);
   });
   it.each(['agent', 'mcp', 'cli'] as const)('PARITY2 reads hook inventory on %s without approval or plugin identity binding', async (surface) => {

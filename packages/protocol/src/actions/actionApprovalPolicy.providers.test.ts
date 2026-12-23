@@ -35,7 +35,10 @@ describe('Provider Settings present-user approval policy', () => {
         ...context, presentUserConfirmation: { actionId },
       } });
       expect(confirmed.required, actionId).toBe(false);
-      expect(confirmed.uiConfirmationRequired, actionId).toBeUndefined();
+      // A decision reserved for a person needs their answer to this exact request, not only to the Action.
+      const personOnly = spec.approvalPolicy?.uiConfirmation === 'policy'
+        && spec.approvalPolicy.deciderRequirementForInput?.(undefined) === 'person';
+      expect(confirmed.uiConfirmationRequired, actionId).toBe(personOnly ? true : undefined);
     }
   }, 60_000);
   it.each(['providers.connections.enable_detected', 'providers.connections.endpoint.set', 'teams.credentials.delete'] as const)(

@@ -275,7 +275,8 @@ describe('createActionExecutor execution interception', () => {
         { requestId: 'original-request', actionId: 'account.name.set', status: 'succeeded' },
       ]);
       expect(events).toHaveLength(mode === 'after-only' ? 1 : 0);
-      expect(writes).toEqual(['approved', 'executing', mode === 'after-only' ? 'executed' : 'failed']);
+      // Without selected checks the person's decision claims the effect in the same write.
+      expect(writes).toEqual([...(hasAfter ? ['approved'] : []), 'executing', mode === 'after-only' ? 'executed' : 'failed']);
       if (mode === 'unavailable') {
         const notices = [{ code: 'action_automations_not_checked', reason: 'seed_unavailable' }];
         expect(decided.automationNotices).toEqual(notices);
@@ -473,7 +474,6 @@ describe('createActionExecutor execution interception', () => {
     const admissions = vi.spyOn(authority, 'resolveCredentialActionAdmissionV1');
     const grants = vi.spyOn(credentials, 'evaluateApiTokenGrantV1');
     const normalizations = vi.spyOn(callerContext, 'normalizeActionCallerContext');
-    const attestations = vi.spyOn(callerContext, 'sessionAttestedContextCallerFailure');
     const executor = createExecutor({
       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution: async () => undefined,
@@ -490,8 +490,7 @@ describe('createActionExecutor execution interception', () => {
       expect(admissions).toHaveBeenCalledTimes(1);
       expect(grants).toHaveBeenCalledTimes(1);
       expect(normalizations).toHaveBeenCalledTimes(1);
-      expect(attestations).toHaveBeenCalledTimes(1);
-    } finally { admissions.mockRestore(); grants.mockRestore(); normalizations.mockRestore(); attestations.mockRestore(); }
+    } finally { admissions.mockRestore(); grants.mockRestore(); normalizations.mockRestore(); }
   });
   it.each([
     { actionId: 'session.title.set', input: { sessionId: 'session-1', title: 'Title' } },

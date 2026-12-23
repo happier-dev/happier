@@ -54,9 +54,9 @@ describe('Machine Processes Action executor', () => {
     expect(await executor.execute('machines.processes.kill', input, {
       surface: 'agent', serverId: 'h', runtimeAccountId: 'a', actionRequestId: 'kill-request',
     })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
+    expect(requested).toMatchObject({ actionId: 'machines.processes.kill', actionArgs: input });
     expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'reject' }, { surface: 'ui', authority: 'present_user', serverId: 'h' }))
       .toMatchObject({ ok: true, result: { status: 'rejected' } });
-    expect(requested).toMatchObject({ actionId: 'machines.processes.kill', actionArgs: input });
     expect(reachedMachine).toBe(false);
   });
 

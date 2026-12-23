@@ -60,7 +60,8 @@ describe('host capture viewing Action admission', () => {
         execution: { ok: true, result: { admitted: true, ...input } } } });
       // No live-only value exists: the deciding person and the viewer see the same receipt.
       if (decided.ok) expect(decided.result).not.toHaveProperty('liveExecution');
-      expect(owner.request()?.actionArgs).toEqual(input);
+      // The viewer resumes from the recorded result; the finished request drops its operands.
+      expect(owner.request()?.actionArgs).toBeNull();
       expect(owner.request()?.execution?.result).toEqual({ admitted: true, ...input });
       expect(await owner.decide('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
     }

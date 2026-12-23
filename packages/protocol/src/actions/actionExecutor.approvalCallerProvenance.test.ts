@@ -795,7 +795,8 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     const grant = ApiTokenGrantV1Schema.parse({
       v: 1,
       actions: { families: [], ids: ['teams.members.remove', ...(scenario === 'explicit approval' ? ['approval.request.create'] : [])] },
-      targets: admittedTarget.kind === 'session'
+      // An explicit request is an Account-wide write, which a token limited to a target can't make.
+      targets: scenario === 'explicit approval' ? null : admittedTarget.kind === 'session'
         ? { sessions: [admittedTarget.sessionId], machines: [] }
         : { sessions: [], machines: [admittedTarget.machineId] },
       approve: false, origins: [], models: null, permissionModes: null, create: null,

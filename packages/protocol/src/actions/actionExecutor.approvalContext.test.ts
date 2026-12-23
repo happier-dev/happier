@@ -78,7 +78,9 @@ describe('approval captured canonical context', () => {
     const machineId = 'machine';
     const target = { kind: 'machine', machineId } as const;
     const grant = ApiTokenGrantV1Schema.parse({
-      v: 1, actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: [machineId] },
+      v: 1, actions: { families: [], ids: [actionId] },
+      // Deleting a Saved Secret affects the whole Account, so a token limited to a Machine can't ask for it.
+      targets: actionId === 'secrets.delete' ? null : { sessions: [], machines: [machineId] },
       approve: false, origins: [], models: null, permissionModes: null, create: null,
     });
     const credential = { accountId, principalId: accountId, credentialId: '00000000-0000-4000-8000-000000000001', grant };

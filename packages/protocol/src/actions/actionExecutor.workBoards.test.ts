@@ -233,7 +233,7 @@ describe('Boards through the canonical Action executor', () => {
       .toMatchObject({ ok: true, result: { board: { source: { picked: [] }, positionsByItemRef: { [key]: { x: 1, y: 2 } } } } });
   });
 
-  it('publishes typed agent/MCP/CLI/plugin contracts and defaults mutation approval closed', async () => {
+  it('publishes typed agent/MCP/CLI/plugin contracts and asks an Agent before a Board is deleted', async () => {
     for (const id of ['boards.list', 'boards.apply']) {
       const spec = getActionSpec(id as ActionId);
       expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, cli: true, plugin: true });
@@ -242,8 +242,14 @@ describe('Boards through the canonical Action executor', () => {
     const b = createBoundary();
     // Unlike the round-trip cases, this uses the real unwired-policy default.
     const executor = createActionExecutor({ workBoardArtifacts: b.workBoardArtifacts } as unknown as ActionExecutorDeps);
-    expect(await executor.execute('boards.apply' as ActionId, { intent: { kind: 'create', board: { id: '22222222-2222-4222-8222-222222222229', name: 'Overview' } } }, { surface: 'agent' }))
+    const boardId = '22222222-2222-4222-8222-222222222229';
+    // Making a Board is reversible; removing one asks.
+    expect(await executor.execute('boards.apply' as ActionId, { intent: { kind: 'create', board: { id: boardId, name: 'Overview' } } }, { surface: 'agent' }))
+      .toMatchObject({ ok: true });
+    const created = b.read();
+    expect(created).not.toBeNull();
+    expect(await executor.execute('boards.apply' as ActionId, { intent: { kind: 'delete', boardId } }, { surface: 'agent' }))
       .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
-    expect(b.read()).toBeNull();
+    expect(b.read()).toEqual(created);
   });
 });
