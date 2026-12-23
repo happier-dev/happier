@@ -45,7 +45,7 @@ import type { RuntimeProviderModelManagementServices } from '@/providers/modelMa
 import type { ManagedGuestLocalStop } from '@/machines/managed/managedRetentionPolicy';
 import type { AcquireSessionIsolationSandbox } from '@/session/actions/cliActionDeps/types';
 import { ManagedAcceptedV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_AGENT_START_PHASE_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -316,7 +316,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         throw Object.assign(new Error('intent_changed'), { code: 'intent_changed' });
                     }
                     // The machine joined. What still runs, and can still be refused, is only its Session.
-                    context.operationOwnerUpdate?.update({ progress: { phase: 'machines.managed.agentStart', label: 'Starting Session' } });
+                    context.operationOwnerUpdate?.update({ progress: { phase: MANAGED_AGENT_START_PHASE_V1, label: 'Starting Session' } });
                     const result = await executeSessionStart(bindManagedAgentStartV1(agentStart, {
                         executionTarget: { serverId: params.serverId, machineId: machine.enrolledMachineId },
                         managedCreation: { homeId: machine.homeId, managedId: machine.id, controller: machine.controller },

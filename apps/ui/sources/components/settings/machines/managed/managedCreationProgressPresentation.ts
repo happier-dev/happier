@@ -1,3 +1,4 @@
+import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import {
   describeActionOperationStatusLabel,
   resolveActionOperationStatus,
@@ -24,7 +25,7 @@ export type ManagedCreationProgressStep = Readonly<{
 function creationStageId(phase: string | undefined): ManagedCreationProgressStep['id'] | null {
   return phase === 'setup' ? 'setup'
     : phase === 'project_files_copy' ? 'copy'
-    : phase === 'machines.managed.agentStart' ? 'ready'
+    : phase === MANAGED_AGENT_START_PHASE_V1 ? 'ready'
     : phase === 'ssh.installCli' || phase?.startsWith('ssh.installCli.') ? 'install'
     : phase === 'machines.managed.acquire' || phase === 'native.readiness.wait'
       || phase === 'ssh.readiness.wait' || phase === 'ssh.trust' ? 'create' : null;

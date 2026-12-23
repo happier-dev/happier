@@ -42,6 +42,7 @@ import {
   MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1,
   MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1,
   MANAGED_ACQUIRE_ACTION_ID_V1,
+  MANAGED_AGENT_START_PHASE_V1,
   MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
   MANAGED_CANCEL_ACTION_ID_V1,
   MANAGED_EXEC_ACTION_ID_V1,
@@ -234,6 +235,9 @@ function createManagedMachineActionSpecs() {
     } as const } : {}),
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { operationReentry: (snapshot) => (
       snapshot.state === 'running' && snapshot.observation?.kind === 'outcome_uncertain' ? 'reinvoke'
+        // The computer joined and only its Session Start failed. Home returns that computer for the
+        // same request, and the computer's own Start decides whether it may run again.
+        : snapshot.state === 'failed' && snapshot.progress?.kind === 'phase' && snapshot.progress.phase === MANAGED_AGENT_START_PHASE_V1 ? 'fresh'
         : snapshot.state === 'succeeded' || snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'replay' : 'refuse'
     ) } : actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? { operationReentry: (snapshot) => (
       snapshot.observation?.kind === 'outcome_uncertain' || snapshot.state === 'failed' || snapshot.state === 'cancelled' ? 'fresh'

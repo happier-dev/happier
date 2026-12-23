@@ -5,6 +5,7 @@ import {
     type ManagedAcquireInputV1,
     type ManagedMachineActionIdV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -55,6 +56,12 @@ export type ManagedMachineCreationProgress =
 
 /** A throw keeps its owner's typed code; only a codeless one settles as the generic code, its first cause in the private diagnostic. */
 export type ManagedMachineCreationRetryAction = 'setup' | 'installation' | 'creation';
+
+/** The computer joined; only the Session Start its creation carries failed. */
+export function isManagedAgentStartFailure(progress: ManagedMachineCreationProgress): boolean {
+    return progress.kind === 'failed' && progress.operation?.state === 'failed'
+        && progress.operation.progress?.kind === 'phase' && progress.operation.progress.phase === MANAGED_AGENT_START_PHASE_V1;
+}
 
 /** Selects the single recovery continuation for a failed creation progress snapshot. */
 export function selectManagedMachineCreationRetryAction(
@@ -120,6 +127,7 @@ export function isManagedMachineEnrollmentRequester(
 export async function runManagedMachineCreation(input: Readonly<{
     draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
+    /** With a retained acquisition, the exact Start its failed operation was given. */
     agentStart?: ManagedAcquireAgentStartV1;
     acquireOnly?: true;
     reviewEnrolledDelete?: true;
@@ -224,7 +232,9 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (!current()) return fail('continuation_retired');
     if (acquisition.managedId && !alreadyAdmitted) return fail(readFailureCode, undefined, undefined, readFailure);
     if (alreadyAdmitted?.creationState !== undefined && alreadyAdmitted.creationState !== 'active') return fail('enrollment_retired');
-    if (!acquisition.managedId || input.retryInstallation) {
+    // A joined computer whose Start failed is asked for that same Start again; Home keeps the computer.
+    const startsAgain = Boolean(input.agentStart && acquisition.operation && alreadyAdmitted?.enrolledMachineId && !input.setupRecovery);
+    if (!acquisition.managedId || input.retryInstallation || startsAgain) {
         if (input.retryInstallation && (!alreadyAdmitted?.resource || alreadyAdmitted.allocation !== 'bound')) return fail('installation_retry_unavailable');
         const actionId = input.retryInstallation ? 'machines.managed.bootstrap.retry' as const : 'machines.managed.acquire' as const;
         const actionInput = input.retryInstallation && alreadyAdmitted

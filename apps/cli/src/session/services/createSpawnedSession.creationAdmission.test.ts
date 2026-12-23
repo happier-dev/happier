@@ -1,3 +1,4 @@
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -533,7 +534,20 @@ describe('canonical Session creation admission', () => {
       } });
     const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     onTestFinished(() => { timing.mockRestore(); });
-    expect(await invoke('cli')).toMatchObject({ disposition: 'created', initialInput: { status: 'accepted', localId: firstLocalId } });
+    // The Session starts, but its first answer never reaches the operation that asked for it.
+    const operations = createHostActionOperationRuntime({ machineId: 'machine-1', resolveAccountId: async () => 'account-1' });
+    const answers: unknown[] = [];
+    const start = () => operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: 'manual:lost-answer',
+      executionTarget: { serverId: 'server-1', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
+      managedCreation: { homeId: 'server-1', managedId: 'managed-1' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      actionRequestId: 'lost-answer', response: 'terminal', execute: async () => {
+        const created = await invoke('cli');
+        answers.push(created);
+        return answers.length === 1 ? { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } : { ok: true, result: created };
+      } });
+    expect(await start()).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+    expect(answers).toMatchObject([{ disposition: 'created', sessionId: 'session-created', initialInput: { status: 'accepted', localId: firstLocalId } }]);
     for (const phase of ['spawn_initial_input_admission', 'spawn_initial_input_submit']) {
       expect(timing).toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
         sessionId: 'session-created', phase, status: 'completed',
@@ -548,6 +562,10 @@ describe('canonical Session creation admission', () => {
     expect(timing).not.toHaveBeenCalledWith('[Session launch] Phase timing', expect.objectContaining({
       phase: 'spawn_initial_input_admission',
     }));
+    // The same request asks again and finds that Session, holding its first message once.
+    expect(await start()).toMatchObject({ ok: true, result: { disposition: 'rejoined', sessionId: 'session-created',
+      initialInput: { status: 'alreadyAccepted', localId: firstLocalId } } });
+    expect(admissions).toBe(1);
     expect(await invoke('ui')).toMatchObject({ disposition: 'rejoined', initialInput: { status: 'alreadyAccepted', localId: firstLocalId } });
     expect(await invoke('ui', 'A different prompt')).toMatchObject({ disposition: 'rejoined', initialInput: {
       status: 'rejected', code: 'session_input_idempotency_conflict' } });

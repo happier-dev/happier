@@ -1,6 +1,8 @@
 import { MACHINE_REBOOT_ACTION_IDS } from '../rebootActionIdsV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from './acquireActionIdV1.js';
 export { MANAGED_ACQUIRE_ACTION_ID_V1 };
+/** The acquired computer joined; only its Session Start still runs. */
+export const MANAGED_AGENT_START_PHASE_V1 = 'machines.managed.agentStart';
 /** Bound Setup continues the exact admitted acquisition or its explicit Retry. */
 export const MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 = ['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const;
 import { RPC_METHODS } from '../../rpc/methods.js';

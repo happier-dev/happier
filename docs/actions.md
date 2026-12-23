@@ -9322,9 +9322,16 @@ In current 0.3 development, an explicit same-input retry of `session.spawn_new`
 after a typed retryable creation error starts a new operation receipt while
 retaining the original terminal receipt. The logical creation key and native
 nonce remain unchanged: the ordinary creator still creates or rejoins the same
-Session. Pending outcomes remain resume-only; success, nonretryable failure and
-other Actions' terminal results continue to replay. This does not automatically
+Session. Pending outcomes remain resume-only; success and nonretryable failure
+continue to replay. This does not automatically
 retry a failed start or turn a transport acknowledgement into birth success.
+A Start that belongs to a new managed computer (`managedCreation`) also runs again
+after a failure that left no Session, whether the result was definite or lost.
+Repeating a `machines.managed.acquire` that failed while starting that Session
+(`machines.managed.agentStart`) returns the same computer and asks it for the
+same Start again. Other acquisition failures replay. The App offers this Retry
+only while it still holds the exact Start: after a reload the person starts a new
+Session on the computer instead.
 In this development source, a host creation rejoin reconciles its first input
 with the original Pending or transcript admission. Identical authored text,
 structured input and review payload return `alreadyAccepted` across CLI and

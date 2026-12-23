@@ -2886,6 +2886,60 @@ describe('daemon managed Machine Action factory', () => {
         expect(paths.some(path => path.endsWith('/submit'))).toBe(false);
     });
 
+    it.each([
+        // The first Start left no Session, or nobody learned of one: asking again reaches the new computer's Session creation again.
+        { failure: 'outcome_unknown', starts: 2, state: 'succeeded' },
+        { failure: 'agent_cli_missing', starts: 2, state: 'succeeded' },
+        { failure: 'permission_denied', starts: 2, state: 'succeeded' },
+        // The Session exists though its runner did not start: a second Start would be another attempt at a made Session.
+        { failure: 'target_unavailable', starts: 1, state: 'failed' },
+    ] as const)('asks the new computer again on the same acquire request unless $failure left a Session', async ({ failure, starts, state }) => {
+        vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+                guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
+        const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
+            retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+        const enrolled = { id: 'managed', homeId: 'srv_home', custodianAccountId: 'account', enrollmentIdentity, launch: selection.launch,
+            controller: selection.controller, allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: { id: 'native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
+        vi.spyOn(axios, 'post').mockImplementation(async url => ({ status: 200, data: new URL(String(url)).pathname.endsWith('/admit')
+            ? { machine: enrolled, replayed: true } : { machine: enrolled } }));
+        const creations: string[] = [];
+        // HTTP and native Session creation are the boundaries; both operation owners and their policies stay real.
+        const spawn = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            sessionSpawnNew: async (input: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0]) => {
+                creations.push(input.creationKey);
+                if (creations.length === 1) return failure === 'agent_cli_missing'
+                    ? { type: 'error' as const, code: failure, retryable: false, agentId: 'coding' }
+                    : failure === 'target_unavailable' ? { type: 'error' as const, code: failure, retryable: false, sessionId: 'made-session' }
+                    : { ok: false as const, errorCode: failure, error: failure };
+                return { type: 'success' as const, disposition: 'created' as const, sessionId: 'actual-session', executionTarget: input.executionTarget,
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } };
+            } });
+        const guest = createHostActionOperationRuntime({ machineId: 'actual-guest', resolveAccountId: async () => 'account' });
+        const managedMachineAction = adapter(true, (input, context) => guest.observeExecution({
+            actionId: 'session.spawn_new', input, actionRequestId: 'request', execute: childContext => spawn.execute('session.spawn_new', input,
+                { ...context, ...childContext, presentUserConfirmation: { actionId: 'session.spawn_new' } }),
+        }));
+        const controllerRuntime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account' });
+        const input = { enrollmentIdentity, selection, agentStart: { creationKey: 'manual:start', directory: { kind: 'managed' as const },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
+        const acquire = () => controllerRuntime.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: 'request',
+            response: 'terminal', execute: async context => ({ ok: true, result: await managedMachineAction({ actionId: 'machines.managed.acquire', input,
+                context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                    presentUserConfirmation: { actionId: 'session.spawn_new' } }, signal: context.signal }) }) })
+            .catch((error: unknown) => ({ ok: false as const, errorCode: (error as { code?: string }).code }));
+        expect(await acquire()).toMatchObject({ ok: false, errorCode: failure });
+        const again = await acquire();
+        expect(again).toMatchObject(state === 'succeeded' ? { ok: true, result: { managedId: 'managed' } } : { ok: false, errorCode: failure });
+        expect(creations).toEqual(Array.from({ length: starts }, () => 'manual:start'));
+        // A settled Start is told again, never started again.
+        expect(await acquire()).toMatchObject({ ok: state === 'succeeded' });
+        expect(creations).toHaveLength(starts);
+    });
+
 
     it.each(['success', 'error', 'cancel', 'foreign-source-success', 'foreign-source-home-withdrawal'] as const)('keeps the original managed parent pending until the guest records %s through requester-private approval custody', async scenario => {
         const settlement = scenario === 'error' || scenario === 'cancel' ? scenario : 'success';

@@ -1013,6 +1013,38 @@ describe('workflow Session step executor', () => {
       result: { type: 'error', code: 'spawn_failed', retryable: true, launchError: { kind: 'launch_error', code, failureCause } } });
   });
 
+  it('tells a permanent startup refusal again when recovery lost the operation address, without launching again', async () => {
+    installSessionCreationTransport();
+    const scope = { accountId: 'account-1', machineId: 'machine-1' };
+    const operations = createHostActionOperationRuntime({ machineId: scope.machineId, resolveAccountId: async () => scope.accountId });
+    const spawn = vi.fn(async () => ({ type: 'error' as const, errorCode: 'not_authenticated' as const, errorMessage: 'refused for good' }));
+    const refusals: unknown[] = [];
+    const create = createProductionFreshWorkflowSessionConversation({ credentials: { token: 'token', encryption: null },
+      serverId: 'server-1', machineId: scope.machineId, workDepth: 0, originRunId: 'refused-run', machineAdmissionTransport: vi.fn(),
+      sessionStartup: async input => {
+        const start = () => runObservedWorkflowSessionStartup(input, {
+          serverId: 'server-1', machineId: scope.machineId, observeExecution: operations.observeExecution, rpcContext: {},
+          // Native launch and Home HTTP are boundaries; admission, the operation owner and startup recovery are production code.
+          transport: () => ({ spawn, resolveSpawnSessionByNonce: async () => { throw new Error('No replacement launch'); } }),
+          observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
+            ...(options.waitForTerminal ? { waitForTerminal: true } : {}) }),
+          cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+        });
+        // Each later call is a recovery that kept only the creation key.
+        for (let recovery = 0; recovery < 2; recovery += 1) await start().catch((error: unknown) => { refusals.push(error); });
+        return await start();
+      } });
+    const outcome = await create({ creationKey: 'workflow:refused-run:create',
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
+      workspace: { machineId: scope.machineId, directory: '/repo', checkoutRootPath: '/repo' } }).catch((error: unknown) => error);
+    const items = operations.store.list(scope).items;
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ state: 'failed', requestId: 'workflow:refused-run:create', error: { errorCode: 'not_authenticated' } });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(refusals).toHaveLength(2);
+    expect(outcome).toMatchObject({ code: (refusals[0] as { code?: string }).code });
+  });
+
   it('retains the absent Agent catalog cause in the settled Workflow invocation', async () => {
     const launches = installSessionCreationTransport();
     const credentials = { token: 'token', encryption: null } as const;

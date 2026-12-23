@@ -797,11 +797,17 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       progress: 'reported',
       presentation: { onStart: 'current' },
     },
-    operationReentry: snapshot => {
+    operationReentry: (snapshot, input) => {
       if (snapshot.state === 'running') return 'resume';
       if (snapshot.state === 'succeeded' || snapshot.state === 'failed') {
         const settlement = SessionSpawnNewActionResultV1Schema.safeParse(snapshot.result);
         if (settlement.success && settlement.data.type === 'error' && settlement.data.retryable) return 'fresh';
+        // A new computer's own Start that left no Session runs again when it is asked again. If the
+        // answer was only lost, its creation key finds the Session that did start.
+        const leftNoSession = settlement.success
+          ? settlement.data.type === 'error' && !('sessionId' in settlement.data && settlement.data.sessionId)
+          : snapshot.state === 'failed';
+        if (leftNoSession && readRecord(input).managedCreation !== undefined) return 'fresh';
         return 'replay';
       }
       return snapshot.state === 'cancelled' ? 'replay' : 'refuse';
