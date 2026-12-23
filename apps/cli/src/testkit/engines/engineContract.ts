@@ -43,11 +43,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',
   ...Object.fromEntries(['Codex', 'Pi', 'OpenCode', 'Copilot', 'Kiro', 'FX', 'Antigravity', 'Oh My Pi', 'Muse'].flatMap(agent => ADDS.map(scenario =>
     [`${agent}, background Run: ${scenario}`, 'A11: the message waits although this Agent can take it now, because the conversation adapter of a detached Run only opens a new turn']))),
-  ...Object.fromEntries(['Kimi', 'Antigravity'].map(agent =>
-    [`${agent}, Session: runs a tool`, 'A3: Session denial closes the native connection before delivering the refusal'])),
-  ...Object.fromEntries(['Qwen', 'Auggie', 'Gemini', 'Kilo', 'Devin', 'Custom ACP', 'CodeBuddy', 'Grok', 'Droid'].map(agent =>
-    [`${agent}, Session: shows the Agent at work`, 'the turn is recorded only with the first words of the Agent; until then the Session looks idle and "Stop and send" stops nothing'])),
-  'Kimi, background Run: runs a tool': 'A3: Run denial closes the native connection before delivering the refusal',
   ...Object.fromEntries(['Session', 'background Run'].flatMap(surface => ADDS.map(scenario =>
     [`Custom ACP, ${surface}: ${scenario}`, 'a configured Agent declares steering, but its ACP definition has none, so the message waits for the end of the turn']))),
   'Copilot, Session: shows the model and effort': 'B1c: the Session picker hides the effort the native model reports when its request override is absent',

@@ -59,6 +59,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let calls = 0;
     let refusal: string | null = null;
     let answerLost = false;
+    let messageRefusal: string | null = null;
     let conversations = 0;
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
@@ -200,7 +201,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             steers.push(promptText(params.prompt));
             write(socket, { id, result: wire.steering === 'fx' ? { stopReason: 'end_turn', _meta: { fx: { steering: 'absorbed' } } } : { stopReason: 'end_turn' } });
           }
-          else if (method === 'session/prompt') {
+          else if (method === 'session/prompt' && messageRefusal !== null) {
+            write(socket, { id, error: { code: -32602, message: messageRefusal } });
+            messageRefusal = null;
+          } else if (method === 'session/prompt') {
             const turnId = prompts.length;
             live = { socket, sessionId: params.sessionId, promptId: id, turnId };
             prompts.push({ text: promptText(params.prompt),
@@ -306,6 +310,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           refuseStart(reason) { refusal = reason; },
           loseNextAnswer() { answerLost = true; },
+          refuseNextMessage(reason) { messageRefusal = reason; },
           async hitUsageLimit() { endTurn({ error: { code: -32000, message: 'You have reached your usage limit.', data: { statusCode: 429 } } }); },
         } }));
     } finally {

@@ -53,6 +53,11 @@ export type SessionTurnLifecycle = Readonly<{
     confirmSessionOpened(): Promise<void>;
     observeRuntimeEvent(event: AgentSessionRuntimeEvent, transcriptPreview?: string): void;
     observeRollbackBoundary(input: RuntimeRollbackBoundaryObservation): void;
+    /**
+     * The Agent took over an input whose turn it hasn't announced yet: the Session works from here on.
+     * The returned call ends that turn if the Agent never started it.
+     */
+    beginHandedOverTurn(turnId: string): () => void;
     failTurn(input: Readonly<{
         issue: SessionRuntimeIssueV1;
         occurredAt?: number;
@@ -111,6 +116,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : undefined;
     };
     let activeTurnId: string | null = null;
+    /** Begun when its input was handed over; the Agent hasn't announced it yet. */
+    let handedOverTurnId: string | null = null;
     let authorityInputId: string | null = null;
     let activeSendRequestId: string | undefined;
     let toolsRan: boolean | undefined;
@@ -308,6 +315,18 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             return activeTurnId !== null && (turnId === undefined || activeTurnId === turnId);
         },
 
+        beginHandedOverTurn(turnId) {
+            if (activeTurnId !== null) return () => undefined;
+            const event = () => ({ sessionId: params.session.sessionId, sequence: 0, emittedAtMs: Date.now(), turnId });
+            lifecycle.observeRuntimeEvent({ ...event(), kind: 'turn-start', startedBy: 'host' });
+            handedOverTurnId = turnId;
+            return () => {
+                if (handedOverTurnId !== turnId) return;
+                activeTurnId ??= turnId;
+                lifecycle.observeRuntimeEvent({ ...event(), kind: 'turn-cancelled', cause: 'unknown' });
+            };
+        },
+
         async failTurn(input) {
             if (activeTurnId === null && input.allocateWhenIdle !== true) return false;
             const turnId = activeTurnId ?? `session-turn:${randomUUID()}`;
@@ -352,8 +371,13 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         observeRuntimeEvent(event, transcriptPreview) {
             if (event.sessionId !== params.session.sessionId) return;
 
+            const announcesHandedOverTurn = event.kind === 'turn-start' && handedOverTurnId === event.turnId
+                && activeTurnId === event.turnId;
+            if ((event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
+                && event.turnId === handedOverTurnId) handedOverTurnId = null;
+
             if (event.kind === 'turn-start') {
-                if (activeTurnId !== event.turnId) {
+                if (activeTurnId !== event.turnId || announcesHandedOverTurn) {
                     // The native host stamps startingInputId from the admitted input.
                     activeSendRequestId = event.startingInputId === undefined
                         ? undefined : readActionRequestIdFromPendingLocalId(event.startingInputId);
@@ -366,6 +390,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 const startingInput = params.readStartingInput?.(event.turnId);
                 const currentInput = params.readCurrentTurnInput?.();
                 authorityInputId = currentInput?.turnId === event.turnId ? currentInput.inputId : null;
+                // Home already has this turn; only what the Agent's start adds is worth another write.
+                if (announcesHandedOverTurn && !event.agentTurnId && startingInput?.turnId !== event.turnId) return;
                 if (facts) params.onTurnFactsChanged?.({ turnId: event.turnId, facts });
                 publish(
                     {
@@ -379,7 +405,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         ...facts,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                     } satisfies RuntimeSessionTurnMutationV1,
-                    { event: 'task_started', turnId: event.turnId },
+                    announcesHandedOverTurn ? undefined : { event: 'task_started', turnId: event.turnId },
                 );
                 return;
             }

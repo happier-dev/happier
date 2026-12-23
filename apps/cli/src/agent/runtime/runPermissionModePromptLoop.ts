@@ -603,6 +603,8 @@ export async function runPermissionModePromptLoop(opts: {
   keepAlive: () => void;
   setThinking: (value: boolean) => void;
   sendReady: (context?: ReadyNotificationTurnContext) => void | Promise<void>;
+  /** The Agent holds the input of this turn. The returned call says that its turn is over, started or not. */
+  onInputHandedOver?: (turnId: string) => () => void;
   currentPermissionModeUpdatedAt: number;
   getCurrentPermissionMode?: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode) => void;
@@ -1298,6 +1300,7 @@ export async function runPermissionModePromptLoop(opts: {
     let shouldSendReady = true;
     let suppressFlushTurnFailure = false;
     let beganTurn = false;
+    let endHandedOverTurn: (() => void) | undefined;
     let handledPreTurnFailure = false;
     // The input was withdrawn before dispatch: nothing reached the provider,
     // so no turn, no ACK and no ready/finished notification is manufactured.
@@ -2047,6 +2050,10 @@ export async function runPermissionModePromptLoop(opts: {
           await reopenedSend;
         }
         recordPreparationPhase('native_send_returned');
+        // Some Agents answer a message only when they speak or finish. They have it now, so they work now;
+        // a refusal has already withdrawn this witness.
+        const handedOver = opts.runtime.readActiveTurnAdmissionWitness?.();
+        if (localId && handedOver?.inputId === localId) endHandedOverTurn = opts.onInputHandedOver?.(handedOver.turnId);
         // Provider transport custody alone cannot settle replay or Follow effects. The
         // mandatory localId-correlated delivery outcome port owns that exact decision.
         await drainReplaySeedSettlement();
@@ -2214,6 +2221,7 @@ export async function runPermissionModePromptLoop(opts: {
         // Keep the selection live for every provider tool call in this turn,
         // then clear it before the loop can admit the next prompt.
         opts.setActiveAgentCompositionToolSelection?.(null);
+        endHandedOverTurn?.();
         stopActiveTurnPendingPump();
         stopObservingPermissionMode();
         turnInFlight = false;

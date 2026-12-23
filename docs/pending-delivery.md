@@ -893,6 +893,10 @@ prevents an independently delayed begin from exposing an idle Session after
 its accepted input disappears. Execution Run inputs use their own lifecycle,
 and historical opaque acceptance without a turn identity retains its existing
 settlement behavior. The native begin remains independent of settlement.
+The host records that turn once the Agent's `send` returned without a refusal or
+an uncertain outcome, not with the Agent's first output, so the Session is busy
+from the hand-over on. If the Agent refuses the message afterwards, the turn is
+closed as cancelled and the message keeps its refusal.
 
 Retained next-turn Follow originals and returned answers are informational
 context, not additional native Turn or permission witnesses. The current host

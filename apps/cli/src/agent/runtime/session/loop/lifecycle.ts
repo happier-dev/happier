@@ -1750,6 +1750,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       getAbortSignal: () => abortController.signal,
       keepAlive: () => publishKeepAlive(),
       setThinking: setThinkingState,
+      onInputHandedOver: turnId => {
+        const end = sessionTurnLifecycle.beginHandedOverTurn(turnId);
+        setThinkingState(true);
+        return end;
+      },
       sendReady: sendReadyAfterSettlement,
       currentPermissionModeUpdatedAt: params.permissionModeState.getCurrentPermissionModeUpdatedAt(),
       getCurrentPermissionMode: params.permissionModeState.getCurrentPermissionMode,

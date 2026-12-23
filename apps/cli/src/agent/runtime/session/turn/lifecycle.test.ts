@@ -47,6 +47,29 @@ describe('createSessionTurnLifecycle', () => {
         }));
         lifecycle.dispose();
     });
+    it.each([
+        { name: 'the Agent announces it', agentEvents: [{ kind: 'turn-start' }, { kind: 'turn-complete' }], expected: ['begin', 'complete'] },
+        { name: 'the Agent announces it with its own id', agentEvents: [{ kind: 'turn-start', agentTurnId: 'native-1' }, { kind: 'turn-complete' }],
+            expected: ['begin', 'begin', 'complete'] },
+        { name: 'the Agent refuses the message', agentEvents: [], expected: ['begin', 'cancel'] },
+        { name: 'the Agent ends before it announced the turn', agentEvents: [{ kind: 'runtime-ended', cause: 'processExited', retryable: false }], expected: ['begin', 'fail'] },
+    ])('records a handed-over turn once and ends it once when $name', async ({ agentEvents, expected }) => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const sessionId = 'handed-over-session';
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        const end = lifecycle.beginHandedOverTurn('turn-1');
+        expect(lifecycle.hasActiveTurn('turn-1')).toBe(true);
+        for (const event of agentEvents) lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1,
+            ...(event.kind === 'runtime-ended' ? {} : { turnId: 'turn-1' }), ...event }));
+        end();
+        await lifecycle.drainAcceptedLifecycle();
+        expect(lifecycle.hasActiveTurn()).toBe(false);
+        expect(mutations.map(mutation => mutation.action)).toEqual(expected);
+        expect(new Set(mutations.map(mutation => 'turnId' in mutation && mutation.turnId))).toEqual(new Set(['turn-1']));
+        lifecycle.dispose();
+    });
     it('reports tool activity on the matching completed turn and resets it for the next turn', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'tool-evidence-session';
@@ -774,7 +797,7 @@ describe('createSessionTurnLifecycle', () => {
         expect(drained).toBe(true);
     });
 
-    it('retires a rejected accepted-begin publication so cleanup can drain', async () => {
+    it('still tells Home of a begin whose local publication was rejected, and lets cleanup drain', async () => {
         const onAcceptedTurnLifecycle = vi.fn(async () => {
             throw new Error('daemon is quiescing');
         });
@@ -798,7 +821,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.retireAcceptedLifecyclePublication();
         await lifecycle.drainAcceptedLifecycle();
 
-        expect(enqueueSessionTurnMutation).not.toHaveBeenCalled();
+        expect(enqueueSessionTurnMutation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'begin', turnId: 'turn-1' }));
     });
 
     it('authors no broad terminal when runtime-ended has no active exact turn', () => {

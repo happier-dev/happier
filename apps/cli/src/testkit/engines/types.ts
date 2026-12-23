@@ -42,6 +42,8 @@ export interface SimulatedVendor {
   refuseStart(reason: string): void;
   /** Take the next message, but break the connection instead of confirming it. */
   loseNextAnswer(): void;
+  /** Refuses the next message before any work, where the vendor's protocol can do so after taking it. */
+  refuseNextMessage?(reason: string): void;
 }
 
 export type SimulatedEngine = Readonly<{
