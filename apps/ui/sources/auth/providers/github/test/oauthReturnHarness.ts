@@ -206,6 +206,8 @@ export function setOAuthRuntimeFetch(request: RuntimeFetch): RuntimeFetch {
     const boundary: RuntimeFetch = async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
+        // A signed-in App asks its Home for a refresh credential by itself; these Homes don't offer one.
+        if (url.pathname === '/v1/auth/refresh/bootstrap') return new Response('{}', { status: 404 });
         if (url.pathname === '/v1/account/profile') {
             const token = new Headers(init?.headers).get('Authorization')?.replace(/^Bearer /, '');
             return Response.json(AccountProfileSchema.parse({ id: token ? parseToken(token) : 'oauth-account' }));
