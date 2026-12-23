@@ -343,8 +343,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
         ...(issuedIdentity ? {selection: issuedIdentity} : runtimeAuthServiceId ? { selection: { serviceId: runtimeAuthServiceId } } : {}),
       });
       const { providerErrorMessage, ...failureFacts } = event.issue.failureCause ?? {};
-      const phase = event.issue.failureCause?.phase;
-      const startupReason = phase === 'client_start' || phase === 'turn_start' ? providerErrorMessage : undefined;
+      const startupReason = event.issue.failureCause?.phase === 'client_start' ? providerErrorMessage : undefined;
       return {
         kind: event.kind,
         turnId: event.turnId,

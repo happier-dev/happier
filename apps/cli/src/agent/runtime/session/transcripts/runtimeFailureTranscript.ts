@@ -3,6 +3,7 @@ import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
+import { projectNativeStartupFailureCauseMessage } from '../errors/nativeStartupFailureDetail';
 import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
@@ -25,13 +26,15 @@ function runtimeIssueFromFailureEvent(event: RuntimeFailureEvent, provider: ACPP
   });
 }
 
-function formatRuntimeIssueTranscriptMessage(issue: SessionRuntimeIssueV1, providerName: string, kind: RuntimeFailureEvent['kind']): string {
+function formatRuntimeIssueTranscriptMessage(
+  issue: SessionRuntimeIssueV1, providerName: string, kind: RuntimeFailureEvent['kind'], startupReason?: string,
+): string {
   // The Agent's display name ("Muse"), never its id ("muse"); the id only stands in when no name exists.
   const providerLabel = providerName.trim() || issue.agentId?.trim() || 'Agent';
   const detail = issue.sanitizedPreview?.trim() || issue.code.trim() || issue.source;
   if (issue.source === 'permission_blocked' || issue.source === 'team_credential'
     || readSessionRuntimeIssueNativeAuthAgentId(issue)) return detail;
-  return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${detail}`;
+  return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${startupReason ?? detail}`;
 }
 
 /** The host's single failure-history writer, including rejections that never start a turn. */
@@ -62,7 +65,9 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       && event.kind === 'turn-failed' && lastAssistantMessage?.turnId === event.turnId
       && Boolean(event.diagnostic.message?.trim()) && lastAssistantMessage.text === event.diagnostic.message?.trim();
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
-    const issue = projectRuntimeIssueForServer(projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider));
+    const failure = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
+    const startupReason = projectNativeStartupFailureCauseMessage(failure.failureCause);
+    const issue = projectRuntimeIssueForServer(failure);
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
       && 'requestErrorCode' in details && typeof details.requestErrorCode === 'number' && Number.isSafeInteger(details.requestErrorCode)
@@ -82,7 +87,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
         if (!causeAlreadyVisible && !projectedDiagnostics.has(diagnosticId)) {
           await commitRequiredRuntimeTranscriptMessage({
             session: params.session, provider: params.provider,
-            body: { type: 'message', message: formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind) },
+            body: { type: 'message', message: formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, startupReason) },
             localId: diagnosticId, meta,
             provenance: { kind: 'non_dependent', source: 'background' }, eventKind: event.kind,
           });

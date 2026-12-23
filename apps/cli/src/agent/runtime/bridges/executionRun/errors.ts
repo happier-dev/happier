@@ -8,10 +8,10 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { ExecutionRunContextRefusalReasonSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -176,11 +176,7 @@ export function projectExecutionRunError(error: unknown, context?: Readonly<{ ru
   recordExecutionRunHttpFailure(error, value => value, context);
   const issue = readExecutionRunRuntimeIssue(error);
   const metadataIssue = issue ? projectRuntimeIssueForServer(issue) : undefined;
-  const phase = issue?.failureCause?.phase;
-  const startupReason = phase === 'client_start' || phase === 'thread_open' || phase === 'turn_start'
-    ? projectNativeStartupFailureMessage(redactTranscriptSecrets(issue?.failureCause?.providerErrorMessage ?? ''))
-      ?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
-    : undefined;
+  const startupReason = projectNativeStartupFailureCauseMessage(issue?.failureCause);
   // Run reads are requester-scoped. The Session socket separately projects their metadata-only state.
   const runtimeIssueV1 = startupReason && metadataIssue?.failureCause ? { ...metadataIssue,
     failureCause: { ...metadataIssue.failureCause, providerErrorMessage: startupReason },

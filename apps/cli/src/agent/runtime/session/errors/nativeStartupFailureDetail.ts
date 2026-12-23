@@ -1,5 +1,6 @@
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
-import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /** Keep the original public line boundary before redaction can trim native context. */
 export function projectNativeStartupFailureMessage(value: unknown): string | undefined {
@@ -8,6 +9,12 @@ export function projectNativeStartupFailureMessage(value: unknown): string | und
   if (!firstLine) return undefined;
   const safe = projectPluginFailureMessage(firstLine).trim();
   return safe || undefined;
+}
+
+export function projectNativeStartupFailureCauseMessage(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
+  if (cause?.phase !== 'client_start' && cause?.phase !== 'thread_open') return undefined;
+  return projectNativeStartupFailureMessage(redactTranscriptSecrets(cause.providerErrorMessage ?? ''))
+    ?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
 }
 
 /** Native diagnostic projection only: never read data, stderr, stack or accessors. */

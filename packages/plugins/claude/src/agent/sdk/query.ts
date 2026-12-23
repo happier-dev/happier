@@ -301,7 +301,7 @@ export function isClaudeResumeStateMissing(error: unknown): error is PluginError
 
 export function createClaudeSdkNoResultError(
     result: ClaudeSdkExecResult | null | undefined,
-    phase: 'client_start' | 'turn_start' | 'turn' = 'turn',
+    initializing = false,
 ): Error {
     if (result?.stderr.includes('You cannot use --strict-mcp-config when an enterprise MCP config is present')
         || result?.stderr.includes('You cannot dynamically configure MCP servers when an enterprise MCP config is present')) {
@@ -313,21 +313,18 @@ export function createClaudeSdkNoResultError(
         return createClaudeMcpConfigUnavailableError();
     }
     const status = result ? ` (${formatExitStatus(result)})` : '';
-    if (phase !== 'turn' && result) {
+    if (initializing && result) {
         const tail = trimBugReportTextToMaxBytes(redactStderr(result.stderr), STDERR_PREVIEW_MAX_LENGTH).trim();
         if (tail) {
             const cause = {
-                ...(phase === 'client_start' ? { code: 'agent_startup_transport_failed' } : {}),
-                phase,
+                code: 'agent_startup_transport_failed',
+                phase: 'client_start',
                 failureReason: 'unclassified_provider_error',
                 providerErrorCode: result.exitCode ?? result.signal ?? undefined,
                 providerErrorMessage: projectPluginFailureText(new Error(tail)),
             } as const;
-            const stage = phase === 'client_start' ? 'during initialization' : 'before acknowledging the prompt';
-            return Object.assign(new Error(`Claude Agent SDK process exited ${stage}${status}`), {
-                failureCause: phase === 'client_start'
-                    ? projectProviderSessionFailureCause({ failureCause: cause }, phase, { authenticationEvidence: tail }) ?? cause
-                    : cause,
+            return Object.assign(new Error(`Claude Agent SDK process exited during initialization${status}`), {
+                failureCause: projectProviderSessionFailureCause({ failureCause: cause }, cause.phase, { authenticationEvidence: tail }) ?? cause,
             });
         }
     }
@@ -336,7 +333,7 @@ export function createClaudeSdkNoResultError(
     return new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
 }
 
-function formatProcessExitFailure(result: ClaudeSdkExecResult, phase: Parameters<typeof createClaudeSdkNoResultError>[1], resuming: boolean): Error | null {
+function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boolean, resuming: boolean): Error | null {
     if (resuming && result.exitCode === 1 && !result.signal
         && /^No conversation found with session ID:/mu.test(result.stderr)) {
         return new PluginError({ code: CLAUDE_RESUME_STATE_MISSING_CODE, retryable: false,
@@ -345,7 +342,7 @@ function formatProcessExitFailure(result: ClaudeSdkExecResult, phase: Parameters
     if (result.exitCode === 0 && !result.signal) {
         return null;
     }
-    return createClaudeSdkNoResultError(result, phase);
+    return createClaudeSdkNoResultError(result, initializing);
 }
 
 class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
@@ -723,10 +720,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
                 const startupFailure = initializing;
-                const phase = startupFailure ? 'client_start'
-                    : this.receivedSessionInit ? 'turn' : 'turn_start';
+                // The transport can acknowledge before the Agent initializes its Session.
+                const clientStartup = startupFailure || !this.receivedSessionInit;
                 await cleanup().catch(() => undefined);
-                const failure = formatProcessExitFailure(result, phase, Boolean(options.resume));
+                const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
                 this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 this.config.onProcessExited?.(result);
                 this.rejectPendingControlResponses(
