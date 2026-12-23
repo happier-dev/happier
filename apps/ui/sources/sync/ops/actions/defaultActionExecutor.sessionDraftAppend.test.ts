@@ -21,6 +21,7 @@ import type { AppWindowRecord } from '@/desktop/window/appWindowBoot';
 
 const native = vi.hoisted(() => ({ label: 'main',
     listeners: new Map<string, Set<(payload: unknown) => void>>(),
+    listenerWindows: new WeakMap<(payload: unknown) => void, string>(),
     forwarded: [] as Array<Record<string, unknown>>,
     beforeForward: undefined as (() => void) | undefined,
     holdResultListener: undefined as Promise<void> | undefined,
@@ -41,8 +42,12 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
         if (command === 'desktop_window_emit_action') {
             native.forwarded.push(args.payload);
             native.beforeForward?.();
-            native.label = String(args.payload.targetWindowLabel ?? 'main');
-            native.listeners.get('desktopWindow://action')?.forEach(listener => listener(args.payload));
+            const target = String(args.payload.targetWindowLabel ?? 'main');
+            native.label = target;
+            // The native host delivers a request to its target window only.
+            native.listeners.get('desktopWindow://action')?.forEach(listener => {
+                if (native.listenerWindows.get(listener) === target) listener(args.payload);
+            });
         } else if (command === 'desktop_window_emit_action_result') {
             native.label = 'main';
             native.listeners.get('desktopWindow://action-result')?.forEach(listener => listener(args.payload));
@@ -55,6 +60,7 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
         }
         const listeners = native.listeners.get(event) ?? new Set();
         native.listeners.set(event, listeners); listeners.add(listener);
+        native.listenerWindows.set(listener, native.label);
         return () => { listeners.delete(listener); };
     },
 }));

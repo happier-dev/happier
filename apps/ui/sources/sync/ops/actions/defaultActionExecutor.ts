@@ -6551,7 +6551,11 @@ function deferActionPort<T>(create: () => T): () => T {
       if (unavailable) return unavailable;
     }
     if (opts?.admittedClientActionId === actionId) {
-      return await executor.executeAdmittedClientAction(actionId, input, resolved);
+      // A Session shown in its own window answers there, also when the Action came from its Agent.
+      return await executeDesktopAppWindowClientAction({ actionId, input,
+        context: { ...resolved, surface: resolved.surface ?? 'ui', authority: resolved.authority ?? 'account_automation',
+          runtimeAccountId: resolved.runtimeAccountId ?? resolved.expectedAccountId },
+        execute: () => executor.executeAdmittedClientAction(actionId, input, resolved) });
     }
     const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
     if ('ok' in targeted) return targeted;
