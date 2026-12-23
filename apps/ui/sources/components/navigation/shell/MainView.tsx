@@ -9,7 +9,7 @@ import { useLaunchCurtainState, useMarkLaunchDestinationBodyMounted } from '@/bo
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
-import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
+import { useArrivalOnAnotherPage } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { SessionsListStorageChrome } from '@/components/sessions/shell/SessionsListStorageChrome';
 import { SIDEBAR_SELECTION_BAR_INSET_PX, SidebarNewSessionSlotProvider } from '@/components/ui/navigation/sidebarNewSessionSlot';
@@ -191,7 +191,7 @@ function TabletSessionHome(props: Readonly<{ backgroundColor: string }>) {
     const direct = filters.sourceAvailable && filters.displayFilters.source === 'direct';
     const showsHome = !direct && getFeatureBuildPolicyDecision(SESSION_GETTING_STARTED_GUIDANCE_FEATURE_ID) !== 'deny';
     useMarkLaunchDestinationBodyMounted(presented && !showsHome);
-    useArrivalWithoutHome(presented && !showsHome);
+    useArrivalOnAnotherPage(presented && !showsHome);
     if (direct) {
         return <View style={[styles.container, { backgroundColor: props.backgroundColor }]}><ExternalSessionsEmptyState /></View>;
     }
@@ -236,7 +236,7 @@ const PhoneMainView = React.memo((props: Readonly<{
     // The Sessions tab may still become Home; its pane decides.
     const opensOtherTab = presented && !props.isTablet && headerTab !== 'sessions';
     useMarkLaunchDestinationBodyMounted(opensOtherTab);
-    useArrivalWithoutHome(opensOtherTab);
+    useArrivalOnAnotherPage(opensOtherTab);
 
     if (props.isTablet) {
         return <TabletSessionHome backgroundColor={backgroundColor} />;

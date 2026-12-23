@@ -31,7 +31,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
-import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
+import { useArrivalOnAnotherPage } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useMcpOAuthConsent } from '@/auth/routing/useMcpOAuthConsent';
 import { McpOAuthConsentSheet } from '@/components/auth/mcpOAuth/McpOAuthConsentSheet';
 
@@ -76,7 +76,7 @@ export function Home() {
     const mcpConsentKind = mcpConsent.kind;
     const framedConsent = mcpConsent.kind === 'problem' && mcpConsent.cause.kind === 'framed';
     const showMcpConsent = !framedConsent && (mcpConsent.kind === 'review' || mcpConsent.kind === 'loading' || mcpConsent.kind === 'problem');
-    useArrivalWithoutHome(isAuthenticated && showMcpConsent);
+    useArrivalOnAnotherPage(isAuthenticated && showMcpConsent);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
         isAuthenticated,

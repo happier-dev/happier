@@ -16,7 +16,7 @@ import { isHomeArrivalMotionPending } from '@/components/hub/homeArrival';
 
 import { StepEntranceBody } from './StepEntranceBody';
 import { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } from './StepMotionLayer';
-import { holdFirstArrivalStep, playBuild, runStepMove, skipStepMotion, StepMotionStage, useOpeningBuildGlyphs, usePrepareStepBuild } from './StepMotionStage';
+import { holdFirstArrivalStep, playBuild, runStepMove, skipStepMotion, StepMotionStage, useArrivalOnAnotherPage, useOpeningBuildGlyphs, usePrepareStepBuild } from './StepMotionStage';
 import { stepMotionTiming } from './stepMotionTiming';
 import { useStepFocal } from './useStepFocal';
 
@@ -974,6 +974,62 @@ it('captures the approved step before the presentation loads and dissolves it wh
         if (previousGetAnimations) Object.defineProperty(HTMLElement.prototype, 'getAnimations', previousGetAnimations);
         else Reflect.deleteProperty(HTMLElement.prototype, 'getAnimations');
         setReducedMotionPreferenceOverride(null);
+        vi.unstubAllGlobals();
+    }
+});
+
+// A phone lands on its Session list, where the layer named "home" never mounts.
+it('takes the held sign-in step away when another page stands where Home would', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('CSS', { escape: (id: string) => id });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const previousAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    const fades: Array<{ element: HTMLElement; onfinish: (() => void) | null; cancel(): void }> = [];
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value(this: HTMLElement) {
+        const fade = { element: this, onfinish: null, cancel() {} };
+        fades.push(fade);
+        return fade;
+    } });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const heldCopy = () => document.body.querySelector<HTMLElement>('[aria-hidden="true"][style*="position: fixed"]');
+    let land: () => void;
+    let decide: () => void;
+    function SessionsPage() {
+        const [decided, setDecided] = React.useState(false);
+        decide = () => setDecided(true);
+        useArrivalOnAnotherPage(decided);
+        return <h1>Sessions</h1>;
+    }
+    function Journey() {
+        const [signedIn, setSignedIn] = React.useState(false);
+        land = () => resolvePostAuthLanding({ replace: () => setSignedIn(true) });
+        return <StepMotionStage>{signedIn ? <SessionsPage /> : (
+            <StepMotionLayer layerKey="workflow">
+                <h1>Your recovery key</h1><button>Restore</button>
+            </StepMotionLayer>
+        )}</StepMotionStage>;
+    }
+    try {
+        await act(async () => root.render(<Journey />));
+        await act(async () => { await vi.dynamicImportSettled(); });
+        await act(async () => land());
+        expect(heldCopy()?.textContent).toContain('Your recovery key');
+        expect(isHomeArrivalMotionPending()).toBe(true);
+        await act(async () => decide());
+        await vi.waitFor(() => expect(fades.some(fade => fade.element === heldCopy())).toBe(true));
+        await act(async () => fades.find(fade => fade.element === heldCopy())?.onfinish?.());
+        expect(heldCopy()).toBeNull();
+        expect(isHomeArrivalMotionPending()).toBe(false);
+        expect(container.textContent).toContain('Sessions');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        rect.mockRestore();
+        if (previousAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', previousAnimate);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
         vi.unstubAllGlobals();
     }
 });

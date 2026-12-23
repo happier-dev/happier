@@ -33,7 +33,7 @@ import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
-import { useArrivalWithoutHome } from '@/components/hub/homeArrival';
+import { useArrivalOnAnotherPage } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import {
     normalizeSessionListSurfaceOwnership,
     isSessionListKindSwitchAvailable,
@@ -239,7 +239,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
     const homeUnavailable = useActiveHomeUnavailable();
     const tabDecided = phoneTabShell && presented && (homeUnavailable
         || (!loading && !homeMayStandHere && props.sessionListPaneState.queryPresentation?.kind !== 'initial_loading'));
-    useArrivalWithoutHome(tabDecided);
+    useArrivalOnAnotherPage(tabDecided);
     useMarkLaunchDestinationBodyMounted(tabDecided);
     const renderEmptyState = (empty: SessionsListPaneEmptyStateProps) => props.gettingStarted
         ? <SessionsListPaneEmptyState {...empty} gettingStarted={props.gettingStarted} />

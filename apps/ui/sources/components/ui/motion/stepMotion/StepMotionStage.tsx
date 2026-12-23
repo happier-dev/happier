@@ -4,7 +4,7 @@ import normalizeColor from '@react-native/normalize-colors';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { GlyphSurfaceProps, GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
-import { isWelcomeInFront, moveHomeArrival } from '@/components/hub/homeArrival';
+import { isHomeArrivalMotionPending, isWelcomeInFront, moveHomeArrival, subscribeHomeArrival, useArrivalWithoutHome } from '@/components/hub/homeArrival';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { readHostActivelyFocused, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -658,8 +658,16 @@ function createStepMotionStage(
             const alreadyLaidOut = (reactivated || (pending.kind === 'home' && alreadyCommitted)) && laidOutLayers.has(layer);
             if (Platform.OS === 'web' || pending.grammar === 'fade' || alreadyLaidOut) enter(layer);
         },
-        revealHomeRetry() {
-            if (pending?.kind === 'home') afterDestinationPaint(pending, settle);
+        /** Home itself will not come: the held step fades over the page that stands instead. */
+        revealWithoutHome() {
+            const move = pending;
+            if (move?.kind !== 'home') return;
+            afterDestinationPaint(move, () => {
+                const copy = move.freeze?.webBackdrop;
+                if (typeof copy?.animate !== 'function') { settle(); return; }
+                copy.animate([{ opacity: 1 }, { opacity: 0 }], { duration: stepMotionTiming.noticeCrossFadeMs, easing: 'ease-out', fill: 'both' })
+                    .onfinish = () => { if (pending === move) settle(); };
+            });
         },
         laidOut(layer: StepMotionLayerHandle) {
             laidOutLayers.add(layer);
@@ -887,7 +895,14 @@ export function StepMotionStage({ children }: React.PropsWithChildren) {
 /** The Home did not answer: what stands in front of it leaves for the Home's own Retry. */
 export function revealHomeRetryAfterPaint() {
     moveHomeArrival(null);
-    rootStage?.revealHomeRetry();
+    rootStage?.revealWithoutHome();
+}
+
+/** This page stands where Home would, so whatever signed in, Welcome or a sign-in route's step, leaves for it. */
+export function useArrivalOnAnotherPage(stands: boolean): void {
+    useArrivalWithoutHome(stands);
+    const stepHeld = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalMotionPending, isHomeArrivalMotionPending);
+    React.useEffect(() => { if (stands && stepHeld) rootStage?.revealWithoutHome(); }, [stands, stepHeld]);
 }
 
 /** A sign-in route keeps its own step on screen through adoption. Welcome needs no copy: it stays (`homeArrival`). */
