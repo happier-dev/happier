@@ -107,7 +107,6 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
   } | null = null;
   let sending = false;
-  let custodyUnknown = false;
 
   async function call(authorization: string, path: string, signal: AbortSignal,
     payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
@@ -131,7 +130,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       const refusal = cloudTurn.readTurnRefusal(input, signal,
         issue('provider_request_rejected', 'Factory Cloud accepts ordinary text between turns.'));
       if (refusal) return reject(refusal);
-      if (custodyUnknown || sending || (active && !active.terminalTurn)) return reject(issue('turn_in_progress', 'Check the current turn in Factory before sending another message.'));
+      if (sending || (active && !active.terminalTurn)) return reject(issue('turn_in_progress', 'Check the current turn in Factory before sending another message.'));
       const target: Target | null = sessionId ? { kind: 'session', sessionId } : workspace?.kind === 'environment'
         ? { kind: 'environment', environmentId: workspace.id }
         : workspace ? { kind: 'computer', computerId: workspace.id } : null;
@@ -154,7 +153,6 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {
           return reject(issue(code, 'Factory declined the turn.'));
         }
-        custodyUnknown = true;
         publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic: issue('input_custody_unknown', 'Factory may have received this turn. Check Factory before retrying.') }, emit);
         return { status: 'admitted' };
       } finally {

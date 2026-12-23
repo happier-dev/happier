@@ -5,6 +5,7 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
+import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { createDroidAgentRuntime } from './factory.js';
@@ -267,29 +268,65 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
-  it('resumes the retained Factory ID and declines to resubmit an unacknowledged turn', async () => {
+  it.each(['create', 'resume'] as const)('sends a new message after losing a %s receipt without resending the first', async (kind) => {
     const factory = fixture();
     const { purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;
-    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: 'factory-session' });
-    expect(descriptor).toMatchObject({ agent: { source: 'cloud', providerSessionId: 'factory-session' } });
+    const source = kind === 'create'
+      ? { kind: 'environment' as const, selection: { savedEnvironmentId: 'environment:env-one' } }
+      : { kind: 'resume' as const, providerSessionId: 'factory-session' };
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.(source);
     expect(DROID_CLOUD_UI).toHaveProperty('cloudResumeById', true);
-    const session = await factory.runtime.sessions.open({ kind: 'resume', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
-      providerSessionId: 'factory-session', runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }] }, factory.context);
+    const session = await factory.runtime.sessions.open({
+      kind, sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      ...(source.kind === 'resume' ? { providerSessionId: source.providerSessionId } : {}),
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }],
+    }, factory.context);
+    const { operations } = createNativeAgentSessionOperations({
+      host: {
+        logger: { debug() {}, warn() {}, infoFile() {} },
+        classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+      },
+      session,
+      expectedSessionId: 'happier-session',
+      directFacets: {
+        context: factory.context, cwd: '/managed', connectedAccounts: [],
+        capabilities: { open: ['create', 'resume'], delivery: ['newTurn'] },
+        cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+      },
+    });
     const events: AgentSessionRuntimeEvent[] = [];
-    session.watch(event => events.push(event));
+    operations.subscribeRuntimeEvents(event => events.push(event));
     try {
       expect(factory.request).not.toHaveBeenCalled();
       factory.request.mockRejectedValueOnce(new Error('Connection lost after request body'));
-      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
-      const request = factory.request.mock.calls[0]?.[0];
-      expect(request?.method).toBe('POST');
-      expect(JSON.parse(new TextDecoder().decode(request?.body))).toMatchObject({ target: { kind: 'session', sessionId: 'factory-session' } });
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown', issue: expect.objectContaining({ code: 'input_custody_unknown' }) }));
+      const original = { localId: 'first', turnId: 'turn-one' };
+      await operations.sendTurnPrompt(input.input.text, original);
+      await operations.waitForTurnCompletion();
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'input-custody-unknown',
+        issue: expect.objectContaining({ code: 'input_custody_unknown', message: expect.stringContaining('Check Factory') }),
+      }));
       cloudProviderConformance.ambiguousSubmit(events, submittedPrompts(factory.request), 'first', input.input.text);
-      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected' });
+      await expect(operations.sendTurnPrompt(input.input.text, original)).rejects.toThrow();
       expect(factory.request).toHaveBeenCalledTimes(1);
+
+      factory.request.mockImplementationOnce(async request => ({
+        status: 202, headers: {}, finalUrl: request.url,
+        body: new TextEncoder().encode(JSON.stringify({
+          sessionId: 'factory-session', computerId: 'factory-computer', messageId: 'message-two',
+        })),
+      }));
+      await operations.sendTurnPrompt('Check a different file', { localId: 'second', turnId: 'turn-two' });
+      const target = kind === 'create'
+        ? { kind: 'environment', environmentId: 'env-one' }
+        : { kind: 'session', sessionId: 'factory-session' };
+      expect(submittedExecuteBodies(factory.request)).toEqual([
+        { target, prompt: input.input.text },
+        { target, prompt: 'Check a different file' },
+      ]);
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-start', startingInputId: 'second' }));
     } finally {
-      await session.dispose();
+      await operations.resetOrDisposeRuntime('runtime_recovery');
     }
   });
 });
