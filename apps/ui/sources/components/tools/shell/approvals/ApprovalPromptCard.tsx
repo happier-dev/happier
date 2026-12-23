@@ -6,6 +6,7 @@ import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { useTargetActionApprovalPresentation } from '@/components/approvals/useTargetActionApprovalPresentation';
 import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -242,7 +243,14 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const approvalRouteUnavailable = props.approval.status === 'open' && isApprovalReplayRouteUnavailable(props.approval);
     const accessDisabled = !canApprove || Boolean(approvalDisabledReason);
     const decisionDisabled = accessDisabled || approvalRouteUnavailable || requesterDecision.withheld;
-    const admission = React.useMemo(() => resolveApprovalRequestApproveAdmission(props.approval), [props.approval]);
+    const { presentation: automaticChecksPresentation, viewerDecision } = usePromptAutomaticChecksPresentation(
+        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled,
+    );
+    // The page's own reading of the declaration: the card and the page name the Action and its fields alike.
+    const target = useTargetActionApprovalPresentation(props.approval, automaticChecksPresentation.accountLifetime);
+    const title = target.title ?? props.approval.summary;
+    const admission = React.useMemo(() => resolveApprovalRequestApproveAdmission(props.approval, target.fieldPresentation),
+        [props.approval, target.fieldPresentation]);
     const actionFields = admission.presentation;
     const cannotRun = readApprovalCannotRunReason(admission);
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval);
@@ -253,9 +261,6 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const checks = useApprovalAutomaticChecksControls({ checks: automaticChecks, decide, unavailable: decisionDisabled,
         isDeciding, setIsDeciding });
-    const { presentation: automaticChecksPresentation, viewerDecision } = usePromptAutomaticChecksPresentation(
-        props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled,
-    );
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate
         ? (route: string) => navigateWithBlurOnWeb(() => transcriptSource.navigate?.(route)) : undefined, [transcriptSource]);
     const onOpenReason = React.useMemo(() => openChecksRoute
@@ -279,7 +284,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     }, [decisionDisabled, decide, isDeciding, props.artifact.id, cannotRun]);
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
-        <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={props.approval.summary} serverId={approvalHome.serverId}
+        <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={title} serverId={approvalHome.serverId}
             requestedByAgent={isApprovalAgentRequester(readApprovalRequesterSurface(props.approval, false), props.approval.createdBy.agentId)}
             {...automaticChecksPresentation} failureReason={failure?.reason ?? null}
             onOpenRoute={openChecksRoute} testID="approval-prompt-automatic-checks" />
@@ -304,8 +309,8 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         <ApprovalPromptChrome
             testID="approval-prompt-card"
             chrome={props.chrome ?? 'card'}
-            title={props.approval.summary}
-            subtitle={props.approval.detail}
+            title={title}
+            subtitle={target.detail ?? props.approval.detail}
             subtitleNumberOfLines={2}
             footer={props.approval.status === 'open' && !decisionRecorded ? (requesterDecision.withheld ? (
                 <Text testID="approval-prompt-requester-waiting" style={styles.previewText}>

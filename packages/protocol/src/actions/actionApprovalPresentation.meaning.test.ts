@@ -218,4 +218,27 @@ describe('Action arguments read by meaning', () => {
     // The exact operands stay one disclosure away.
     expect(rows).toContainEqual(expect.objectContaining({ path: 'input.engines', technical: true, value: JSON.stringify([engine('flash'), engine('pro')]) }));
   });
+
+  it('keeps an operand in view that the installed declaration does not label', () => {
+    const request = { kind: 'plugin_target_action' as const, qualifiedActionId: 'acme.tasks/actions/run',
+      input: { v: 1, title: 'Release', force: true, env: 'production', expectedRevision: 3 }, secretInputPaths: [] };
+    const read = (fields?: { path: string; title: string }[], inputFields?: { path: string; title: string }[]) => {
+      const { rows } = describeApprovalRequestFields({ ...request, ...(inputFields ? { inputFields } : {}) },
+        fields ? { targetActionFieldPresentation: { fields, formatValue: () => null } } : undefined);
+      const paths = (technical: boolean) => rows.flatMap(row => row.kind === 'value' && (row.technical === true) === technical ? [row.path] : []);
+      return { shown: paths(false), technical: paths(true) };
+    };
+    const title = { path: 'title', title: 'Title' };
+    expect(read([title])).toEqual({ shown: ['input.title', 'input.force', 'input.env'], technical: ['input.v', 'input.title', 'input.expectedRevision', 'action'] });
+    // No label matches, or no declaration is readable: every operand is still in view.
+    for (const fields of [[{ path: 'gone', title: 'Gone' }], undefined])
+      expect(read(fields)).toEqual({ shown: ['input.title', 'input.force', 'input.env'], technical: ['input.v', 'input.expectedRevision', 'action'] });
+    // A declared confirmation names the facts its author chose for the review.
+    expect(read(undefined, [title])).toEqual({ shown: ['input.title'],
+      technical: ['input.v', 'input.title', 'input.force', 'input.env', 'input.expectedRevision', 'action'] });
+    expect(describeApprovalRequestFields(request).rows).toContainEqual(
+      { kind: 'value', path: 'action', title: 'Action id', value: 'acme.tasks/actions/run', technical: true });
+    // A `v` that is no version number would be left out of Technical details, so it stays in view.
+    expect(visible(describeApprovalRequestFields({ ...request, input: { v: 'production' } }).rows).map(row => row.path)).toEqual(['input.v']);
+  });
 });

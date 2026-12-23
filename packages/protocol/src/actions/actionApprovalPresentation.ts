@@ -1951,7 +1951,12 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
     const rows = confidentialRows.concat(projectTargetActionApprovalOperandRows(projection,
       fallback?.fields ?? request.inputFields ?? [], context?.resolvePluginConfirmationText, fallback?.formatValue)
       .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row));
-    const hasDeclaredFacts = fallback !== undefined || rows.length > confidentialPaths.length;
+    const declaredPaths = rows.slice(confidentialRows.length).map(row => row.path);
+    // A confirmation's author chose its facts for this review. Form labels were not written for one: an operand they
+    // leave out stays in view.
+    const isDeclaredFact = (key: string) => fallback
+      ? declaredPaths.some(path => path === `input.${key}` || path.startsWith(`input.${key}.`))
+      : declaredPaths.length > 0;
     for (const { key, value } of fields) {
       if (confidentialPaths.includes('') || confidentialPaths.includes(key)) continue;
       // The built-in formatter deliberately trims and joins values. Arbitrary
@@ -1962,11 +1967,15 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       const reference = key ? describeApprovalOperandReference(key, value) : undefined;
       // A structured operand has no one-line reading: its exact literal stays disclosed under Technical details.
       const structured = !reference && typeof value === 'object' && value !== null;
+      // Technical details leave `v` out as a schema version, so only a version number may move there.
+      const checkOnly = key === 'v' ? typeof value === 'number' : isTechnicalApprovalKey(key);
       rows.push({ kind: 'value', path: key ? `input.${key}` : 'input',
         title: key ? humanizeApprovalKey(key) : 'Arguments', value: reference && typeof value === 'string' ? value : literal,
         ...(reference ? { reference } : {}),
-        ...(hasDeclaredFacts || structured ? { technical: true as const } : {}) });
+        ...(isDeclaredFact(key) || structured || checkOnly ? { technical: true as const } : {}) });
     }
+    // Two plugins can give their Actions the same name: the exact Action stays readable.
+    if (request.qualifiedActionId) rows.push({ kind: 'value', path: 'action', title: 'Action id', value: request.qualifiedActionId, technical: true });
     // Only the original admitted invocation can supply the hidden operands.
     return { rows, ...(postThreads?.length ? { postThreads } : {}), unrepresentable: confidentialPaths.length && request.approvalInputCustody !== 'live_only'
       ? { path: 'input', reason: 'missing_required_context' } : null };
@@ -1978,7 +1987,7 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
 }
 
 type TargetActionApprovalFieldsRequest = Readonly<{
-  kind: 'plugin_target_action'; input: unknown; secretInputPaths?: readonly string[]; status?: TargetActionApprovalRequestV1['status'];
+  kind: 'plugin_target_action'; qualifiedActionId?: string; input: unknown; secretInputPaths?: readonly string[]; status?: TargetActionApprovalRequestV1['status'];
   secretInputLabels?: Readonly<Record<string, string>>;
   inputFields?: Readonly<NonNullable<TargetActionApprovalRequestV1['inputFields']>>;
   approvalInputCustody?: 'live_only';

@@ -1020,6 +1020,50 @@ describe('ApprovalPromptCard', () => {
         }
     });
 
+    it.each([
+        { dangerLevel: 'safe', question: false, readable: true },
+        // The daemon ignores a safe Action's own question.
+        { dangerLevel: 'safe', question: true, readable: true },
+        { dangerLevel: 'writesRemote', question: true, readable: true },
+        { dangerLevel: 'safe', question: false, readable: false },
+    ])('names a contributed Action, says what it does and shows every value (%o)', async ({ dangerLevel, question, readable }) => {
+        const declared = question && dangerLevel !== 'safe';
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const action = PluginProjectedActionV2Schema.parse({ id: 'tasks/create', pluginId: 'acme.tasks', occurrenceId: 'acme-tasks-1',
+            title: 'Create a task', description: 'Creates a task in the selected place.', dangerLevel, scopes: ['global'],
+            surfaces: ['agent'], execution: { target: 'daemon' }, placementBindings: [],
+            inputHints: { fields: [{ path: 'title', title: 'Title', widget: 'text' }] },
+            ...(question ? { confirmation: { title: 'Create this task?' } } : {}) });
+        // An older daemon wrote this fixed sentence when it asked no declared question.
+        const summary = declared ? 'Create this task?' : 'Action approval required';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: 'acme.tasks/actions/tasks/create', input: { v: 1, title: 'task', env: 'production' },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary });
+        const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: readable ? { 'acme.tasks/tasks/create': action } : {} }, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null,
+            platform: 'web', accountLifetime: null, reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><ApprovalPromptCard artifact={{ id: 'target-approval', header: { title: summary, kind: 'target_action_approval.v1',
+            approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+        </AppShellPluginUiProjectionValueProvider>, createApprovalTestSource());
+        const text = screen.getTextContent();
+        expect(text).toContain(!readable ? 'Action approval required' : declared ? 'Create this task?' : 'Create a task');
+        expect(text.includes('approvals.fromPluginText')).toBe(readable && !declared);
+        // The value stands on the card although the description holds the same word.
+        expect(text).toContain('Title');
+        expect(text).toContain('task');
+        for (const id of ['approvals.details-disclosure', 'approvals.technical-details']) await expandDisclosureAsync(screen.findAllByTestId(id));
+        // A value without a label stays in view, and the exact Action can always be told.
+        expect(screen.getTextContent()).toContain('production');
+        expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
+    });
+
     it('says why a Workflow asks on a plugin Action request too', async () => {
         const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,

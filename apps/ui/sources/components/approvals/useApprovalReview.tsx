@@ -962,8 +962,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     // A Computer ask is titled by its host-stamped act, never by the agent's own summary (lab computer CSp).
     // A reviewed deploy's decision is the request's own title (its tab and Inbox row read the same one).
     title: projectCommandTitle ?? (computerAction ? readComputerActLine(computerAction) : null)
-      ?? (requestTitle.title || t('approvals.untitled')),
-    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? (parsed.kind === 'target' && parsed.request.detail
+      ?? targetPresentation.title ?? (requestTitle.title || t('approvals.untitled')),
+    description: (parsed.request.status === 'open' ? deploymentDecision?.description : undefined) ?? targetPresentation.detail ?? (parsed.kind === 'target' && parsed.request.detail
       ? parsed.request.detail
       : requestTitle.detail ?? undefined),
     headerFacts,
