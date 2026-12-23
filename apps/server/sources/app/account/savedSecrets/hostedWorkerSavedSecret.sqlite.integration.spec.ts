@@ -636,6 +636,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         registerSavedSecretResourceRoutes(app);
         const fields = { resourceId, displayName: base.name, kind: base.kind };
         vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        // Cloud Sessions are plain, so their Home allows plain storage. The default Home requires encryption.
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         const create = (credentialRevision: string, extraHeaders?: Record<string, string>) => app.inject({
             method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
             headers: { ...headers, ...extraHeaders },
