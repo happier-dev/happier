@@ -420,6 +420,8 @@ export function SeoSiteSurface(
   const critical = issues.filter((issue) => issue.severity === 'Critical');
   const counts = issueCounts(issues);
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === diffCrawlId ? diffRead.value : null;
+  const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
+  const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
   const actionError = [crawl.execution, sync.execution, remove.execution, enrichAudit.execution].find(
     outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
   async function onSiteAction(id: string) {
@@ -622,9 +624,9 @@ export function SeoSiteSurface(
           onModeChange={setAuditMode}
           projectName={null}
           crawledLine={
-            latest
-              ? `Crawled ${formatMoment(latest.startedAt, now).toLowerCase()} · ${latest.pagesTotal} pages`
-              : 'Not crawled yet'
+            auditViewCrawl
+              ? `Crawled ${formatMoment(auditViewCrawl.startedAt, now).toLowerCase()} · ${auditViewCrawl.pagesTotal} pages`
+              : auditMode === 'audit' ? 'Not crawled yet' : null
           }
           issues={issues}
           openIssueId={openIssueId}
@@ -664,9 +666,7 @@ export function SeoSiteSurface(
           }}
           diff={{
             deploy: diff
-              ? (crawls?.items
-                  .find((item) => item.crawlId === diff.crawlId)
-                  ?.commitSha?.slice(0, 7) ?? 'This crawl')
+              ? (diffCrawl?.commitSha?.slice(0, 7) ?? 'This crawl')
               : 'Latest crawl',
             comparedWith: diff?.previousCrawlId ? 'the crawl before' : null,
             banners: diff ? diffBanners(diff.banners) : [],
@@ -690,7 +690,7 @@ export function SeoSiteSurface(
           <>
             <SeoLinkGraph
               summary={findingSummary(issues)}
-              pages={latest?.pagesTotal ?? null}
+              pages={audit.crawl.pagesTotal}
               onOpenIssue={setOpenIssueId}
             />
             <SeoAiBots bots={audit.robots?.bots ?? []} llms={audit.llms ?? null} />

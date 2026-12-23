@@ -86,7 +86,7 @@ export type SeoDeployDiffProps = Readonly<{
 export type SeoAuditProps = Readonly<{
   mode: SeoAuditMode;
   onModeChange: (mode: SeoAuditMode) => void;
-  crawledLine: string;
+  crawledLine: string | null;
   projectName: string | null;
   issues: readonly SeoIssue[];
   openIssueId: string | null;
@@ -605,7 +605,7 @@ export function SeoAudit(props: SeoAuditProps) {
           onChange={(value) => props.onModeChange(value as SeoAuditMode)}
         />
         <Stack grow />
-        <Text variant="meta" tone="secondary" value={props.crawledLine} />
+        {props.crawledLine !== null ? <Text variant="meta" tone="secondary" value={props.crawledLine} /> : null}
       </Row>
       {props.mode === 'audit' ? (
         <SiteAudit {...props} />

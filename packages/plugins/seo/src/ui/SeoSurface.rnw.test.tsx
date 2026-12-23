@@ -544,6 +544,27 @@ describe('the site surface', () => {
     })).toHaveLength(0);
   });
 
+  it('shows the historical Crawl coverage in the selected Deploy Diff', async () => {
+    const boundary = handlers(false, []);
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.crawlDiff) return boundary.executeAction(call);
+      const { crawlId } = call.input as { crawlId: string };
+      return json({ crawlId, previousCrawlId: 'earlier', banners: [], nextCursor: null,
+        counts: { critical: 0, warning: 0, info: 0 }, changes: [] });
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, '11.7k');
+    const historicalDeploy = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('After 9c1e07b deploy'));
+    expect(historicalDeploy).toBeDefined();
+    await act(async () => mounted!.kit.press(historicalDeploy!));
+    const auditText = () => mounted?.byTestId('seo-audit-tab')?.textContent;
+    await vi.waitFor(() => {
+      expect(auditText()).toContain('Crawl crawl-141');
+      expect(auditText()).toContain(' · 404 pages');
+    });
+    expect(auditText()).not.toContain(' · 412 pages');
+  });
+
   it('uses the bound Search Console account and requests the next diff page on demand', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
@@ -739,6 +760,36 @@ describe('the site surface', () => {
       await owner.dispose();
     }
   });
+
+  it.each(['pending', 'different'] as const)(
+    'shows the audited crawl coverage while the History listing is %s',
+    async (historyState) => {
+      const boundary = handlers(false, []);
+      const pendingHistory = Promise.withResolvers<typeof history>();
+      const audit = { ...AUDIT, crawl: {
+        ...AUDIT.crawl!, crawlId: 'audited-crawl', pagesTotal: 3, pages2xx: 2, pagesNoindex: 1,
+      }, findings: AUDIT.findings.slice(0, 1) };
+      mounted = await mountSeoSurface(renderSeoSurface, {
+        ...boundary,
+        executeAction(call) {
+          if (typeof call.action === 'object' && call.action.localId === SEO_ACTION_IDS.audit) return json(audit);
+          return boundary.executeAction(call);
+        },
+        readResource(call) {
+          if (typeof call.resource === 'object' && 'localId' in call.resource &&
+              call.resource.localId === SEO_HISTORY_RESOURCE.localId && historyState === 'pending') {
+            return pendingHistory.promise;
+          }
+          return boundary.readResource(call);
+        },
+      }, { siteId: 'site-fathom' });
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+
+      const coverage = () => mounted?.byTestId('seo-link-graph')?.textContent;
+      await vi.waitFor(() => expect(coverage()).toMatch(/\b3 pages\b/));
+      expect(mounted.byTestId('seo-audit-tab')?.textContent).toMatch(/\b3 pages\b/);
+    },
+  );
 
   it('shows the harvested image in the mounted audit preview', async () => {
     const boundary = handlers(false, []);
