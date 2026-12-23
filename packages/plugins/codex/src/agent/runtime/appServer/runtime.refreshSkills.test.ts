@@ -106,7 +106,10 @@ describe('Codex session-private skill delivery', () => {
 
   it('native Execution Run open applies its own skills and binds native disables in the thread config', async () => {
     await withCodexNativeAttachFixture(async ({ requests, nativeLaunches, openConfiguredRun }) => {
-      await openConfiguredRun();
+      const run = await openConfiguredRun();
+      // A new Run opens its native thread with the first input.
+      await expect(run.send({ inputIds: ['skills-input'], input: { text: 'inspect' },
+        delivery: { kind: 'newTurn', turnId: 'skills-turn' } })).resolves.toMatchObject({ status: 'admitted' });
       expect(requests.filter(({ method }) => method === 'skills/extraRoots/set').map(({ params }) => params))
         .toEqual([{ extraRoots: [skills.skillsRoot] }]);
       expect(nativeLaunches.flat().some((arg) => arg.startsWith('skills.config='))).toBe(false);

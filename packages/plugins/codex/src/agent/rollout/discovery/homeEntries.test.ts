@@ -10,11 +10,11 @@ import {
 } from './homeEntries';
 
 describe('Codex external session home entries', () => {
-  it('resolves CODEX_HOME relative to the caller environment home', () => {
+  it('prefers a configured CODEX_HOME over the caller environment home', () => {
     expect(resolveConfiguredCodexHomePath({
-      CODEX_HOME: '~/custom-codex',
+      CODEX_HOME: resolve('/tmp/custom-codex'),
       HOME: '/tmp/codex-user',
-    })).toBe(resolve('/tmp/codex-user', 'custom-codex'));
+    })).toBe(resolve('/tmp/custom-codex'));
   });
 
   it('falls back to the caller environment home when CODEX_HOME is unset', () => {

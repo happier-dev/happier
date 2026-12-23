@@ -135,7 +135,7 @@ describe('Codex continuation native failure evidence', () => {
       }, context);
       expect(result.status).toBe('unreachable');
       expect(warn).toHaveBeenCalledWith('codex_continuation_unreachable', expect.objectContaining({
-        phase: 'codex.thread_read', requestedSqliteHome: null,
+        phase: 'codex.thread_read', requestedSqliteHome: fixture.directory,
       }));
       expect(JSON.stringify({ result, logs: warn.mock.calls })).not.toContain('PRIVATE_OPAQUE_HANDLE');
     });

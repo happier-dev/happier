@@ -259,7 +259,7 @@ describe('Codex app-server canonical interaction bridge', () => {
     });
   });
 
-  it('uses shared form limits and the Codex option projection for oversized async input', async () => {
+  it('leaves an async form beyond the shared limits as an ordinary message', async () => {
     const fixture = createFixture();
     const askQuestions = vi.fn();
     const sendUserMessage = vi.fn();
@@ -284,32 +284,34 @@ describe('Codex app-server canonical interaction bridge', () => {
     expect(askQuestions).not.toHaveBeenCalled();
     expect(sendUserMessage).not.toHaveBeenCalled();
 
-    expect(handleAsyncQuestionNotification({
+    const askWithChoices = (count: number) => handleAsyncQuestionNotification({
       threadId: 'thread-1',
       turnId: 'turn-1',
       item: {
-        id: 'message-too-many-options',
+        id: `message-with-${count}-options`,
         type: 'agentMessage',
         delivery: 'async',
-        text: 'A form with too many choices',
+        text: 'A form with many choices',
         questions: [{
           title: 'Choose one',
-          options: Array.from({ length: 65 }, (_, index) => `Option ${index + 1}`),
+          options: Array.from({ length: count }, (_, index) => `Option ${index + 1}`),
         }],
       },
-    })).toBe(true);
+    });
+    // Beyond the shared form limit the message stays an ordinary reply; no choice is dropped silently.
+    expect(askWithChoices(65)).toBe(false);
+    expect(askQuestions).not.toHaveBeenCalled();
+    expect(askWithChoices(64)).toBe(true);
     await vi.waitFor(() => expect(askQuestions).toHaveBeenCalledTimes(1));
     const request = askQuestions.mock.calls[0]?.[0];
     expect(request?.kind).toBe('questions');
     if (request?.kind !== 'questions') throw new Error('Expected a questions request');
     const question = request.questions[0];
-    expect(question?.type).toBe('singleChoice');
     if (question?.type !== 'singleChoice' && question?.type !== 'multipleChoice') {
       throw new Error('Expected a choice question');
     }
-    expect(question.choices).toHaveLength(32);
-    expect(question.choices[0]?.label).toBe('Option 1');
-    expect(question.choices[31]?.label).toBe('Option 32');
+    expect(question.choices).toHaveLength(64);
+    expect(question.choices[63]?.label).toBe('Option 64');
     expect(sendUserMessage).not.toHaveBeenCalled();
   });
 

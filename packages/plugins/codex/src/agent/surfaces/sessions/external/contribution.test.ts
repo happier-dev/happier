@@ -872,9 +872,11 @@ describe('Codex public Agent External Sessions contribution', () => {
       const day = join(directory, 'sessions', '2026', '10', '21');
       await mkdir(day, { recursive: true });
       const id = '00000000-0000-4000-8000-000000000237';
+      // Codex stamps every record. Without a stamp each page searches back for the preceding one.
+      const timestamp = (index: number) => new Date(Date.UTC(2026, 9, 21) + index * 1000).toISOString();
       const messages = Array.from({ length: 64 }, (_, index) => `message-${index} ${'quartz '.repeat(1400)}`);
       await writeFile(join(day, `rollout-2026-10-21T00-00-00-${id}.jsonl`),
-        jsonl({ type: 'session_meta', payload: { id } }) + messages.map(text => jsonl({ type: 'response_item',
+        jsonl({ type: 'session_meta', payload: { id } }) + messages.map((text, index) => jsonl({ timestamp: timestamp(index), type: 'response_item',
           payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })).join(''));
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: directory } });
       const request = { ...invocation(), source: { kind: 'codexHome', home: 'user' }, remoteSessionId: id,
@@ -898,7 +900,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       } while (cursor);
       expect(actual).toEqual(messages);
       const appended = messages.map(text => `appended ${text}`);
-      await appendFile(join(day, `rollout-2026-10-21T00-00-00-${id}.jsonl`), appended.map(text => jsonl({ type: 'response_item',
+      await appendFile(join(day, `rollout-2026-10-21T00-00-00-${id}.jsonl`), appended.map((text, index) => jsonl({ timestamp: timestamp(messages.length + index), type: 'response_item',
         payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })).join(''));
       if (!twoItems.value.tailCursor) throw new Error('Expected the captured tail cursor');
       const forwardRequest = { ...request, cursor: twoItems.value.tailCursor, maxSerializedBytes: 64 * 1024 };
