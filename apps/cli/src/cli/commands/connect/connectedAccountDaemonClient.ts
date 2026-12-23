@@ -189,12 +189,11 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
           .parse(await execute('connectedServices.accounts.revoke', { machineId, ...operands }));
       }
       if (normalized.operation === 'replaceConfiguration') {
-        const { target, expectedRevision, values, secretValues, selectedSecrets } = normalized;
+        const { target, expectedRevision, values, secretValues } = normalized;
         const operand = target.kind === 'service' ? { service: target.service, modeId: target.modeId }
           : { ...(target.kind === 'account' && machineId ? { machineId } : {}), target };
         const result = CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.configuration.replace']
-          .parse(await execute('connectedServices.configuration.replace', { ...operand, expectedRevision, values, secretValues,
-            ...(selectedSecrets ? { selectedSecrets } : {}) }));
+          .parse(await execute('connectedServices.configuration.replace', { ...operand, expectedRevision, values, secretValues }));
         return { status: 'configurationCommitted', configuration: { revision: result.revision } };
       }
       if (normalized.operation === 'readConfiguration') {
