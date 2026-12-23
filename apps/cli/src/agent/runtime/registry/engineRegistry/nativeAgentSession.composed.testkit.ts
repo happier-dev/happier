@@ -14,6 +14,7 @@ import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedSt
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
+import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 /** The production transcript publisher and Home writer, with only transport substituted. */
 export async function createNativeAgentJourneyTranscriptFixture(provider: ACPProvider) {
@@ -189,7 +190,11 @@ export function createNativeSessionClientTestPort(sessionId: string, overrides: 
         updateAgentStateRequestSettlement: async (updater: (state: Record<string, unknown>) => Record<string, unknown>) => { agentState = updater(agentState); },
         updateMetadata, updateMetadataAsCurrentPublisher: updateMetadata,
         getMetadataSnapshot: () => metadata, getAgentStateSnapshot: () => agentState,
-        readSessionTurnsProjection: async () => null,
+        // Home answers a known Session without turns with an empty projection; only an unknown Session reads as null.
+        readSessionTurnsProjection: async (): Promise<SessionTurnsProjectionV1 | null> => ({ v: 1, sessionId, updatedAt: 0, turns: [] }),
+        // An owner-key Session client; a protected or withheld runner overrides these.
+        canWriteOwnerMetadata: () => true, hasOwnerMetadataAuthority: () => true,
+        getServerBinding: () => ({ serverId: 'session-home', serverUrl: 'https://session-home.test' }),
         on: (event: string, listener: () => void) => { if (event === 'metadata-updated') metadataListeners.add(listener); },
         off: (event: string, listener: () => void) => { if (event === 'metadata-updated') metadataListeners.delete(listener); },
         ...overrides,

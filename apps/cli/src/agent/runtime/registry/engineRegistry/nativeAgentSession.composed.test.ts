@@ -181,7 +181,7 @@ import {
 import { createNativeAgentSessionServices } from './nativeAgentSessionInteractions';
 import type { UsageObservation } from '@/usage/usageObservation';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
-import { nativePendingVerifiedPresentOwner, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { isRuntimeTurnFailureAlreadySurfaced, nativePendingVerifiedPresentOwner, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
@@ -4970,7 +4970,9 @@ describe('native Agent session host adapter', () => {
         ).toEqual(expect.objectContaining({
             admission: expect.objectContaining({
                 deadlineAtMs: undefined,
-                requireDelivery: true,
+                // Recovered rows wait in the Session journal; admission needs their custody, not their delivery.
+                requireDelivery: false,
+                reconcileNativeReplay: true,
                 signal: expect.any(AbortSignal),
             }),
         }));
@@ -6433,7 +6435,10 @@ describe('native Agent session host adapter', () => {
             ok: true,
             target: { type: 'latest_turn' },
             threadId: 'provider-session-1',
+            // The Agent started this turn itself: no user message bounds a range, and the receipt says so.
+            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' },
         });
+        expect(hostSession.getMetadataSnapshot().sessionRollbackRangesV1).toMatchObject({ ranges: [{ startSeqInclusive: 7 }] });
         expect(rollback).toHaveBeenCalledWith(expect.objectContaining({
             operationId: expect.any(String),
             target: { kind: 'beforeTurn', turnId: 'turn-1' },
@@ -7625,7 +7630,7 @@ describe('native Agent session host adapter', () => {
                 failure: { phase: 'agent_runtime_open', code: typedStartup ? 'agent_startup_failed' : 'agent_session_error',
                     failureCause: expect.objectContaining({ ...(typedStartup ? { code: 'agent_startup_failed' } : {}),
                         phase: 'client_start', failureReason: 'unclassified_provider_error',
-                        ...(typedStartup || phase === 'before-open' ? {} : { providerErrorCode: 'EACCES', actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } }) }) } }));
+                        ...(typedStartup || phase === 'before-open' ? {} : { providerErrorCode: 'EACCES', actionCause: { phase: 'session.launch.client_start', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } }) }) } }));
         }
         expect(JSON.stringify(attestations)).not.toContain('PRIVATE_');
     });
@@ -8014,6 +8019,7 @@ describe('native Agent session host adapter', () => {
                 ...unavailable,
                 exec: {
                     ...unavailable.exec,
+                    readEnvironment: () => ({}),
                     systemTools: {
                         ...unavailable.exec.systemTools,
                         resolve: async () => ({
@@ -10772,7 +10778,8 @@ describe('native Agent session host adapter', () => {
         expect(created.runtimeCapabilities?.rollbackModes).toEqual([]);
         await created.operations.resetOrDisposeRuntime();
 
-        const blockedCreateRuntime = vi.fn(createRuntime);
+        // `vi.fn(createRuntime)` would return the first plan's own mock with its call count.
+        const blockedCreateRuntime = vi.fn((...input: Parameters<typeof createRuntime>) => createRuntime(...input));
         const blockedPlan = await createNativeAgentRuntimeSessionPlan({
             createRuntime: blockedCreateRuntime,
             authorizeNewTurn: async () => ({
@@ -15412,7 +15419,7 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.sendTurnPrompt(
             'reject before write',
             { localId: 'queue-local-rejected', turnId: 'turn-rejected' },
-        )).rejects.toThrow("rejected prompt with status 'rejected'");
+        )).rejects.toSatisfy(error => isRuntimeTurnFailureAlreadySurfaced(error) && (error as Error).message === 'native_rejected');
         await expect(runtime.waitForTurnCompletion({ timeoutMs: 10 })).resolves.toBeUndefined();
         await runtime.cancelTurn();
         expect(cancel).not.toHaveBeenCalled();
@@ -15489,7 +15496,7 @@ describe('native Agent session host adapter', () => {
         await expect(runtime.sendTurnPrompt(
             'retry later',
             { localId: 'queue-local-retryable', turnId: 'turn-retryable' },
-        )).rejects.toThrow("rejected prompt with status 'unavailable'");
+        )).rejects.toSatisfy(error => isRuntimeTurnFailureAlreadySurfaced(error) && (error as Error).message === 'native_temporarily_unavailable');
         expect(deliveryOutcomes).toEqual([{
             type: 'input-rejected',
             localId: 'queue-local-retryable',
@@ -16328,6 +16335,10 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
             backend: base.backend,
             agent,
             executionSurfaces,
+            createInvocationServices: async ({ signal }: Readonly<{ signal: AbortSignal }>) => ({ ...createUnavailablePluginServices(),
+                exec: createStablePluginExecService({ signal, isOccurrenceCurrent: () => !signal.aborted,
+                    resolveExecutable: async () => { throw new Error('The terminal transport is substituted'); },
+                    resolvePath: async () => `/tmp/${options.agentId}` }) }),
             externalSessionHostOperations: { bindSession },
             sessionInput: buildPluginSessionBindingInput({
                 credentials,
