@@ -373,7 +373,7 @@ describe('template Actions through the executor', () => {
     if (!publishedDraft.ok) throw new Error('The Artifact test boundary must acknowledge the draft locator update');
 
     const saved = await f.run('template.draft', { sourceSessionRef, content: { ...content,
-      instructions: { markdown: 'Keep publishing from this listing.' } }, expectedRevision: publishedDraft.revision });
+      firstTask: 'Keep publishing from this listing.' }, expectedRevision: publishedDraft.revision });
     expect(saved).toMatchObject({ ok: true, result: { revision: { headerVersion: 3, bodyVersion: 3 } } });
     const reopenedDraft = await author.read(draftId);
     expect(reopenedDraft?.header).toMatchObject({ publishedAs: draftPublishedAs });

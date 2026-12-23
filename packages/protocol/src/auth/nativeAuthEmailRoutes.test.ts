@@ -59,7 +59,7 @@ describe('native email provision wire', () => {
                     cipher: { algorithm: 'aes256gcm', nonce: bytes(12, 4), ciphertext: bytes(48, 5) },
                 },
                 proof: {
-                    challengeId: 'challenge', publicKey: bytes(32, 2), signature: bytes(64, 6),
+                    challengeId: 'challenge', publicKey: bytes(32, 2), signature: bytes(64, 6), proofSuite: 'ed25519',
                     contentPublicKey: bytes(32, 7), contentPublicKeySig: bytes(64, 8),
                 },
             },

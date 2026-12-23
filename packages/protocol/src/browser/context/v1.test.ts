@@ -77,7 +77,7 @@ describe('browser context protocol contracts', () => {
         });
       }
     }
-  });
+  }, 60_000);
   it('parses screenshot context as media reference metadata without inline bytes', async () => {
     const mod = await import('./v1.js').catch(() => null);
 

@@ -82,7 +82,7 @@ describe('device capabilities payload', () => {
       },
     });
 
-    expect(parsed.devices.simulatorPreview.sidebandKinds).toEqual(['capture_health']);
+    expect(parsed.devices.simulatorPreview.sidebandKinds).toEqual(['logs', 'capture_health']);
   });
 
   it('preserves producer-backed simulator stream controls and filters unbacked input kinds', async () => {

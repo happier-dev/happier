@@ -55,12 +55,10 @@ describe('AccountPlanResponseV1Schema', () => {
   });
 
 
-  it('preserves the Contributor edition and the backward-compatible detached-code facts', () => {
-    const response = { ...legacyResponse, supporterKind: 'contributor' };
-    expect(AccountPlanResponseV1Schema.parse(response)).toEqual({ ...response, limits: normalizedLegacyLimits });
+  it('keeps the Contributor edition apart from paid support and preserves the backward-compatible detached-code facts', () => {
+    expect(AccountPlanResponseV1Schema.safeParse({ ...legacyResponse, supporterKind: 'contributor' }).success).toBe(false);
     const facts = { number: 42, kind: null, grantedAt: 1, recurringActive: false, revokedAt: null };
     expect(SupporterRecordFactsV1Schema.parse(facts)).toEqual(facts);
-    expect(SupporterRecordFactsV1Schema.parse({ ...facts, contributor: true })).toEqual({ ...facts, contributor: true });
   });
 });
 

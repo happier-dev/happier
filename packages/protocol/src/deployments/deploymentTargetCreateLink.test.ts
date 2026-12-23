@@ -15,9 +15,12 @@ const create = { serverId: 'home', environmentId: 'environment', expectedRevisio
 
 it('admits reviewed runtime creation without fabricating an existing provider resource', () => {
   expect(DeploymentActionInputSchemasV1['deployments.targets.link'].safeParse(create)).toMatchObject({ success: true });
+  // Only a reviewed existing resource has an identity before Create; an existing link never belongs to one.
+  const existing = { ...create.providerCreate, existingResource: true, providerIdentity: { providerAccountId: 'native-account',
+    providerResourceId: 'existing-id', providerEnvironment: 'production' } };
+  expect(DeploymentActionInputSchemasV1['deployments.targets.link'].safeParse({ ...create, providerCreate: existing }).success).toBe(true);
   expect(DeploymentActionInputSchemasV1['deployments.targets.link'].safeParse({ ...create,
-    providerCreate: { ...create.providerCreate, providerIdentity: { providerAccountId: 'native-account',
-      providerResourceId: 'guessed-id', providerEnvironment: 'production' } } }).success).toBe(false);
+    providerCreate: { ...existing, targetLinkId: 'link' } }).success).toBe(false);
 });
 
 it('retains exact created coordinates as an ordinary adopt intent after association fails', () => {
