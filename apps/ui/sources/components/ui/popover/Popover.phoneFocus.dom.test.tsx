@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
 
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const viewport = vi.hoisted(() => ({ width: 390 }));

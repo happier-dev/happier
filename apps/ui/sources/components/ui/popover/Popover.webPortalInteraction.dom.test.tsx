@@ -734,4 +734,85 @@ describe('Popover web portal interaction readiness', () => {
             container.remove();
         }
     });
+
+    // The Voice top bar: one anchor wrapper holds the Start/End mark and, after it, the label that opens the glance.
+    // Its first control is not the one that opened the popover; Enter there would end the conversation.
+    it.each(['escape', 'selection'] as const)('returns %s focus to the control that opened it, not the first control of its anchor wrapper', async (close) => {
+        const { Popover } = await import('./Popover');
+        const portalTarget = document.createElement('div');
+        const container = document.createElement('div');
+        document.body.append(portalTarget, container);
+        const root = createRoot(container);
+        const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+        const originalRequestAnimationFrame = globalThis.requestAnimationFrame;
+        const originalCancelAnimationFrame = globalThis.cancelAnimationFrame;
+
+        function PillHarness() {
+            const [open, setOpen] = React.useState(false);
+            const anchorRef = React.useRef<HTMLDivElement>(null);
+            return (
+                <ModalPortalTargetProvider target={portalTarget}>
+                    <div ref={anchorRef}>
+                        <button type="button" data-testid="pill-mark">End</button>
+                        <button type="button" data-testid="pill-label" onClick={() => setOpen(true)}>Voice</button>
+                        {open ? (
+                            <Popover
+                                open={open}
+                                anchorRef={anchorRef}
+                                focusReturnRef={anchorRef}
+                                autoFocusOnOpen
+                                placement="bottom"
+                                backdrop={false}
+                                portal={{ web: true, native: true }}
+                                onRequestClose={() => setOpen(false)}
+                            >
+                                {({ requestClose }) => (
+                                    <button type="button" data-testid="pill-glance-gear" onClick={() => requestClose('selection')}>
+                                        Settings
+                                    </button>
+                                )}
+                            </Popover>
+                        ) : null}
+                    </div>
+                </ModalPortalTargetProvider>
+            );
+        }
+
+        HTMLElement.prototype.getBoundingClientRect = () => rect(100, 100, 180, 40);
+        globalThis.requestAnimationFrame = (callback) => window.setTimeout(() => callback(0), 0);
+        globalThis.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
+
+        try {
+            await act(async () => {
+                root.render(<PillHarness />);
+            });
+            const label = container.querySelector<HTMLButtonElement>('[data-testid="pill-label"]')!;
+            // Browsers focus a pointer-activated button before its click handler opens the popover.
+            label.focus();
+            await act(async () => {
+                label.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                await new Promise((resolve) => setTimeout(resolve, 100));
+            });
+            const gear = portalTarget.querySelector<HTMLButtonElement>('[data-testid="pill-glance-gear"]')!;
+            expect(document.activeElement).toBe(gear);
+
+            await act(async () => {
+                if (close === 'escape') {
+                    gear.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                } else {
+                    gear.click();
+                }
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            });
+
+            expect(document.activeElement).toBe(label);
+        } finally {
+            await act(async () => root.unmount());
+            HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+            globalThis.requestAnimationFrame = originalRequestAnimationFrame;
+            globalThis.cancelAnimationFrame = originalCancelAnimationFrame;
+            portalTarget.remove();
+            container.remove();
+        }
+    });
 });

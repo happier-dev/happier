@@ -50,6 +50,7 @@ import {
     readDocumentFocusReturnTarget,
     restoreFocusToBestTarget,
     useFocusReturnFallbackRef,
+    type FocusReturnRef,
     type FocusReturnTarget,
 } from '@/keyboard/focusReturn';
 import { HappierControlsInTabOrderContext, resolveHappierPopoverPlacement } from '@happier-dev/plugin-ui/presentation';
@@ -449,6 +450,18 @@ type PopoverProps = PopoverWithBackdrop | PopoverWithoutBackdrop;
 
 function resolveFocusReturnRef(props: Pick<PopoverProps, 'focusReturnRef' | 'anchor' | 'anchorRef'>) {
     return props.focusReturnRef ?? (props.anchor?.kind === 'view' ? props.anchor.ref : props.anchorRef);
+}
+
+/**
+ * A return target that wraps several controls (a pill holding a Start/End mark and the label that opened this) is
+ * a place, not a control: focus goes back to the control that opened it, which that wrapper holds, rather than to
+ * the wrapper's first control. The wrapper stays the fallback.
+ */
+function preferOpenerInside(target: FocusReturnRef, opener: FocusReturnTarget): FocusReturnRef {
+    const wrapper = target?.current;
+    if (typeof HTMLElement === 'undefined' || !(wrapper instanceof HTMLElement) || !(opener instanceof HTMLElement)) return target;
+    if (opener === wrapper || !opener.isConnected || !wrapper.contains(opener)) return target;
+    return { current: opener, fallback: wrapper };
 }
 
 /**
@@ -1027,7 +1040,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
         );
         onRequestClose?.();
         if (reason !== 'dismiss' && ownsFocus) {
-            const restored = restoreFocusToBestTarget(resolvedFocusReturnRef, activationFocusReturnRef);
+            const restored = restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef);
             if (!restored) {
                 restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
             }
@@ -1058,7 +1071,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
             };
             const restore = () => {
                 if (!stranded()) return;
-                if (!restoreFocusToBestTarget(resolvedFocusReturnRef, activationFocusReturnRef)) {
+                if (!restoreFocusToBestTarget(preferOpenerInside(resolvedFocusReturnRef, activationFocusReturnRef.current), activationFocusReturnRef)) {
                     restoreFocusToBestTarget(undefined, focusReturnFallbackRef);
                 }
             };
