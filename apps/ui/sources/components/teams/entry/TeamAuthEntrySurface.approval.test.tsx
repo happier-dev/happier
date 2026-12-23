@@ -379,19 +379,16 @@ describe('TeamAuthEntrySurface admission confirmation', () => {
         expect(onAdmissionComplete).toHaveBeenCalledWith({ outcome: 'joined', teamId: 'team-1' });
     });
 
-    it('can reopen the same invitation after native confirmation is declined', async () => {
+    it('returns to the same offer, without an error, when the person closes the confirmation', async () => {
         const serverId = await addTeamHome();
         vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         const screen = await renderJoin(serverId, () => {});
         await screen.pressByTestIdAsync('team-auth-entry-join');
         expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(0);
         expect(approvalIds(serverId)).toHaveLength(0);
-        // A declined ceremony has no inline retry; reopening the existing
-        // invitation route starts a fresh ceremony for the same offer.
-        await screen.unmount();
-        const reopened = await renderJoin(serverId, () => {});
-        await reopened.pressByTestIdAsync('team-auth-entry-join');
-        await waitForHomeGovernance(() => expect(reopened.findByTestId('team-auth-entry-admission-complete')).not.toBeNull());
+        expect(screen.findByTestId('team-auth-entry-admission-failure-forbidden')).toBeNull();
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete')).not.toBeNull());
         expect(harness.requestsFor(ACCEPT_PATH)).toHaveLength(1);
     });
 });

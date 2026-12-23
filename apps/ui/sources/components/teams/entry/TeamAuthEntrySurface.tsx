@@ -12,6 +12,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
     AuthEntryActionV1,
     AuthEntryProjectionV1,
@@ -628,6 +629,8 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         }
         if (currentRequestKeyRef.current !== requestedKey) return;
         if (result.kind === 'failed') {
+            // Closing the confirmation is the person's own choice: the offer stays as it was.
+            if (isActionApprovalDeclinedErrorCode(result.failure.code)) return;
             setAdmissionState({ kind: 'failed', failure: result.failure });
             return;
         }
