@@ -3041,6 +3041,12 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(await readFile(limitFile, 'utf8'), 'max');
     assert.equal(admittedMessages.at(-1)?.floorKiB, 16.5 * gib, 'broker must still charge the learned price');
 
+    // A run's peak is read when the broker retires its slot, which can follow
+    // the payload's exit. Change the simulated peak only after that.
+    const retired = async () => {
+      while ((await requestAdmissionSample(fixture.native.admissionRoot)).activeCount) await new Promise(resolve => setImmediate(resolve));
+    };
+    await retired();
     await writeFile(limitFile, 'max');
     completedPeakBytes = 6 * gib * 1024;
     hostTotal = hostAvailable = 44 * gib;
@@ -3049,6 +3055,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(admittedMessages.at(-1)?.floorKiB, 16.5 * gib);
 
     await writeFile(limitFile, 'max');
+    await retired();
     hostAvailable = emergencyKiB + 22 * gib;
     completedPeakBytes = 21 * gib * 1024;
     assert.equal(await runWarmedCli(), 0);
