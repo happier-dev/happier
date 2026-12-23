@@ -28,6 +28,15 @@ describe('createComputerRuntimeActionExecutor hostInternal voice selection read'
         }));
     });
 
+    it('keeps an Agent as the origin of its own computer.target.get read', async () => {
+        const executeAgentAction = vi.fn(async () => ({ ok: true, selected: null }));
+        const execute = createComputerRuntimeActionExecutor({ executeAgentAction, fallback: vi.fn(async () => ({ ok: false })) });
+        await execute({ actionId: 'computer.target.get', input: { machineId: 'machine-1' }, hostInternal: true,
+            context: { surface: 'agent', authority: 'account_automation', serverId: 'home-1' } });
+        expect(executeAgentAction).toHaveBeenCalledWith(expect.objectContaining({
+            context: expect.objectContaining({ surface: 'agent', authority: 'account_automation' }) }));
+    });
+
     it('preserves the voice surface for non-hostInternal computer.capture calls', async () => {
         const executeAgentAction = vi.fn(async () => ({ ok: true }));
         const execute = createComputerRuntimeActionExecutor({
