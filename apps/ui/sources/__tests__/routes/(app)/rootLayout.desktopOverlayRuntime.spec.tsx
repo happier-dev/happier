@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+import { act } from 'react-test-renderer';
 import { flushHookEffects, standardCleanup } from '@/dev/testkit';
-import { initializeRootLayoutRuntimeForTests, renderRootLayoutRoute, installRootLayoutRouteCommonModuleMocks } from './rootLayoutRouteTestHelpers';
+import { initializeRootLayoutRuntimeForTests, renderRootLayoutRoute, rootLayoutRouteElement, installRootLayoutRouteCommonModuleMocks } from './rootLayoutRouteTestHelpers';
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
     IS_REACT_ACT_ENVIRONMENT?: boolean;
@@ -45,6 +46,7 @@ installRootLayoutRouteCommonModuleMocks({
 
 await initializeRootLayoutRuntimeForTests();
 const { ActivityBadgeRuntime } = await import('@/activity/badges/ActivityBadgeRuntime');
+const { publishPresentationNotice, readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
 const { AuthenticatedAppRuntimeMounts } = await import('@/components/appShell/runtime/AuthenticatedAppRuntimeMounts');
 
 afterEach(() => {
@@ -54,9 +56,9 @@ afterEach(() => {
     standardCleanup();
 });
 
-async function renderRootLayout() {
+async function renderRootLayout(credentials?: null) {
     const RootLayout = (await import('@/app/(app)/_layout')).default;
-    const screen = await renderRootLayoutRoute(RootLayout);
+    const screen = await renderRootLayoutRoute(RootLayout, credentials);
     await flushHookEffects();
     return screen;
 }
@@ -68,6 +70,32 @@ describe('RootLayout shell runtimes', () => {
         const screen = await renderRootLayout();
         expect(screen.tree.root.findAllByType(AuthenticatedAppRuntimeMounts.type)).toHaveLength(1);
         expect(screen.tree.root.findAllByType(ActivityBadgeRuntime)).toHaveLength(1);
+    });
+
+    it('shows a notice to a person who is not signed in, such as a cancelled sign-in', async () => {
+        routeState.pathname = '/';
+        routeState.segments = ['(app)'];
+        const screen = await renderRootLayout(null);
+        await act(async () => {
+            publishPresentationNotice({ key: 'oauth-return', severity: 'info', message: 'Sign-in was cancelled.' });
+            await vi.dynamicImportSettled();
+        });
+        expect(screen.getTextContent()).toContain('Sign-in was cancelled.');
+    });
+
+    it('takes a notice the Account had open away when it signs out', async () => {
+        routeState.pathname = '/';
+        routeState.segments = ['(app)'];
+        const screen = await renderRootLayout();
+        await act(async () => {
+            publishPresentationNotice({ key: 'kept', severity: 'info', message: 'Discarded notes.md', sticky: true });
+            await vi.dynamicImportSettled();
+        });
+        expect(screen.getTextContent()).toContain('Discarded notes.md');
+        const RootLayout = (await import('@/app/(app)/_layout')).default;
+        await act(async () => { screen.tree.update(await rootLayoutRouteElement(RootLayout, null)); });
+        await flushHookEffects();
+        expect(readPresentationNotices()).toEqual([]);
     });
 
     it('does not mount shell runtimes on plain web terminal-connect routes', async () => {

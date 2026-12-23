@@ -23,6 +23,7 @@ import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShel
 import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import {
     readPresentationNotices,
+    retirePresentationNotice,
     subscribePresentationNotices,
 } from '@/components/sessions/presentation/presentationNotices';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -137,6 +138,8 @@ function AuthenticatedAppRuntimeMountsGate({
         && !isHomeInventoryDemandOnlyDestination(readCurrentRouteAddress()?.pathname ?? pathname);
     // Leaving independent Settings opens the existing fallback for destinations that rely on it.
     useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], needsLegacyInventoryAdmission);
+    // A signed-out person sees their own notices, never one the Account that just left had open.
+    React.useEffect(() => isAuthenticated ? () => retirePresentationNotice() : undefined, [isAuthenticated]);
     if (windowRole === 'presenter' || isTerminalConnectWebPathname(pathname)) {
         return null;
     }
@@ -147,7 +150,7 @@ function AuthenticatedAppRuntimeMountsGate({
                 isAuthenticated={isAuthenticated}
                 isDesktopShell={isDesktopShell}
             /> : null}
-            {isAuthenticated ? <DeferredPresentationNoticeHost /> : null}
+            <DeferredPresentationNoticeHost />
         </>
     );
 }
