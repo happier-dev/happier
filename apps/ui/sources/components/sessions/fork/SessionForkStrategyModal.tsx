@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
@@ -32,6 +33,9 @@ import {
 export const SESSION_FORK_STRATEGY_MODAL_TEST_ID = 'session-fork-strategy-modal';
 
 const SOURCE_PREVIEW_MAX_CHARS = 120;
+
+/** A choice names what happens next, so a long translation wraps before it is cut. */
+const CHOICE_TITLE_MAX_LINES = 2;
 
 export type SessionForkStrategyModalProps = CustomModalInjectedProps & Readonly<{
     request: SessionForkStrategyRequest;
@@ -73,18 +77,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default(),
         fontSize: 14,
         lineHeight: 20,
-        color: theme.colors.text.secondary,
-    },
-    recommendedPill: {
-        paddingHorizontal: theme.space.s8,
-        paddingVertical: theme.space.s2,
-        borderRadius: 999,
-        backgroundColor: theme.colors.surface.inset,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-    },
-    recommendedPillText: {
-        ...Typography.variant('meta', 'semiBold'),
         color: theme.colors.text.secondary,
     },
     notice: {
@@ -228,12 +220,6 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
         props.navigation.push('/(app)/settings/session/resume');
     }, [onClose, props.navigation]);
 
-    const recommendedPill = (
-        <View style={styles.recommendedPill}>
-            <Text style={styles.recommendedPillText}>{t('session.forking.strategy.recommended')}</Text>
-        </View>
-    );
-
     // The quotation identifies the branch point, but it is user content of
     // unbounded length. The card's shared subtitle has no line clamp, so at 200%
     // dynamic type an unclamped quotation there pushes every strategy below the
@@ -303,11 +289,13 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     subtitle={nativeSubtitle}
                     subtitleLines={0}
                     icon={<Icon name="git-branch" size={20} color={theme.colors.text.secondary} />}
-                    rightElement={bothSameEngineRoutes ? recommendedPill : undefined}
+                    titleLines={CHOICE_TITLE_MAX_LINES}
+                    titleAccessory={bothSameEngineRoutes
+                        ? <StatusPill variant="neutral" hideDot label={t('session.forking.strategy.recommended')} />
+                        : undefined}
                     accessibilityLabel={bothSameEngineRoutes
                         ? `${t('session.forking.strategy.native.title')}. ${t('session.forking.strategy.recommended')}. ${t('session.forking.strategy.native.subtitle')}`
                         : undefined}
-                    keepChevronWithRightElement
                     // The chevron is the promise of forward motion, so only a
                     // route that can actually be taken keeps one.
                     showChevron={nativeAvailable}
@@ -318,6 +306,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                 <Item
                     testID="session-fork-strategy-replay"
                     title={t('session.forking.strategy.replay.title')}
+                    titleLines={CHOICE_TITLE_MAX_LINES}
                     subtitle={replaySubtitle}
                     subtitleLines={0}
                     icon={<Icon name="clock-counter-clockwise" size={20} color={theme.colors.text.secondary} />}
@@ -346,6 +335,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                     <Item
                         testID="session-fork-strategy-configure"
                         title={t('session.forking.strategy.configure.title')}
+                        titleLines={CHOICE_TITLE_MAX_LINES}
                         subtitle={t('session.forking.strategy.configure.subtitle')}
                         subtitleLines={0}
                         icon={<Icon name="sliders-horizontal" size={20} color={theme.colors.text.secondary} />}
