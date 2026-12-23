@@ -5,6 +5,6 @@ import { it, vi } from 'vitest';
 vi.resetModules();
 const { expectColdHomeLaunch } = await import('./coldHomeLaunchTestHarness');
 
-it.each(['refused-paired', 'refused-0.2'] as const)('withdraws an open workspace once its Home refuses the sign-in and its renewal, and keeps the key (%s)', async connection => {
+it.each(['refused-paired', 'refused-0.2', 'refused-key-login-off', 'refused-no-address'] as const)('withdraws an open workspace once its Home refuses the sign-in and its renewal, and keeps the key (%s)', async connection => {
     await expectColdHomeLaunch('home', connection);
 });

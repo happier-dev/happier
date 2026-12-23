@@ -68,9 +68,10 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
 ) {
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'refused-paired' || connection === 'refused-0.2') {
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'refused-paired' || connection === 'refused-0.2'
+        || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -148,10 +149,14 @@ export async function expectColdHomeLaunch(
             token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
             encryption: { publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7)).publicKey).toString('base64'),
                 machineKey: Buffer.alloc(32, 7).toString('base64') }, custody: 'historical' as const }
-        : { token, secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
+        : { token: connection === 'refused-key-login-off' || connection === 'refused-no-address'
+                ? createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'recovery-key-device' }) : token,
+            secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
-    const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2';
+    // This Home offers no sign-in with a recovery key, so a refused one can't be renewed.
+    const keySignInUnavailable = connection === 'refused-key-login-off' || connection === 'refused-no-address';
+    const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2' || keySignInUnavailable;
     let identityReadStarted = false;
     const carrierAcquisitionStarted = createDeferred<void>();
     const carrierVerification = createDeferred<void>();
@@ -288,6 +293,7 @@ export async function expectColdHomeLaunch(
     let encryptedCurrentness: Record<string, unknown> | null = null;
     let socketDials = 0;
     let liveAnswer: ((path: string) => Response) | null = null;
+    let publicFeatures: unknown = null;
     if (firstKey) {
         const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
         encryptedCurrentness = { ...createAccountEncryptionCurrentnessFixtureForCredentials(firstKey.proposedCredentials),
@@ -299,6 +305,7 @@ export async function expectColdHomeLaunch(
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
+        ...(keySignInUnavailable ? { serverIdentityId: `srv_cold_${connection}` } : {}),
         ...(firstKey ? { prepareHome: async (home: Readonly<{ serverUrl: string; id: string }>) => {
             const { TokenStorage, ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS } = await import('@/auth/storage/tokenStorage');
             const { createAccountEncryptionMigrateRequestBindingDigestV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
@@ -330,6 +337,7 @@ export async function expectColdHomeLaunch(
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
             if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential')) return liveAnswer(path);
+            if (publicFeatures && path === '/v1/features') return Response.json(publicFeatures);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
             if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
                 return Response.json({ error: 'unavailable' }, { status: 503 });
@@ -755,6 +763,21 @@ export async function expectColdHomeLaunch(
                         : Response.json({ error: 'unauthorized' }, { status: 401 }));
                     await staysOpen('a renewal that failed');
                     await recheck(() => Response.json({ ok: true }));
+                }
+                if (keySignInUnavailable) {
+                    const describe = (serverIdentityId: string, enabled: boolean) => {
+                        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+                        return { ...features, features: { ...features.features, auth: { ...features.features.auth,
+                            login: { ...features.features.auth.login, keyChallenge: { enabled } } } },
+                        capabilities: { ...features.capabilities, auth: { ...features.capabilities.auth, keyChallenge: { v2: false } } } };
+                    };
+                    // A Home that is still starting doesn't know itself yet, and offers this sign-in a moment later.
+                    // The connection fixture fills in a missing identity, so this answer names one no Home can have.
+                    publicFeatures = describe('still-starting', true);
+                    await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+                    await staysOpen('a Home that is still starting');
+                    await recheck(() => Response.json({ ok: true }));
+                    publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-address');
                 }
                 // Another device revoked this one: the bearer and its renewal are both refused.
                 await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));

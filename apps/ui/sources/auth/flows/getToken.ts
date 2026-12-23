@@ -1,5 +1,5 @@
 import { authChallenge, authChallengeProofV3 } from './challenge';
-import { createAuthenticationFailure, createHomeIdentityMismatchFailure } from './authenticationFailure';
+import { createAuthenticationFailure, createHomeIdentityMismatchFailure, createKeySignInUnavailableFailure } from './authenticationFailure';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 import { encodeBase64 } from '@/encryption/base64';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
@@ -159,7 +159,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
         );
         if (keyChallengeEnabledRaw === false) {
-            throw new Error('Authentication failed: key-challenge login is disabled on this server.');
+            throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
         }
     }
 
@@ -170,7 +170,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         || params.credentialTarget === 'account_directory'
         || params.proofSuite === 'ml-dsa-65';
     if (requireKeyChallengeV2 && !supportsKeyChallengeV2) {
-        throw new Error('Authentication failed: key-challenge v2 is required for Account-bound login.');
+        const message = 'Authentication failed: key-challenge v2 is required for Account-bound login.';
+        // A Home that is still starting has no identity yet and can offer this a moment later.
+        if (!readyServerFeaturesSnapshot || !readObservedServerIdentityId(readyServerFeaturesSnapshot)) throw new Error(message);
+        throw createKeySignInUnavailableFailure(message);
     }
 
     const prepareBody = async (proofSuite: KeyChallengeProofSuite, reuseIssuedChallenge = true): Promise<KeyChallengeAuthRequest> => {

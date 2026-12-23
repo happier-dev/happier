@@ -660,8 +660,18 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
 
     it('fails fast when the Home disables key-challenge login', async () => {
         serve({ '/v1/features': () => jsonResponse({ features: { auth: { login: { keyChallenge: { enabled: false } } } }, capabilities: {} }) });
-        await expect(authenticate()).rejects.toThrow(/key-challenge login is disabled/i);
+        await expect(authenticate()).rejects.toMatchObject({ kind: 'config', code: 'key-sign-in-unavailable' });
         expect(requestedPaths()).toEqual(['/v1/features']);
+    });
+
+    it.each([
+        { name: 'has no address to sign for', serverIdentityId: 'srv_named_home', code: 'key-sign-in-unavailable' },
+        { name: 'is still starting and has not named itself', serverIdentityId: null, code: undefined },
+    ])('tells a setting from an outage when a Home $name', async ({ serverIdentityId, code }) => {
+        serve({ '/v1/features': () => jsonResponse({ features: accountBoundFeatures, capabilities: { serverIdentity: { serverIdentityId } } }) });
+        const failure = await authenticate({ expectedAccountId: 'account-expected', requireKeyChallengeV2: true }).then(() => null, (error: unknown) => error);
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as { code?: string }).code).toBe(code);
     });
 
     it.each([

@@ -33,6 +33,17 @@ export function createHomeIdentityMismatchFailure(): HappyError {
     );
 }
 
+/**
+ * Client-side code for a Home that offers no way to sign in with a recovery key: it turned that sign-in off, or has
+ * no address of its own to sign for. The Home answered, so this is a setting and not an outage. It says nothing about
+ * a bearer that still works, so it is not an `auth` failure.
+ */
+export const KEY_SIGN_IN_UNAVAILABLE_CODE = 'key-sign-in-unavailable';
+
+export function createKeySignInUnavailableFailure(message: string): HappyError {
+    return new HappyError(message, false, { kind: 'config', code: KEY_SIGN_IN_UNAVAILABLE_CODE });
+}
+
 /** Preserve only public error codes, never server diagnostic text. */
 export function createAuthenticationFailure(
     status: number,

@@ -26,6 +26,7 @@ import {
 import { HappyError } from '@/utils/errors/errors';
 import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
+import { KEY_SIGN_IN_UNAVAILABLE_CODE } from '@/auth/flows/authenticationFailure';
 import { Modal } from '@/modal/ModalManager';
 import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -274,7 +275,10 @@ function observeAppliedSignInRefusal(): void {
     checkAppliedSignInRefusal();
 }
 
-/** Whether the Home refuses this sign-in for good: it refused the renewal as well. An outage is not an answer. */
+/**
+ * Whether the Home refuses this sign-in for good: it refused the renewal as well, or offers none for a recovery key.
+ * An outage is not an answer.
+ */
 async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>, credentials: AuthCredentials): Promise<boolean> {
     const target = capturePreparedSyncTarget(snapshot);
     if (!target) return false;
@@ -288,7 +292,7 @@ async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveSer
         });
         return renewed?.token === credentials.token;
     } catch (error) {
-        return error instanceof HappyError && error.status === 401;
+        return error instanceof HappyError && (error.status === 401 || error.code === KEY_SIGN_IN_UNAVAILABLE_CODE);
     }
 }
 
