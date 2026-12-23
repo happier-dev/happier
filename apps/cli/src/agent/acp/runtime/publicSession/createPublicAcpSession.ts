@@ -295,6 +295,8 @@ type ActiveTurn = {
   outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
+  /** Tools whose result this turn already published; a later update of one still belongs to this turn. */
+  settledToolCallIds: Set<string>;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
   failureContinuations: number;
   providerCheckpoint: JsonValue | null;
@@ -1178,7 +1180,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       if (message.callLocalId) {
         if (origin?.childContainer === 'settled') return;
         if (origin?.childContainer) emittedToolCalls.set(message.callLocalId, { ...origin, childContainer: 'settled' });
-        else emittedToolCalls.delete(message.callLocalId);
+        else {
+          emittedToolCalls.delete(message.callLocalId);
+          if (turn && turn.turnId === origin?.turnId) turn.settledToolCallIds.add(message.callLocalId);
+        }
       }
       const toolName = origin?.toolName ?? message.toolName ?? '';
       const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(turnId, message.callId, toolName, undefined);
@@ -1325,7 +1330,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(childContainer ? { childContainer } : {}),
       };
       if (message.localId) {
-        if (existingOrigin ? existingOrigin.turnId !== turnId : message.lateUpdate) return;
+        if (existingOrigin ? existingOrigin.turnId !== turnId
+          : message.lateUpdate && !turn?.settledToolCallIds.has(message.localId)) return;
         emittedToolCalls.set(message.localId, origin);
       }
       if (subagentSidechainId) {
@@ -1666,7 +1672,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(inheritedAuthority ? { causalPermissionAuthority: inheritedAuthority } : {}),
         ...parent, delivery: cause?.parent.delivery ?? 'newTurn',
         turnId: randomUUID(), cancelCause: null, submissionSettled: true,
-        assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0, providerCheckpoint: null,
+        assistantSegmentText: '', assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0, providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
       activeTurn = turn;
@@ -2958,6 +2964,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         submissionSettled: false,
         assistantSegmentText: '',
         assistantTurnText: '',
+        settledToolCallIds: new Set(),
         failureContinuations: 0,
         providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
@@ -3429,7 +3436,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // host's turn invariant maps it onto the Session turn that runner admitted.
     if (request.kind === 'resume' && backend.hasResumedHeldPrompt() && !activeTurn) {
       const turn: ActiveTurn = { turnId: randomUUID(), delivery: 'newTurn', cancelCause: null,
-        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', failureContinuations: 0,
+        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0,
         providerCheckpoint: null, providerCheckpointAmbiguous: false };
       activeTurn = turn;
       publish({ kind: 'turn-start', turnId: turn.turnId, startedBy: 'provider' });
