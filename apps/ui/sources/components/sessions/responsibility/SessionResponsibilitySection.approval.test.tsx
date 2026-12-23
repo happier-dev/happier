@@ -16,7 +16,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -252,7 +252,7 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         disposeRestoredAccount = null;
     });
 
-    async function openPendingAssignment(tablet: boolean, terminal = false) {
+    async function openPendingAssignment(tablet: boolean, terminal: boolean) {
         layout.tablet = tablet;
         const serverId = await addResponsibilityHome(terminal);
         const { screen, rowNode, controller } = await renderAssignment(serverId);
@@ -270,12 +270,23 @@ describe('responsibility assignment awaiting its required confirmation', () => {
             expect(screen.findHostByTestId('responsibility-main')!.props.pointerEvents).toBe('none');
         }
         await screen.pressByTestIdAsync(choice);
-        const approval = await storedApproval(serverId, controller);
-        return { serverId, screen, rowNode, controller, approval };
+        return { serverId, screen, rowNode, controller };
     }
 
     it.each([['compact', false], ['anchored', true]] as const)('publishes the %s picker approval only while its Review control is mounted', async (_host, tablet) => {
-        const { serverId, screen, approval } = await openPendingAssignment(tablet, true);
+        const { serverId, screen, controller } = await openPendingAssignment(tablet, true);
+        const approval = await storedApproval(serverId, controller);
+        expect(approval.request).toMatchObject({
+            status: 'open',
+            actionId: 'session.responsibility.set',
+            actionArgs: { sessionId: SESSION_ID, responsibleAccountId: 'account-bob' },
+        });
+        expect(controller().pendingApproval).toMatchObject({ artifactId: approval.id, serverId });
+        expect(controller().pending).toBe(true);
+        // One approval at a time: a second intent is held, not a second request.
+        await act(async () => { expect(await controller().setResponsibleAccount('account-carol')).toBe(false); });
+        expect(harness.artifacts(serverId).list()).toHaveLength(1);
+        expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(0);
         expect(screen.findByTestId('session-responsibility-approval')).not.toBeNull();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
@@ -299,47 +310,22 @@ describe('responsibility assignment awaiting its required confirmation', () => {
             .toMatchObject({ ok: false });
     });
 
-    it.each([['compact', false], ['anchored', true]] as const)('returns from the %s picker to an accessible approval and settles once', async (_host, tablet) => {
-        const { serverId, screen, rowNode, controller, approval } = await openPendingAssignment(tablet);
-        expect(approval.request).toMatchObject({
-            status: 'open',
-            actionId: 'session.responsibility.set',
-            actionArgs: { sessionId: SESSION_ID, responsibleAccountId: 'account-bob' },
-        });
-        await waitForHomeGovernance(() => {
-            expect(controller().pendingApproval).toMatchObject({ artifactId: approval.id, serverId });
-            expect(controller().pending).toBe(true);
-        });
+    it.each([['compact', false], ['anchored', true]] as const)('returns from the %s picker to its confirmation and settles once', async (_host, tablet) => {
+        const confirmation = holdNativeConfirmation();
+        const { serverId, screen, rowNode, controller } = await openPendingAssignment(tablet, false);
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+        expect(controller().pending).toBe(true);
         // Nothing committed: the row still names the committed assignee.
         expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(0);
         expect(screen.findByTestId('session-responsibility-value')!.props.children).toBe('Alice');
-        expect(screen.findByTestId('session-responsibility-approval')).not.toBeNull();
-        expect(screen.findByTestId('session-responsibility-step')).toBeNull();
-        expect(screen.findByTestId('session-responsibility-picker-anchored')).toBeNull();
-        expect(screen.findHostByTestId('responsibility-main')!.props.pointerEvents).toBe('auto');
-        expect(screen.findHostByTestId('responsibility-main')!.props['aria-hidden']).not.toBe(true);
-        if (!tablet) expect(rowNode.focus).toHaveBeenCalled();
 
-        // One approval at a time: a second intent is held, not a second request.
+        // One confirmation at a time: a second intent is held, not a second question.
         await act(async () => { expect(await controller().setResponsibleAccount('account-carol')).toBe(false); });
-        expect(harness.artifacts(serverId).list()).toHaveLength(1);
+        expect(confirmation.presented).toHaveLength(1);
+        // The person's own press is answered here; nothing waits in the Inbox.
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
 
-        await screen.pressByTestIdAsync('session-responsibility-approval');
-        expect(routerPush).toHaveBeenCalledWith(`/inbox/approvals/${approval.id}?serverId=${serverId}`);
-
-        // The Inbox approves: its replay is the one assignment on the Home.
-        harness.answer(serverId, RESPONSIBILITY_SET_PATH, {
-            body: {
-                changed: true,
-                responsibleAccountId: 'account-bob',
-                responsibleAccount: summary('account-bob', 'Bob', 'bob'),
-                autoFollowed: false,
-            },
-        });
-        await expect(decideApprovalAsInbox(serverId, approval.id, 'approve')).resolves.toMatchObject({
-            ok: true, result: { status: 'executed' },
-        });
-
+        await act(async () => { confirmation.settle(true); });
         await waitForHomeGovernance(() => {
             expect(screen.findByTestId('session-responsibility-value')!.props.children).toBe('Bob');
             expect(screen.findByTestId('session-responsibility-approval')).toBeNull();
@@ -349,21 +335,25 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(1);
         expect(screen.findByTestId('session-responsibility-step')).toBeNull();
         expect(screen.findByTestId('session-responsibility-picker-anchored')).toBeNull();
+        expect(screen.findHostByTestId('responsibility-main')!.props.pointerEvents).toBe('auto');
+        expect(screen.findHostByTestId('responsibility-main')!.props['aria-hidden']).not.toBe(true);
+        if (!tablet) expect(rowNode.focus).toHaveBeenCalled();
     });
 
     it.each([
         [404, 'session_access_session_not_found', 'not-found', 'read_only'],
         [403, 'session_access_authentication_required', 'session_access_authentication_required', 'editable'],
-    ] as const)('honors a typed detail denial after an unknown approved mutation: %s %s', async (status, code, failure, availability) => {
+    ] as const)('honors a typed detail denial after an unknown confirmed mutation: %s %s', async (status, code, failure, availability) => {
         const serverId = await addResponsibilityHome();
         const { screen, controller } = await renderAssignment(serverId);
         await act(async () => { await controller().loadCandidates(); });
         expect(controller().candidates.candidates.map(candidate => candidate.accountId)).toEqual(['account-bob']);
-        await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
-        const approval = await storedApproval(serverId, controller);
+        const confirmation = holdNativeConfirmation();
+        confirmation.settle(true);
         harness.answer(serverId, RESPONSIBILITY_SET_PATH, { dispatchThenFail: true });
         harness.answer(serverId, `/v2/sessions/${SESSION_ID}?accessProjectionVersion=1`, { status, body: { error: code } });
-        await decideApprovalAsInbox(serverId, approval.id, 'approve');
+        await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
+        expect(confirmation.presented).toHaveLength(1);
         await waitForHomeGovernance(() => {
             expect(controller().pending).toBe(false);
             expect(controller().failure).toBe(failure);
@@ -373,7 +363,7 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(1);
         if (availability === 'read_only') {
             await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
-            expect(harness.artifacts(serverId).list()).toHaveLength(1);
+            expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(1);
         } else {
             // Authentication loss is recoverable, unlike final access loss:
             // reopening shows its typed explanation and no private candidates.
@@ -395,20 +385,16 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         }
     });
 
-    it('releases the wait without changing anything when the approval is declined', async () => {
+    it('releases the wait without changing anything when the confirmation is declined', async () => {
         const serverId = await addResponsibilityHome();
         const { screen, controller } = await renderAssignment(serverId);
 
+        const confirmation = holdNativeConfirmation();
+        confirmation.settle(false);
         await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
-        const approval = await storedApproval(serverId, controller);
-        await waitForHomeGovernance(() => expect(controller().pendingApproval).not.toBeNull());
-
-        await expect(decideApprovalAsInbox(serverId, approval.id, 'reject')).resolves.toMatchObject({ ok: true });
-        await waitForHomeGovernance(() => {
-            expect(controller().pendingApproval).toBeNull();
-            expect(controller().pending).toBe(false);
-            expect(screen.findByTestId('session-responsibility-approval')).toBeNull();
-        });
+        expect(confirmation.presented).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(controller().pending).toBe(false));
+        expect(controller().pendingApproval).toBeNull();
         expect(controller().failure).toBeNull();
         expect(harness.requestsFor(RESPONSIBILITY_SET_PATH)).toHaveLength(0);
         expect(screen.findByTestId('session-responsibility-value')!.props.children).toBe('Alice');

@@ -1,3 +1,4 @@
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const kvStore = vi.hoisted(() => new Map<string, string>());
@@ -202,12 +203,12 @@ describe('responsibility exact Account authority', () => {
         });
     });
 
-    it('routes an assignment configured to Ask to a typed pending outcome, never a committed assignment', async () => {
+    it('reports a declined Ask confirmation as the person\'s own answer and sends nothing', async () => {
         const home = await upsertServerProfile({ serverUrl: 'https://responsibility.example', name: 'Home' });
         await setActiveServerId(home.id, { scope: 'device' });
         getCredentialsForServerUrlMock.mockResolvedValue({ token: tokenForSub('account-1') });
         // This Action's default is direct user confirmation. Ask is the explicit
-        // user preference that routes the intent to a deferred approval Artifact.
+        // user preference that asks in place before the press takes effect.
         const settings = settingsParse({ ...settingsDefaults, actionsSettingsV1: { v: 1, actions: {
             'session.responsibility.set': { approvalRequiredSurfaces: ['ui'] },
         } } });
@@ -245,16 +246,16 @@ describe('responsibility exact Account authority', () => {
             return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
 
-        // The deferred Action has not committed anything: the caller must learn
-        // that, keep the approval identity, and never parse the custody result
-        // as an authoritative assignment.
+        const confirmation = holdNativeConfirmation();
+        confirmation.settle(false);
         await expect(setSessionResponsibleAccount(scope, {
             sessionId: 'session-1',
             responsibleAccountId: 'account-2',
         }, { availability: 'available' })).rejects.toMatchObject({
-            failure: 'approval-pending',
+            failure: 'declined',
         });
-        expect(artifacts.list()).toHaveLength(1);
+        expect(confirmation.presented).toHaveLength(1);
+        expect(artifacts.list()).toHaveLength(0);
         expect(runtimeFetchMock.mock.calls.some(([input]) =>
             String(input).includes('/v2/sessions/responsibility/'))).toBe(false);
     });

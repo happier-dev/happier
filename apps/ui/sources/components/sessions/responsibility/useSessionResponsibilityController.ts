@@ -20,7 +20,6 @@ import {
 import { storage, useSessionListRowSelector } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type SessionResponsibilityAvailability =
     /** No cached scoped Session exists yet; preserve the section's row geometry. */
@@ -73,9 +72,8 @@ const NO_APPROVAL_REFRESH = () => {};
  * outcomes a direct execution uses.
  */
 function readApprovalSettlementFailure(code: string): SessionResponsibilityMutationFailure | null {
-    if (isActionApprovalDeclinedErrorCode(code)) return null;
-    if (code === 'approval_execution_outcome_unknown' || code === 'outcome_unknown') return 'unknown';
-    return readResponsibilityFailureCode(code);
+    const failure = readResponsibilityFailureCode(code);
+    return failure === 'declined' ? null : failure;
 }
 
 const EMPTY_CANDIDATES: SessionResponsibilityCandidatesState = {
@@ -381,6 +379,7 @@ export function useSessionResponsibilityController(
         } catch (error) {
             if (!isMutationCurrent()) return false;
             const failureKind = error instanceof SessionResponsibilityError ? error.failure : 'unknown';
+            if (failureKind === 'declined') return false;
             const pendingIdentity = error instanceof SessionResponsibilityError ? error.approval : null;
             if (failureKind === 'approval-pending' && pendingIdentity) {
                 // The canonical Action policy routed this intent to an approval

@@ -29,6 +29,7 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 vi.mock('react-native-safe-area-context', () => ({
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
     initialWindowMetrics: { insets: { top: 22, bottom: 0, left: 0, right: 0 } },
+    SafeAreaInsetsContext: React.createContext(null),
 }));
 
 vi.mock('react-native-keyboard-controller', () => ({
@@ -41,16 +42,8 @@ vi.mock('react-native-keyboard-controller', () => ({
 }));
 
 vi.mock('react-native-reanimated', async () => {
-    const React = await import('react');
-    return {
-        __esModule: true,
-        default: {
-            View: (props: any) => React.createElement('AnimatedView', props, props.children),
-            ScrollView: (props: any) => React.createElement('AnimatedScrollView', props, props.children),
-        },
-        useAnimatedStyle: (fn: any) => fn(),
-        useSharedValue: (initial: any) => ({ value: initial }),
-    };
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedModuleMock();
 });
 
 describe('AgentContentView safe area', () => {

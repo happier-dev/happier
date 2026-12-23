@@ -1,6 +1,7 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1, SessionResponsibilityCandidatesResponseSchema, SetSessionResponsibilityResponseSchema, type SessionResponsibilityCandidatesResponse, type SessionResponsibilityCandidatePurposeV1, type SetSessionResponsibilityResponse } from '@happier-dev/protocol/sessions/access/sessionResponsibilityV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -20,7 +21,8 @@ import { readSessionAccessHttpFailureCode, SessionAccessApiError } from './sessi
  * sharing is unavailable there): the section hides rather than claiming
  * "No one". `approval-pending` is the Action policy routing this
  * intent to an approval Artifact: nothing committed, and the Artifact — not a
- * retry — settles it. `unknown` covers transport loss where the commit outcome
+ * retry — settles it. `declined` is the person's own No to the confirmation:
+ * nothing was sent and nothing failed. `unknown` covers transport loss where the commit outcome
  * cannot be proven; the controller reconciles canonical Session state before
  * retry.
  */
@@ -29,6 +31,7 @@ export type SessionResponsibilityMutationFailure =
     | 'not-found'
     | 'assignee-unavailable'
     | 'approval-pending'
+    | 'declined'
     | 'session_access_authentication_required'
     | 'session_access_authentication_unavailable'
     | 'unsupported'
@@ -111,6 +114,7 @@ function readAvailability(options: SessionResponsibilityRequestOptions): Session
  * failure alike.
  */
 export function readResponsibilityFailureCode(code: string, status?: number): SessionResponsibilityMutationFailure {
+    if (isActionApprovalDeclinedErrorCode(code)) return 'declined';
     if (code === 'session_access_authentication_required'
         || code === 'session_access_authentication_unavailable') {
         return code;
