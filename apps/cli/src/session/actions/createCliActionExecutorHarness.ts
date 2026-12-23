@@ -335,6 +335,48 @@ export function createCliActionExecutorHarness(
   const runOnCapturedHome = <T>(run: () => T): T => params.serverHttpBaseUrl
     ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
     : run();
+  const missingRequesterApprovalCustody = () => createActionExecuteFailureError({ ok: false,
+    errorCode: 'requester_context_unavailable', error: 'requester_context_unavailable', effectAttempted: false });
+  const signedAccountApprovalStore = (
+    binding: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>['binding'],
+    context: ActionExecutorContext | undefined,
+    creating: boolean,
+  ) => {
+    const fullRequester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+    const requester = fullRequester ?? readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization);
+    if (!requester) return null;
+    const mode = binding.accountEncryptionMode;
+    if (creating && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
+      if (requester.credentials.encryption?.type === 'dataKey') {
+        const errorCode = 'requester_account_material_unavailable';
+        throw createActionExecuteFailureError({ ok: false, errorCode, effectAttempted: false,
+          error: 'Request approval again from the requester’s device to refresh its Account credentials.',
+          failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode, httpStatus: null,
+            nativeErrorReason: REQUESTER_READMISSION_REQUIRED_REASON_V1 },
+        });
+      }
+      // Token-only requesters cannot seal an Ask on this Machine.
+      throw createActionExecuteFailureError({
+        ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
+        effectAttempted: false,
+      });
+    }
+    const store = createCliApprovalsArtifactStore({
+      credentials: requester.credentials, serverId: params.serverId,
+      serverIdentityId: requester.authorization.binding.serverIdentityId,
+      serverHttpBaseUrl: requester.serverHttpBaseUrl,
+      ...(fullRequester ? { operationContext: fullRequester.savedSecretOperationContext } : {}),
+      resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+      ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
+    });
+    return {
+      ...store,
+      approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
+      approvalsReadContinuation: (args: Parameters<typeof store.approvalsReadContinuation>[0]) =>
+        runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsReadContinuation(args)),
+      approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsUpdate(args)),
+    };
+  };
   const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {
     const { request } = args;
     const origin = request.v === 2 && !isHistoricalPublishApprovalRequestV2(request) ? request.executionOriginV1 : null;
@@ -342,42 +384,9 @@ export function createCliActionExecutorHarness(
     const binding = authorization?.binding;
     if (binding && 'authentication' in binding && (!('artifactId' in args)
       || args.expectedStatus === 'open' && isUnansweredSessionSecretTargetFailureV1(request))) {
-      const fullRequester = readRequesterAccountActionContext(args.context?.externalActionExecutionAuthorization);
-      const requester = fullRequester ?? readRequesterAccountActionTransportContext(args.context?.externalActionExecutionAuthorization);
-      if (!requester) {
-        if (binding.accountId === binding.custodianAccountId) return null;
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_context_unavailable',
-          error: 'requester_context_unavailable', effectAttempted: false });
-      }
-      const mode = binding.accountEncryptionMode;
-      if (!('artifactId' in args) && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
-        if (requester.credentials.encryption?.type === 'dataKey') {
-          const errorCode = 'requester_account_material_unavailable';
-          throw createActionExecuteFailureError({ ok: false, errorCode, effectAttempted: false,
-            error: 'Request approval again from the requester’s device to refresh its Account credentials.',
-            failureCause: { phase: 'approval.artifact_create', errorClass: 'Error', errorCode, httpStatus: null,
-              nativeErrorReason: REQUESTER_READMISSION_REQUIRED_REASON_V1 },
-          });
-        }
-        // Token-only requesters cannot seal an Ask on this Machine.
-        throw createActionExecuteFailureError({
-          ...createApprovalNotSupportedFailureV1(APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired),
-          effectAttempted: false,
-        });
-      }
-      const store = createCliApprovalsArtifactStore({
-        credentials: requester.credentials, serverId: params.serverId,
-        serverIdentityId: requester.authorization.binding.serverIdentityId,
-        serverHttpBaseUrl: requester.serverHttpBaseUrl,
-        ...(fullRequester ? { operationContext: fullRequester.savedSecretOperationContext } : {}),
-        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
-        ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
-      });
-      return {
-        ...store,
-        approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
-        approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsUpdate(args)),
-      };
+      const store = signedAccountApprovalStore(binding, args.context, !('artifactId' in args));
+      if (!store && binding.accountId !== binding.custodianAccountId) throw missingRequesterApprovalCustody();
+      return store;
     }
     const patBinding = binding && 'credentialId' in binding ? binding : null;
     if (patBinding && (!params.credentials || patBinding.accountId !== readAccountIdFromToken(params.credentials.token))) {
@@ -444,8 +453,15 @@ export function createCliActionExecutorHarness(
   if (originalReadContinuation) {
     rawDeps.approvalsReadContinuation = async args => {
       const { context } = args;
-      if (context.surface !== 'cli' || context.externalActionCredential
-        || context.externalActionExecutionAuthorization) return null;
+      if (context.externalActionCredential) return null;
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      if (binding) {
+        if (!('authentication' in binding)) return null;
+        const store = signedAccountApprovalStore(binding, context, false);
+        if (!store) throw missingRequesterApprovalCustody();
+        return store.approvalsReadContinuation(args);
+      }
+      if (context.surface !== 'cli') return null;
       return runOnCapturedHome(() => originalReadContinuation(args));
     };
   }

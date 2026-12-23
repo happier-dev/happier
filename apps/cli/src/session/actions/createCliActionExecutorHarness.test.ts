@@ -24,7 +24,8 @@ import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
-import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { requesterAccountEncryptionMode, requesterActionContext,
+  type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import type { ActionExecutorContext, ActionExecutorDeps, ApprovalRequestV1, ApprovalRequestV2 } from '@happier-dev/protocol';
 import * as persistence from '@/persistence';
@@ -1412,6 +1413,70 @@ describe('createCliActionExecutorHarness', () => {
       await pending.catch(() => undefined);
     }
   });
+  it('reopens a remote second-opinion approval with its requesting Account on a guest Machine', async () => {
+    const home = 'https://requester-approval-home.example.test';
+    const accountId = 'reviewer-requester';
+    const custodianAccountId = 'installed-custodian';
+    const serverIdentityId = 'srv_approval_home';
+    const credentialsFor = (subject: string) => ({
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`,
+      encryption: null,
+    });
+    const requester = credentialsFor(accountId);
+    const installed = credentialsFor(custodianAccountId);
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId, serverId: serverIdentityId });
+    app.get('/v1/features', async () => features);
+    registerPlainArtifactRoutes(app, accountId);
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
+    try {
+      const occurrence = 'one second opinion for this question and reviewer';
+      const actionId = 'session.spawn_new';
+      const store = createCliApprovalsArtifactStore({ credentials: requester, serverId: 'home',
+        serverIdentityId, serverHttpBaseUrl: home, getAccountEncryptionMode: async () => 'plain' });
+      const seeded = await runWithServerHttpBaseUrl(home, async () => {
+        const { sourceId } = await store.approvalsReadContinuation({
+          accountId, actionId, occurrence, context: { surface: 'cli' },
+        });
+        return await store.approvalsCreate({ continuationSourceId: sourceId,
+          request: ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'agent' }, actionId, actionArgs: {}, summary: 'Start reviewer',
+            executionOriginV1: { v: 1, actionId, requestId: sourceId, accountId, serverId: 'home',
+              serverIdentityId, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' } },
+            decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+            execution: { ok: true, executedAtMs: 3, result: { sessionId: 'recorded-reviewer' } },
+          }),
+        });
+      });
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-second-opinion',
+        binding: { accountId, custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain', serverIdentityId, actionId: 'discussion.second_opinion.start',
+          requestId: 'remote-second-opinion', machineId: 'guest', installationId: 'guest-installation',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'guest' } },
+      });
+      // The signed invocation already arrived on the Machine. Place its authenticated transport
+      // at the host boundary and keep the CLI store, artifact identity and owner read real.
+      const transport = { authorization, credentials: requester, serverHttpBaseUrl: home,
+        isCurrent: async () => true, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext;
+      const admitted = Object.defineProperty({ ...authorization }, 'requesterAccountProjection',
+        { value: { [requesterActionContext]: transport } });
+      const harness = createCliActionExecutorHarness({ credentials: installed, token: installed.token,
+        sessionId: 'source', serverId: 'home', serverIdentityId, serverHttpBaseUrl: home, mode: 'plain', ctx: null });
+      const read = harness.deps.approvalsReadContinuation;
+      if (!read) throw new Error('Expected the composed CLI approval store');
+      const context = { surface: 'agent' as const, externalActionExecutionAuthorization: admitted };
+      await expect(read({ accountId, actionId, occurrence, context })).resolves.toMatchObject({
+        artifactId: seeded.artifactId, request: { status: 'executed',
+          execution: { ok: true, result: { sessionId: 'recorded-reviewer' } } },
+      });
+      await expect(read({ accountId: custodianAccountId, actionId, occurrence, context }))
+        .rejects.toMatchObject({ errorCode: 'credential_scope_denied' });
+      await expect(read({ accountId, actionId, occurrence,
+        context: { ...context, externalActionExecutionAuthorization: authorization } }))
+        .rejects.toMatchObject({ errorCode: 'requester_context_unavailable' });
+    } finally { restoreHttp(); await app.close(); }
+  });
+
   it('observes a requester-owned PAT approval through signed Artifact receipts without claiming its decision', async () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     const artifactId = 'pat-setup-approval';
