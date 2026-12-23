@@ -1906,7 +1906,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await openAreas();
         const items = menu().props.items as ReadonlyArray<{ id: string; rightElement?: React.ReactElement<{ children: string }> }>;
         expect(Object.fromEntries(items.map(item => [item.id, item.rightElement?.props.children ?? null])))
-            .toEqual({ committed: included, uncommitted: pending, all: both, branch: null });
+            .toEqual({ committed: included, uncommitted: pending, all: both, branch: null, commit: null });
         await act(async () => menu().props.onSelect('all'));
         expect(screen.getTextContent()).toContain(both);
         await openAreas();

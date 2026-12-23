@@ -1399,12 +1399,12 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return parsed.success ? [parsed.data] : [];
         });
         // Comparing with a commit asks the action's own base-commit field, the one input that names it (plan 04 §D).
-        const commit = options.fields.some(field => field.path === 'base.baseCommit')
-            ? { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') } : null;
+        // The field shows only once a commit is the base, so it can't decide whether to offer that choice.
+        const commit = { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') };
         return { options: subjects as readonly ReviewChangeType[], changes: branchFacts.changes, commit,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
     }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, capturedScopeLabel, capturedScopeDetail,
-        intent, options.fields, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
+        intent, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
     // The sheet draws no composer input: step Focus is its one focus input. The composer stays the submission owner,
     // and a step without its own Focus gets the start's default instructions (U8 R2 E1).
     const startFromFooter = useEventCallback(() => {
