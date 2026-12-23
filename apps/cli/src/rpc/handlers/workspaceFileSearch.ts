@@ -1,3 +1,4 @@
+import { clearTimeout, setTimeout } from 'node:timers';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { z } from 'zod/mini';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';

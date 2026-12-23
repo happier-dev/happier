@@ -3392,9 +3392,10 @@ export class ApiMachineClient {
                 || !await this.isNativeWorkspaceHomeCurrent(serverId, context)) {
                 return { ok: false, errorCode: 'target_unavailable', error: 'Workspace replacement target is unavailable' };
             }
+            const deadlineAtMs = (context as RpcActionExecutorContext).deadlineAtMs;
             return previewWorkspaceFileReplace(request, this.machineRpcWorkingDirectory, this.filesystemAccessPolicy, {
                 signal: context.signal,
-                ...(context.deadlineAtMs === undefined ? {} : { deadlineAtMs: context.deadlineAtMs }),
+                ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
             });
         };
     }

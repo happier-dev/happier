@@ -1,5 +1,6 @@
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createHash } from 'node:crypto';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';
 import { resolveBackgroundSearchThreadCount } from '@/processes/backgroundProcessPriority';
 import { computeFileReplacement, decodeReplaceFileText } from '@happier-dev/protocol/machines/workspaceFilesReplace';
