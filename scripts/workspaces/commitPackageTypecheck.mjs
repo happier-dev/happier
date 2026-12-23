@@ -4767,6 +4767,28 @@ export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bu
 }
 
 /**
+ * A landed caller can name a member whose implementation was left uncommitted in the shared checkout. Its runtime
+ * effect is silent: an ignored option or an undefined function. Returns the uncommitted files that add the name.
+ */
+function uncommittedImplementations({ repo, git, head, rows }) {
+  const names = new Map(rows.map(row => [row, /^(?:Property|Cannot find name) .*?'(\w+)'|, (?:and|but) '(\w+)' does not exist/u.exec(row.text)?.slice(1).find(Boolean)]));
+  const found = new Map();
+  if (![...names.values()].some(Boolean)) return () => [];
+  let file;
+  for (const line of git(['diff', '--no-ext-diff', '--no-renames', '-U0', head, '--', ':(glob)**/*.ts', ':(glob)**/*.tsx']).split('\n')) {
+    if (line.startsWith('+++ ')) file = line.startsWith('+++ b/') && !/\.(?:test|spec|generated)\./u.test(line) ? line.slice(6) : undefined;
+    else if (file && line.startsWith('+')) for (const [name] of line.matchAll(/\w+/gu)) found.set(name, (found.get(name) ?? new Set()).add(file));
+  }
+  const missingAtHead = (name, path) => !new RegExp(`\\b${name}\\b`, 'u').test(readBlobs(repo, [`${head}:${path}`])[0] ?? '');
+  return row => {
+    const name = names.get(row);
+    const files = [...(found.get(name) ?? [])].filter(path => path !== row.file && missingAtHead(name, path));
+    // A name added in many files is a common word, not evidence.
+    return files.length <= 3 ? files.map(path => ({ name, path })) : [];
+  };
+}
+
+/**
  * Compare the TypeScript changed since the last completed verdict, and its direct importers, at one exact HEAD.
  * Commits that land meanwhile are covered by the next comparison, never by one of their own. The full package and
  * app sweep takes hours and still covers importers reached only through barrels.
@@ -4804,21 +4826,26 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
   if (hasGlobalDiagnostic(result.fresh)) {
     return incomplete(formatRollingDiagnostic(result.fresh.find(row => row.file === '<global>')));
   }
-  const findings = [...result.fresh.map(row => ({ file: row.file, text: formatRollingDiagnostic(row) })),
+  const findings = [...result.fresh.map(row => ({ file: row.file, row, text: formatRollingDiagnostic(row) })),
     ...result.unowned.map(file => ({ file, text: `${file}: source has no compiler project` }))];
   append(findings.length ? 'RED' : 'GREEN', `new=${findings.length} roots=${result.roots}`);
   for (const { text } of findings) log(`[rolling-types] ${head} ${text}`);
   const byCommit = Map.groupBy(findings, ({ file }) =>
     git(['--literal-pathspecs', 'log', '--first-parent', '--format=%H', `${base}..${head}`, '--', file]).split('\n')[0]);
   try {
+    const uncommitted = uncommittedImplementations({ repo, git, head, rows: result.fresh });
     for (const [commit, items] of byCommit) {
+      const halves = [...new Map(items.flatMap(({ row }) => row ? uncommitted(row).map(half => ({ ...half, row })) : [])
+        .map(half => [`${half.name}\0${half.path}`, half])).values()];
       const lane = commit ? commitLane(git, commit) : undefined;
       await postRollingVerdict({ repo, git, head, kind: 'type errors', status: 'RED', noticeRevision: commit || head, lane, post,
-        rows: items.map(({ text }) => text), subject: `${items.length} new type error(s) at ${head.slice(0, 11)}`,
+        rows: items.map(({ text }) => text), subject: halves.length ? `Your commit calls code that is not on v0.3: ${halves[0].name}`
+          : `${items.length} new type error(s) at ${head.slice(0, 11)}`,
         body: [
           `- ${lane ? `${lane}: fix forward` : `${ROLLING_NOTICE_OWNER}: route for a fix forward`}. Checked HEAD ${head}; ${base} does not have these errors.`,
           commit ? `- Last change to these files in that range: ${inlineCode(commit.slice(0, 11))} (${git(['log', '-1', '--format=%an, "%s"', commit]).trim()}).`
             : '- No commit in that range changed these files, so a source they import did.',
+          ...halves.slice(0, 8).map(({ name, path, row }) => `- ${inlineCode(`${row.file}:${row.line}`)} uses ${inlineCode(name)}, which exists only as an uncommitted change in ${inlineCode(path)}. Land that change too, or remove the use.`),
           ...items.slice(0, 8).map(({ text }) => `  - ${text}`),
           ...(items.length > 8 ? [`  - ${items.length - 8} more in ${inlineCode('runs/rolling.log')}`] : []),
         ].join('\n') });

@@ -4515,6 +4515,29 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.equal(posts.length, 2);
 });
 
+test('rolling types names the uncommitted file a landed caller depends on', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const owner = 'packages/protocol/src/index.ts';
+  const caller = 'packages/sdk/src/index.ts';
+  await commit(owner, 'export const known = 1;\nexport const value = 1;', 'chore: owner');
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const head = await commit(caller, 'export const value = 2;', 'fix: call the option\n\nLane: LANE-A');
+  await writeFile(join(repo, owner), 'export const known = 1; // known\nexport const value = 1;\nexport const spare = 2;\n');
+  const posts = [];
+  const row = (name, line) => ({ file: caller, line, column: 1, code: 2353,
+    text: `Object literal may only specify known properties, and '${name}' does not exist in type 'Options'.` });
+  assert.equal(await rollingTypesPass({ repo, env, head, post: entry => posts.push(entry), log: () => {},
+    compare: async () => ({ fresh: [row('spare', 4), row('known', 5), row('absent', 6)], unowned: [], roots: 1 }) }), 10);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], / → LANE-A — URGENT — .*spare/u);
+  assert.ok(posts[0].includes(`\`${caller}:4\``) && posts[0].includes(`uncommitted change in \`${owner}\``), posts[0]);
+  assert.equal(posts[0].match(/uncommitted change in/gu).length, 1, 'a name already on v0.3, or found nowhere, is an ordinary error');
+});
+
 test('the rolling types command records a verdict line for its exact HEAD', { skip: process.platform !== 'linux' }, async t => {
   const { repo, commit } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
