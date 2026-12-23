@@ -502,10 +502,15 @@ describe('captured usage query projection', () => {
         const queries = [query, breakdown, timeline];
         const priceCatalog = { fetchEnabled: false, stored: null };
         const rows = Array.from({ length: 256 }, (_, index) => ({
-            ...row(String(index), 1, null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
+            ...row(String(index), 1, index === 0 ? { accountingSubject: subject,
+                usageAccounting: { path: 'native', status: 'available' } } : null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
             costSource: 'provider_reported',
         }));
-        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined };
+        // Each coverage fold looks up its one native source once. V8's call counter can report that single fold twice.
+        const completeKeys = new Set<string>();
+        const coverageFolds = vi.spyOn(completeKeys, 'has');
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined,
+            nativeCoverage: { accountId: 'account', completeKeys } };
         const inspector = new InspectorSession();
         inspector.connect();
         try {
@@ -525,7 +530,7 @@ describe('captured usage query projection', () => {
             }
             expect(callCount('createUsageCostPartitionAccumulator'), 'the selected-money owner actually ran').toBeGreaterThan(0);
             expect({
-                populationFolds: callCount('projectUsageCoverageEvidence', 'projectUsageCoverageEvidence'),
+                populationFolds: coverageFolds.mock.calls.length,
                 bucketPartitions: callCount('groupUsageTimelineContributions', 'usageLeaderProjection'),
             }, 'compact series, ranking, and timeline share the admitted population and priced buckets')
                 .toEqual({ populationFolds: 1, bucketPartitions: 1 });
