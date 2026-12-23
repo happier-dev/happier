@@ -897,7 +897,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.goal.set",
   "session.handoff",
   "session.handoff.prepare_target.resume",
-  "session.hooks.manage",
   "session.input.handoff",
   "session.instructions.set",
   "session.list.view.reset",
@@ -3847,9 +3846,6 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly history: Readonly<{
       readonly get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.history.get">>;
-    }> ;
-    readonly hooks: Readonly<{
-      readonly manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.hooks.manage">>;
     }> ;
     readonly input: Readonly<{
       readonly handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.input.handoff">>;
@@ -7599,9 +7595,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         history: {
           get: (input: PublicActionInputById["session.history.get"], options?: ActionExecutionOptions) => execute("session.history.get", input, options),
-        },
-        hooks: {
-          manage: (input: PublicActionInputById["session.hooks.manage"], options?: ActionExecutionOptions) => execute("session.hooks.manage", input, options),
         },
         input: {
           handoff: (input: PublicActionInputById["session.input.handoff"], options?: ActionExecutionOptions) => execute("session.input.handoff", input, options),
