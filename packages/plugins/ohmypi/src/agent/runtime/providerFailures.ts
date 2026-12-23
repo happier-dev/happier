@@ -1,8 +1,5 @@
 import { buildQualifiedPluginContributionKey, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import {
-  buildAgentProviderLimitDiagnostic,
-  type AgentConnectedAccountRuntimeFailureClassificationV1,
-} from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 
 type ServiceIdentity = Readonly<{ pluginId: string; localId: string }>;
@@ -36,17 +33,10 @@ export function createOhMyPiOutputDiagnosticProjector(servicesByNativeProvider: 
     if (!failure || !service) return null;
     const timing = parseProviderResetAt({ nowMs: Date.now(), body: { message } });
     const diagnostic = buildAgentProviderLimitDiagnostic({ message, limitCategory: failure.kind,
-      resetAtMs: timing.resetAtMs, retryAfterMs: timing.retryAfterMs });
-    // Text that ended a turn keeps an unknown scope: the pool offers a manual switch and never rotates on it.
-    const classification = {
-      kind: failure.kind, limitCategory: failure.kind, quotaScope: 'unknown',
-      serviceId: buildQualifiedPluginContributionKey(service) as AgentConnectedAccountRuntimeFailureClassificationV1['serviceId'],
-      profileId: null, groupId: null, resetsAtMs: timing.resetAtMs, retryAfterMs: timing.retryAfterMs,
-      planType: null, rateLimits: null, source: 'stable_provider_message',
-    } satisfies AgentConnectedAccountRuntimeFailureClassificationV1;
+      resetAtMs: timing.resetAtMs, retryAfterMs: timing.retryAfterMs,
+      connectedServiceId: buildQualifiedPluginContributionKey(service) });
     const details = diagnostic.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
       ? diagnostic.details : {};
-    return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text',
-      runtimeAuthClassification: classification } };
+    return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text' } };
   };
 }

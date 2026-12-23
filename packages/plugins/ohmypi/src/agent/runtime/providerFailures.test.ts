@@ -5,7 +5,7 @@ import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
 const CODEX = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
 const CLAUDE = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' } as const;
 
-type Details = { runtimeAuthClassification?: Record<string, unknown>; usageLimit?: Record<string, unknown> };
+type Details = { usageLimit?: Record<string, unknown> };
 const detailsOf = (value: { details?: unknown } | null) => value?.details as Details | undefined;
 
 // oh-my-pi sends a failed turn's `errorMessage` as one plain agent_message_chunk ending with `end_turn`, without the
@@ -18,19 +18,18 @@ describe('oh-my-pi provider failure attribution', () => {
 
   it('names the selected Codex account for the ChatGPT usage limit, with its reset', () => {
     const before = Date.now();
-    const classification = detailsOf(project('You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.'))
-      ?.runtimeAuthClassification;
-    expect(classification).toMatchObject({
-      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex',
+    const details = detailsOf(project('You have hit your ChatGPT usage limit (plus plan). Try again in ~42 min.'));
+    expect(details?.usageLimit).toMatchObject({
+      limitCategory: 'usage_limit', connectedService: { serviceId: 'happier.agent.codex/openai-codex' },
       // Text that ended a turn offers the pool switch but never rotates on its own.
-      quotaScope: 'unknown', retryAfterMs: 42 * 60_000, source: 'stable_provider_message',
+      quotaScope: 'unknown', retryAfterMs: 42 * 60_000,
     });
-    expect(classification?.resetsAtMs).toBeGreaterThanOrEqual(before + 42 * 60_000);
+    expect(details?.usageLimit?.resetAtMs).toBeGreaterThanOrEqual(before + 42 * 60_000);
   });
 
   it('reads the ChatGPT rate limit as a rate limit of the Codex account', () => {
-    expect(detailsOf(project('ChatGPT rate limit exceeded.'))?.runtimeAuthClassification)
-      .toMatchObject({ kind: 'rate_limit', limitCategory: 'rate_limit', serviceId: 'happier.agent.codex/openai-codex' });
+    expect(detailsOf(project('ChatGPT rate limit exceeded.'))?.usageLimit)
+      .toMatchObject({ limitCategory: 'rate_limit', connectedService: { serviceId: 'happier.agent.codex/openai-codex' } });
   });
 
   it('names nobody when Codex is not a selected account or the text is not the whole reply', () => {
