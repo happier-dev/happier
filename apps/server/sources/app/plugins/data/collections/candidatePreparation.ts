@@ -8,7 +8,6 @@ import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/ch
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
-import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { z } from "zod/mini";
 import { createReleaseLessDeclarationV1, type ReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 
@@ -168,7 +167,6 @@ type CandidatePreparationPromotableLiveRow = Readonly<{
 type CandidatePreparationPromotionStageRow = Readonly<{
     rowId: string;
     candidateIdentity: string;
-    candidateArtifactDigest: string;
     sourceRowDbId: string;
     sourceRevision: number;
     targetContentEnvelope: unknown;
@@ -252,9 +250,13 @@ function refsMatch(left: PluginCollectionContractRefV1, right: PluginCollectionC
         && left.contractDigest === right.contractDigest;
 }
 
+/**
+ * One staged copy per layout change: every plugin build that moves the same
+ * source layout to the same target layout continues the same preparation.
+ */
 export function candidatePreparationBindingIdentity(input: Readonly<{
     accountId: string;
-    binding: PluginCollectionCandidatePreparationBindingV1;
+    binding: Pick<PluginCollectionCandidatePreparationBindingV1, "source" | "target">;
 }>): string {
     const { binding } = input;
     return computeCanonicalDomainSeparatedDigest(CANDIDATE_PREPARATION_BINDING_DOMAIN, [
@@ -267,8 +269,6 @@ export function candidatePreparationBindingIdentity(input: Readonly<{
         binding.target.collectionId,
         String(binding.target.schemaVersion),
         binding.target.contractDigest,
-        binding.candidate.releaseVersion,
-        binding.candidate.artifactDigest,
     ]);
 }
 
@@ -664,8 +664,6 @@ function candidateStageBindingFacts(input: Readonly<{
     sourceContractId?: string;
     targetContractId?: string;
     candidateIdentity?: string;
-    candidateReleaseVersion: string;
-    candidateArtifactDigest?: string;
 }>): Readonly<Record<string, string | number>> {
     return {
         accountId: input.accountId,
@@ -675,36 +673,9 @@ function candidateStageBindingFacts(input: Readonly<{
         sourceContractDigest: input.source.contractDigest,
         targetSchemaVersion: input.target.schemaVersion,
         targetContractDigest: input.target.contractDigest,
-        candidateReleaseVersion: input.candidateReleaseVersion,
         ...(input.sourceContractId === undefined ? {} : { sourceContractId: input.sourceContractId }),
         ...(input.targetContractId === undefined ? {} : { targetContractId: input.targetContractId }),
         ...(input.candidateIdentity === undefined ? {} : { candidateIdentity: input.candidateIdentity }),
-        ...(input.candidateArtifactDigest === undefined
-            ? {}
-            : { candidateArtifactDigest: input.candidateArtifactDigest }),
-    };
-}
-
-function exactStageWhere(input: Readonly<{
-    accountId: string;
-    resolved: ResolvedCandidatePreparationBinding;
-    binding: PluginCollectionCandidatePreparationBindingV1;
-    sourceRowDbId: string;
-    sourceRevision: number;
-}>): Prisma.PluginCollectionCandidatePreparationStageWhereInput {
-    return {
-        ...candidateStageBindingFacts({
-            accountId: input.accountId,
-            source: input.resolved.source.ref,
-            target: input.resolved.target.ref,
-            sourceContractId: input.resolved.source.id,
-            targetContractId: input.resolved.target.id,
-            candidateIdentity: input.resolved.candidateIdentity,
-            candidateReleaseVersion: input.binding.candidate.releaseVersion,
-            candidateArtifactDigest: input.binding.candidate.artifactDigest,
-        }),
-        sourceRowDbId: input.sourceRowDbId,
-        sourceRevision: input.sourceRevision,
     };
 }
 
@@ -712,7 +683,6 @@ function stageMatchesExactBinding(input: Readonly<{
     stage: CandidatePreparationStageBindingRecord;
     accountId: string;
     resolved: ResolvedCandidatePreparationBinding;
-    binding: PluginCollectionCandidatePreparationBindingV1;
     sourceRowDbId: string;
     sourceRevision: number;
 }>): boolean {
@@ -724,8 +694,6 @@ function stageMatchesExactBinding(input: Readonly<{
             sourceContractId: input.resolved.source.id,
             targetContractId: input.resolved.target.id,
             candidateIdentity: input.resolved.candidateIdentity,
-            candidateReleaseVersion: input.binding.candidate.releaseVersion,
-            candidateArtifactDigest: input.binding.candidate.artifactDigest,
         }),
         sourceRowDbId: input.sourceRowDbId,
         sourceRevision: input.sourceRevision,
@@ -966,7 +934,6 @@ function buildCandidatePromotionRows(input: Readonly<{
     accountId: string;
     source: ResolvedCandidateContract;
     target: ResolvedCandidateContract;
-    targetReleaseVersion: string;
     selectedCandidateIdentity: string;
     encryptionMode: "plain" | "e2ee";
     liveRows: readonly CandidatePreparationPromotableLiveRow[];
@@ -983,25 +950,7 @@ function buildCandidatePromotionRows(input: Readonly<{
         if (!stage || stage.sourceRevision !== row.revision || stage.rowId !== row.rowId) {
             promotionNotReady();
         }
-        const candidateArtifactDigest = PluginUiArtifactDigestV1Schema.safeParse(
-            stage.candidateArtifactDigest,
-        );
-        if (!candidateArtifactDigest.success) promotionNotReady();
-        const expectedIdentity = candidatePreparationBindingIdentity({
-            accountId: input.accountId,
-            binding: {
-                source: input.source.ref,
-                target: input.target.ref,
-                candidate: {
-                    releaseVersion: input.targetReleaseVersion,
-                    artifactDigest: candidateArtifactDigest.data,
-                },
-            },
-        });
-        if (
-            stage.candidateIdentity !== input.selectedCandidateIdentity
-            || stage.candidateIdentity !== expectedIdentity
-        ) promotionNotReady();
+        if (stage.candidateIdentity !== input.selectedCandidateIdentity) promotionNotReady();
         let targetValue: ReturnType<typeof validateCandidateTarget>;
         try {
             targetValue = validateCandidateTarget({
@@ -1199,8 +1148,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
     contracts: readonly ResolvedCandidateContract[];
     promoted: boolean;
 }> | undefined> {
-    const targetReleaseVersion = input.targetReleaseVersion ?? input.targetReleaseLessDeclaration?.manifest.version;
-    if (!input.currentIntent || targetReleaseVersion === undefined) return;
+    if (!input.currentIntent || (input.targetReleaseVersion === null && !input.targetReleaseLessDeclaration)) return;
     const currentIntent = promotionIntent(input.currentIntent);
     if (currentIntent.pluginId !== input.pluginId) promotionNotReady();
     const targetCollectionIdentities = new Set(input.targetContracts.map((ref) => (
@@ -1303,28 +1251,21 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             promotionNotReady();
         }
 
-        const completeCandidateIdentities = await input.tx.pluginCollectionCandidatePreparationStage.groupBy({
-            by: ["candidateIdentity"],
-            where: {
-                ...candidateStageBindingFacts({
-                    accountId: input.accountId,
-                    source: source.ref,
-                    target: target.ref,
-                    sourceContractId: source.id,
-                    targetContractId: target.id,
-                    candidateReleaseVersion: targetReleaseVersion,
-                }),
-                ...(input.targetReleaseLessDeclaration ? {
-                    candidateArtifactDigest: input.targetReleaseLessDeclaration.manifestDigestSha256,
-                } : {}),
-            },
-            _count: { _all: true },
-            having: { candidateIdentity: { _count: { equals: liveRowCount } } },
-            orderBy: { candidateIdentity: "asc" },
-            take: 2,
+        const selectedCandidateIdentity = candidatePreparationBindingIdentity({
+            accountId: input.accountId,
+            binding: { source: source.ref, target: target.ref },
         });
-        if (completeCandidateIdentities.length !== 1) promotionNotReady();
-        const selectedCandidateIdentity = completeCandidateIdentities[0]!.candidateIdentity;
+        const stageBindingWhere = candidateStageBindingFacts({
+            accountId: input.accountId,
+            source: source.ref,
+            target: target.ref,
+            sourceContractId: source.id,
+            targetContractId: target.id,
+            candidateIdentity: selectedCandidateIdentity,
+        });
+        if (await input.tx.pluginCollectionCandidatePreparationStage.count({ where: stageBindingWhere }) !== liveRowCount) {
+            promotionNotReady();
+        }
 
         let validatedLiveRows = 0;
         let maximumPromotedRevision = 0;
@@ -1351,15 +1292,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
             if (liveRows.some((row) => !isExactPersistedRef({ row, materialized: source }))) {
                 promotionNotReady();
             }
-            const stageBindingWhere = candidateStageBindingFacts({
-                accountId: input.accountId,
-                source: source.ref,
-                target: target.ref,
-                sourceContractId: source.id,
-                targetContractId: target.id,
-                candidateReleaseVersion: targetReleaseVersion,
-                candidateIdentity: selectedCandidateIdentity,
-            });
             const stages: CandidatePreparationPromotionStageRow[] = [];
             for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
                 stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
@@ -1370,7 +1302,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     select: {
                         rowId: true,
                         candidateIdentity: true,
-                        candidateArtifactDigest: true,
                         sourceRowDbId: true,
                         sourceRevision: true,
                         targetContentEnvelope: true,
@@ -1382,7 +1313,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 accountId: input.accountId,
                 source,
                 target,
-                targetReleaseVersion,
                 selectedCandidateIdentity,
                 encryptionMode: fence.account.currentness.encryptionMode,
                 liveRows,
@@ -1472,15 +1402,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 },
             });
             if (liveRows.length === 0) break;
-            const stageBindingWhere = candidateStageBindingFacts({
-                accountId: input.accountId,
-                source: source.ref,
-                target: target.ref,
-                sourceContractId: source.id,
-                targetContractId: target.id,
-                candidateReleaseVersion: targetReleaseVersion,
-                candidateIdentity: selectedCandidateIdentity,
-            });
             const stages: CandidatePreparationPromotionStageRow[] = [];
             for (const rowIdChunk of portableQueryChunks({ values: liveRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 10 })) {
                 stages.push(...await input.tx.pluginCollectionCandidatePreparationStage.findMany({
@@ -1491,7 +1412,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     select: {
                         rowId: true,
                         candidateIdentity: true,
-                        candidateArtifactDigest: true,
                         sourceRowDbId: true,
                         sourceRevision: true,
                         targetContentEnvelope: true,
@@ -1503,7 +1423,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                 accountId: input.accountId,
                 source,
                 target,
-                targetReleaseVersion,
                 selectedCandidateIdentity,
                 encryptionMode: fence.account.currentness.encryptionMode,
                 liveRows,
@@ -1717,8 +1636,6 @@ export async function pagePluginCollectionCandidatePreparationSource(input: Read
                 sourceContractId: resolved.source.id,
                 targetContractId: resolved.target.id,
                 candidateIdentity: resolved.candidateIdentity,
-                candidateReleaseVersion: request.binding.candidate.releaseVersion,
-                candidateArtifactDigest: request.binding.candidate.artifactDigest,
             });
             for (const rowIdChunk of portableQueryChunks({ values: pageRows.map((row) => row.id), bindingsPerValue: 1, fixedBindings: 11 })) {
                 stages.push(...await tx.pluginCollectionCandidatePreparationStage.findMany({
@@ -1883,7 +1800,6 @@ export async function stagePluginCollectionCandidatePreparation(input: Readonly<
                     stage: existing,
                     accountId: input.accountId,
                     resolved,
-                    binding: request.binding,
                     sourceRowDbId: item.sourceRow.id,
                     sourceRevision: item.sourceRevision,
                 })) {
@@ -1986,9 +1902,10 @@ export async function retirePluginCollectionCandidatePreparation(input: Readonly
                     source: request.binding.source,
                     target: request.binding.target,
                     candidateIdentity,
-                    candidateReleaseVersion: request.binding.candidate.releaseVersion,
-                    candidateArtifactDigest: request.binding.candidate.artifactDigest,
                 }),
+                // Another build may still be using the copies it staged itself.
+                candidateReleaseVersion: request.binding.candidate.releaseVersion,
+                candidateArtifactDigest: request.binding.candidate.artifactDigest,
             },
         });
     });

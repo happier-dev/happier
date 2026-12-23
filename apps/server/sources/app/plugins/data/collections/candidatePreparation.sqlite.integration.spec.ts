@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
+import { expectBuildsShareOneStagedCopy, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import { buildPluginDomainAccountChangeEntityId, sealPluginCollectionPrivatePayloadV1, openPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
@@ -461,6 +461,8 @@ describe("plugin Collection candidate preparation", () => {
             () => db.account.deleteMany(),
         ]);
     });
+
+    it("stages one copy per layout, whichever build prepares it", expectBuildsShareOneStagedCopy, 120_000);
 
     it("keeps only the current layout's index and reads it once per promotion", expectPromotionKeepsOnlyTheCurrentIndex, 120_000);
 
@@ -1654,7 +1656,7 @@ describe("plugin Collection candidate preparation", () => {
         await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } })).resolves.toBe(0);
     });
 
-    it("requires exactly one complete candidate identity before promotion", async () => {
+    it("requires a copy of every row before promotion, whichever build staged it", async () => {
         const { source, target, service } = await prepareAvailabilityPromotionFixture();
 
         await db.pluginCollectionCandidatePreparationStage.deleteMany({
@@ -1716,7 +1718,7 @@ describe("plugin Collection candidate preparation", () => {
                 writableCollections: [target],
                 expectedRevision: "0",
             },
-        })).rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
+        })).resolves.toMatchObject({ intent: { desiredVersion: TARGET_VERSION, writableCollections: [target] } });
     });
 
     it("materializes validated rows, indexes, and relations before Availability publishes the target intent", async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { PluginManifestV2Schema } from "@happier-dev/protocol";
 import { expect } from "vitest";
 
@@ -103,5 +103,25 @@ export async function expectPromotionKeepsOnlyTheCurrentIndex(): Promise<void> {
         const changed = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId: fixture.accountId, rowId: "row-0" } });
         expect(await fixture.write([fixture.put("row-0", changed.revision, "after"), fixture.put("row-new", "absent", "after")]))
             .toMatchObject({ status: "updated" });
+    } finally { await fixture.close(); }
+}
+
+/** Two builds that change to the same layout continue one preparation; copies staged per build before that never block it. */
+export async function expectBuildsShareOneStagedCopy(): Promise<void> {
+    const fixture = await createCollectionLayoutChangeFixture();
+    const rows = 120;
+    try {
+        await fixture.seed(rows);
+        expect(await fixture.stage(2, "first")).toBe(rows);
+        expect(await fixture.stage(2, "second")).toBe(0);
+        expect(await fixture.stored()).toMatchObject({ staged: rows });
+        const copies = await db.pluginCollectionCandidatePreparationStage.findMany({ where: { accountId: fixture.accountId } });
+        for (let start = 0; start < rows; start += 40) await db.pluginCollectionCandidatePreparationStage.createMany({
+            data: copies.slice(start, start + 40).map(({ id: _id, targetContentEnvelope, targetProjection, ...copy }) => ({ ...copy,
+                candidateIdentity: createHash("sha256").update("staged-per-build").digest("base64url"),
+                targetContentEnvelope: targetContentEnvelope as object, targetProjection: targetProjection as object })) });
+        const promoted = await fixture.promote(2, "second");
+        expect(promoted.intent.writableCollections).toMatchObject([{ schemaVersion: 2 }]);
+        expect(await fixture.stored()).toEqual({ layouts: 1, entries: rows * fixture.indexes, staged: 0 });
     } finally { await fixture.close(); }
 }

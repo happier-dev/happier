@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
+import { expectBuildsShareOneStagedCopy, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -116,6 +116,8 @@ describe("Collection candidate-promotion native database contract", () => {
         await db.pluginCollectionContract.deleteMany({ where: { id: { in: contractIds } } });
         await db.$disconnect();
     });
+
+    it("stages one copy per layout, whichever build prepares it", expectBuildsShareOneStagedCopy, 120_000);
 
     it("keeps only the current layout's index and reads it once per promotion", expectPromotionKeepsOnlyTheCurrentIndex, 120_000);
 
