@@ -124,7 +124,10 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         && params.expectedAccountId === undefined
         && params.expectedServerIdentityId === undefined
         && !params.requireKeyChallengeV2;
-    if (serverFeaturesSnapshot.status !== 'ready' && !mayUseReleasedV1Fallback) {
+    // Only a Home that has no feature answer speaks the released v1 proof. A busy or unreachable
+    // Home would refuse that proof as a wrong signature, so the person is asked to try again.
+    if (serverFeaturesSnapshot.status === 'error'
+        || (serverFeaturesSnapshot.status !== 'ready' && !mayUseReleasedV1Fallback)) {
         throw new HappyError(
             'Authentication failed: server capability probe did not return a valid response.',
             true,
@@ -421,15 +424,19 @@ export async function authGetTokenAtEndpoint(
         : params.proofSuite ?? (!params.issuedChallenge && (params.requireExistingAccount || params.expectedAccountId)
             ? 'discover'
             : 'ed25519');
-    const liveProbe = () => probeServerFeaturesAtUrl({
-        endpointUrl: params.endpointUrl,
-        ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
-        ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
-        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
-        serverId: targetServerId,
-        signal: params.signal,
-        force: true,
-    });
+    const liveProbe = async () => {
+        const snapshot = await probeServerFeaturesAtUrl({
+            endpointUrl: params.endpointUrl,
+            ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
+            ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+            ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
+            serverId: targetServerId,
+            signal: params.signal,
+            force: true,
+        });
+        assertCurrent();
+        return snapshot;
+    };
     const reusableVerifiedSnapshot = isReusableVerifiedServerFeaturesSnapshot({
         snapshot: params.verifiedServerFeaturesSnapshot,
         expectedServerIdentityId,

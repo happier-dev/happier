@@ -824,8 +824,15 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
     });
 
     it.each([
-        { name: 'network failure', features: (): Response => { throw new TypeError('network unavailable'); } },
-        { name: 'server failure', features: () => new Response('unavailable', { status: 503 }) },
+        { name: 'cannot be reached', kind: 'network', features: (): Response => { throw new TypeError('network unavailable'); } },
+        { name: 'is busy', kind: 'server', features: () => new Response('{}', { status: 429 }) },
+    ])('asks to try again instead of sending an older proof when the Home $name', async ({ features, kind }) => {
+        serve({ '/v1/features': features, '/v1/auth': () => jsonResponse({ error: 'Invalid signature' }, 401) });
+        await expect(authenticate()).rejects.toMatchObject({ name: 'HappyError', kind, canTryAgain: true });
+        expect(requestedPaths()).not.toContain('/v1/auth');
+    });
+
+    it.each([
         { name: 'malformed response', features: () => new Response('not-json', { headers: { 'Content-Type': 'application/json' } }) },
         { name: 'missing endpoint', features: () => new Response(null, { status: 404 }) },
     ])('uses the released v1 request shape when an ordinary unbound Home feature probe has a $name', async ({ features }) => {
