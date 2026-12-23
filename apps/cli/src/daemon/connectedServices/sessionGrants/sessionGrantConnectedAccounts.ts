@@ -78,6 +78,8 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
     observePhase: observeCurrentConnectedServiceMaterializationPhase,
   });
   const owner = createConnectedAccountPurposeBindingOwner({
+    // The lender's own computer renews and pauses a granted account.
+    readAccountRuntime: () => null,
     store: Object.freeze({
       async read() { return QualifiedConnectedAccountPurposeBindingsV1Schema.parse({ v: 1, bindings: [] }); },
       async update() { throw outOfScope(); },

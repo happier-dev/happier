@@ -112,7 +112,7 @@ type ActiveConnectedAccountTeamDirectMaterialOrigin =
 export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
   /** Authenticated Account whose credential materializer this owner uses. */
   credentialOwnerAccountId?: string;
-  /** Another person's Account runtime on this Machine; it renews and pauses the accounts this owner binds. */
+  /** Another person's Account runtime on this Machine, or null without one; it renews and pauses the accounts this owner binds. */
   readAccountRuntime?: ConnectedAccountRequestAuthBindingAuthority['readAccountRuntime'];
   store: ConnectedAccountPurposeBindingStore;
   /** Genuine UI/policy boundary: the owner validates this result before persistence. */

@@ -58,7 +58,7 @@ export type ConnectedAccountRequestAuthBindingAuthority = Readonly<{
     ownerScope?: object;
     /** Happier Account whose credentials this owner binds; absent when it only holds credentials granted to one Session. */
     accountId?: string;
-    /** That Account's own runtime on this Machine, when it runs one beside the installed Account's. */
+    /** Present when the accounts aren't the installed Account's: their own runtime on this Machine, or null without one. */
     readAccountRuntime?: () => RequesterSessionRuntimeContext | null;
     resolveCurrentBinding(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; signal: AbortSignal }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null>;
     materializeHeaders(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; resolved: ConnectedAccountRequestAuthResolvedBinding;

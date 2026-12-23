@@ -16,5 +16,7 @@ export function resolveBindingAccountRuntime(input: Readonly<{
     const context = [input.sessionContext, input.bindingAuthority?.readAccountRuntime?.()]
         .find(candidate => candidate && (!accountId || candidate.bootstrap.attribution.accountId === accountId));
     if (context) return { context };
+    // Someone else's binding never falls back to the installed Account, even when neither has an Account id.
+    if (input.bindingAuthority?.readAccountRuntime) return null;
     return accountId === (input.installedAccountId ?? undefined) ? { context: null } : null;
 }
