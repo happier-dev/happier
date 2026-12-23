@@ -35,6 +35,9 @@ import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendT
 import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
 import { stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
+import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { resolveBackendIsolationBundle } from '@/packagedRuntime/isolation/resolveBackendIsolationBundle';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
@@ -119,6 +122,11 @@ function resolveExecutionRunCompatBackendTarget(
     };
 }
 
+function readAgentProviderEnvironmentKeys(agent: ResolvedAgentContribution): readonly string[] {
+    const requirements = agent.definition?.providerRequirements;
+    return requirements ? readProviderOwnedEnvironmentKeys(AgentProviderRequirementsV1Schema.parse(requirements).authIsolation) : [];
+}
+
 function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
     cwd: string;
     runId?: string;
@@ -128,6 +136,7 @@ function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
     backendId: string;
     start?: ExecutionRunBackendStartContext | null;
+    providerEnvironmentKeys?: readonly string[];
 }>): Readonly<{
     env: Readonly<Record<string, string>>;
     cleanup?: (() => Promise<void>) | undefined;
@@ -148,6 +157,7 @@ function resolveExecutionRunPluginIsolationBundle(opts: Readonly<{
         scope: 'execution_run',
         ...(intent.length > 0 ? { intent } : {}),
         cwd: opts.cwd,
+        providerEnvironmentKeys: opts.providerEnvironmentKeys,
     });
     const cleanup = bundle.cleanup
         ? async () => {
@@ -500,7 +510,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 throw error;
             }
             const pluginIsolationBundle = engineResolution.runtimeOwner?.selected?.kind === 'plugin_engine'
-                ? resolveExecutionRunPluginIsolationBundle(opts)
+                ? resolveExecutionRunPluginIsolationBundle({ ...opts,
+                    // Attached Runs follow their Session's launch values.
+                    ...(opts.scope === 'session_owned' ? { providerEnvironmentKeys:
+                        [engineResolution.agent, credentialResolution.agent].flatMap(readAgentProviderEnvironmentKeys) } : {}) })
                 : null;
             let secretReferenceEnvironment: Readonly<Record<string, string>> =
                 opts.secretReferenceEnvironment ?? {};

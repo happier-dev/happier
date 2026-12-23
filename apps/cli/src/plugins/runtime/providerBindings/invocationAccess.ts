@@ -1,5 +1,12 @@
-import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { AgentProviderRequirementsV1Schema, type AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/compatibility/v1';
 import type { PluginHostAccessRequestV2 } from '@happier-dev/protocol';
+
+/** Every environment name a Provider binding may own for this Agent. */
+export function readProviderOwnedEnvironmentKeys(
+    authIsolation: AgentProviderRequirementsV1['authIsolation'],
+): readonly string[] {
+    return [...authIsolation.ownedEnvKeys, ...(authIsolation.optionalOwnedEnvKeys ?? [])];
+}
 
 export function composeProviderBindingProcessAccess(params: Readonly<{
     requests: readonly PluginHostAccessRequestV2[];

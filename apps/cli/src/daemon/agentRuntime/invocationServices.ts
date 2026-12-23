@@ -58,6 +58,7 @@ import { ConnectedServiceRuntimeRegistry } from "@/daemon/connectedServices/runt
 
 import { readRunnerConnectedAccountBinding } from './runnerConnectedAccountBinding';
 import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { readTrackedRequester } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -1626,10 +1627,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           // Every native launch of this invocation (the Agent at open, Git, tools) consumes it.
           prefetchIsolationIdentity();
           let runNativeOperation: ExecutionRunNativeOperationOwner | undefined;
-          const providerEnvironmentKeys = capturedAgentProviderBinding ? [
-            ...capturedAgentProviderBinding.support.authIsolation.ownedEnvKeys,
-            ...(capturedAgentProviderBinding.support.authIsolation.optionalOwnedEnvKeys ?? []),
-          ] : [];
+          const providerEnvironmentKeys = capturedAgentProviderBinding
+            ? readProviderOwnedEnvironmentKeys(capturedAgentProviderBinding.support.authIsolation) : [];
           const providerNativeHome = runSnapshot ? readLeasedAgentProviderNativeHome({ lease, agentId: retainedAgent.agentId }) : undefined;
           const runHasSelectedTarget = !!runSnapshot && connectedAccountBinding.target !== null;
           const prepareNativeOperation = runSnapshot ? async (nativeSignal: AbortSignal, cwd?: string,
