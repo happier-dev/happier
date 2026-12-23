@@ -208,10 +208,18 @@ test('a direct focused run holds the SSH lifeline, enters slot custody and repor
   const run = () => runGitTypecheckWorker({ ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture/.happier', focusedSlots: 8 },
     remoteRepo: 'store/repo.git', controllerTree: 'b'.repeat(40), entry: 'scripts/testing/runExactTree.mjs',
     args: ['--worker', '--phase=GREEN', '--direct-focused'], cwd: process.cwd(), env: {}, request,
-    streamOutput: true, directFocused: { waitingLimit: 0, onGranted() { granted += 1; } }, spawnWorker });
+    streamOutput: true, directFocused: { onGranted() { granted += 1; } }, spawnWorker });
   slotAnswers = ['[focused-slot] granted', ''];
   assert.equal((await run()).status, 0);
   assert.equal(granted, 1);
   assert.equal((await run()).status, 76);
   assert.equal(granted, 1, 'a refusal before the grant leaves the scheduled route available');
+});
+
+test('a quick run tries the host with free slots first, then the shortest line, and skips a silent host', async () => {
+  const { rankFocusedSlotWorkers } = await import('./commitPackageTypecheck.mjs');
+  const hosts = [['large', 16], ['small', 4], ['down', 8]].map(([name, focusedSlots]) => ({ name, connection: { focusedSlots } }));
+  const order = async loads => (await rankFocusedSlotWorkers(hosts, async ({ name }) => loads[name])).map(({ name }) => name);
+  assert.deepEqual(await order({ large: '0 3\n', small: '1 0\n', down: '' }), ['small', 'large']);
+  assert.deepEqual(await order({ large: '0 4\n', small: '0 3\n', down: '' }), ['large', 'small']);
 });

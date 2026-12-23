@@ -10,7 +10,7 @@ import { observeWorkerFilesystem } from './worker_disk_budget.mjs';
 
 // A host's configured number of concurrent focused runs. A run claims a warm
 // checkout or creates one, and returns it, so the pool never exceeds the slots.
-// A line longer than `waitingLimit` starts sooner elsewhere; 0 takes only a free slot.
+// When a run per slot already waits, a new one starts sooner elsewhere.
 const memoryFloorKiB = 20 * 1024 ** 2;
 const memoryRefusal = 'HSTACK_FOCUSED_SLOT_MEMORY';
 const diskRefusal = 'HSTACK_FOCUSED_SLOT_DISK';
@@ -50,12 +50,12 @@ function removeTicket(path) {
   }
 }
 
-async function enterQueue(root, signal, waitingLimit) {
+async function enterQueue(root, signal, slots) {
   const registration = openLock(join(root, 'arrivals.lock'));
   try {
     await lock(registration, signal);
     const waiting = readdirSync(root).filter(entry => ticketPattern.test(entry)).length;
-    if (waiting >= Math.max(waitingLimit, 1)) {
+    if (waiting >= slots) {
       throw Object.assign(new Error(`${waiting} runs already wait for a slot`), { code: fullRefusal });
     }
     // flock's wake order is not a FIFO contract. Assign a monotonic ticket in
@@ -106,12 +106,11 @@ async function lockSlot(path, signal, nonblock) {
   }
 }
 
-async function takeSlot(paths, signal, wait) {
+async function takeSlot(paths, signal) {
   for (const path of paths) {
     const fd = await lockSlot(path, signal, true);
     if (fd !== undefined) return fd;
   }
-  if (!wait) throw Object.assign(new Error('every slot is busy'), { code: fullRefusal });
   // Only the FIFO head reaches these blocking locks. Wait on any permit's
   // real release and cancel the other lock helpers without polling the host.
   const selection = new AbortController();
@@ -132,15 +131,15 @@ async function takeSlot(paths, signal, wait) {
   }
 }
 
-export async function runFocusedSlot({ execution, diskFloorBytes, slots, waitingLimit, signal, onQueued }, run, {
+export async function runFocusedSlot({ execution, diskFloorBytes, slots, signal, onQueued }, run, {
   observeMemoryKiB = readLinuxHostAvailableMemoryKiB,
   observeAvailableDiskBytes = parent => observeWorkerFilesystem(parent).availableBytes,
 } = {}) {
   signal?.throwIfAborted();
   if (process.platform !== 'linux' || !isAbsolute(execution)
       || !Number.isSafeInteger(diskFloorBytes) || diskFloorBytes <= 0
-      || !Number.isSafeInteger(slots) || slots < 1 || !Number.isSafeInteger(waitingLimit) || waitingLimit < 0) {
-    throw new Error('focused slots require a Linux worker, an absolute execution path, a disk floor, a slot count and a waiting limit');
+      || !Number.isSafeInteger(slots) || slots < 1) {
+    throw new Error('focused slots require a Linux worker, an absolute execution path, a disk floor and a slot count');
   }
   const parent = dirname(execution);
   const root = join(parent, `focused-direct-slots-${process.getuid()}`);
@@ -150,13 +149,13 @@ export async function runFocusedSlot({ execution, diskFloorBytes, slots, waiting
   if (!directory.isDirectory() || directory.uid !== process.getuid() || (directory.mode & 0o077) !== 0) {
     throw new Error('focused slot directory is not private to the worker user');
   }
-  const ticket = await enterQueue(root, signal, waitingLimit);
+  const ticket = await enterQueue(root, signal, slots);
   let permit;
   try {
     try {
       onQueued?.();
       await waitForTurn(root, ticket.name, signal);
-      permit = await takeSlot(Array.from({ length: slots }, (_, index) => join(root, `slot-${index}.lock`)), signal, waitingLimit > 0);
+      permit = await takeSlot(Array.from({ length: slots }, (_, index) => join(root, `slot-${index}.lock`)), signal);
       signal?.throwIfAborted();
       const availableMemory = observeMemoryKiB();
       if (!(availableMemory >= memoryFloorKiB)) {
@@ -173,7 +172,7 @@ export async function runFocusedSlot({ execution, diskFloorBytes, slots, waiting
   }
 }
 
-async function runAttached({ execution, diskFloorBytes, slots, waitingLimit }, command, args) {
+async function runAttached({ execution, diskFloorBytes, slots }, command, args) {
   const pending = new AbortController();
   const input = process.stdin;
   const watchEof = () => {};
@@ -185,7 +184,7 @@ async function runAttached({ execution, diskFloorBytes, slots, waitingLimit }, c
   input.once('end', cancel);
   for (const signal of signals) process.on(signal, cancel);
   try {
-    return await runFocusedSlot({ execution, diskFloorBytes, slots, waitingLimit, signal: pending.signal }, async permit => {
+    return await runFocusedSlot({ execution, diskFloorBytes, slots, signal: pending.signal }, async permit => {
       console.log('[focused-slot] granted');
       input.off('readable', watchEof);
       // Share the locked open file description with outer custody. SSH or
@@ -220,10 +219,10 @@ async function runAttached({ execution, diskFloorBytes, slots, waitingLimit }, c
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [execution, diskFloor, slots, waitingLimit, separator, command, ...args] = process.argv.slice(2);
+  const [execution, diskFloor, slots, separator, command, ...args] = process.argv.slice(2);
   try {
-    if (separator !== '--' || !command) throw new Error('usage: focused_slot.mjs <execution> <disk-floor-bytes> <slots> <waiting-limit> -- <command> [arguments]');
-    process.exitCode = await runAttached({ execution, diskFloorBytes: Number(diskFloor), slots: Number(slots), waitingLimit: Number(waitingLimit) }, command, args);
+    if (separator !== '--' || !command) throw new Error('usage: focused_slot.mjs <execution> <disk-floor-bytes> <slots> -- <command> [arguments]');
+    process.exitCode = await runAttached({ execution, diskFloorBytes: Number(diskFloor), slots: Number(slots) }, command, args);
   } catch (error) {
     if (Object.hasOwn(refusalExits, error.code)) {
       console.error(`[focused-slot] refused=${error.code} ${error.message}`);

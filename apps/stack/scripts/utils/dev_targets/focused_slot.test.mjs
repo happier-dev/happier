@@ -31,7 +31,7 @@ function startDriver(root, name, args, { memoryKiB = 20 * GiB / 1024, diskFloor 
     syncBuiltinESMExports();
   `;
   return spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(meminfo)}`,
-    driver, join(root, name), String(diskFloor), '16', '16', '--', ...args],
+    driver, join(root, name), String(diskFloor), '16', '--', ...args],
   { env, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
@@ -42,7 +42,7 @@ async function lockedPermits(root) {
 }
 
 function slot(root, name, { run, ...options }, host = hostAtFloor) {
-  return runFocusedSlot({ execution: join(root, name), diskFloorBytes, slots: 16, waitingLimit: 16, ...options }, run, host);
+  return runFocusedSlot({ execution: join(root, name), diskFloorBytes, slots: 16, ...options }, run, host);
 }
 
 test('direct slots admit at both floors and refuse before custody below either floor', linux, async t => {
@@ -56,7 +56,7 @@ test('direct slots admit at both floors and refuse before custody below either f
   await assert.rejects(slot(root, 'low-disk', { run: unexpectedRun }, {
     ...hostAtFloor, observeAvailableDiskBytes: () => diskFloorBytes - 1,
   }), { code: 'HSTACK_FOCUSED_SLOT_DISK' });
-  assert.equal(await slot(root, 'after-refusals', { waitingLimit: 0, run }), 'custody finished');
+  assert.equal(await slot(root, 'after-refusals', { run }), 'custody finished');
 });
 
 test('sixteen active custodies bound capacity, and release grants queued requests in arrival order', linux, async t => {
@@ -95,7 +95,7 @@ test('sixteen active custodies bound capacity, and release grants queued request
 
     const watcher = watch(join(root, `focused-direct-slots-${process.getuid()}`));
     const queuedTransport = watcher.next();
-    const disconnected = spawn(process.execPath, [driver, join(root, 'disconnected'), '1', '16', '16', '--', 'true'],
+    const disconnected = spawn(process.execPath, [driver, join(root, 'disconnected'), '1', '16', '--', 'true'],
       { stdio: ['pipe', 'pipe', 'inherit'] });
     const disconnectedExit = once(disconnected, 'close');
     let launchOutput = '';
@@ -113,8 +113,6 @@ test('sixteen active custodies bound capacity, and release grants queued request
     const line = Array.from({ length: 14 }, (_, index) => submit(`line-${index}`));
     await Promise.all(line.map(request => request.queued));
     await assert.rejects(submit('overflow').settled, { code: 'HSTACK_FOCUSED_SLOT_FULL' });
-    await assert.rejects(slot(root, 'only-if-free', { waitingLimit: 0, run: () => assert.fail('no slot is free') }),
-      { code: 'HSTACK_FOCUSED_SLOT_FULL' });
     for (const request of line) request.signal.abort();
     await Promise.allSettled(line.map(request => request.settled));
 

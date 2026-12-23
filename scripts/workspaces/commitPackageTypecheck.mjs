@@ -2283,7 +2283,7 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
     `else rm -f -- ${waiting}; ${cleanupRef}fi`,
   ].join('\n') : cleanupRef;
   const focusedScope = directFocused ? ' HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE=1' : '';
-  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} ${ssh.focusedSlots} ${directFocused.waitingLimit} -- ` : '';
+  const slot = directFocused ? `node apps/stack/scripts/utils/dev_targets/focused_slot.mjs ${posixQuote(`/var/tmp/${execution}`)} ${Math.max(20 * 1024 ** 3, ssh.hostDiskFloorBytes ?? 0)} ${ssh.focusedSlots} -- ` : '';
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
@@ -2861,25 +2861,42 @@ export async function prepareExactTreeSubmission({ repo, toolingRoot = resolve(i
   return { repo, toolingTree, request, id, submittedAt, arrivedAt, selection: { repo: primary, workers, placement }, phaseRequests, focusedWorkers };
 }
 
-/** Send an ordinary literal selection straight to a host with quick-test slots: first where one is free, then in line.
+// Free slots and waiting runs, read from the slot locks. Prints nothing when the host has never run one.
+const focusedSlotLoadScript = slots => `cd /var/tmp/focused-direct-slots-$(id -u) 2>/dev/null || { echo "${slots} 0"; exit; }
+free=0; i=0
+while [ $i -lt ${slots} ]; do [ -e slot-$i.lock ] && ! flock -n slot-$i.lock true || free=$((free+1)); i=$((i+1)); done
+echo "$free $(ls | grep -c '^wait-')"`;
+
+/** Hosts in the order a run should try them: a free slot first, then the shortest line for its size. */
+export async function rankFocusedSlotWorkers(workers, readLoad) {
+  const ranked = await Promise.all(workers.map(async worker => {
+    const [free, waiting] = (await readLoad(worker)).trim().split(' ').map(Number);
+    return Number.isInteger(free) && Number.isInteger(waiting)
+      ? { worker, spare: (free - waiting) / worker.connection.focusedSlots } : undefined;
+  }));
+  return ranked.filter(Boolean).sort((a, b) => b.spare - a.spare).map(({ worker }) => worker);
+}
+
+/** Send an ordinary literal selection straight to a host with quick-test slots, asking before the source transfer.
  * Returns nothing when no slot was granted: no test ran, so the scheduled route can take it. */
 export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, workers, env = process.env, id }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
+  const { buildSshWorkerArgs } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+  const hosts = workers.length === 1 ? workers : await rankFocusedSlotWorkers(workers, async ({ connection }) => {
+    const { out } = await runCaptureResult('ssh', buildSshWorkerArgs({ ...connection, ssh: connection.alias, platform: 'posix' }, {
+      remoteCommand: focusedSlotLoadScript(connection.focusedSlots), sshArgs: ['-F', connection.config, '-o', 'ConnectTimeout=20'], tty: false,
+    }), { env, signal, ownedProcessGroup: true });
+    return out;
+  });
+  signal?.throwIfAborted();
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE,
     resourceClass: request.resourceClass, entry: 'scripts/testing/runExactTree.mjs' });
-  // Spread the first question by slot count, so no host is always asked first.
-  const lots = workers.flatMap(worker => Array(worker.connection.focusedSlots).fill(worker));
-  const first = lots[Number.parseInt(id.replaceAll('-', '').slice(0, 8), 16) % lots.length];
-  const ordered = [first, ...workers.filter(worker => worker !== first)];
-  const attempts = ordered.length > 1 ? ordered.map(worker => ({ worker, waitingLimit: 0 })) : [];
-  attempts.push({ worker: first, waitingLimit: first.connection.focusedSlots });
-  for (const { worker, waitingLimit } of attempts) {
+  for (const { name, connection } of hosts) {
     let granted = false;
     const result = await dispatch([request.green], { label: 'focused slot tests', toolingTree, request, signal,
       args: ['--worker', '--phase=GREEN', '--direct-focused'], retry: () => false,
-      directFocused: { worker: worker.name, connection: worker.connection, phase: 'GREEN', requestId: id, waitingLimit,
-        onGranted() { granted = true; } },
+      directFocused: { worker: name, connection, phase: 'GREEN', requestId: id, onGranted() { granted = true; } },
       unavailable: (code, worker) => ({ code, worker }),
     });
     if (granted) return result;
