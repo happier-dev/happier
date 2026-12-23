@@ -1113,8 +1113,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             choice: undefined, before: { featureIds: ['old-slice'] }, after: { featureIds: ['auth', 'storage'] } },
         { engineId: 'deepsec', load: () => import('../../../../../../../packages/plugins/review-deepsec/src/manifest'),
             scope: 'changes', text: undefined,
-            choice: { label: 'Review scope', value: 'staged' }, before: { mode: 'current_diff', confirmedCostWarning: true },
-            after: { mode: 'staged', confirmedCostWarning: true } },
+            choice: { label: 'Reasoning effort', value: 'high' }, before: { thinkingLevel: 'low', confirmedCostWarning: true },
+            after: { thinkingLevel: 'high', confirmedCostWarning: true } },
         { engineId: 'roborev', load: () => import('../../../../../../../packages/plugins/review-panels/src/manifest'),
             scope: 'changes', text: { label: 'Panel', before: 'old-panel', value: 'maintainers' },
             choice: { label: 'Review type', value: 'security' }, before: { panel: 'old-panel', reviewType: 'design' },
@@ -1203,6 +1203,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 : [{ kind: 'engine', engineId, ...existing }] } };
         await mount(launch);
         if (initialSelection === 'normal selection') {
+            await showAgentChoices();
             await screen.pressByTestIdAsync(`contextual-start-agent:${engineId}`);
             await screen.pressByTestIdAsync('contextual-start-agent:claude');
             await settle();
