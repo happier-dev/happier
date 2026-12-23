@@ -533,6 +533,7 @@ export function useCreateNewSession(params: Readonly<{
     resumeSessionId: string;
     agentNewSessionOptions?: Record<string, unknown> | null;
     onHomeCloudAccountRequired?: () => void;
+    onHomeCloudConsentRequired?: (scope: ServerAccountScope, reason: string) => boolean;
     authoringDraft?: SessionAuthoringDraft | null;
     /** Public source names already read by the mounted recipient catalog. Never executable input. */
     teamCredentialPresentation?: ActionExecutorContext['teamCredentialPresentation'];
@@ -1692,7 +1693,11 @@ export function useCreateNewSession(params: Readonly<{
                             });
                             submittedLaunch.attemptId(null);
                         }
-                        launchDialogs.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage(result));
+                        const reason = resolveSessionSpawnNewActionFailureMessage(result);
+                        if (result.errorCode === 'cloud_credential_missing' && submittedLaunch.isSubmittedDraftShown()
+                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature
+                            && current.onHomeCloudConsentRequired?.(executionAccountScope, reason)) return;
+                        launchDialogs.alert(t('common.error'), reason);
                         return;
                     }
                     const { sessionId } = result.result;

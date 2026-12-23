@@ -9,6 +9,8 @@ import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -55,7 +57,7 @@ import {
 import { useAccountSettingsScope, useActiveServerAccountScope, useSettingsSelector } from '@/sync/store/hooks';
 import { OrganizationPolicyMachineNotice } from '@/components/organizationPolicy/OrganizationPolicyMachineNotice';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { usePersistedAccountSettingsValues, useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { buildMultiProviderPoolSettingsRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { createMultiProviderPoolActionChip } from '@/components/sessions/new/components/createMultiProviderPoolActionChip';
@@ -4810,6 +4812,26 @@ export function useNewSessionScreenModel(input?: Readonly<{
         persistDraftIfEnabled(buildCurrentPersistedDraft());
     }, [buildCurrentPersistedDraft, persistDraftIfEnabled]);
 
+    const [cloudConsentRefusal, setCloudConsentRefusal] = React.useState<{
+        scope: ServerAccountScope;
+        account: QualifiedConnectedAccountRef;
+        reason: string;
+    } | null>(null);
+    const chosenCloudAccountId = cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
+        ? cloudAccountChoice.profileId : null;
+    const cloudService = cloudAccountDeclaration?.service;
+    const activeCloudConsentRefusal = cloudUsesHome && cloudService && cloudConsentRefusal
+        && areServerAccountScopesEqual(cloudScope, cloudConsentRefusal.scope)
+        && cloudConsentRefusal.account.accountId === chosenCloudAccountId
+        && buildQualifiedPluginContributionKey(cloudConsentRefusal.account.service) === buildQualifiedPluginContributionKey(cloudService)
+        ? cloudConsentRefusal : null;
+    const homeCloudConsent = useHomeCloudConsent(activeCloudConsentRefusal?.scope, activeCloudConsentRefusal?.account ?? null);
+    const showHomeCloudConsent = (scope: ServerAccountScope, reason: string) => {
+        if (!cloudService || !chosenCloudAccountId || !areServerAccountScopesEqual(cloudScope, scope)) return false;
+        setCloudConsentRefusal({ scope, account: { service: cloudService, accountId: chosenCloudAccountId }, reason });
+        return true;
+    };
+
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -4874,6 +4896,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         recentMachinePaths,
         requireConnectedAccountDefaultsReady,
         onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,
+        onHomeCloudConsentRequired: showHomeCloudConsent,
         teamCredentialModelReady: teamCredentialLaunchRequirement.ready,
         agentType: selectedUiAgentType,
         presentConnectedAccountPoolFailure,
@@ -5253,6 +5276,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };
+        if (!connectionStatus && activeCloudConsentRefusal) {
+            const canAllow = homeCloudConsent.snapshot?.pins?.length === 0
+                && homeCloudConsent.snapshot.cloudSelection !== 'ambiguous';
+            return {
+                text: canAllow ? t('connectedServicesSettings.homeCloudConsentDisclosure', { home: homeCloudConsent.home })
+                    : activeCloudConsentRefusal.reason,
+                wrapText: true, isPulsing: false,
+                color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
+                action: canAllow && !homeCloudConsent.pending ? {
+                    label: t('connectedServicesSettings.homeCloudConsentAllow'),
+                    onPress: () => { void homeCloudConsent.change().then(granted => {
+                        if (granted) setCloudConsentRefusal(current => current === activeCloudConsentRefusal ? null : current);
+                    }); },
+                } : undefined,
+            };
+        }
         if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5261,8 +5300,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus,
-        launchStatus.line, openCloudAccountPicker, theme, translateCloud]);
+    }, [activeCloudConsentRefusal, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus,
+        homeCloudConsent, launchStatus.line, openCloudAccountPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),

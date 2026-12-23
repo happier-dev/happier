@@ -53,6 +53,7 @@ import { createProviderModelProjectionFixture, createProviderModelProjectionGrou
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -305,7 +306,7 @@ describe('New Session selected credential launch gate', () => {
 
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
-            choices: { picked?: string; savedDefault?: string } = {},
+            choices: { picked?: string; savedDefault?: string; consentRequired?: boolean } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -327,6 +328,8 @@ describe('New Session selected credential launch gate', () => {
                 target: { kind: 'account' as const, account: { service: cloudService, accountId: choices.savedDefault } },
             }] : [] };
             const starts: unknown[] = [];
+            const consentReads: unknown[] = [];
+            const consentWrites: unknown[] = [];
             const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
                 request: (input, init) => {
                     const path = new URL(String(input)).pathname;
@@ -337,8 +340,18 @@ describe('New Session selected credential launch gate', () => {
                     if (path === '/v1/actions/session.spawn_new') {
                         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                         starts.push(SessionSpawnNewHomeActionInputV2Schema.parse(envelope.input));
+                        const errorCode = choices.consentRequired && consentWrites.length === 0 ? 'cloud_credential_missing' : 'vendor_refused';
                         return Promise.resolve(Response.json(projectExternalActionResponseEnvelopeV1({ v: 1, actionId: 'session.spawn_new',
-                            requestId: envelope.requestId, execution: { ok: false, errorCode: 'vendor_refused', error: 'vendor_refused' } })));
+                            requestId: envelope.requestId, execution: { ok: false, errorCode, error: errorCode } })));
+                    }
+                    if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                        consentReads.push(SharedHostedCredentialListInputV1Schema.parse(JSON.parse(String(init?.body))));
+                        return Promise.resolve(Response.json({ resources: [] }));
+                    }
+                    if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
+                        const input = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
+                        consentWrites.push(input);
+                        return Promise.resolve(Response.json({ resourceId: input.resourceId, settingsVersion: 1 }));
                     }
                     return http.request(input, init);
                 } });
@@ -372,7 +385,7 @@ describe('New Session selected credential launch gate', () => {
                 if (model.variant !== 'simple') throw new Error('Expected the simple composer');
                 return model.simpleProps;
             };
-            return { hook, composer, starts, serviceKey };
+            return { hook, composer, starts, serviceKey, cloudService, consentReads, consentWrites };
         }
 
         it.each([
@@ -396,6 +409,36 @@ describe('New Session selected credential launch gate', () => {
                     } } }]);
                 });
                 expect(rpc).not.toHaveBeenCalled();
+            } finally { await hook.unmount(); }
+        });
+
+        it('offers the existing Home permission for the chosen account after Start is refused', async () => {
+            const { hook, composer, starts, cloudService, consentReads, consentWrites } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work', 'personal'], { picked: 'work', savedDefault: 'personal', consentRequired: true });
+            try {
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                expect(consentReads).toEqual([]);
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(starts).toHaveLength(1);
+                    expect(consentReads).toHaveLength(1);
+                    expect(composer().connectionStatus?.action?.label, composer().connectionStatus?.text)
+                        .toBe(t('connectedServicesSettings.homeCloudConsentAllow'));
+                });
+                expect(starts).toHaveLength(1);
+                expect(consentReads).toEqual([{ purpose: 'cloud_session', ref: { service: cloudService, accountId: 'work' } }]);
+                expect(consentWrites).toEqual([]);
+                await act(async () => { composer().connectionStatus?.action?.onPress(); });
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(consentWrites).toHaveLength(1);
+                    expect(composer().canCreate).toBe(true);
+                });
+                expect(starts).toHaveLength(1);
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                expect(consentWrites).toHaveLength(1);
             } finally { await hook.unmount(); }
         });
 
