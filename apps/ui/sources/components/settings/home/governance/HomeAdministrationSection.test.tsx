@@ -493,7 +493,7 @@ describe('HomeAdministrationSection', () => {
         ]);
     });
 
-    it('omits Email and Activity from a viewer who may not read administration', async () => {
+    it('omits administration pages from a viewer who may not read them, and keeps Activity, which shows a person their own machines', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example' });
         harness.answer(home, GOVERNANCE_PATH, {
             body: projection({
@@ -509,6 +509,6 @@ describe('HomeAdministrationSection', () => {
         expect(ids).not.toContain('home-admin-email-link');
         expect(ids).not.toContain('home-admin-features-link');
         expect(ids).not.toContain('home-admin-data-link');
-        expect(ids).not.toContain('home-admin-activity-link');
+        expect(ids).toContain('home-admin-activity-link');
     });
 });

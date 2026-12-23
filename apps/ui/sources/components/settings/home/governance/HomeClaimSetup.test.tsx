@@ -117,7 +117,7 @@ async function addPersonalHome(): Promise<string> {
         descriptor: { serverUrl: PERSONAL_HOME_URL, canonicalServerUrl: PERSONAL_HOME_URL, homeServerIdentityId: 'srv_personal_home_1' },
         source: 'desktop-personal-home',
     });
-    return await harness.addHome({ name: 'Personal Home', serverUrl: PERSONAL_HOME_URL, accountId: 'owner' });
+    return await harness.addHome({ name: 'Personal Home', serverUrl: PERSONAL_HOME_URL, accountId: 'owner', serverIdentityId: 'srv_personal_home_1' });
 }
 
 beforeEach(async () => {

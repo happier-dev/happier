@@ -7,6 +7,7 @@ import { onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiSta
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import type {
     DesktopWindowChromePolicy,
     DesktopWindowState,
@@ -83,7 +84,8 @@ const wizardControllerMock = vi.hoisted(() => {
 const authEntryOptionsState = vi.hoisted(() => ({
     current: {
         homeTarget: { kind: 'descriptor' as const, authority: 'current_connection' as const, descriptor: {
-            homeServerIdentityId: 'server-a', canonicalServerUrl: 'https://api.example.test',
+            v: 1 as const, revision: 1,
+            homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://api.example.test',
             endpoints: [{ kind: 'https' as const, url: 'https://api.example.test' }],
         } },
         authenticationActions: [] as NonNullable<AuthEntryOptions['authenticationActions']>,
@@ -238,7 +240,8 @@ describe('PreAuthOnboardingWizardEntry', () => {
         serverRuntimeState.serverUrl = null;
         authEntryOptionsState.current = {
             homeTarget: { kind: 'descriptor' as const, authority: 'current_connection' as const, descriptor: {
-                homeServerIdentityId: 'server-a', canonicalServerUrl: 'https://api.example.test',
+                v: 1 as const, revision: 1,
+                homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://api.example.test',
                 endpoints: [{ kind: 'https' as const, url: 'https://api.example.test' }],
             } },
             authenticationActions: [] as NonNullable<AuthEntryOptions['authenticationActions']>,
@@ -413,6 +416,8 @@ describe('PreAuthOnboardingWizardEntry', () => {
 
 
     it('uses runtimeFetch instead of global fetch for web mtls login', async () => {
+        // The Home serves this page itself, so the certificate request stays on its own address.
+        browser = await installBrowserRuntimeForTests({ url: 'https://api.example.test/' });
         serverRuntimeState.serverUrl = 'https://api.example.test';
         authEntryOptionsState.current = {
             ...authEntryOptionsState.current,
@@ -432,7 +437,11 @@ describe('PreAuthOnboardingWizardEntry', () => {
             if (String(input).endsWith('/v1/auth/mtls')) {
                 return new Promise<Response>((resolve) => { finishRequest = resolve; });
             }
-            return Promise.resolve(new Response('{}', { status: 200 }));
+            // Before the certificate request, the address proves which Home answers there.
+            return Promise.resolve(Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                server: { canonicalServerUrl: 'https://api.example.test' },
+                serverIdentity: { serverIdentityId: 'srv_home_a' },
+            } })));
         });
 
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
@@ -462,7 +471,7 @@ describe('PreAuthOnboardingWizardEntry', () => {
         }));
         expect(loginWithCredentialsMock).toHaveBeenCalledWith(
             { token: 'mtls-token' },
-            { target: { serverId: 'server-a', serverUrl: 'https://api.example.test' }, signInMethodId: 'mtls' },
+            { target: { serverId: 'srv_home_a', serverUrl: 'https://api.example.test' }, signInMethodId: 'mtls' },
         );
     });
 

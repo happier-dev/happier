@@ -8,12 +8,8 @@ import { Text } from '@/components/ui/text/Text';
 
 const runtimeFetchMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/utils/system/runtimeFetch', () => ({
-    runtimeFetch: (input: RequestInfo | URL, init?: RequestInit) => runtimeFetchMock(input, init),
-}));
-
 describe('useEndpointReadinessMap', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         runtimeFetchMock.mockReset();
         vi.resetModules();
         vi.useFakeTimers();
@@ -21,6 +17,8 @@ describe('useEndpointReadinessMap', () => {
             Platform: { OS: 'web' },
             AppState: { currentState: 'active' },
         }));
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch((input, init) => runtimeFetchMock(input, init));
     });
 
     afterEach(() => {

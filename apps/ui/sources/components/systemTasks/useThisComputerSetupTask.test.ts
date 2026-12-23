@@ -5,10 +5,9 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { act } from 'react-test-renderer';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
-import { useThisComputerSetupTask } from './useThisComputerSetupTask';
-import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
-import { readLocalDaemonSharedState } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { IModal } from '@/modal';
 
 const modalSpies = vi.hoisted(() => ({ confirm: vi.fn(async () => true), alertAsync: vi.fn(async (
@@ -18,9 +17,33 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: modalSpies }).module;
 });
-afterEach(() => { standardCleanup(); vi.clearAllMocks(); });
+afterEach(() => { standardCleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-import { resolveThisComputerSetupFollowUp } from './useThisComputerSetupTask';
+// Only the network and the device credential store are replaced; the Action path stays real.
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { resolveThisComputerSetupFollowUp, useThisComputerSetupTask } = await import('./useThisComputerSetupTask');
+const { useLocalDaemonControl } = await import('@/components/settings/machines/localControl/useLocalDaemonControl');
+const { publishLocalDaemonStatus, readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+
+/** Settings is a signed-in page: its repair runs as the Account's own Action, with only the approval waived. */
+async function signInToHome(serverUrl: string) {
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+    vi.stubGlobal('isTauri', true);
+    await homes.reset();
+    const scope = { serverId: await homes.addHome({ serverUrl, name: 'Home', accountId: 'acct_app' }), accountId: 'acct_app' };
+    storage.setState({ settingsScope: scope, profileScope: scope, profile: { ...storage.getState().profile, id: scope.accountId } });
+    const settings = { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({
+        v: 1, approvalWaivedSurfaces: { 'machines.add.local.start': ['ui'] },
+    }) };
+    storage.getState().applySettingsForScope(scope, settings, 2);
+    homes.answer(scope.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 2 } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+    return getActiveServerSnapshot();
+}
 
 it('clears rejected admission without retaining a phantom task and permits an explicit retry', async () => {
     const manual = createManualSystemTaskRunner();
@@ -72,16 +95,18 @@ it('refuses a pending borrowed setup for a controlled consumer that cancels its 
 });
 
 it.each([false, true])('Settings adopts a Home/checklist setup, including pending native start (%s)', async (delayed) => {
-    const home = await upsertAndActivateServer({ serverUrl: `https://cross-entry-${delayed}.example`, name: 'Home' });
+    const home = await signInToHome(`https://cross-entry-${delayed}.example`);
     const manual = createManualSystemTaskRunner();
-    const approval = { expectedRelayUrl: home.serverUrl, serverId: home.id };
+    // The repair first looks at who this computer already works for, so its status is known here.
+    publishLocalDaemonStatus(manual.runner, { serviceInstalled: true, daemonRunning: true, needsAuth: false, machineId: 'this-computer' });
+    const approval = { expectedRelayUrl: home.serverUrl, serverId: home.serverId, expectedAccountId: 'acct_app' };
     const generic = await renderHook(() => useThisComputerSetupTask({ runner: manual.runner, authRequestApproval: approval }));
     let finishStart!: (taskId: string) => void;
     if (delayed) manual.bridge.start.mockImplementationOnce(() => new Promise<string>((resolve) => { finishStart = resolve; }));
     let starting!: Promise<string>;
     await act(async () => {
         starting = generic.getCurrent().start({ protocolVersion: 1, kind: 'setup.thisComputer.v1', params: {
-            activeRelayUrl: home.serverUrl, activeAccountId: null,
+            activeRelayUrl: home.serverUrl, activeAccountId: 'acct_app',
         } });
         if (!delayed) await starting;
     });
@@ -108,12 +133,13 @@ it.each([false, true])('Settings adopts a Home/checklist setup, including pendin
     expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { choice: 'managed' });
     const returned = await renderHook(() => useLocalDaemonControl({ runner: manual.runner }));
     expect(returned.getCurrent().activeTaskSnapshot?.taskId).toBe(taskId);
+    // The native task answers a cancel after it was asked for.
+    await act(async () => { returned.getCurrent().cancel(); });
+    await vi.waitFor(() => expect(manual.bridge.cancel).toHaveBeenCalledWith(taskId));
     await act(async () => {
-        returned.getCurrent().cancel();
         manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: false, error: { code: 'cancelled', message: 'Stopped' } });
         await flushHookEffects();
     });
-    expect(manual.bridge.cancel).toHaveBeenCalledWith(taskId);
     expect(returned.getCurrent().isBusy).toBe(false);
     await returned.unmount();
     const settled = await renderHook(() => useLocalDaemonControl({ runner: manual.runner }));

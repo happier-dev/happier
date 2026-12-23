@@ -421,8 +421,10 @@ describe('RemoteSshChecklistStep', () => {
         homes.answer(source, '/v1/account/entity-rows/profiles/transfer', { body: { status: 'absent' } });
         homes.answer(source, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 4,
             content: { t: 'plain', v: { v: 1, hosts: [host] } } } });
-        homes.answer(source, '/v1/features', { body: createRootLayoutFeaturesResponse({ features: { remoteHosts: {
-            management: { enabled: true }, secretMaterial: { enabled: true } } } }) });
+        const features = createRootLayoutFeaturesResponse({ features: { remoteHosts: {
+            management: { enabled: true }, secretMaterial: { enabled: true } } } });
+        homes.answer(source, '/v1/features', { body: features });
+        homes.answer(source, '/v1/features/authenticated', { body: features });
         homes.answer(source, '/v1/account/saved-secrets/resources/materials', { body: { resources: [{ resourceId: 'ssh-password',
             encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'SSH password', kind: 'password', value: 'private-password' } },

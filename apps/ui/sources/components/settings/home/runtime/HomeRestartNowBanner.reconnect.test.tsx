@@ -84,7 +84,9 @@ const loadModules = async () => {
     const items = await import('@/components/ui/lists/Item');
     const governanceEngine = await import('@/sync/engine/home/governance/homeGovernanceEngine');
     const governanceSnapshots = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
-    return { store, applied, server, settings, wakes, sections, buttons, modal, runtime, profiles, items, governanceEngine, governanceSnapshots };
+    const settingsEngine = await import('@/sync/engine/home/governance/homeSettingsEngine');
+    const settingsSnapshots = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+    return { settingsEngine, settingsSnapshots, store, applied, server, settings, wakes, sections, buttons, modal, runtime, profiles, items, governanceEngine, governanceSnapshots };
 };
 // Load the real runtime graph during collection, as the neighboring Home lifecycle suite does.
 vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'tauri');
@@ -94,6 +96,8 @@ afterEach(async () => {
     await standardCleanup();
     modules.governanceEngine.resetHomeGovernanceEngineForTests();
     modules.governanceSnapshots.resetHomeGovernanceSnapshotsForTests();
+    modules.settingsEngine.resetHomeSettingsEngineForTests();
+    modules.settingsSnapshots.resetHomeSettingsSnapshotsForTests();
     await connection?.dispose();
     connection = null;
     desktop.starts.length = 0;

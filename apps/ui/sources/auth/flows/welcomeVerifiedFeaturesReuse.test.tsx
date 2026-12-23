@@ -61,6 +61,7 @@ const authMock = vi.hoisted(() => ({
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalAlertAsyncMock = vi.hoisted(() => vi.fn(async () => {}));
 const modalShowMock = vi.hoisted(() => vi.fn(() => 'modal-id'));
+const modalConfirmMock = vi.hoisted(() => vi.fn(async () => false));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -112,7 +113,7 @@ vi.mock('react-native-keyboard-controller', () => ({}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
-        spies: { show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock },
+        spies: { show: modalShowMock, alert: modalAlertMock, alertAsync: modalAlertAsyncMock, confirm: modalConfirmMock },
     }).module;
 });
 
@@ -480,6 +481,8 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             'restore-manual-secret-input', encodeBase64(new Uint8Array(32).fill(3), 'base64url'),
         ));
 
+        // This Home holds the Account unencrypted, which the person accepts before a recovery key signs in to it.
+        modalConfirmMock.mockResolvedValueOnce(true);
         const callsBeforeSubmit = network.mock.calls.length;
         await screen.pressByTestIdAsync('restore-manual-submit');
         await vi.waitFor(() => expect(authMock.loginWithCredentials).toHaveBeenCalledTimes(1));

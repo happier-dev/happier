@@ -237,14 +237,6 @@ async function advanceWizardToAuth(screen: RenderScreenResult) {
     for (let attempt = 0; attempt < 8; attempt += 1) {
         if (hasAuthActions()) return;
 
-        // A supplied Home remains on address entry until the real admission/focus action runs.
-        const homeAddress = screen.findByTestId('onboarding-wizard-relay-url-input');
-        if (homeAddress) {
-            await screen.pressByTestIdAsync('onboarding-wizard-primary');
-            await flushHookEffects({ cycles: 1, turns: 2 });
-            continue;
-        }
-
         const cloud = screen.findByTestId('onboarding-wizard-relay:cloud');
         if (cloud) {
             await act(async () => {
