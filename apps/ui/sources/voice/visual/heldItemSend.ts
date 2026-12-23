@@ -19,7 +19,9 @@ type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source']; label: s
     /** Why the call no longer holds this item, or null while it does. */
     refusal: () => ActionExecuteFailure | null | Promise<ActionExecuteFailure | null> }>;
 
-const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } as const;
+// The bare code sounds like an unreachable Session; the reason says what is missing.
+const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+    details: { reason: 'held_item_unavailable' } } as const;
 
 /** The still as the person sees it: cropped, their marks drawn in, covers opaque. */
 async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldFile | ActionExecuteFailure> {

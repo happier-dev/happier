@@ -136,8 +136,10 @@ export function validateSessionSendProviderSelection(
 
 export const SessionSendUserTextInputSchema: typeof SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => SessionSendUserTextInputFieldsSchema.check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
 
+/** Fields the executor accepts from a plugin only. */
+const pluginOnlySendFields = { idempotencyKey: true, source: true, attachments: true, toolAnswerDelivery: true } as const;
 // Public callers author text and routing intent, never plugin source or attachment authority.
-export const SessionSendUserTextPublicInputSchema = lazyZodSchema(() => z.omit(SessionSendUserTextInputFieldsSchema, { idempotencyKey: true, source: true, attachments: true, toolAnswerDelivery: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
+export const SessionSendUserTextPublicInputSchema = lazyZodSchema(() => z.omit(SessionSendUserTextInputFieldsSchema, pluginOnlySendFields).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
 
 /** Plugin Session messages carry only host-attributed admission intent. */
 export const SessionSendUserTextPluginInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -196,7 +198,7 @@ export const VoiceHeldItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('k
 ]));
 export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
 const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
-  z.extend(SessionSendUserTextInputFieldsSchema, { heldItem: z.optional(VoiceHeldItemV1Schema) })
+  z.extend(z.omit(SessionSendUserTextInputFieldsSchema, pluginOnlySendFields), { heldItem: z.optional(VoiceHeldItemV1Schema) })
     .check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
@@ -315,7 +317,7 @@ function createSessionMessageActionSpecs(): readonly [
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },
       voice: { inputSchema: sessionSendMessageVoiceInputSchema, inputHints: { fields: [...sessionSendInputHintFields,
-        { path: 'heldItem', title: 'Shared recording or picture (optional)', description: 'Attach what this call holds of the shared window: the last finished recording, by the recordingId its start returned, or the picture the person marked.', widget: 'json' },
+        { path: 'heldItem', title: 'Shared recording or picture (optional)', description: 'Attach what this call holds of the shared window: the last finished recording, by the recordingId its start returned, or the picture the person marked. The reason held_item_unavailable means this call no longer holds it; the Session itself was not contacted.', widget: 'json' },
       ] } },
       api: {
         inputSchema: SessionSendMessagePublicInputSchema,

@@ -271,7 +271,7 @@ async function startCall({ recordingAsks = false } = {}) {
             return { ...card, approve: () => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision: 'approve' },
                 { surface: 'ui', authority: 'present_user', serverId }) };
         },
-        send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
+        call, send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
             return { text: document && 'composer' in document ? document.composer.text.value : undefined,
@@ -346,9 +346,16 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
     });
 
     it.each([{ kind: 'picture' }, { kind: 'recording', recordingId: 'never-recorded' }])('refuses when the call holds no such item: %j', async heldItem => {
-        expect(await held.send(heldItem)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        // The bare code reads as an unreachable Session to Voice.
+        expect(await held.send(heldItem)).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable' } });
         expect(upload).not.toHaveBeenCalled();
         expect(held.received).toEqual([]);
+    });
+
+    it('offers Voice the held item and no attachment field that every Voice send refuses', async () => {
+        const described = JSON.stringify(await held.call('getActionSpec', { id: 'session.message.send' }));
+        expect(described).toContain('heldItem');
+        expect(described).not.toContain('"attachments"');
     });
 
     it.each([{ replaced: false }, { replaced: true }])('names the recording in the approval and sends only that one, replaced meanwhile: $replaced', async ({ replaced }) => {
