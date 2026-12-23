@@ -16,7 +16,10 @@ it('resets to literal Home through the real row owner without reading Home Setti
     const sync = createProjectAccountRowsSync({ scope, isCurrent: () => true, apply() {},
         cipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: () => { throw new Error('No keys in a plain Account'); } }),
         transport: {
-            read: async () => { throw new Error('Atmosphere mutation uses its census'); },
+            read: async requested => {
+                const row = rows.find(candidate => candidate.key.kind === requested.kind);
+                return row ? { status: 'present', row } : { status: 'absent' };
+            },
             list: async () => ({ ...listed, rows }),
             mutate: async request => {
                 const updated = request.mutations.map(mutation => ({ key: mutation.key,

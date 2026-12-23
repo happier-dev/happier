@@ -23,6 +23,9 @@ function hasSyntacticDefaultExport(filePath: string, source: string): boolean {
     });
 }
 
+/** Metro excludes colocated tests (`testModuleBlockList`) before Expo Router discovers its context modules. */
+const isColocatedTest = (filePath: string) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(filePath);
+
 describe('expo-router route hygiene', () => {
     it('does not allow non-route helpers/tests to shadow the real Root Layout', () => {
         const appGroupDir = resolve(__dirname, '../app/(app)');
@@ -31,7 +34,7 @@ describe('expo-router route hygiene', () => {
         // Only the real layout file should use the `_layout.*` prefix in this directory.
         // Expo Router treats `_layout.*` as a layout file, and web exports can enumerate
         // module contexts in an order that would otherwise cause shadowing.
-        const layoutPrefixed = entries.filter((name) => name.startsWith('_layout.'));
+        const layoutPrefixed = entries.filter((name) => name.startsWith('_layout.') && !isColocatedTest(name));
         expect(layoutPrefixed).toEqual(['_layout.tsx']);
     });
 
@@ -49,7 +52,7 @@ describe('expo-router route hygiene', () => {
         const unexpected = topLevelFiles.filter((name) => {
             if (name === '_layout.tsx') return false;
             if (name.startsWith('+')) return false;
-            return true;
+            return !isColocatedTest(name);
         });
 
         expect(unexpected).toEqual([]);
@@ -73,8 +76,7 @@ describe('expo-router route hygiene', () => {
         };
 
         const unexpected = walk(appRoot).filter((filePath) => {
-            // Metro excludes colocated tests before Expo Router discovers its context modules.
-            if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(filePath)) return false;
+            if (isColocatedTest(filePath)) return false;
             // Expo Router consumes these root modules separately; they are not screen routes.
             const appRelativePath = relative(appRoot, filePath).replaceAll('\\', '/');
             if (/^\+(html|native-intent)\.[tj]sx?$/.test(appRelativePath)) return false;

@@ -104,7 +104,7 @@ describe('Home group draft', () => {
         const screen = await renderDraft(true);
         const headingTexts = () => screen.root.findAll((node) =>
             typeof node.type === 'string' && node.props.accessibilityRole === 'header',
-        ).map((node) => node.props.children);
+        ).flatMap((node) => node.props.children);
         expect(headingTexts()).not.toContain('addFlows.newGroup');
         expect(screen.findAllByProps({ children: 'server.addServerGroupSubtitle' }).length).toBeGreaterThan(0);
         await act(async () => screen.changeTextByTestId('settings.homes.groupDraft.name', 'Build fleet'));
