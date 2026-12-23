@@ -337,6 +337,7 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'isWindowsSystemEnvKey',
   'projectAgentSessionModelsSnapshot',
   'publishAgentSessionInputCustody',
+  'readAgentConversationOpener',
   'readAgentExecutionRunConversationFactory',
   'readAgentSessionRuntimeRetryAttempt',
   'readCodexAppServerTransport',
