@@ -716,6 +716,15 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         );
     };
 
+    /** A chip's upload state beside its name. With no byte sent yet there is nothing to measure, so it only turns. */
+    const renderUploadState = (item: AgentInputAttachmentsRowItem) => {
+        if (item.status !== 'uploading') return null;
+        const percent = resolveUploadProgressPercent(item.uploadProgress);
+        return percent
+            ? <AttachmentUploadRing itemKey={item.key} label={item.label} percent={percent} />
+            : <ActivitySpinner size="small" color={theme.colors.text.secondary} />;
+    };
+
     /** One picture's upload state over the tile: progress (or a spinner until the size is known), its number, a failure. */
     const renderPictureState = (att: Extract<AgentInputAttachmentsRowItem, Readonly<{ kind: 'media' }>>, attachmentError: string | null, percent: number | null) => (
         <>
@@ -837,6 +846,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                     {badge.detail ? (
                         <Text numberOfLines={1} style={styles.attachmentChipDetail}>{badge.detail}</Text>
                     ) : null}
+                    {renderUploadState(badge)}
                     {renderAttachmentErrorFeedback(badge)}
                 </>
             );
@@ -1009,13 +1019,7 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
                 >
                     {att.label}
                 </Text>
-                {att.status === 'uploading' ? (
-                    percent != null ? (
-                        <AttachmentUploadRing itemKey={att.key} label={att.label} percent={percent} />
-                    ) : (
-                        <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                    )
-                ) : null}
+                {renderUploadState(att)}
                 {renderAttachmentErrorFeedback(att)}
             </>
         );

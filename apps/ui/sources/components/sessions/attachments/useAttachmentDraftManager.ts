@@ -6,6 +6,7 @@ import type { AgentInputAttachment } from '@/components/sessions/agentInput/agen
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
 import { assertAttachmentDraftSourcesAvailable, removeSubmittedAttachmentDrafts, sendableAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
 import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
@@ -38,6 +39,8 @@ export function useAttachmentDraftManager(params: Readonly<{
     getDraftsSnapshot: () => readonly AttachmentDraft[];
     getSendableDraftsSnapshot: () => readonly AttachmentDraft[];
     retainDraftsForSubmit: () => () => void;
+    /** While a Send uploads, a file's x stops that Send and keeps the file; `signal` ends with `parent` too. */
+    beginSendUpload: (parent?: AbortSignal) => Readonly<{ signal: AbortSignal; finish: () => void }>;
     prepareDraftsForSubmit: () => Promise<readonly AttachmentDraft[]>;
     /** Process-local mutation revision for compare-and-restore consumers. */
     getDraftRevisionSnapshot: () => number;
@@ -218,6 +221,17 @@ export function useAttachmentDraftManager(params: Readonly<{
         })(), { onError: unavailable });
     }, [addPickedAttachments]);
 
+    const [sendUpload, setSendUpload] = React.useState<AbortController | null>(null);
+    const beginSendUpload = React.useCallback((parent?: AbortSignal) => {
+        const controller = new AbortController();
+        const merged = mergeAbortSignals([parent, controller.signal]);
+        setSendUpload(controller);
+        return { signal: merged.signal ?? controller.signal, finish: () => {
+            merged.dispose();
+            setSendUpload((current) => current === controller ? null : current);
+        } };
+    }, []);
+
     const removeDraft = React.useCallback((id: string) => {
         if (!mounted.current || activeMemoryKey.current !== memoryKey) return;
         eagerUploadsRef.current.get(id)?.abort();
@@ -299,6 +313,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot: typeof getDraftsSnapshot;
         replaceDrafts: typeof replaceDrafts;
         removeDraft: typeof removeDraft;
+        sendUpload: typeof sendUpload;
         preparePastedTextEdit: typeof preparePastedTextEdit;
     }> | null>(null);
     const agentInputAttachments = React.useMemo<readonly AgentInputAttachment[]>(() => {
@@ -306,22 +321,25 @@ export function useAttachmentDraftManager(params: Readonly<{
         const webUrls = webPreviewUrlsRef.current;
         const published = attachmentProjectionRef.current;
         const previous = published?.getDraftsSnapshot === getDraftsSnapshot && published.replaceDrafts === replaceDrafts
-            && published.removeDraft === removeDraft && published.preparePastedTextEdit === preparePastedTextEdit ? published.rows : null;
+            && published.removeDraft === removeDraft && published.sendUpload === sendUpload && published.preparePastedTextEdit === preparePastedTextEdit ? published.rows : null;
         const rows = new Map<string, Readonly<{ draft: AttachmentDraft; uri: string | undefined; item: AgentInputAttachment }>>();
         const items = drafts.map((d) => {
             const uri = webUrls.get(d.id)?.url;
             const retained = previous?.get(d.id);
             const item = retained?.draft === d && retained.uri === uri ? retained.item : projectAttachmentDraftToAgentInputAttachment(d, {
-                webPreviewUri: uri, onRemove: () => removeDraft(d.id),
+                webPreviewUri: uri,
+                ...(sendUpload && d.status === 'uploading'
+                    ? { onRemove: () => sendUpload.abort(), removeAccessibilityLabel: t('attachments.upload.cancel') }
+                    : { onRemove: () => removeDraft(d.id) }),
                 preparePastedTextEdit: replacement => preparePastedTextEdit(d.id, replacement),
                 stageEdit: composerPictureStageEdit({ kind: 'picked', attachmentId: d.id, getDraftsSnapshot, replaceDrafts }, () => pictureEditAddressRef.current?.() ?? null),
             });
             rows.set(d.id, { draft: d, uri, item });
             return item;
         });
-        attachmentProjectionRef.current = { rows, getDraftsSnapshot, replaceDrafts, removeDraft, preparePastedTextEdit };
+        attachmentProjectionRef.current = { rows, getDraftsSnapshot, replaceDrafts, removeDraft, sendUpload, preparePastedTextEdit };
         return items;
-    }, [drafts, removeDraft, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts, preparePastedTextEdit]);
+    }, [drafts, removeDraft, sendUpload, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts, preparePastedTextEdit]);
 
     // Referential stability contract: memoized consumers (composer, transcript rows) receive
     // this manager or its callbacks as props; a fresh object per render would re-render them
@@ -333,6 +351,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
         retainDraftsForSubmit,
+        beginSendUpload,
         prepareDraftsForSubmit,
         getDraftRevisionSnapshot,
         hasSendableAttachments: sendableAttachmentDrafts(drafts).length > 0,
@@ -358,6 +377,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot,
         getSendableDraftsSnapshot,
         retainDraftsForSubmit,
+        beginSendUpload,
         prepareDraftsForSubmit,
         removeDraft,
         removeSubmittedDrafts,

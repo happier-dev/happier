@@ -65,6 +65,7 @@ import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
+import { buildAttachmentUploadWaitingBadge } from '@/components/sessions/attachments/attachmentUploadWaitingBadge';
 import {
     AttachmentUploadCancelled,
     buildSessionAttachmentIngressMeta,
@@ -815,9 +816,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 throw new Error(t('common.unavailable'));
                             }
                             setIsUploadingAttachments(true);
+                            const sendUpload = transferDraftManager.beginSendUpload(participantComposerPresentation.scopeSignal);
                             const { uploaded } = await uploadAttachmentDraftsToSession({
                                 sessionId: props.sessionId,
-                                signal: participantComposerPresentation.scopeSignal,
+                                signal: sendUpload.signal,
                                 sessionTarget: {
                                     serverId: composerAccountLifetime.scope.serverId,
                                     accountId: composerAccountLifetime.scope.accountId,
@@ -827,7 +829,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 config: attachmentsUploadConfig,
                                 applyDraftPatch: transferDraftManager.applyDraftPatch,
                                 messageLocalId: submissionLocalId,
-                            });
+                            }).finally(sendUpload.finish);
                             uploadedAttachments = uploaded;
                             transferMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
                         }
@@ -1005,6 +1007,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ...(transferAttachmentChip ? [transferAttachmentChip] : []),
         ...participantComposerPresentation.extraActionChips,
     ], [participantComposerPresentation.extraActionChips, props.extraActionChips, transferAttachmentChip]);
+    const uploadWaitingBadge = React.useMemo(() => isUploadingAttachments
+        ? buildAttachmentUploadWaitingBadge(transferDraftManager.drafts, t('common.machine')) : null, [isUploadingAttachments, transferDraftManager.drafts]);
     const attachmentRowItems = React.useMemo<readonly AgentInputAttachmentsRowItem[]>(() => (
         projectAgentInputAttachmentRowItems({
             items: composerAttachmentRowItems,
@@ -1070,7 +1074,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 isSendDisabled={isSending || !props.canSendMessages || props.disabled || props.isSendDisabled || composerInputEffects.composerInputLock !== null}
                 disabled={!props.canSendMessages || props.disabled || composerInputEffects.composerInputLock?.mode === 'editAndSubmit'}
                 extraActionChips={extraActionChips}
-                statusBadges={statusBadges}
+                statusBadges={uploadWaitingBadge ? [uploadWaitingBadge, ...statusBadges] : statusBadges}
                 attachmentRowItems={attachmentRowItems}
                 attachmentsLoading={transferDraftManager.draftsLoading}
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}

@@ -286,6 +286,7 @@ import { useAttachmentDraftManager } from "@/components/sessions/attachments/use
 import { SessionDraftAdmissionContext } from "@/components/sessions/drafts/sessionDraftAdmission";
 import { sendableAttachmentDrafts } from "@/components/sessions/attachments/attachmentDraftModel";
 import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, type SessionAttachmentDraftScope, writeSessionAttachmentDrafts } from "@/components/sessions/attachments/sessionAttachmentDraftStore";
+import { buildAttachmentUploadWaitingBadge } from '@/components/sessions/attachments/attachmentUploadWaitingBadge';
 import {
     AttachmentUploadCancelled,
     buildSessionAttachmentIngressMeta,
@@ -6621,7 +6622,9 @@ export function useSessionComposerController({
                     },
                 })
                 : null;
+            const attachmentUploadBadge = isUploadingAttachments ? buildAttachmentUploadWaitingBadge(attachmentDrafts, machineName) : null;
             const badges: AgentInputStatusBadge[] = [
+            ...(attachmentUploadBadge ? [attachmentUploadBadge] : []),
             ...(sessionCapabilitiesApplyBadge ? [sessionCapabilitiesApplyBadge] : []),
             ...sessionConnectedServicesAuthSwitch.statusBadges,
             ...(draftSyncStatusBadge ? [draftSyncStatusBadge] : []),
@@ -6664,6 +6667,9 @@ export function useSessionComposerController({
         }, [
             agentTransitionOutcomeBanner.collapsed,
             agentTransitionOutcomeBanner.toggle,
+            attachmentDrafts,
+            isUploadingAttachments,
+            machineName,
             armedContinuationNotice,
             cancelPendingMessageEdit,
             draftConflictBanner.statusBadge,
@@ -8472,10 +8478,11 @@ export function useSessionComposerController({
                                         }
                                     }
 
+                                    const sendUpload = attachmentDraftManager.beginSendUpload(composerPluginActionScopeSignal);
                                     const attachmentUpload = await uploadAttachmentDraftsToSession({
                                         sessionId,
                                         sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
-                                        signal: composerPluginActionScopeSignal,
+                                        signal: sendUpload.signal,
                                         drafts: submittedAttachmentDrafts,
                                         ...(attachmentSendDestination.kind === 'armedAgentContinuation'
                                             ? { messageLocalId: attachmentSendDestination.localId } : {}),
@@ -8484,7 +8491,7 @@ export function useSessionComposerController({
                                             const submitted = submittedAttachmentDrafts.find((draft) => draft.id === id);
                                             if (submitted) applyAttachmentDraftPatch(id, patch, submitted.source);
                                         },
-                                    });
+                                    }).finally(sendUpload.finish);
                                     uploaded = attachmentUpload.uploaded;
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                     // Input admission consumes issued handles. The daemon alone

@@ -6030,6 +6030,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             sourceMissingBody: "Falta el fitxer d’origen. Elimina aquest adjunt i torna a adjuntar el fitxer.",
             recoveryFailedBody: "No s’han pogut restaurar els adjunts de l’esborrany. Les dades s’han conservat. Torna a obrir l’esborrany quan l’emmagatzematge estigui disponible.",
         },
+        upload: {
+            waiting: ({ machine }: { machine: string }) => `Esperant que ${machine} rebi el fitxer`,
+            cancel: "Cancel·la la pujada",
+        },
     },
 
     settingsAttachments: {

@@ -6099,6 +6099,10 @@ export const zhHans: TranslationStructure = {
       sourceMissingBody: "源文件丢失。请移除此附件并重新添加文件。",
       recoveryFailedBody: "无法恢复草稿附件。已保存的数据已保留。存储可用后，请重新打开草稿。",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `正在等待 ${machine} 接收文件`,
+      cancel: "取消上传",
+    },
   },
 
   settingsAttachments: {

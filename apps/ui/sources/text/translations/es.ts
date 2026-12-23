@@ -6344,6 +6344,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       sourceMissingBody: "Falta el archivo de origen. Elimina este adjunto y vuelve a adjuntar el archivo.",
       recoveryFailedBody: "No se pudieron restaurar los adjuntos del borrador. Se han conservado tus datos. Vuelve a abrir el borrador cuando el almacenamiento esté disponible.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `Esperando a que ${machine} reciba el archivo`,
+      cancel: "Cancelar la subida",
+    },
   },
 
   settingsAttachments: {

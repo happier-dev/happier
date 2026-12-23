@@ -1442,6 +1442,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 
 
 const zhHantOverrides: DeepPartial<TranslationStructure> = {
+    attachments: { upload: { waiting: ({ machine }: { machine: string }) => `正在等待 ${machine} 接收檔案`, cancel: "取消上傳" } },
     localModels: localModelsTranslations['zh-Hant'],
     sessionRowLayout: {
         title: "自訂列",

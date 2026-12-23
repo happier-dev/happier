@@ -6678,6 +6678,10 @@ localTailscale: {
       sourceMissingBody: "元のファイルが見つかりません。この添付ファイルを削除して、ファイルを添付し直してください。",
       recoveryFailedBody: "下書きの添付ファイルを復元できませんでした。保存済みデータは保持されています。ストレージが利用可能になったら、下書きを開き直してください。",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `${machine} がファイルを受け取るのを待っています`,
+      cancel: "アップロードをキャンセル",
+    },
   },
 
   settingsAttachments: {

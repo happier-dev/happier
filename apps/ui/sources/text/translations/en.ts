@@ -6114,6 +6114,10 @@ const enAttachments = {
     sourceMissingBody: 'The source file is missing. Remove this attachment and re-attach the file.',
     recoveryFailedBody: 'Draft attachments could not be restored. Your saved data has been kept. Re-open the draft when storage is available.',
   },
+  upload: {
+    waiting: ({ machine }: { machine: string }) => `Waiting for ${machine} to take the file`,
+    cancel: "Cancel upload",
+  },
 };
 
 const enSettingsAttachments = {

@@ -6172,6 +6172,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       sourceMissingBody: "Le fichier source est introuvable. Supprimez cette pièce jointe et joignez à nouveau le fichier.",
       recoveryFailedBody: "Les pièces jointes du brouillon n’ont pas pu être restaurées. Vos données ont été conservées. Rouvrez le brouillon lorsque le stockage est disponible.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `En attente que ${machine} reçoive le fichier`,
+      cancel: "Annuler l’envoi",
+    },
   },
 
   settingsAttachments: {

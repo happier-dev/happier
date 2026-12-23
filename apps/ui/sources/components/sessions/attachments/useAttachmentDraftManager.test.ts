@@ -30,6 +30,50 @@ describe('useAttachmentDraftManager', () => {
             for (let i = 0; i < 20; i++) if (i !== 3) expect(next[i]).toBe(previous[i]);
         } finally { await hook.unmount(); }
     });
+    it('says whom a sent file waits for, and its x stops that Send and keeps the file ready', async () => {
+        const { uploadAttachmentDraftsToSession, AttachmentUploadCancelled } = await import('./uploadAttachmentDraftsToSession');
+        const { buildAttachmentUploadWaitingBadge } = await import('./attachmentUploadWaitingBadge');
+        const { projectAgentInputAttachmentRowItem } = await import('@/components/sessions/agentInput/agentInputContracts');
+        const initialDrafts: readonly AttachmentDraft[] = [{ id: 'note', status: 'pending',
+            source: { kind: 'memory', name: 'note.txt', bytes: new Uint8Array([1, 2]) } }];
+        const hook = await renderHook(() => useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024, initialDrafts }));
+        const manager = () => hook.getCurrent();
+        const row = () => projectAgentInputAttachmentRowItem(manager().agentInputAttachments[0]!);
+        const send = () => {
+            const upload = manager().beginSendUpload();
+            let progress: ((value: { uploadedBytes: number; totalBytes: number }) => void) | undefined;
+            const result = uploadAttachmentDraftsToSession({ sessionId: 's1', signal: upload.signal, drafts: manager().getDraftsSnapshot(),
+                config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 },
+                applyDraftPatch: manager().applyDraftPatch,
+                // The Machine that never answers: the request ends only when its caller stops it.
+                uploadFile: (args) => new Promise((_resolve, reject) => {
+                    progress = (value) => args.onProgress?.(value);
+                    args.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+                }) }).finally(upload.finish).catch((error: unknown) => error);
+            return { result, progress: (value: { uploadedBytes: number; totalBytes: number }) => progress?.(value) };
+        };
+        const waitingFor = () => buildAttachmentUploadWaitingBadge(manager().drafts, 'studio-mini');
+        try {
+            expect(waitingFor()).toBeNull();
+            let sent!: ReturnType<typeof send>;
+            await act(async () => { sent = send(); });
+            expect(waitingFor()?.label).toBe('attachments.upload.waiting');
+            expect(row()).toMatchObject({ status: 'uploading', removeAccessibilityLabel: 'attachments.upload.cancel' });
+            await act(async () => sent.progress({ uploadedBytes: 1, totalBytes: 2 }));
+            expect(waitingFor()).toBeNull();
+            // All bytes are there and the Machine still has to store them.
+            await act(async () => sent.progress({ uploadedBytes: 2, totalBytes: 2 }));
+            expect(waitingFor()).not.toBeNull();
+
+            await act(async () => { row().onRemove?.(); await sent.result; });
+            expect(await sent.result).toBeInstanceOf(AttachmentUploadCancelled);
+            expect(manager().drafts).toMatchObject([{ id: 'note', status: 'pending', error: undefined }]);
+            expect(waitingFor()).toBeNull();
+            expect(row().removeAccessibilityLabel).toBeUndefined();
+            await act(async () => row().onRemove?.());
+            expect(manager().drafts).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
     it('owns one preview URL per current web image and releases replaced, removed and unmounted images', async () => {
         const liveUrls = new Set<string>();
         let created = 0;

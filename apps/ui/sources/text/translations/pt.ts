@@ -6453,6 +6453,10 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       sourceMissingBody: "O ficheiro de origem está em falta. Remova este anexo e volte a anexar o ficheiro.",
       recoveryFailedBody: "Não foi possível restaurar os anexos do rascunho. Os seus dados foram preservados. Reabra o rascunho quando o armazenamento estiver disponível.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `A aguardar que ${machine} receba o ficheiro`,
+      cancel: "Cancelar carregamento",
+    },
   },
 
   settingsAttachments: {

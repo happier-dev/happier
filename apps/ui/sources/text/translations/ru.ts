@@ -6069,6 +6069,10 @@ export const ru: TranslationStructure = {
       sourceMissingBody: "Исходный файл отсутствует. Удалите это вложение и прикрепите файл заново.",
       recoveryFailedBody: "Не удалось восстановить вложения черновика. Сохранённые данные не удалены. Откройте черновик снова, когда хранилище станет доступно.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `Ожидание, пока ${machine} примет файл`,
+      cancel: "Отменить загрузку",
+    },
   },
 
   settingsAttachments: {

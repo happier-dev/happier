@@ -254,16 +254,21 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
                 ? { uploadedBytes: 0, totalBytes: described.sizeBytes }
                 : undefined;
         args.applyDraftPatch(stillPresent.id, { status: 'uploading', error: undefined, errorCode: undefined, uploadProgress: initialProgress });
+        // A stopped upload leaves the file attached and ready to be sent again.
+        const settleIfCancelled = () => {
+            if (args.signal?.aborted) args.applyDraftPatch(stillPresent.id, { status: 'pending', uploadProgress: undefined });
+            throwIfAttachmentUploadCancelled(args.signal);
+        };
         let uploadRes: DraftUploadResult;
         try {
             uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId);
         } catch (error) {
-            throwIfAttachmentUploadCancelled(args.signal);
+            settleIfCancelled();
             const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });
             throw failure;
         }
-        throwIfAttachmentUploadCancelled(args.signal);
+        settleIfCancelled();
         if (!uploadRes.success) {
             const failure = createAttachmentUploadFailureError(uploadRes);
             args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });

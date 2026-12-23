@@ -6538,6 +6538,10 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       sourceMissingBody: "Il file di origine non è disponibile. Rimuovi questo allegato e allega di nuovo il file.",
       recoveryFailedBody: "Non è stato possibile ripristinare gli allegati della bozza. I dati salvati sono stati conservati. Riapri la bozza quando l’archiviazione sarà disponibile.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `In attesa che ${machine} riceva il file`,
+      cancel: "Annulla caricamento",
+    },
   },
 
   settingsAttachments: {

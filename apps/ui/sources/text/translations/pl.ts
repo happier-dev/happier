@@ -6193,6 +6193,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       sourceMissingBody: "Brakuje pliku źródłowego. Usuń ten załącznik i dołącz plik ponownie.",
       recoveryFailedBody: "Nie udało się przywrócić załączników szkicu. Zapisane dane zostały zachowane. Otwórz szkic ponownie, gdy pamięć będzie dostępna.",
     },
+    upload: {
+      waiting: ({ machine }: { machine: string }) => `Oczekiwanie, aż ${machine} przyjmie plik`,
+      cancel: "Anuluj przesyłanie",
+    },
   },
 
   settingsAttachments: {
