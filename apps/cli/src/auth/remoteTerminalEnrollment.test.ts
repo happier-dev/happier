@@ -57,7 +57,10 @@ describe('managed remote terminal enrollment', () => {
       const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
       const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
       const { signMachineInstallationBindingV1, signMachineInstallationBindingV2 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
-      const { signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1, sealMachineSecretGrantBoxV1 } = await import('@happier-dev/protocol/deployments/machineSecretGrantV1');
+      const { automationRunGrantXWingContextV1 } = await import('@happier-dev/protocol/automations/automationApiV3');
+      const { attestTeamControllerArmingKeyV1, readTeamControllerArmingSigningSeedV1,
+        signHostedRestrictedRunGrantOriginV2, signRestrictedArmingDelegationV1, sealMachineSecretGrantBoxV1,
+      } = await import('@happier-dev/protocol/deployments/machineSecretGrantV1');
       const secret = randomBytes(32);
       const key = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
       const accountMlDsa65Pk = key(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)));
@@ -74,27 +77,52 @@ describe('managed remote terminal enrollment', () => {
       const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
       const scope = { ...base, managedId: correlation.managedId, runId: correlation.requestId, automationRunId: correlation.requestId,
         automationId: 'workflow', templateVersion: 1, armingGrantId: randomUUID() };
-      const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([5]), recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'),
-        context: new Uint8Array(0), randomBytes });
-      const originProof = await signHostedRestrictedRunGrantOriginV1({ scope: { ...scope, ...installation },
-        sealedContent, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+      const grantScope = { ...scope, ...installation };
+      let restrictedRunGrant;
       let installationBinding: Awaited<ReturnType<typeof signMachineInstallationBindingV1 | typeof signMachineInstallationBindingV2>> = directBinding;
-      if (hosted) {
-        const delegateSigningSeed = randomBytes(32);
+      if (run || hosted) {
+        const arming = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
+          templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, presetId: 'preset', resources: [],
+          capability: 'restrictedEnrollmentAndFirstRun' as const };
+        const controller = hosted ? null : tweetnacl.sign.keyPair();
+        const attestation = controller ? await attestTeamControllerArmingKeyV1({
+          scope: { ...arming, delegate: { kind: 'teamController', accountId: scope.accountId, ...correlation.controller } },
+          installationSecretKey: controller.secretKey,
+        }) : null;
+        const homeSigningSeed = hosted ? randomBytes(32) : null;
+        const delegationScope = attestation?.scope ?? (homeSigningSeed ? { ...arming, delegate: {
+          kind: 'home' as const, keyId: scope.armingGrantId,
+          mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(homeSigningSeed)),
+        } } : null);
+        if (!delegationScope) throw new Error('Expected the arming delegate');
         const delegation = await signRestrictedArmingDelegationV1({
-          scope: { v: 1, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
-            templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, presetId: 'preset', resources: [],
-            capability: 'restrictedEnrollmentAndFirstRun',
-            delegate: { kind: 'home', keyId: scope.armingGrantId, mlDsa65Pk: key(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) } },
-          accountMlDsa65Pk, recoverySecret: secret, randomBytes,
+          scope: delegationScope, accountMlDsa65Pk, recoverySecret: secret, randomBytes,
+          ...(attestation && controller ? { teamControllerProof: {
+            signature: attestation.installationSignature,
+            installation: { homeId: scope.homeId, accountId: scope.accountId, ...correlation.controller,
+              installationEd25519Pk: key(controller.publicKey) },
+          } } : {}),
         });
-        if (!delegation) throw new Error('Expected the signed Home arming delegation');
-        installationBinding = await signMachineInstallationBindingV2({ scope: { ...scope, ...installation },
-          delegation, delegateSigningSeed, randomBytes });
+        if (!delegation) throw new Error('Expected the signed arming delegation');
+        const delegateSigningSeed = homeSigningSeed ?? (controller ? await readTeamControllerArmingSigningSeedV1({
+          delegation, installationId: correlation.controller.installationId, installationSecretKey: controller.secretKey,
+        }) : null);
+        controller?.secretKey.fill(0);
+        if (!delegateSigningSeed) throw new Error('Expected the arming delegate signing seed');
+        const signer = { scope: grantScope, delegation, delegateSigningSeed, randomBytes };
+        installationBinding = await signMachineInstallationBindingV2(signer);
+        if (run) {
+          const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext: new Uint8Array([5]),
+            recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'),
+            context: automationRunGrantXWingContextV1(grantScope), randomBytes });
+          const originProof = await signHostedRestrictedRunGrantOriginV2({ ...signer, sealedContent });
+          if (!originProof) throw new Error('Expected the signed Run grant');
+          restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
+        }
         delegateSigningSeed.fill(0);
       }
       secret.fill(0);
-      if (!installationBinding || !originProof) throw new Error('Expected signed bootstrap fixtures');
+      if (!installationBinding) throw new Error('Expected a signed installation binding');
       const token = `header.${key(Buffer.from(JSON.stringify({ sub: payload.accountId, sid: 'managed-sign-in',
         provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' }, restrictedMachine: { v: 1,
           homeId: payload.homeId, machineId: payload.machineId, installationId: payload.installationId,
@@ -124,7 +152,6 @@ describe('managed remote terminal enrollment', () => {
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } } }), { status: 200 })));
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
       const { readManagedEnrollmentInputFromStdin } = await import('@/cli/commands/auth/enrollRemote');
-      const restrictedRunGrant = { v: 1 as const, ...scope, sealedContent, originProof };
       const input = await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
         homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
         managedEnrollment,

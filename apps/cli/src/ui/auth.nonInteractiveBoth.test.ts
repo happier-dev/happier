@@ -346,7 +346,8 @@ describe('doAuth (non-interactive)', { concurrent: false }, () => {
       });
 
       expect(acquireTerminalAuthEnrollmentRuntimeMock).toHaveBeenCalledOnce();
-      expect(acquireTerminalAuthEnrollmentRuntimeMock.mock.calls[0]?.[0]).toEqual(descriptor);
+      const { resolveCurrentCliHomeTarget } = await import('@/server/homeTarget');
+      expect(acquireTerminalAuthEnrollmentRuntimeMock.mock.calls[0]?.[0]).toEqual(await resolveCurrentCliHomeTarget());
       expect(acquireTerminalAuthEnrollmentRuntimeMock.mock.calls[0]?.[1]).toBe('iroh');
       expect(runTailscaleServeStatusMock).not.toHaveBeenCalled();
       expect(fetchServerFeaturesSnapshotMock).toHaveBeenCalledWith({ serverUrl: 'http://127.0.0.1:48123' });
