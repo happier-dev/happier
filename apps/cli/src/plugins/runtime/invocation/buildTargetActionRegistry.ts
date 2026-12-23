@@ -7,7 +7,6 @@ import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations
 import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
 import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
 import type { PluginActionPresentUserGatePolicy, PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -17,7 +16,7 @@ import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/au
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import type { ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { readTargetActionSecretInputs } from './targetActionSecretInputs';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -279,14 +278,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const observeRead = readPluginActionReadObserver(capturedHandler);
             const occurrenceId = params.readCurrentPluginOccurrenceId?.(entry.pluginId);
             const sourceCustody = params.readCurrentPluginSourceCustody?.(entry.pluginId);
-            const secretInputPaths = [
-                ...readActionSecretInputPaths(actionDefinition, {}, { includeInactive: true }),
-                ...(nativeCredentialApplyKeys.has(buildQualifiedPluginContributionKey(actionIdentity))
-                    ? ['bindings', 'ownedBindings'] : []),
-            ];
-            const secretInputLabels = Object.fromEntries((actionDefinition.inputHints?.fields ?? [])
-                .filter(field => field.widget === 'secret')
-                .map(field => [field.path, resolvePluginLocalizedStringV2Text(field.title)]));
+            const secretInputs = readTargetActionSecretInputs(actionDefinition,
+                nativeCredentialApplyKeys.has(buildQualifiedPluginContributionKey(actionIdentity)) ? ['bindings', 'ownedBindings'] : []);
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
@@ -302,8 +295,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 ...(admittedTarget.declaration.execution.target === 'account' ? { accountActionDeclaration: admittedTarget.declaration } : {}),
                 definition: {
                     ...readAdmittedTargetDefinition(admittedTarget),
-                    secretInputPaths,
-                    ...(Object.keys(secretInputLabels).length ? { secretInputLabels } : {}),
+                    ...secretInputs,
                 },
                 ...(inputParser === undefined ? {} : { inputParser }),
                 ...(resultParser === undefined ? {} : { resultParser }),

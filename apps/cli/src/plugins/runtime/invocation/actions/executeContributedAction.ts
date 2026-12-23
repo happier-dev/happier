@@ -20,7 +20,7 @@ import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConf
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { ActionsSettingsV1, ApprovalExecutionOriginV1, JsonValue, MessageActionAvailableSnapshotV1, MessageActionReferenceV1, PluginMachineExecutionOriginV1, RehydratedPluginContributionPointOperationV1, TargetActionApprovalReplayPlacementV1, UiContributedActionExecuteRequestV1 } from '@happier-dev/protocol';
 import { UiContributedActionExecuteRequestV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
-import { PluginActionSurfaceV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import type { PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -50,6 +50,8 @@ import type { PluginActionSurface } from '@/plugins/runtime/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
+import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
+import { readTargetActionDiagnosticConfidentiality } from '@/plugins/runtime/invocation/diagnostics';
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
@@ -979,18 +981,22 @@ export async function executeContributedAction(params: Readonly<{
           const appManifestConfirmation = definition.confirmationWhen === undefined && manifestDefault;
           if (resolveContributedApproval(definition, appManifestConfirmation, actionInput, writes, undefined, false).required) return await dispatch();
           const sourceCustody = runtimeRegistry.readPluginSourceCustody?.(pluginId);
-          if (!requestCurrentIntent || !sourceCustody) return actionHandlerNotStartedFailure(
+          const declaration = accountDeclaration ?? action.admittedTarget?.declaration;
+          if (!requestCurrentIntent || !sourceCustody || !declaration) return actionHandlerNotStartedFailure(
             'plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host');
           approvalProfileSource = approval.routing.approvalProfileSource;
+          const secretInputs = readTargetActionSecretInputs(declaration);
           let settled: PluginActionExecutorResult | undefined;
           const asked = await createTargetActionExecutor({
+            // The approval keeps a receipt; with hidden input it must not repeat the App's answer.
+            rawDiagnosticConfidentiality: readTargetActionDiagnosticConfidentiality(actionInput, secretInputs.secretInputPaths),
             resolve: () => ({
               qualifiedId: `${pluginId}/actions/${definition.id}`, pluginId, localId: definition.id, occurrenceId: contributorOccurrenceId,
-              title: definition.title, dangerLevel: definition.dangerLevel ?? 'safe', scopes: definition.scopes ?? [],
-              surfaces: PluginActionSurfaceV2Schema.options.filter(surface => definition.surfaces?.[surface] === true),
-              ...(definition.confirmation === undefined ? {} : { confirmation: definition.confirmation }),
-              ...(definition.confirmationWhen === undefined ? {} : { confirmationWhen: definition.confirmationWhen }),
-              ...(definition.secretInputPaths === undefined ? {} : { secretInputPaths: definition.secretInputPaths }),
+              title: declaration.title, dangerLevel: declaration.dangerLevel, scopes: declaration.scopes, surfaces: declaration.surfaces,
+              ...(declaration.confirmation === undefined ? {} : { confirmation: declaration.confirmation }),
+              ...(declaration.confirmationWhen === undefined ? {} : { confirmationWhen: declaration.confirmationWhen }),
+              ...(declaration.personOnly ? { personOnly: declaration.personOnly } : {}),
+              ...secretInputs,
               approvalRequiredByActionSettings: true, hostAccess: [], input: actionInput, sourceCustody, policyFingerprint: '',
               ...(approval.routing.deciderRequirement ? { deciderRequirement: approval.routing.deciderRequirement } : {}),
             }),

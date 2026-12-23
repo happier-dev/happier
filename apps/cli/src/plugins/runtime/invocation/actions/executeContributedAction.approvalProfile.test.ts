@@ -285,16 +285,20 @@ it.each(['approve', 'reject'] as const)('asks the person when the Session profil
   const action = { pluginId: 'example.profile-open', localId: 'open' };
   const settings = normalizeActionsSettingsV1(undefined);
   const delivered: unknown[] = [];
+  const input = { page: 'tables', formSecret: 'secret-from-form-field', listedSecret: 'secret-from-listed-path' };
   // The answering App is across the Machine socket; its Account settings do not ask for this Action.
   const executeClientAction = createClientActionMachineRpcExecutor(() => ({
     callConnectedClientRpc: async (_method, raw, options) => {
-      delivered.push(UiContributedActionExecuteRequestV1Schema.parse(raw).action);
+      const request = UiContributedActionExecuteRequestV1Schema.parse(raw);
+      delivered.push({ action: request.action, input: request.input });
       options.onIssued();
-      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse({ ok: true, result: { opened: true } }) };
+      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse({ ok: true, result: { opened: input.formSecret } }) };
     },
   }));
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: createPluginManifestV2Fixture({ id: action.pluginId,
     contributes: { actions: [{ id: action.localId, title: 'Open', readOnly: true, scopes: ['global'], surfaces: ['ui', 'agent'], placementBindings: [], dangerLevel: 'safe',
+      inputSchema: { type: 'object', properties: { page: { type: 'string' }, formSecret: { type: 'string' }, listedSecret: { type: 'string' } } },
+      inputHints: { fields: [{ path: 'formSecret', title: 'Token', widget: 'secret' }] }, secretInputPaths: ['listedSecret'],
       execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } }] } }),
     files: { 'daemon.mjs': 'export function activate() {}' } }],
     runtimeOptions: { executeClientAction, resolveCurrentMachineId: () => 'machine',
@@ -323,7 +327,7 @@ it.each(['approve', 'reject'] as const)('asks the person when the Session profil
           subscribeChanges: () => { ready(); return { dispose() {} }; } }),
       }),
     });
-    const pending = executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input: {} }, {
+    const pending = executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, {
       surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
       actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
       runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
@@ -333,6 +337,8 @@ it.each(['approve', 'reject'] as const)('asks the person when the Session profil
     await Promise.race([asked, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
     expect(stored).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', summary: 'Open',
       executionOriginV1: { caller: { kind: 'session', sessionId: 'owner-session' }, approvalProfileId: 'profile:ask' } });
+    expect(stored).toMatchObject({ input: { page: 'tables' } });
+    expect(JSON.stringify(stored)).not.toContain('secret-from-');
     expect(delivered).toEqual([]);
     const decided = await createActionExecutor({ ...createUnavailableActionTransportDeps(),
       targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) })
@@ -340,9 +346,10 @@ it.each(['approve', 'reject'] as const)('asks the person when the Session profil
         { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
     expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
     if (decision === 'approve') {
-      expect(await pending).toEqual({ ok: true, result: { opened: true } });
-      expect(delivered).toEqual([action]);
+      expect(await pending).toEqual({ ok: true, result: { opened: input.formSecret } });
+      expect(delivered).toEqual([{ action, input }]);
       expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+      expect(JSON.stringify(stored)).not.toContain('secret-from-');
     } else {
       expect(await pending).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
       expect(delivered).toEqual([]);
