@@ -97,7 +97,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
             .toEqual([{ content: existing }]);
     });
 
-    it('accepts fresh Run input while retaining an earlier unclaimed unavailable refusal', async () => {
+    async function createPublisherFixture() {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
@@ -113,6 +113,48 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
             completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
         if (registration.status !== 'registered') throw new Error(`Publisher fixture refused: ${registration.reason}`);
         const publisherAuthority = { ...binding, committedFence: registration.committedFence };
+        return { account, machine, session, binding, publisherAuthority };
+    }
+
+    it('reads only a FIFO head and its body as the ordinary Pending backlog grows', async () => {
+        async function claimFromQueue(count: number) {
+            const { account, machine, session, publisherAuthority } = await createPublisherFixture();
+            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue' } } } as const;
+            const requestedAction = { v: 1, kind: 'enqueue' } as const;
+            const head = await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id,
+                localId: 'fifo-head', content, requestedAction, targetMachineId: machine.id,
+                authentication: createPresentUserSessionAccessAuthentication() });
+            expect(head).toMatchObject({ ok: true, didWrite: true });
+            if (count > 1) {
+                await db.sessionPendingMessage.createMany({ data: Array.from({ length: count - 1 }, (_, index) => ({
+                    sessionId: session.id, localId: `queued-${index}`, position: index + 10,
+                    status: 'queued' as const, messageRole: 'user', authorAccountId: account.id, content, requestedAction,
+                })) });
+                await db.session.update({ where: { id: session.id }, data: { pendingCount: count } });
+            }
+            const reads: { rows: number; bodies: number }[] = [];
+            const stop = observePrismaRequests(db, { after(request, result) {
+                if (request.model !== 'SessionPendingMessage' || !request.action.startsWith('find')) return;
+                const rows = Array.isArray(result) ? result : result ? [result] : [];
+                reads.push({ rows: rows.length, bodies: rows.filter(row => row && 'content' in row).length });
+            } });
+            try {
+                await expect(materializeNextPendingMessage({ actorUserId: account.id, sessionId: session.id, publisherAuthority,
+                    deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).resolves
+                    .toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'fifo-head', providerAction: 'send' } });
+                return reads;
+            } finally { stop(); }
+        }
+
+        const small = await claimFromQueue(1);
+        const large = await claimFromQueue(1_001);
+        expect(large).toEqual(small);
+        expect(large.reduce((total, read) => total + read.bodies, 0)).toBe(1);
+        expect(large.every(read => read.rows <= 1)).toBe(true);
+    });
+
+    it('accepts fresh Run input while retaining an earlier unclaimed unavailable refusal', async () => {
+        const { account, machine, session, binding, publisherAuthority } = await createPublisherFixture();
         const runId = randomUUID();
         const input = { actorUserId: account.id, sessionId: session.id, targetExecutionRunId: runId,
             authentication: createPresentUserSessionAccessAuthentication(), targetMachineId: machine.id,
