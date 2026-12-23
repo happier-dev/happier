@@ -274,6 +274,8 @@ export function isRetryableTransactionError(params: Readonly<{ provider: string;
     if (params.provider === "sqlite") {
         if (isRetryableSqliteWriteError(params.err)) return true;
     }
+    // InnoDB rolled the whole transaction back. A raw statement reports it only in its driver cause.
+    if (params.provider === "mysql" && readPrismaDriverErrorCause(params.err)?.kind === "TransactionWriteConflict") return true;
 
     return false;
 }

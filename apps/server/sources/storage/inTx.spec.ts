@@ -616,6 +616,24 @@ describe("inTx", () => {
         expect(delayMock).toHaveBeenCalledTimes(1);
     });
 
+    it("replays a MySQL deadlock reported by a raw statement", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "mysql", HAPPIER_DB_TX_MAX_RETRIES: "1" });
+        let attempts = 0;
+        const published: number[] = [];
+
+        await expect(inTx(async tx => {
+            const attempt = ++attempts;
+            afterTx(tx, () => published.push(attempt));
+            // The metadata exactly as @prisma/adapter-mariadb attaches it.
+            if (attempt === 1) throw new PrismaClientKnownRequestError("Raw query failed. Code: `1213`.", { code: "P2010", clientVersion: "7.10.1",
+                meta: { driverAdapterError: { cause: { kind: "TransactionWriteConflict", originalCode: "1213",
+                    originalMessage: "Deadlock found when trying to get lock; try restarting transaction" } } } });
+            return "committed";
+        })).resolves.toBe("committed");
+
+        expect(published).toEqual([2]);
+    });
+
     it("preserves the retry budget and exposes one typed PostgreSQL conflict after exhaustion", async () => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         const failure = new PrismaClientKnownRequestError("Raw query failed", {
