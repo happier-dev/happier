@@ -94,6 +94,8 @@ async function prepareCloudOpen(
             createSessionHostServiceOwners,
             createInvocationServices: async () => ({ ...services, http: { ...services.http, request: vendorRequest },
                 exec: { ...services.exec, spawn, readEnvironment: () => ({}) }, connectedAccounts: { ...services.connectedAccounts,
+                    // An Agent without a selected Account uses the sign-in its Machine already has.
+                    ...(account ? {} : { async resolveSelection() { return { credentialSource: 'machineLogin' as const }; } }),
                     async materialize() { return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' },
                         facts: { organizationId: 'fixture-org' } }; },
                 },
@@ -130,7 +132,10 @@ it('opens an otherwise admissible Cloud runtime without an updater if the admitt
     const { open, vendorRequest, spawn } = await prepareCloudOpen(cloudAgents[0], 'yolo', 'configuration omitted');
     const created = await open();
     try {
+        // The open already applied this permission; without an updater nothing else can change.
         await expect(created.operations.updateSessionRuntimeConfig({ permissionMode: 'yolo' })).resolves
+            .toMatchObject({ status: 'applied' });
+        await expect(created.operations.updateSessionRuntimeConfig({ permissionMode: 'default' })).resolves
             .toMatchObject({ status: 'unsupported', reason: 'native_agent_configuration_unsupported' });
         expect(vendorRequest).not.toHaveBeenCalled();
         expect(spawn).not.toHaveBeenCalled();
