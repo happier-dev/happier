@@ -108,7 +108,7 @@ export const sitesResource: PluginDynamicResourceRuntime = {
         return JSON.stringify({ items });
     },
     observe(invalidate, { accountStorage }) {
-        return accountSites(accountStorage).watch(siteRecencyQuery, () => invalidate());
+        return accountSites(accountStorage).watch({ kind: 'collection' }, () => invalidate());
     },
 };
 

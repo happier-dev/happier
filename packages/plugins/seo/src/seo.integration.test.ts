@@ -8,6 +8,7 @@ import childProcess from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -36,7 +37,7 @@ import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/c
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
-import { trackAdmittedHistoryWork } from './sites.js';
+import { sites as siteCollectionDefinition, trackAdmittedHistoryWork } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
 import { getActionSpec } from '../../../protocol/src/actions/actionSpecs.js';
 import { resolvePluginContributionHostAccessRequestsV2 } from '../../../protocol/src/plugins/manifest/v2.js';
@@ -418,6 +419,18 @@ it('lists Account SEO sites and keywords from the Growth page without a Machine'
     const bytes = await sites.read(createTestResourceInvocationContext({ accountStorage }));
     expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
         .toMatchObject({ items: [{ id: site.id }] });
+});
+
+it('tells an open Site list when a Site changes', async () => {
+    const { host, site } = await hostFixture('https://live-list.example', { cloudPlacement: true });
+    const { collection } = createInMemoryAccountCollection({ definition: siteCollectionDefinition, pluginId: plugin.manifest.id });
+    const accountStorage = { collection: () => collection } as unknown as PluginAccountStorageScope;
+    const changed = vi.fn();
+    const watch = await host.registration('resources', SEO_SITES_RESOURCE_ID)!
+        .observe!(changed, createTestResourceInvocationContext({ accountStorage }));
+    await collection.put(site, { expectedRevision: 'absent' });
+    expect(changed).toHaveBeenCalled();
+    await watch.dispose();
 });
 
 it('looks up only the selected Site and avoids recency paging for a publication', async () => {
