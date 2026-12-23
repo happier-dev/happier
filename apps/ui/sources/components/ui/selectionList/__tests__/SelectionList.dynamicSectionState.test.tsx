@@ -222,6 +222,24 @@ describe('SelectionList dynamic-section state rendering (Phase 2.2 mapping)', ()
         expect(statusEventKey(screen)).not.toBe(firstEventKey);
     });
 
+    it('does not say nothing matches when an unnamed section is empty beside a match', async () => {
+        const { act } = await import('react-test-renderer');
+        const more = makeStep({ id: 'more', debounceMs: 0, resolve: async () => ({ options: [] }) });
+        const root: SelectionListStep = { ...more, sections: [
+            ...more.sections,
+            { kind: 'static', id: 'sessions', title: 'Sessions', options: [{ id: 'fence', label: 'Fence repair' }] },
+        ] };
+        const { SelectionList } = await import('../SelectionList');
+        const screen = await renderScreen(<SelectionList {...defaultProps(root)} inputValue="fence" />);
+        const settle = () => act(async () => { vi.advanceTimersByTime(1); await Promise.resolve(); await Promise.resolve(); });
+        await settle();
+        expect(screen.getTextContent()).toContain('Fence repair');
+        expect(statusText(screen) ?? '').not.toContain('No matches');
+        await screen.update(<SelectionList {...defaultProps(root)} inputValue="zzqq" />);
+        await settle();
+        expect(statusText(screen)).toContain('No matches');
+    });
+
     it('announces a settled provider with no matches without turning it into an error alert', async () => {
         const { act } = await import('react-test-renderer');
         const root = makeStep({

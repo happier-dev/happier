@@ -250,6 +250,9 @@ function buildSelectionListStatusAnnouncement(
             const hint = displayedSection?.hint ?? t('common.loading');
             loadingAnnouncement ??= title.length > 0 ? `${title} · ${hint}` : hint;
         } else if (state.status === 'success') {
+            // An empty section without a name can't be told apart from the whole list: beside a match it says nothing.
+            if (displayedResultCount === 0 && !title && !state.emptyHint && !state.notFoundHint && !state.resultHint
+                && renderPlan.some((plan) => plan.options.length > 0)) continue;
             const resultStatus = displayedResultCount === 0
                 ? title.length > 0
                     ? `${title} · ${t('selectionList.emptyMatch')}`
