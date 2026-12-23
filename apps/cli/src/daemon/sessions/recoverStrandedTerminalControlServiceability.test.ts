@@ -71,6 +71,21 @@ function params(input: Readonly<{
 describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('waits for the Account authorization before reading the encryption mode', async () => {
+    const http = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
+      data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+    const { resolveAccountEncryptionMode: _injected, ...input } = params({
+      evaluateLiveness: async () => ({ paneAlive: false, observedAt: 1 }),
+    });
+    const recover = (headers: Record<string, string> | null) => recoverStrandedTerminalControlServiceability({
+      ...input, fetchSession: async () => null, resolveAuthorizationHeaders: async () => headers,
+    });
+
+    await recover({ Authorization: 'Bearer stop-requester' });
+    expect(http.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer stop-requester' });
+    await expect(recover(null)).rejects.toThrow('Terminal recovery Account authorization unavailable');
+  });
+
   it.each(['retired', 'unproven', 'unproven-plain', 'unproven-replacement', 'replacement', 'replacement observation', 'failed-start', 'archived-failed-start', 'inactive-live-runner'] as const)(
     'settles Stop from current plain runner evidence (%s)', async state => {
       await withConfiguredDaemonTestHome({ prefix: 'stop-topology-' }, async ({ homeDir }) => {

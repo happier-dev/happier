@@ -3274,11 +3274,12 @@ describe('executeSpawnSessionRequest', () => {
 
   it.each([
     'enrolled', 'enrolled without the selected account', 'managed', 'managed existing clone',
-    'managed local seed', 'managed explicit Copy once', 'managed explicit Sync',
+    'managed local seed', 'managed without Project files', 'managed explicit Copy once', 'managed explicit Sync',
     'missing managed owner', 'foreign managed requester',
   ] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
     const existingClone = placement === 'managed existing clone';
-    const localSeed = placement === 'managed local seed';
+    const withoutProjectFiles = placement === 'managed without Project files';
+    const localSeed = placement === 'managed local seed' || withoutProjectFiles;
     const explicitSource = placement === 'managed explicit Copy once' || placement === 'managed explicit Sync';
     const hostingProvider = (GITHUB_PLUGIN_MANIFEST.contributes.scmHostingProviders ?? [])[0]!;
     const gitAccount = {
@@ -3379,7 +3380,7 @@ describe('executeSpawnSessionRequest', () => {
             system: {
               sessionCreationCorrespondenceV1: {
                 v: 1,
-                recipe: {
+                recipe: withoutProjectFiles ? {} : {
                   projectFiles: {
                     kind: 'git_clone',
                     branch: 'main',
@@ -3504,7 +3505,7 @@ describe('executeSpawnSessionRequest', () => {
         resume: undefined,
         ...(localSeed ? { directory: tmpdir() } : {}),
         ...(managed ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project',
-          ...(localSeed || explicitSource ? { projectFiles: placement === 'managed explicit Sync'
+          ...((localSeed && !withoutProjectFiles) || explicitSource ? { projectFiles: placement === 'managed explicit Sync'
             ? { kind: 'sync' as const, mode: 'keep_synced' as const } : { kind: 'copy_once' as const } } : {}),
           ...(explicitSource ? { projectFilesSourceWorkspace: {
             serverId: 'fixture-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source/project',

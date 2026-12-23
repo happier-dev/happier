@@ -244,6 +244,10 @@ describe('spawn-session error detail contract (D2 structured continuity)', () =>
     expect('errorDetail' in legacy).toBe(false);
   });
 
+  it('accepts a start the requester cancelled before admission', () => {
+    expect(SpawnSessionErrorCodeSchema.safeParse('cancelled')).toMatchObject({ success: true });
+  });
+
   it.each([
     'not_authenticated',
     'recipient_key_unavailable',
