@@ -158,15 +158,16 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
         await publication;
         if (presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     }
-    if (!input.continuingBeat) {
+    // A Machine the Home gave up on can come back on the same connection.
+    if (!input.continuingBeat || presence.wasOffline) {
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
         if (installationId) {
-            await replayWorkflowRunMachineWakes({
-                custodianAccountId: userId, machineId, installationId, socket,
-            });
-            await rearmParkedAutomationReplyHandoffsForMachine({
-                accountId: userId, machineId, installationId,
-            });
+            // A failed Workflow replay cannot leave this Machine's waiting replies parked.
+            const outcomes = await Promise.allSettled([
+                replayWorkflowRunMachineWakes({ custodianAccountId: userId, machineId, installationId, socket }),
+                rearmParkedAutomationReplyHandoffsForMachine({ accountId: userId, machineId, installationId }),
+            ]);
+            for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
         }
     }
 }

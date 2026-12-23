@@ -160,6 +160,35 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         } finally { stopObserving(); }
     });
 
+    it.each([
+        { returns: 'on a new connection', continuingBeat: false },
+        { returns: 'on the same connection after the Home marked it offline', continuingBeat: true },
+    ])('wakes a waiting chat reply when its Machine returns $returns, even when a Workflow wake cannot be sent', async ({ continuingBeat }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await createMachine(owner.id);
+        const now = new Date();
+        const run = { accountId: owner.id, linkedAccountId: owner.id, scheduledAt: now, dueAt: now };
+        await db.automationRun.create({ data: { ...run, originKind: 'direct', causeKind: null, workflowCustodyState: 'pending', state: 'running',
+            workflowAcceptedSnapshotEnvelope: 'accepted snapshot',
+            assignments: { create: { machineId: machine.id, admittedMachineInstallationId: machine.installationId } } } });
+        const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Chat reply', templateCiphertext: 'definition' } });
+        const reply = await db.automationRun.create({ data: { ...run, automationId: automation.id, state: 'succeeded', causeKind: 'conversation',
+            causeOccurredAt: now, occurrenceKey: createHash('sha256').update(randomUUID()).digest('base64url'),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: {} }), replyHandoffId: randomUUID(), replyHandoffState: 'ready',
+            replyContextEnvelope: JSON.stringify({ t: 'plain', v: {} }), replyHandoffActionPluginId: 'happier.channels', replyHandoffActionLocalId: 'reply',
+            replyHandoffTargetMaterializationId: randomUUID(),
+            replyHandoffAttempt: 1, replyHandoffDueAt: null, replyHandoffTargetMachineId: machine.id,
+            replyHandoffTargetMachineInstallationId: machine.installationId } });
+        const publisher = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
+            [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId } });
+        publisher.emit.mockImplementation(() => { throw new Error('transport closed'); });
+
+        await expect(observeMachineAliveFromSocket({ userId: owner.id, socket: publisher as unknown as Socket,
+            timestamp: Date.now(), continuingBeat })).rejects.toThrow('transport closed');
+
+        expect((await db.automationRun.findUniqueOrThrow({ where: { id: reply.id } })).replyHandoffDueAt).not.toBeNull();
+    });
+
     it('expires one shared Machine once at its observation fence without editing content clocks', async () => {
         const account = () => db.account.create({ data: { publicKey: `deadline-${randomUUID()}`, encryptionMode: 'plain' } });
         const [owner, viewer] = await Promise.all([account(), account()]);
