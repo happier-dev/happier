@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
-import { collectExternalRuntimeDependencies, copyDirDereferenceContainedSync } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
+import { collectExternalRuntimeDependencies, copyDirDereferenceContainedSync, resolveInstalledRuntimePackage } from '../../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
 import { CLI_OPTIONAL_NODE_RUNTIME_ENTRYPOINTS } from '../../../../packages/cli-common/cliRuntimeSidecars.mjs';
 import { packageNameOfSpecifier } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
@@ -53,7 +53,14 @@ export async function captureRuntimeDependencies({ imports, outputDir, sourceRep
   ])
     .filter(entry => dependencies.has(packageNameOfSpecifier(entry)))
     .map(path => ({ path, resolveFrom: projectManifestPath }));
-  imports = [...imports, ...optionalImports];
+  // Generated Prisma clients carry their own copy of the @prisma/client runtime,
+  // so what that runtime requires must also resolve from the bundle's root.
+  const generatedClientImports = server && dependencies.has('@prisma/client')
+    ? collectExternalRuntimeDependencies(resolveInstalledRuntimePackage({
+      packageName: '@prisma/client', resolveFromPackageJsonPath: projectManifestPath,
+    }).packageJson).map(({ name }) => ({ path: name, resolveFrom: projectManifestPath }))
+    : [];
+  imports = [...imports, ...optionalImports, ...generatedClientImports];
   const dependencyDir = join(outputDir, 'runtime-dependencies');
   const packages = new Map();
   const edges = [];

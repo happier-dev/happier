@@ -1,7 +1,7 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { access, chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -222,6 +222,17 @@ test('server source capture retains matching default and generated provider clie
   `]);
 });
 
+async function prepareServerFixtureBuild(fixture, repoDir) {
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(repoDir, 'apps/server/node_modules/esbuild'),
+    process.platform === 'win32' ? 'junction' : 'dir');
+  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
+  const stackBaseDir = fixture.path('stacks/producer');
+  const options = { repoDir, stackBaseDir, component: 'server',
+    env: { ...native?.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } };
+  const build = (overrides = {}) => (native?.build ?? buildSourceRuntimeBundle)({ ...options, ...overrides });
+  return { stackBaseDir, build };
+}
+
 async function buildServerWithLazyPackage(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-server-lazy-package-', registerCleanup: false });
   t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
@@ -261,13 +272,7 @@ async function buildServerWithLazyPackage(t) {
   await writeFile(join(generated, 'package.json'), JSON.stringify({ name: 'generated-prisma-client', main: './index.cjs' }));
   await writeFile(join(generated, 'index.cjs'), 'module.exports = "generated client loaded";');
   await symlink(generation, join(repoDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
-  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(server, 'node_modules/esbuild'),
-    process.platform === 'win32' ? 'junction' : 'dir');
-  const native = process.platform === 'linux' ? await installSourceAdmissionFixture(fixture.root) : null;
-  const stackBaseDir = fixture.path('stacks/producer');
-  const options = { repoDir, stackBaseDir, component: 'server',
-    env: { ...native?.env, HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } };
-  const build = (overrides = {}) => (native?.build ?? buildSourceRuntimeBundle)({ ...options, ...overrides });
+  const { stackBaseDir, build } = await prepareServerFixtureBuild(fixture, repoDir);
   const bundle = await build();
   const loadPackage = async built => JSON.parse((await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
     const runtime = await import(${JSON.stringify(pathToFileURL(built.entrypoint).href)});
@@ -281,6 +286,66 @@ test('a published Server can load a lazy package after its producer checkout is 
   assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
   await rm(repoDir, { recursive: true });
   assert.deepEqual(await loadPackage(bundle), ['lazy package loaded', 'generated client loaded']);
+});
+
+// 2026-12-23: each client below loads its own copy of the Prisma runtime. That
+// runtime's package was only reachable from inside the captured @prisma/client,
+// so a new Home stopped at its first migration.
+test('a published Server loads its generated Prisma clients after its producer checkout is removed', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-server-prisma-clients-', registerCleanup: false });
+  t.after(async () => { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); });
+  const repoDir = fixture.path('producer-checkout');
+  const server = join(repoDir, 'apps/server');
+  const fromServer = createRequire(new URL('../../../server/package.json', import.meta.url));
+  const installedClient = dirname(fromServer.resolve('@prisma/client/package.json'));
+  const installedRuntime = join(dirname(createRequire(join(installedClient, 'package.json'))
+    .resolve('@prisma/client-runtime-utils')), '..');
+  for (const directory of ['sources', 'scripts', 'prisma', 'node_modules/@prisma']) {
+    await mkdir(join(server, directory), { recursive: true });
+  }
+  for (const [name, source] of [['client', installedClient], ['client-runtime-utils', installedRuntime]]) {
+    await cp(await realpath(source), join(server, 'node_modules/@prisma', name), { recursive: true });
+  }
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await writeFile(join(server, 'package.json'), JSON.stringify({
+    name: '@happier-dev/server', type: 'module', dependencies: { '@prisma/client': '*' },
+  }));
+  await writeFile(join(server, 'tsconfig.json'), '{}');
+  await writeFile(join(server, 'scripts/migrate.sqlite.deploy.ts'), 'export async function runSqliteMigrationDeploy() {}');
+  const prismaCli = join(dirname(fromServer.resolve('prisma/package.json')), 'build/index.js');
+  for (const [client, provider] of [['default', 'postgresql'], ['sqlite', 'sqlite'], ['mysql', 'mysql']]) {
+    const schema = join(server, `prisma/${client}.prisma`);
+    await writeFile(schema, `generator client {
+      provider = "prisma-client-js"
+      output = "../generated/${client}-client"
+    }
+    datasource db {
+      provider = "${provider}"
+    }
+    model Machine {
+      id String @id
+    }`);
+    await promisify(execFile)(process.execPath, [prismaCli, 'generate', '--schema', schema], { cwd: server });
+  }
+  await writeFile(join(server, 'sources/main.light.ts'), `
+    import { createRequire } from 'node:module';
+    export async function loadClients() {
+      const clients = [
+        createRequire(import.meta.url)('@prisma/client'),
+        await import('../generated/sqlite-client/index.js'),
+        await import('../generated/mysql-client/index.js'),
+      ];
+      return clients.map(client => client.Prisma.ModelName.Machine);
+    }
+  `);
+  const { build } = await prepareServerFixtureBuild(fixture, repoDir);
+  const bundle = await build();
+  await rm(repoDir, { recursive: true });
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    const runtime = await import(${JSON.stringify(pathToFileURL(bundle.entrypoint).href)});
+    console.log(JSON.stringify(await runtime.loadClients()));
+  `]);
+  assert.deepEqual(JSON.parse(stdout), ['Machine', 'Machine', 'Machine']);
 });
 
 test('a published Server with a dangling package link is refused and rebuilt', async t => {
