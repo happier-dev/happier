@@ -27,6 +27,8 @@ export function hasAdmittedExternalActionHandoffScope(binding: ExternalActionExe
     return true;
 }
 
+type MachineAdmissionRole = Extract<MachineAdmission, { kind: 'admitted' }>['role'];
+
 export const ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT = withMachineContentSelect({
     accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true,
     metadata: true, daemonState: true, dataEncryptionKey: true, accessClass: true,
@@ -49,11 +51,13 @@ export function projectAdmittedExternalActionMachineFromRow(
     machineId: string,
     installationId: string | undefined,
     retained?: SocketRpcMachineAdmissionContextV1,
+    /** The role a signed root admitted on a Machine other than its own. */
+    admittedPeerRole?: MachineAdmissionRole,
 ): (Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null {
     const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
     const boundRole = machine && machineId === binding.machineId
         ? binding.admittedMachineRole ?? (machine.accountId === binding.accountId ? 'manage' : 'use')
-        : undefined;
+        : admittedPeerRole;
     if (!machine?.installationId || installationId !== undefined && machine.installationId !== installationId
         || classifyMachineAvailabilityState(machine) !== 'available'
         || !mode || mode.status !== 'ready' || !resourceContentMatchesMode(machine, mode.mode)
@@ -78,7 +82,8 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     const handoff = binding.handoffAdmission!;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
         : machineId === handoff.targetMachineId ? handoff.targetInstallationId : null;
-    return installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained) : null;
+    return installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
+        machineId === handoff.targetMachineId ? handoff.targetMachineRole : undefined) : null;
 }
 
 /** Installation identity remains live; requester permission was decided at the original admission. */
@@ -89,10 +94,10 @@ export async function readAdmittedExternalActionHandoffMachineInTx(
     retained?: SocketRpcMachineAdmissionContextV1,
 ): Promise<(Extract<MachineAdmission, { kind: 'admitted' }> & Readonly<{ accessClass: MachineAccessClassV1 }>) | null> {
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
-    const handoff = binding.handoffAdmission!;
-    const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
-        : machineId === handoff.targetMachineId ? handoff.targetInstallationId : null;
-    return installationId ? readAdmittedExternalActionMachineInTx(reader, binding, machineId, installationId, retained) : null;
+    const machine = await reader.machine.findUnique({
+        where: { id: machineId }, select: ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
+    }).then(decodeMachineStoredContent);
+    return projectAdmittedExternalActionHandoffMachineFromRow(machine, binding, machineId, retained);
 }
 
 /**

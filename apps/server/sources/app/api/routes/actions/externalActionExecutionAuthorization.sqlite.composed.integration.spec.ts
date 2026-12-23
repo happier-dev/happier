@@ -61,6 +61,7 @@ import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/s
 import { mintExternalActionExecutionAuthorization } from '../../../../../../cli/src/api/externalActionAuthorizationHttp';
 import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
+import { prepareExternalActionHandoffContinuationAuthorization, prepareExternalActionHandoffPreflightAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -19383,9 +19384,9 @@ describe("external Action execution authorization", () => {
                     effectActionId: 'session.handoff', target: root.binding.target, installationId: root.binding.installationId,
                     requestId: root.binding.requestId, method: 'POST', path, body: payload, privateKey: fixture.keyPair.secretKey }) } });
         // An agent Session of each requester asks for the move.
-        const requesterOf = async (fixture: typeof alice) => {
+        const requesterOf = async (fixture: typeof alice, level: 'view' | 'admin' = 'view') => {
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: destination.id,
-                principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
+                principal: { kind: 'account', accountId: fixture.account.id }, level }));
             const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
                 metadata: '{}', encryptionMode: 'plain' } });
             await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
@@ -19437,15 +19438,39 @@ describe("external Action execution authorization", () => {
         const capture = await requester.preflight(root, destination.id, true);
         const otherRootCapture = await requester.preflight(otherRoot, destination.id, true);
         const sourcePreflight = await requester.preflight(root, alice.machine.id, false);
-        const otherPerson = await requesterOf(bob);
+        const otherPerson = await requesterOf(bob, 'admin');
         const otherPersonRoot = await otherPerson.mintRoot();
         await otherPerson.restrict('restricted');
         const otherPersonCapture = await otherPerson.preflight(otherPersonRoot, destination.id, true);
+        // Home admits each person's role on the TARGET once, at the root. A person with Manage keeps it for the capture.
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(capture.binding)?.machineAdmission.role).toBe('use');
+        expect(otherPersonCapture.binding.admittedMachineRole).toBe('manage');
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(otherPersonCapture.binding)?.machineAdmission.role).toBe('manage');
         expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(earlier.binding)?.machineAdmission.effectiveAccessClass).toBe('full');
         expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(capture.binding)?.machineAdmission.effectiveAccessClass).toBe('restricted');
+        // The source daemon reads Home's real answers through its own CLI parser, so a change to what
+        // Home issues can't break its receiver unnoticed.
+        const cliOrigin = 'https://handoff-home.test';
+        const cliRefusals: string[] = [];
+        const cliHandoff = { authorization: root, machineId: destination.id, sourceMachineId: alice.machine.id,
+            sourceInstallationId: alice.machine.installationId!, privateKey: alice.keyPair.secretKey, serverHttpBaseUrl: cliOrigin,
+            credentials: { token: 'not-a-requester-bearer', encryption: null }, onRefused: (reason: string) => { cliRefusals.push(reason); } };
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin: cliOrigin });
+        const cliSource = await prepareExternalActionHandoffPreflightAuthorization({ ...cliHandoff, machineId: alice.machine.id, input: requester.admission });
+        const cliCapture = await prepareExternalActionHandoffPreflightAuthorization({ ...cliHandoff, input: requester.admission });
+        expect({ source: cliSource?.binding.machineId, target: cliCapture?.binding.machineId, refusals: cliRefusals })
+            .toEqual({ source: alice.machine.id, target: destination.id, refusals: [] });
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(cliSource!.binding)).toBeUndefined();
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(cliCapture!.binding))
+            .toEqual(capture.binding.handoffPreflight?.workspaceTargetAdmission);
         // The requester's class changes again before the continuation: a re-derivation would now say Full.
         await requester.restrict('full');
         publishers.delete(requester.room);
+        const cliLeaf = await prepareExternalActionHandoffContinuationAuthorization({ ...cliHandoff, actionId: SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
+            input: { handoffId: 'cli-handoff', ...requester.admission }, handoffId: 'cli-handoff', holdTarget: true, targetCapturePreflight: cliCapture! });
+        restoreHttp();
+        expect(cliRefusals).toEqual([]);
+        expect(readExternalActionHandoffWorkspaceTargetAdmissionV1(cliLeaf!.binding)?.machineAdmission.effectiveAccessClass).toBe('restricted');
         const handoffId = 'accepted-handoff';
         const path = bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1);
         const continueWith = (targetCapturePreflight?: ExternalActionExecutionAuthorizationV1) => signedPost(alice, root, path, {

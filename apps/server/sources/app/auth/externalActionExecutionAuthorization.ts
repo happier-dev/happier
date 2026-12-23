@@ -1187,7 +1187,7 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
             sourceSessionId: handoff.sessionId })) return null;
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
-        targetInstallationId: target.installationId };
+        targetInstallationId: target.installationId, targetMachineRole: target.role };
 }
 
 type IssuedAcquireNativeFactPurpose = Readonly<{ kind: 'issued-managed-acquire-native-fact'; report: ManagedControllerReportV1 }>;
