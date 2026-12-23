@@ -441,7 +441,7 @@ function createLockedArtifactView(params: Readonly<{
 }
 
 export async function decryptArtifactListItem(params: {
-    artifact: Artifact;
+    artifact: ArtifactListItem;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
 }): Promise<DecryptedArtifact | null> {
@@ -1342,6 +1342,8 @@ export async function fetchArtifactDetailFromApi(params: ArtifactBodyReadParams)
             return opened ? { artifact: opened } : null;
         } catch (error) {
             if (error instanceof HappyError && error.status === 404) return null;
+            const keyless = await readKeylessArtifact(params, error);
+            if (keyless) return { artifact: keyless };
             throw error;
         }
     }
@@ -1352,8 +1354,20 @@ export async function fetchArtifactDetailFromApi(params: ArtifactBodyReadParams)
     const [result] = await fetchArtifactDetailsFromApi({ ...params, artifactIds: [params.artifactId], workClass: 'interactive' });
     throwIfAborted(params.signal);
     if (!result) return null;
-    if (result.status === 'rejected') throw result.reason;
-    return result.value;
+    if (result.status === 'fulfilled') return result.value;
+    const keyless = await readKeylessArtifact(params, result.reason);
+    if (keyless) return { artifact: keyless };
+    throw result.reason;
+}
+
+/** Home refuses content it holds no key for with the same code as other unreadable content; only its header row tells them apart. */
+async function readKeylessArtifact(params: ArtifactBodyReadParams, refusal: unknown): Promise<DecryptedArtifact | null> {
+    if (!(refusal instanceof HappyError) || refusal.code !== 'artifact_content_unavailable' || refusal.canTryAgain || params.projectSourceId) return null;
+    const [read] = await fetchArtifactReadBatch(params.credentials, [params.artifactId], { request: params.request,
+        readTransport: params.readTransport, signal: params.signal, projection: 'headers' }).catch(() => []);
+    throwIfAborted(params.signal);
+    if (!read?.ok || !('availability' in read.artifact)) return null;
+    return await decryptArtifactListItem({ artifact: read.artifact, encryption: params.encryption, artifactDataKeys: params.artifactDataKeys });
 }
 
 /**

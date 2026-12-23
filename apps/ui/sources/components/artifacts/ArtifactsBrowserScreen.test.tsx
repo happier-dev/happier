@@ -889,6 +889,15 @@ describe('Artifacts browser recovery', () => {
         expect(screen.findByTestId('artifacts:row:from-session:provenance')).not.toBeNull();
     });
 
+    it('shows an encrypted item without a key as waiting, offers only Open and never guesses its kind', async () => {
+        const screen = await renderRows([{ id: 'keyless', title: null, header: null, isDecrypted: false, storageMode: 'e2ee', access: 'edit',
+            owner: { kind: 'team', teamId: 'team' }, kind: 'prompt', kindHint: 'prompt_doc.v2', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            availability: { kind: 'locked', reason: 'key_not_held' } }]);
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.title');
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.kindOne.document');
+        expect(rowMenu(screen, 'keyless').props.secondaryActions.map((item: { id: string }) => item.id)).toEqual(['open']);
+    });
+
     it('omits an empty Source column and retains row operations when narrowed', async () => {
         const served = await serveActionHomes({
             homes: [{ key: 'owner', serverUrl: 'https://artifact-list-view.test', accountId: 'owner' }],

@@ -177,6 +177,20 @@ describe('fetchAndApplyArtifactsList', () => {
         }
     });
 
+    it('opens an addressed encrypted item without a key as its locked row and keeps every other refusal', async () => {
+        const { fetchArtifactForViewFromApi } = await import('./syncArtifacts');
+        const { header: _header, dataEncryptionKey: _key, provenance: _provenance, provenanceDataEncryptionKey: _provenanceKey, ...facts } = teamOwnedHead(2);
+        const locked = { ...facts, kindHint: null, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const refusal = { artifactId: locked.id, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
+        const open = (header: unknown) => fetchArtifactForViewFromApi({ credentials: { token: 'locked-open' }, artifactId: locked.id, encryption,
+            artifactDataKeys: new Map(), request: async (_path, init) => 'projection' in JSON.parse(String(init?.body))
+                ? json({ projection: 'headers', items: [header] }) : json({ items: [refusal] }) });
+        await expect(open({ artifactId: locked.id, ok: true, artifact: locked })).resolves.toMatchObject({ artifact: { id: locked.id,
+            isDecrypted: false, owner: { kind: 'team', teamId: 'team-1' }, availability: { kind: 'locked', reason: 'key_not_held' } } });
+        await expect(open(refusal)).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+    });
+
     it('preserves a concurrent Session receipt when a pending-state census observes settlement and proves true deletion by exact id', async () => {
         const { fetchAndApplyArtifactsList, decryptArtifactListItems } = await import('./syncArtifacts');
         const approval = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,

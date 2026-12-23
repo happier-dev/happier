@@ -463,7 +463,9 @@ function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     // A phone's row opens the artifact, whose own page carries Share, History and Delete (lab A1p: no ⋯ on every row).
     const phone = commands?.phone ?? false;
     return React.useMemo<CollectionRowActions>(() => {
-        if (!commands || phone || !capabilities.canRead) return EMPTY_ROW_ACTIONS;
+        if (!commands || phone) return EMPTY_ROW_ACTIONS;
+        // Opening an item without a key says how the key arrives; nothing else works on it yet.
+        if (!capabilities.canRead) return { secondaryActions: [{ id: 'open', label: t('common.open') }], onSecondaryAction };
         return {
             busy: deleting,
             secondaryActions: [
@@ -808,10 +810,11 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone
         // card's foot stays one line: the kind, then the sorted-by fact (the age is the Collection's own, under date sorts).
         ...(phoneList ? {} : presentation === 'grid' ? { reason: (row: ArtifactBrowserRow) => {
-            const kind = rowKindFact(row).label;
-            const size = formatStoredSize(row);
-            return size === null || (phone && !bySize) ? kind : `${kind} · ${size}`;
-        } } : { reason: (row: ArtifactBrowserRow) => rowKindFact(row).label }),
+            // An unopened item's exact kind isn't known here, so it is never called a Document.
+            const kind = row.artifact.isDecrypted === false ? null : rowKindFact(row).label;
+            const size = phone && !bySize ? null : formatStoredSize(row);
+            return [kind, size].filter(Boolean).join(' · ') || null;
+        } } : { reason: (row: ArtifactBrowserRow) => row.artifact.isDecrypted === false ? null : rowKindFact(row).label }),
         // Each row's stored size: in the table a Size column wide enough for its bar (the Storage view's items column);
         // on a phone row, the title line's end under Largest first.
         ...(presentation === 'grid' ? {} : phoneList ? (bySize ? {
