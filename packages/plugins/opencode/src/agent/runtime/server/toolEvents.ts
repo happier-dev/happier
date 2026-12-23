@@ -1,6 +1,6 @@
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
 import { formatMcpToolWireNameV1, type AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isTerminalOpenCodeToolPartStatus } from './foregroundToolTracker.js';
+import { isOpenCodeBackgroundLaunchAcknowledgement, isTerminalOpenCodeToolPartStatus } from './foregroundToolTracker.js';
 import { asRecord, normalizeString } from './openCodeParsing.js';
 import { readOpenCodeToolCallKey, type OpenCodeServerRuntimeState } from './state.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
@@ -35,6 +35,10 @@ function readNativeHappierActionError(part: OpenCodeToolPart): string | undefine
 }
 
 export function buildOpenCodeToolResultOutput(part: OpenCodeToolPart): unknown {
+  // The shared status by which every reader tells a launch from the child's own result.
+  if (isOpenCodeBackgroundLaunchAcknowledgement(part)) {
+    return { output: part.state.output ?? '', metadata: part.state.metadata, status: 'async_launched' };
+  }
   const title = normalizeString(part.state.title);
   const metadata = asRecord(part.state.metadata);
   const actionText = isHappierActionExecuteTool(part.tool)
@@ -110,7 +114,11 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
 
     if (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey)) return;
 
-    params.state.currentTurnPublishedToolResultKeys.add(callKey);
+    // The child's own result still has to follow a launch acknowledgement, exactly once.
+    if (isOpenCodeBackgroundLaunchAcknowledgement(params.part)) {
+      if (params.state.publishedLaunchAcknowledgementKeys.has(callKey)) return;
+      params.state.publishedLaunchAcknowledgementKeys.add(callKey);
+    } else params.state.currentTurnPublishedToolResultKeys.add(callKey);
     params.publishRuntimeEvent({
       kind: 'tool-result',
       ...projectOpenCodeRuntimeScope(params.scope),

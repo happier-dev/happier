@@ -16,6 +16,13 @@ export type OpenCodeToolPart = Readonly<{
   }>;
 }>;
 
+/** A subagent tool completes as soon as its background child runs; that acknowledges a launch, not an outcome. */
+export function isOpenCodeBackgroundLaunchAcknowledgement(part: OpenCodeToolPart): boolean {
+  if (!part.nativeChildLaunch || part.state.status !== 'completed') return false;
+  const metadata = part.state.metadata as Readonly<{ background?: unknown; status?: unknown }> | null | undefined;
+  return metadata?.background === true || metadata?.status === 'running';
+}
+
 export function isTerminalOpenCodeToolPartStatus(status: string): boolean {
   return status === 'completed'
     || status === 'error'

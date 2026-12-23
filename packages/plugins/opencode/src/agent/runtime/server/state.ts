@@ -14,6 +14,7 @@ export type OpenCodeServerRuntimeState = {
   currentTurnObservedToolCallKeys: Set<string>;
   currentTurnPublishedToolCallKeys: Set<string>;
   currentTurnPublishedToolResultKeys: Set<string>;
+  publishedLaunchAcknowledgementKeys: Set<string>;
   currentTurnProviderUserMessageId: string | null;
   currentTurnProviderUserMessageIds: Set<string>;
   currentTurnProviderPromptTexts: Set<string>;
@@ -39,6 +40,7 @@ export function createOpenCodeServerRuntimeState(): OpenCodeServerRuntimeState {
     currentTurnObservedToolCallKeys: new Set<string>(),
     currentTurnPublishedToolCallKeys: new Set<string>(),
     currentTurnPublishedToolResultKeys: new Set<string>(),
+    publishedLaunchAcknowledgementKeys: new Set<string>(),
     currentTurnProviderUserMessageId: null,
     currentTurnProviderUserMessageIds: new Set<string>(),
     currentTurnProviderPromptTexts: new Set<string>(),

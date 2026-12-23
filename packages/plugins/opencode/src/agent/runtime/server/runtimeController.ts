@@ -31,7 +31,7 @@ import { OpenCodeMcpRegistrationError, resolveOpenCodeProjectedMcpToolName } fro
 import { asRecord, canOpenCodeAssistantFinishSettleExecution, isOpenCodeNativeAbortError, normalizeString, readNonBlankOpaqueIdentifier, readOpenCodeV2IdleMessage } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
-import { isTerminalOpenCodeToolPartStatus, createOpenCodeForegroundToolTracker } from './foregroundToolTracker.js';
+import { isOpenCodeBackgroundLaunchAcknowledgement, isTerminalOpenCodeToolPartStatus, createOpenCodeForegroundToolTracker } from './foregroundToolTracker.js';
 import {
   OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE,
   createOpenCodeManagedServerTurnInterruptionSupervisor,
@@ -106,8 +106,7 @@ function projectOpenCodeNativeChildStatus(
   part: OpenCodeToolPart,
 ): 'running' | 'completed' | 'failed' | 'aborted' {
   if (part.state.status === 'completed') {
-    const metadata = asRecord(part.state.metadata);
-    return metadata?.background === true || metadata?.status === 'running' ? 'running' : 'completed';
+    return isOpenCodeBackgroundLaunchAcknowledgement(part) ? 'running' : 'completed';
   }
   if (part.state.status === 'error' || part.state.status === 'failed') return 'failed';
   if (
@@ -1988,6 +1987,36 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       },
       detail: { parentProviderSessionId: parentSessionId },
     }, { signal: params.ctx.abort.signal });
+    if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, status);
+  };
+
+  /** The tool that launched a background child already completed; its child's record holds the real result. */
+  const publishBackgroundLaunchOutcome = async (
+    childSessionId: string,
+    status: Exclude<OpenCodeNativeChildStatus, 'running'>,
+  ): Promise<void> => {
+    const launch = [...nativeToolParts.values()].findLast((part) => (
+      isOpenCodeBackgroundLaunchAcknowledgement(part) && readOpenCodeNativeChildSessionId(part) === childSessionId
+    ));
+    if (!launch || state.currentTurnPublishedToolResultKeys.has(readOpenCodeToolCallKey(launch))) return;
+    const messages = await client.sessionMessages({ sessionId: childSessionId }).catch((error: unknown) => {
+      params.ctx.logger.debug('[OpenCodeServer] failed to read the background child result (non-fatal)', { error });
+      return [];
+    });
+    const error = messages.map(message => asRecord(asRecord(message)?.info)?.error).findLast(value => value !== undefined);
+    const text = messages.filter(message => classifyOpenCodeMessageForProjection(message).kind === 'assistant_transcript')
+      .map(readProjectedTranscriptText).findLast(value => value.length > 0);
+    const part: OpenCodeToolPart = { ...launch, state: {
+      status: status === 'failed' ? 'error' : status,
+      input: launch.state.input,
+      output: { ...(status === 'failed' && error !== undefined ? { error } : { output: text ?? '' }), status },
+      title: launch.state.title,
+    } };
+    nativeToolParts.set(readOpenCodeToolCallKey(launch), part);
+    await publishOpenCodeToolPartRuntimeEvents({
+      part, state, scope: params.scope, publishRuntimeEvent,
+      mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
+    });
   };
 
   const refreshProviderNativeChildSessions = async (

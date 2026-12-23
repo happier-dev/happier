@@ -10,6 +10,7 @@ import { AgentExecutionRunEventSchema, createExecutionRunHostBackendFromConversa
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { ConnectedAccountBindingSummary, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../../auth/services/qualifiedPurposeLaunch.js';
 import { buildOpenCodeRequestAuthMarker } from '../../auth/services/requestAuth/source.js';
@@ -1621,6 +1622,11 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'late-child' } } });
       expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: 'late-child', status: 'running' }));
     }
+    client.sessionMessages.mockResolvedValue(normalizeOpenCodeV2Messages([
+      { id: 'late-user', type: 'user', text: 'Work' },
+      { id: 'late-message', type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Late child output' }], time: { created: 1, completed: 2 } },
+      { id: 'late-idle', type: 'idle', outcome, ...(outcome === 'failed' ? { error: { type: 'provider.no-route', message: 'Child failed' } } : {}) },
+    ], 'late-child'));
     const terminal = normalizeOpenCodeV2Event(`session.execution.${outcome}`, { sessionID: 'late-child', reason: 'user', error: { message: 'Child failed' } });
     await runtime.handleProviderEvent({ payload: { type: terminal.type, properties: terminal.properties } });
     expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: 'late-child',
@@ -1640,7 +1646,15 @@ describe('createOpenCodeServerRuntime', () => {
     } } } });
     expect(observations.at(-1)).toEqual(expect.objectContaining({ status: outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'aborted' }));
     expect(nativeEvents.filter((event) => event.kind === 'tool-call' && event.toolCallId === 'native-launch')).toHaveLength(1);
-    expect(nativeEvents.filter((event) => event.kind === 'tool-result' && event.toolCallId === 'native-launch')).toHaveLength(1);
+    // The launch acknowledgement is not the child's outcome; its one real result follows and says why it failed.
+    const launchResults = nativeEvents.flatMap((event) => event.kind === 'tool-result' && event.toolCallId === 'native-launch' ? [event] : []);
+    expect(launchResults).toHaveLength(2);
+    expect(isAsyncSubAgentLaunchToolResult(launchResults[0]?.output)).toBe(true);
+    expect(isAsyncSubAgentLaunchToolResult(launchResults[1]?.output)).toBe(false);
+    expect(launchResults[1]).toEqual(expect.objectContaining(outcome === 'succeeded'
+      ? { output: expect.objectContaining({ output: 'Late child output', status: 'completed' }) }
+      : { isError: true, output: expect.objectContaining(outcome === 'failed'
+        ? { error: { type: 'provider.no-route', message: 'Child failed' }, status: 'failed' } : { status: 'aborted' }) }));
     await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'unrelated-child', executionOutcome: 'succeeded' } } });
     expect(observations.some((value) => (value as { observationId: string }).observationId === 'unrelated-child')).toBe(false);
   });
