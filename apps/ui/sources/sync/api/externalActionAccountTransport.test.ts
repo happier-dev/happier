@@ -16,7 +16,7 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUT
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { PluginUiSelectedActionInputCarrierV1Schema } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -731,12 +731,24 @@ describe('captured Account Action response decoding', () => {
             deleteServerFeaturesSnapshot({ serverId });
         };
         const sessionId = 'session-1';
+        const reviewInput = {
+            cwd: '/repo', scope: 'repository', instructions: 'Review the repository.',
+            reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        } as const;
+        const detachedReview = [REVIEW_START_ACTION_ID_V1, { ...reviewInput, target: { kind: 'detached' } }] as const;
+        const detachedRun = [EXECUTION_RUN_START_ACTION_ID_V1, {
+            intent: 'delegate', sessionId: null, instructions: 'Summarize.',
+            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        }] as const;
         const aboutSession = [
             ['session.message.send', { sessionId, message: 'hello', reply: 'wait', timeoutSeconds: 30 }],
             ['session.history.get', { sessionId }], ['execution.run.list', { sessionId }],
             ['session.goal.set', { sessionId, objective: 'Ship it' }], ['session.permission_mode.set', { sessionId, permissionMode: 'read-only' }],
             ['session.fork', { sessionId }], ['session.open', { sessionId, intent: 'resume' }], ['session.stop', { sessionId }],
             ['session.delete', { sessionId }],
+            [REVIEW_START_ACTION_ID_V1, { ...reviewInput, sessionId }],
+            [EXECUTION_RUN_START_ACTION_ID_V1, { ...detachedRun[1], sessionId }],
         ] as const;
         const onMachine = ['agents.models.list', { agentId: 'codex', machineId }] as const;
         // An Ask is decided on the Machine that asked: Home decides whether the sign-in may travel there.
@@ -744,8 +756,9 @@ describe('captured Account Action response decoding', () => {
         for (const [actionId] of [...aboutSession, onMachine, decide]) {
             homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { status: 403, body: { error: 'credential_scope_denied' } });
         }
-        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide) => executeOriginalAccountMachineAction({
-            account: account!, actionId, requestId: `request-${actionId}`, authority: 'present_user', machineId, input });
+        const run = ([actionId, input]: (typeof aboutSession)[number] | typeof onMachine | typeof decide | typeof detachedReview | typeof detachedRun,
+            sessionTarget?: { kind: 'session'; sessionId: string }) => executeOriginalAccountMachineAction({
+            account: account!, actionId, requestId: `request-${actionId}`, authority: 'present_user', machineId, input, sessionTarget });
         const asked = () => homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path);
 
         for (const action of aboutSession) {
@@ -757,15 +770,29 @@ describe('captured Account Action response decoding', () => {
         // A Home that cannot say how the Machine starts Sessions gets no sign-in either.
         answerFeatures(false);
         expect(await run(aboutSession[3])).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+        expect(await run(detachedReview, { kind: 'session', sessionId })).toMatchObject({
+            ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+        });
+        expect(await run(detachedRun, { kind: 'session', sessionId })).toMatchObject({
+            ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+        });
         expect(asked()).toEqual([]);
+        // A detached Review and detached Run still go through to Home for the Machine.
+        expect(await run(detachedReview)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
+        expect(await run(detachedRun)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
         answerFeatures(true);
         // Work on the Machine itself, and the same Session Action on any other Machine, still ask the Home.
         await run(onMachine);
         await run(decide);
         runsWithoutSignIn = false;
         await run(aboutSession[3]);
-        expect(asked()).toEqual([`/v1/actions/${onMachine[0]}/execution-authorization`,
-            `/v1/actions/${decide[0]}/execution-authorization`, '/v1/actions/session.goal.set/execution-authorization']);
+        expect(asked()).toEqual([
+            bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_START_ACTION_ID_V1),
+            bindExternalActionExecutionAuthorizationHttpPathV1(EXECUTION_RUN_START_ACTION_ID_V1),
+            `/v1/actions/${onMachine[0]}/execution-authorization`,
+            `/v1/actions/${decide[0]}/execution-authorization`,
+            '/v1/actions/session.goal.set/execution-authorization',
+        ]);
     });
 
     it.each(['caller', 'composer', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {

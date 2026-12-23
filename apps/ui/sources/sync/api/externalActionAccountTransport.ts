@@ -1629,7 +1629,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         : await readActionMachineAtHome(account, params.machineId, params.signal);
     const directSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !scopedController;
     // Whether a Machine runs the person's Sessions without their sign-in is known only with its access class.
-    const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target })
+    const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target,
+        caller: params.requesterContext?.actionCaller ?? params.invocation?.caller ?? params.actionCaller,
+        surface: params.requesterContext?.surface ?? params.invocation?.surface ?? 'ui' })
         && !isManagedControllerCodecActionV1({ actionId: params.actionId,
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
     const needsAccessClass = directSpawn || actsOnSession;

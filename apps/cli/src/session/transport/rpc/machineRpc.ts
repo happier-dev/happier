@@ -584,7 +584,8 @@ export async function callExactMachineRpc(params: Readonly<{
     const wrappedAction = params.externalAction ? TargetedActionRpcRequestV1Schema.safeParse(params.request) : null;
     const actsOnSession = params.externalAction !== undefined && isActionAboutSessionV1({
       actionId: params.externalAction.effectActionId, input: wrappedAction?.success ? wrappedAction.data.input : params.request,
-      target: params.externalAction.context.externalActionTarget });
+      target: params.externalAction.context.externalActionTarget, caller: params.externalAction.context.actionCaller,
+      surface: params.externalAction.context.surface });
     const includeAccessClass = actsOnSession || params.prepareRequest !== undefined || Boolean(params.request
       && typeof params.request === 'object' && 'requesterBootstrap' in params.request);
     const moveAuthorization = params.externalAction?.context.externalActionExecutionAuthorization;

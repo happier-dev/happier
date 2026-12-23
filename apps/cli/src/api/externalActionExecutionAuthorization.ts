@@ -2075,7 +2075,9 @@ async function prepareOriginalAccountAction(
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
     if (foreign && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
-      && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target })) {
+      && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target,
+        caller: workflow?.context.actionCaller ?? input.invocation?.caller,
+        surface: workflow?.context.surface ?? input.invocation?.surface ?? 'cli' })) {
       return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
         ? 'This Session runs without your sign-in on that Machine. Send it a message to start it again.'
         : 'Not available on someone else’s computer yet. Nothing was sent.' };

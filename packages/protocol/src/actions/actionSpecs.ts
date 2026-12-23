@@ -2260,13 +2260,15 @@ export function isSessionTargetPreparationAction(id: ActionId): boolean {
  */
 export function isActionAboutSessionV1(request: Readonly<{
   actionId: string; input: unknown; target?: ExternalActionTargetV1;
+  caller?: Readonly<{ kind: string }>; surface?: keyof ActionSurfaces | null;
 }>): boolean {
   if (isRuntimeActionIdV1(request.actionId)) return false;
   if (request.target?.kind === 'session') return true;
   const parsed = ActionIdSchema.safeParse(request.actionId);
   if (!parsed.success) return false;
   const spec = getActionSpec(parsed.data);
-  if (spec.executionPlacement === 'session') return true;
+  if (spec.executionPlacement === 'session'
+    && resolveActionExecutionPlacementForInput(spec, request.input, request.caller, request.surface ?? 'rpc') !== 'machine') return true;
   // An Account Action only reaches a Machine for the Session it names, as Delete does.
   const field = spec.sessionTarget?.field
     ?? (spec.contextualDefaults?.sessionId === 'current_session' || spec.executionPlacement === 'account' ? 'sessionId' : undefined);

@@ -28,10 +28,13 @@ describe('Session control catalog initialization', () => {
     ['session.delete', { sessionId: 's' }, true],
     ['session.history.get', { sessionId: 's' }, true],
     ['execution.run.list', { sessionId: 's' }, true],
-    // A detached Run names no Session, and the others work on the Machine even when they mention one.
+    // A detached Run or detached Review names no Session; the same Action with a sessionId does.
     // An Ask is decided on the Machine that asked; Home decides whether the person's sign-in may go there.
     ['approval.request.decide', { artifactId: 'a', decision: 'approve' }, false],
     ['execution.run.start', { intent: 'delegate' }, false],
+    ['execution.run.start', { intent: 'delegate', sessionId: 's' }, true],
+    ['review.start', { target: { kind: 'detached' }, cwd: '/repo', scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }] }, false],
+    ['review.start', { sessionId: 's', cwd: '/repo', scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }] }, true],
     ['session.spawn_new', { directory: { kind: 'managed' } }, false],
     ['machines.terminal.open', { machineId: 'm', sessionId: 's' }, false],
     ['projects.script.run', { script: 'test' }, false],
