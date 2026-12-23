@@ -31,7 +31,7 @@ import {
   buildAgentAccountUsageRecordId,
   resolvePromptCacheLastUseAtMs,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, redactBugReportSensitiveText, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isChangeTitleToolNameAlias, readPendingLocalId } from '@happier-dev/plugin-sdk/sessions';
 import type {
   AgentSessionRealtimeConversation,
@@ -373,6 +373,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
 export type CodexAppServerRuntimeHost = Readonly<{
   baseProcessEnv: Readonly<Record<string, string | undefined>>;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  transcripts?: Pick<AgentSessionRuntimeContext['session']['services']['transcripts'], 'publishSessionEvent'>;
   inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
   nativeHome?: NonNullable<AgentSessionRuntimeContext['session']['services']['nativeHome']>;
   logger: Readonly<{
@@ -2338,6 +2339,19 @@ export function createCodexAppServerRuntime(
     handleTurnInterruptedNotification(deferred.params);
   };
 
+  const shownNotices = new Set<string>();
+  /** One quiet transcript line per different text; Codex repeats the same one on every turn. */
+  const publishNotice = (notificationParams: unknown, event: Readonly<{ type: 'message'; message: string }>): void => {
+    // Codex can report before the thread/start response names this conversation.
+    const noticeThreadId = readThreadId(notificationParams);
+    if (threadId && noticeThreadId && noticeThreadId !== threadId) return;
+    if (!params.host.transcripts || shownNotices.has(event.message)) return;
+    shownNotices.add(event.message);
+    void params.host.transcripts.publishSessionEvent(event).catch((error: unknown) => {
+      params.host.logger.warn('Codex notice not shown', { errorName: error instanceof Error ? error.name : typeof error });
+    });
+  };
+
   const attachClientHandlers = (nextClient: DisposableCodexAppServerClient): void => {
     nextClient.registerNotificationHandler('account/updated', () => {
       currentNativeAuthType = undefined;
@@ -2542,6 +2556,10 @@ export function createCodexAppServerRuntime(
       if (notificationMatchesPendingTurn(notificationParams)) {
         publishCurrentModel(trimStringValue(readRecord(notificationParams)?.toModel));
       }
+    });
+    nextClient.registerNotificationHandler('warning', (notificationParams) => {
+      const message = trimStringValue(readRecord(notificationParams)?.message);
+      if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) });
     });
     nextClient.registerNotificationHandler('thread/started', nativeChildren.registerProvenance);
     nextClient.registerNotificationHandler('turn/started', (notificationParams): void | Promise<void> => {

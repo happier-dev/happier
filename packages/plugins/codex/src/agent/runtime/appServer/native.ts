@@ -268,6 +268,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
     }),
     accountUsage,
     models: params.context.session.services.models,
+    transcripts: params.context.session.services.transcripts,
     subagents: params.context.session.services.subagents,
     ...(currentSession ? {
       setTitle: async (title) => {

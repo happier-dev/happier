@@ -1032,6 +1032,26 @@ describe('native Codex attachment preparation', () => {
       models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
+  it('shows a Codex warning once per different text, only for its own conversation', async () => {
+    const shown: unknown[] = [];
+    await withFixture(async ({ openConfiguredSession, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const warn = (threadId: string, message: string) => emitNotification('warning', { threadId, message });
+      try {
+        warn('fresh-thread', 'Requests go to another model.');
+        warn('fresh-thread', 'Requests go to another model.');
+        warn('another-thread', 'Not for this conversation.');
+        warn('fresh-thread', 'Code Mode is unavailable. Bearer private-provider-token');
+        await vi.waitFor(() => expect(shown).toHaveLength(2));
+        expect(shown[0]).toEqual({ type: 'message', message: 'Requests go to another model.' });
+        expect(shown[1]).toMatchObject({ type: 'message', message: expect.stringContaining('Code Mode is unavailable.') });
+        expect(JSON.stringify(shown)).not.toContain('private-provider-token');
+      } finally {
+        await session.dispose();
+      }
+    }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
+  });
+
   it('preserves native connection retry policy for interactive Sessions', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(

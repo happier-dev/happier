@@ -77,6 +77,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   interactions?: CodexAppServerRuntimeHost['ui'];
   models?: AgentSessionRuntimeContext['session']['services']['models'];
   activeInput?: AgentSessionRuntimeContext['session']['services']['activeInput'];
+  publishSessionEvent?: AgentSessionRuntimeContext['session']['services']['transcripts']['publishSessionEvent'];
   accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
   http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
@@ -489,6 +490,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           ...(options.accountUsage ? { accountUsage: options.accountUsage } : {}),
           ...(options.runtimeAuthHost?.nativeHome ? { nativeHome: options.runtimeAuthHost.nativeHome } : {}),
           ...(options.activeInput ? { activeInput: options.activeInput } : {}),
+          ...(options.publishSessionEvent ? { transcripts: { publishSessionEvent: options.publishSessionEvent } } : {}),
         } },
         workState: { publisher: () => ({ publish: async () => ({ status: 'applied', revision: 'fixture-goal' }) }) },
         ui: { title: { set: async () => undefined } },
