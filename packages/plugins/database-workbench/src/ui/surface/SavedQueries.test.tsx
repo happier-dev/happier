@@ -1116,6 +1116,13 @@ describe('saved queries in the Console', () => {
     await vi.waitFor(() => expect(viewControl.presentation('Save changes')?.disabled).toBe(false));
     expect(writes).toHaveLength(1);
     expect(unsaved.at(-1), 'Leaving now asks first').toBe(true);
+    returnToView.mockImplementationOnce(() => { throw new PluginError({ code: 'unavailable' }); });
+    await editor.press(await editor.getByRole('button', { name: 'Cancel' }));
+    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledOnce());
+    await settle();
+    expect(mountedParameter()?.value, 'A failed return keeps the edits').toBe('6');
+    expect(unsaved.at(-1), 'Leaving asks again after a failed return').toBe(true);
+    returnToView.mockClear();
     await act(async () => viewControl.press('Save changes'));
     await vi.waitFor(() => expect(writes).toHaveLength(2));
     expect(revision.bodyVersion).toBe(2);

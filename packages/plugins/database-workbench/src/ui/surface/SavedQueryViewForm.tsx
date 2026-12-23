@@ -94,6 +94,12 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
     }
   }, [artifactId, execution, t]);
 
+  const unsavedEdits = useRef(false);
+  const publishUnsavedEdits = useCallback((unsaved: boolean) => {
+    unsavedEdits.current = unsaved;
+    void host.setUnsavedChanges(unsaved).catch(() => undefined);
+  }, [host]);
+
   async function returnToView() {
     setReturnFailure({ status: 'idle' });
     try {
@@ -108,6 +114,8 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
         await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId });
       }
     } catch (error) {
+      // The editor stays open with its edits, so leaving it asks again.
+      publishUnsavedEdits(unsavedEdits.current);
       setReturnFailure(projectPluginActionRejectionV1(error, t));
     }
   }
@@ -115,7 +123,7 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
   return <Screen><ScrollArea><Stack gap="medium">
     {edit.status === 'success' ? <>
       <Text value={edit.result.title} />
-      <SavedQueryViewForm edit={edit.result} onDone={() => void returnToView()} />
+      <SavedQueryViewForm edit={edit.result} onUnsavedEdits={publishUnsavedEdits} onDone={() => void returnToView()} />
     </> : edit.status === 'idle' || edit.status === 'pending'
       ? <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />
       : <>
@@ -127,16 +135,17 @@ export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: s
   </Stack></ScrollArea></Screen>;
 }
 
-type FormProps = ({ query: SavedQuery } | { edit: SavedQueryViewChartEdit }) & { onDone(): void };
+type EditProps = { edit: SavedQueryViewChartEdit; onUnsavedEdits(unsaved: boolean): void };
+type FormProps = ({ query: SavedQuery } | EditProps) & { onDone(): void };
 
 /** Authors presentation for a pinned saved query through the Analytics Views Actions. */
 export function SavedQueryViewForm(props: Readonly<FormProps>) {
   if ('query' in props) return <SavedQueryViewEditor query={props.query} onDone={props.onDone} />;
-  const { edit, onDone } = props;
-  return <SavedQueryViewEdit key={JSON.stringify(edit.source.savedQuery)} edit={edit} onDone={onDone} />;
+  const { edit, onUnsavedEdits, onDone } = props;
+  return <SavedQueryViewEdit key={JSON.stringify(edit.source.savedQuery)} edit={edit} onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
 }
 
-function SavedQueryViewEdit({ edit, onDone }: Readonly<{ edit: SavedQueryViewChartEdit; onDone(): void }>) {
+function SavedQueryViewEdit({ edit, onUnsavedEdits, onDone }: Readonly<EditProps & { onDone(): void }>) {
   const t = usePluginTranslation();
   const { execute, execution } = useExecutePluginAction(SAVED_DATABASE_QUERY_READ_ACTION_V1);
   const [attempt, setAttempt] = useState(0);
@@ -152,7 +161,7 @@ function SavedQueryViewEdit({ edit, onDone }: Readonly<{ edit: SavedQueryViewCha
     return <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />;
   }
   const query = execution.status === 'success' ? SavedDatabaseQueryReadResultV1Schema.safeParse(execution.result) : null;
-  if (query?.success) return <SavedQueryViewEditor query={query.data} edit={edit} onDone={onDone} />;
+  if (query?.success) return <SavedQueryViewEditor query={query.data} edit={edit} onUnsavedEdits={onUnsavedEdits} onDone={onDone} />;
   return (
     <Stack gap="small">
       {execution.status === 'success'
@@ -163,10 +172,10 @@ function SavedQueryViewEdit({ edit, onDone }: Readonly<{ edit: SavedQueryViewCha
   );
 }
 
-function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; edit?: SavedQueryViewChartEdit; onDone(): void }>) {
+function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): void } & Partial<EditProps>>) {
   const t = usePluginTranslation();
   const host = usePluginHostApi();
-  const { edit, query } = props;
+  const { edit, onUnsavedEdits, query } = props;
   const [kind, setKind] = useState<'table' | 'chart'>(edit ? 'chart' : 'table');
   const [draftParameters, setDraftParameters] = useState<readonly ConsoleParameterInput[] | null>(null);
   const [columns, setColumns] = useState<readonly string[]>([]);
@@ -184,8 +193,8 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; edit?: SavedQ
   const unsaved = series !== undefined && (draftParameters !== null || mapping.periodColumn !== series.periodColumn
     || mapping.measureColumn !== series.measureColumn || mapping.granularity !== series.granularity);
   useEffect(() => {
-    if (series) void host.setUnsavedChanges(unsaved).catch(() => undefined);
-  }, [host, series, unsaved]);
+    onUnsavedEdits?.(unsaved);
+  }, [onUnsavedEdits, unsaved]);
 
   const slots = query.parameters.map(({ name, defaultValue }, index) => {
     const value = edit?.parameters?.[index] ?? defaultValue;
