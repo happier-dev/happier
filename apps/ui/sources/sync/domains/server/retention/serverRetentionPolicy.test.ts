@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text/i18n';
+
 import {
     formatServerRetentionDisclosure,
     formatServerRetentionRows,
@@ -95,5 +97,17 @@ describe('formatServerRetentionDisclosure', () => {
         expect(formatServerRetentionDisclosure(policy)).toBe(
             'This Home cleans up inactive sessions after 30 days, subagent transcripts after 7 days.',
         );
+    });
+
+    it('keeps German nouns capital inside the sentence and counts days in their case', async () => {
+        const before = getPreferredLanguage();
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            expect(formatServerRetentionDisclosure(normalizeServerRetentionPolicyV2({
+                version: 2, enabled: true, complete: true,
+                domains: [{ id: 'publicShareAccessLogs', policy: { mode: 'delete_older_than', days: 90 } }],
+            }))).toBe('Dieses Home räumt auf: Zugriffslogs zu öffentlichen Freigaben nach 90 Tagen.');
+        } finally { setPreferredLanguageFromSettings(before); }
     });
 });
