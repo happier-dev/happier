@@ -178,7 +178,7 @@ describe('native Codex continuation startup settlement', () => {
                 metadata: { path: fixture.directory, host: 'fixture-host' }, agentState: null,
             });
             const rawSession = {
-                encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, agentStateVersion: 0,
+                id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, agentStateVersion: 0,
                 metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: null,
                 dataEncryptionKey: key.dataEncryptionKey,
             };
