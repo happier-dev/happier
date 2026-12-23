@@ -13,7 +13,7 @@ import { projectSessionModelSelectionV2ToV1 } from '../../providers/selection/pr
 import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import type { TeamResourceSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
 import { readRoleEngineModelRefV1, readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, roleEngineModelFieldsV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
-import type { ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
+import { RoleEngineUnavailableDisplayV1Schema, type ResolvedRolesSnapshotV1, type RoleEngineUnavailableDisplayV1 } from '../../prompts/roles/rolesV1.js';
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import { readSessionStartTargetChoiceV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
@@ -169,7 +169,7 @@ export type AgentStartRefusalV1 = Readonly<{
   blockId?: string;
   cause?: AgentStartRefusalV1;
   rule?: MachineReachV1;
-}>;
+} & RoleEngineUnavailableDisplayV1>;
 export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = lazyZodSchema(() => z.strictObject({
   code: z.enum(AGENT_START_REFUSAL_CODES_V1),
   reason: z.optional(z.enum(['selection_unavailable', 'profile_unavailable', 'engine_unavailable',
@@ -177,6 +177,7 @@ export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = laz
   machineId: z.optional(z.string()),
   field: z.optional(z.string().check(z.minLength(1))),
   roleId: z.optional(z.string().check(z.minLength(1))),
+  ...RoleEngineUnavailableDisplayV1Schema.shape,
   agentTargetKey: z.optional(z.string().check(z.minLength(1))),
   blockId: z.optional(z.string().check(z.minLength(1))),
   cause: z.optional(z.lazy(() => AgentStartRefusalV1Schema)),

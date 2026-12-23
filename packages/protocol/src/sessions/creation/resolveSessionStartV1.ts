@@ -1,5 +1,7 @@
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
+import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
+import { resolveBundledAgentRoutingIdForContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import type { CodingPromptBehaviorOverridesV1 } from '../../prompts/codingPromptBehaviorV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
@@ -190,13 +192,19 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   const complete = (facts: Readonly<{
     accountTarget?: SessionStartRoutingV1;
     selectedTarget?: SessionStartRoutingV1;
+    /** A complete Machine installation census for starts that have no ordinary Account fallback. */
+    installedAgentTargets?: readonly AgentExecutionTargetV1[];
     member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
     modelSelection?: SessionModelSelection | null;
     setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
   }> = {}) => {
+    const installed = facts.installedAgentTargets;
+    const installedDefault = managed.agentTarget.value || !installed ? undefined
+      : installed.find(({ identity }) => resolveBundledAgentRoutingIdForContributionIdentityV1(identity) === DEFAULT_AGENT_ID)
+        ?? (installed.length === 1 ? installed[0] : undefined);
     const target = managed.agentTarget.value
       ? input.deferredRouting ? facts.selectedTarget : selectedRouting
-      : facts.accountTarget ?? account.target;
+      : installed ? installedDefault && routingFor(buildBackendTargetKeyV2(installedDefault)) : facts.accountTarget ?? account.target;
     if (!target || (preset && !isProfileCompatibleWithBackendTarget(preset, target.target))
       || (input.requireExactParticipantCompatibility && preset?.currentPreset
         && Object.keys(preset.compatibilityByTargetKey ?? {}).length > 0

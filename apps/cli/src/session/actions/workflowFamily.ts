@@ -253,6 +253,8 @@ export function createCliWorkflowFamily(
     ? createCredentialedWorkflowMaterializationHostV1({
       credentials: params.credentials, readRoleSources,
       serverId: projectHomeId, serverIdentityId: params.serverIdentityId,
+      externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
       savedSecretOperationContext: params.savedSecretOperationContext,
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
       callMachineAction,
@@ -337,7 +339,7 @@ export function createCliWorkflowFamily(
       resolveSession: resolveTriggerSession,
       resolveMaterializer: async (target, caller) => {
         if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-        return resolveWorkflowMaterializer({ ...target, signal: caller.signal });
+        return resolveWorkflowMaterializer({ ...target, signal: caller.signal, caller });
       },
       resolveRunTrigger: async (runId) => {
         const raw = await workflowRunStorage.execute({ operation: 'get', runId });

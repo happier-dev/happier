@@ -46,6 +46,7 @@ import type { WorkflowSessionContentPlacementRefusalV1, WorkflowTargetUnavailabl
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
+import type { ManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
 import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
@@ -87,6 +88,8 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string }> | null>;
   readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
   readDefaultSessionAgentTarget?: () => Promise<AgentExecutionTargetV1 | undefined>;
+  readScheduledRoleManagedDefaults?: (project: WorkflowAcceptedWorkspaceTargetV1['project']) => Promise<ManagedSessionDefaultsContext>;
+  readScheduledRoleAgentInventory?: () => Promise<readonly Readonly<{ target: AgentExecutionTargetV1; title: string }>[] | undefined>;
   readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1,
     agentTarget: import('../agents/executionTargetV1.js').AgentExecutionTargetV1,
     overrides: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceOverridesV1)
@@ -120,6 +123,8 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
+  /** Trigger writes preview the same target decision as a scheduled claim. */
+  useScheduledRoleAgentDefaults?: boolean;
   admission: WorkflowMaterializationAdmissionV1; effects: WorkflowMaterializationEffectsV1;
 }>;
 export type WorkflowSessionContentPlacementV1 = 'unavailable' | 'restricted';
@@ -770,9 +775,34 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const readDefaultSessionAgent = () => defaultSessionAgent ??=
     Promise.resolve(input.effects.readDefaultSessionAgentTarget?.()).then(target =>
       target && { target, key: buildBackendTargetKeyV2(target) });
-  /** A Role nobody gave an Agent starts like any other start: with the parent's Agent, else this Machine's default. */
-  const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {}): Promise<RoleStepSelection> => {
+  const triggerCaller = input.context.actionCaller;
+  const scheduledClaim = input.admission.kind === 'trigger' && triggerCaller?.kind === 'automationRun'
+    && triggerCaller.cause.kind === 'trigger' && triggerCaller.cause.triggerKind === 'schedule';
+  const useScheduledRoleAgentDefaults = !replay && (scheduledClaim || input.useScheduledRoleAgentDefaults === true);
+  let scheduledRoleAgent: Promise<Readonly<{ target?: AgentExecutionTargetV1; installedAgents?: string[] }>> | undefined;
+  const readScheduledRoleAgent = () => scheduledRoleAgent ??= (async () => {
+    const managed = await input.effects.readScheduledRoleManagedDefaults?.(input.context.workspaceTarget.project) ?? {};
+    const start = prepareSessionStartV1({ composer: {}, account: {}, managed, deferredRouting: true, routingFor: () => undefined });
+    if (!start.ok) return {};
+    const inventory = start.agentTarget ? undefined : await input.effects.readScheduledRoleAgentInventory?.();
+    const completed = start.complete(start.agentTarget
+      ? { selectedTarget: { target: start.agentTarget, key: buildBackendTargetKeyV2(start.agentTarget) } }
+      : { installedAgentTargets: inventory?.map(({ target }) => target) ?? [] });
+    return completed.ok ? { target: completed.fields.agentTarget } : { installedAgents: inventory?.map(({ title }) => title) };
+  })();
+  const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {},
+    scheduledFreshStart = false): Promise<RoleStepSelection> => {
     const roleSelection = { ...await readRoleSelection(roleId), ...step };
+    if (scheduledFreshStart) {
+      const { defaultEngine: _origin, availableAgentTargetKeys: _originInventory, ...authored } = roleSelection;
+      const role = resolveRoleSelectionV1({ ...authored, roleId });
+      if (!role.ok || role.selection.engine) return roleSelection;
+      const fallback = await readScheduledRoleAgent();
+      if (!fallback.target) throw new WorkflowStepSelectionErrorV1({ code: 'target_unavailable', reason: 'engine_unavailable',
+        roleId, roleName: role.selection.name,
+        ...(fallback.installedAgents === undefined ? {} : { installedAgents: fallback.installedAgents }) });
+      return { ...authored, defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(fallback.target) } };
+    }
     if (roleSelection.defaultEngine) return roleSelection;
     const role = resolveRoleSelectionV1({ ...roleSelection, roleId });
     const fallback = role.ok && !role.selection.engine ? await readDefaultSessionAgent() : undefined;
@@ -932,6 +962,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     // Semantic validation already proves producer order and lexical visibility.
     for (const leaf of leaves) {
       const leafKey = `${sourceKey}\u0000${leaf.id}`;
+      const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step'
+        && workflowStepWritesIntoExistingSessionV1(conversation, (producer) => existingSessionStepKeys.has(`${sourceKey}\u0000${producer}`));
       const frozen = frozenLeafByKey?.get(leafKey);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
       if (leaf.kind === 'step' && frozen?.unavailableEngine) {
@@ -1198,7 +1230,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           const engine = resolveWorkflowEngineSelectionV1(selectionInput);
           return resolveWorkflowStepSelectionV1({ ...selectionInput,
             ...(engine && 'role' in engine ? { roleSelection: await readRoleStepSelection(engine.role,
-              { workflowRoles: definition.roles, runOverrides: overrides.data }) } : {}),
+              { workflowRoles: definition.roles, runOverrides: overrides.data }, useScheduledRoleAgentDefaults
+              && leaf.kind === 'step' && !writesIntoExistingSession({ conversation: selectionInput.step?.conversation ?? definition.defaults.conversation })) } : {}),
           });
         };
         if (frozen?.engineBindings && !agentOverride) boundEngines = structuredClone(frozen.engineBindings);
@@ -1232,7 +1265,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (error instanceof WorkflowStepSelectionErrorV1) {
           const engine = readWorkflowEngineChoiceV1(definition.defaults, leaf.execution);
           const refusal = error.refusal;
-          if (purpose === 'run' && !frozen && leaf.kind === 'step' && engine && 'roleId' in engine
+          if ((purpose === 'run' || useScheduledRoleAgentDefaults) && !frozen && leaf.kind === 'step' && engine && 'roleId' in engine
             && refusal.code === 'target_unavailable' && 'reason' in refusal && refusal.reason === 'engine_unavailable'
             && (conditionalStepIds ??= collectConditionalStepIds(definition)).has(leaf.id)) {
             retainLeaf({ sourceKey, blockId: leaf.id, kind: 'step', selection: {},
@@ -1256,8 +1289,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         workflow: definition.defaults.approvalProfileId,
         admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
       });
-      const writesIntoExistingSession = ({ conversation }: WorkflowMaterializedLeafV1['selection']) => leaf.kind === 'step'
-        && workflowStepWritesIntoExistingSessionV1(conversation, (producer) => existingSessionStepKeys.has(`${sourceKey}\u0000${producer}`));
       const boundChoices = [...boundEngines?.selections ?? [], ...boundParticipants?.selections ?? []];
       if ([resolved, ...boundChoices].some(choice => writesIntoExistingSession(choice.selection))) {
         existingSessionStepKeys.add(`${sourceKey}\u0000${leaf.id}`);

@@ -161,24 +161,29 @@ it('schedules a Role step only when the Role or this Machine names an Agent for 
     when: { kind: 'exists', value: { kind: 'literal', value: true } },
     then: [{ ...definition.blocks[0], id: 'maybe', execution: { roleId: 'scout' } }], otherwise: [] }] });
   const caller = { surface: 'ui' as const, authority: 'present_user' as const };
-  let defaultAgent: typeof definition.defaults.agentTarget;
+  let installedAgent: typeof definition.defaults.agentTarget;
   let reads = 0;
   const actions = createWorkflowTriggerActions({ ...deps, resolveMaterializer: async () => {
     reads += 1;
-    return { effects: { resolveTargetAvailability: async () => true, readDefaultSessionAgentTarget: async () => defaultAgent } };
+    return { effects: { resolveTargetAvailability: async () => true,
+      readScheduledRoleAgentInventory: async () => installedAgent ? [{ target: installedAgent, title: 'Claude' }] : [] } };
   } });
   const add = (source: typeof scout, extra: object = {}) => actions.add({ target: { kind: 'inline', definition: source }, project, trigger, ...extra }, caller);
   await expect(add(scout)).rejects.toMatchObject({ code: 'target_unavailable',
-    details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'prompt' } });
+    details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'prompt', installedAgents: [] } });
   await expect(actions.saveWorkflowSchedule({ definitionId: 'c0cc39e1-a511-4168-a533-ff1f4f28a473', definition: scout,
     metadata: { title: 'Digest' }, project, triggers: [{ triggerId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', trigger }] }, caller))
     .rejects.toMatchObject({ code: 'target_unavailable', details: { reason: 'engine_unavailable' } });
   expect(rows.size).toBe(0);
   // A person can keep it switched off, and a step an If may skip is the Run's to refuse.
-  await add(scout, { trigger: { ...trigger, enabled: false } });
+  const disabled = await add(scout, { trigger: { ...trigger, enabled: false } });
+  const enable = { automationId: disabled.set.automationId, triggerId: disabled.triggerId,
+    expectedRevision: disabled.set.revision, patch: { enabled: true } };
+  await expect(actions.update(enable, caller)).rejects.toMatchObject({ code: 'target_unavailable',
+    details: { reason: 'engine_unavailable', roleId: 'scout', installedAgents: [] } });
   await add(conditional);
   await add(scout, { roleOverrides: [{ roleId: 'scout', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }] });
-  defaultAgent = definition.defaults.agentTarget;
+  installedAgent = definition.defaults.agentTarget;
   await add(scout);
   expect(rows.size).toBe(4);
   reads = 0;

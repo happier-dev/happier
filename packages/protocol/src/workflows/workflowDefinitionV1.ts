@@ -45,7 +45,7 @@ import { WorkflowRunStartedByV1Schema } from './workflowRunStateV1.js';
 export { WorkflowRunStartedByV1Schema, type WorkflowRunStartedByV1 } from './workflowRunStateV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
-import { RoleOverrideV1Schema, ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
+import { RoleOverrideV1Schema, ResolvedRoleV1Schema, RoleEngineUnavailableDisplayV1Schema } from '../prompts/roles/rolesV1.js';
 import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { ARTIFACT_EXCERPT_MAX_CHARS_V1 } from '../artifacts/artifactExcerptV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
@@ -204,6 +204,7 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   unavailableEngine: z.optional(z.strictObject({
     code: z.literal('target_unavailable'), reason: z.literal('engine_unavailable'),
     roleId: z.string().check(z.minLength(1)), agentTargetKey: z.optional(z.string()),
+    ...RoleEngineUnavailableDisplayV1Schema.shape,
   })),
   /** Frame-local Session inputs or this Review leaf's explicit admitted roster. */
   sessionAuthorityBindings: z.optional(z.array(z.strictObject({

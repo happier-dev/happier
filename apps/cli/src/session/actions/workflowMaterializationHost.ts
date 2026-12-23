@@ -3,7 +3,7 @@ import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterialization
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
-import type { AiLaunchProfile, AccountSettings, AgentStartContextV1, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -21,6 +21,7 @@ import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStep
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
 type MachineTarget = WorkflowMaterializationMachineTargetV1 & Readonly<{
+  caller?: ActionExecutorContext;
   minSettingsVersion?: number | null;
   forceSettingsRefresh?: boolean;
 }>;
@@ -64,6 +65,8 @@ export function projectWorkflowConversationRoleSelection(origin: WorkflowSession
 export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDepsV1, 'readAuthorizedSession' | 'isHomeEquivalent'> & Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl?: string;
+  externalActionMachineInstallationId?: string;
+  externalActionMachineRequestPrivateKey?: Parameters<typeof import('@/session/creation/cliManagedSessionDefaultsContext').createCliManagedSessionDefaultsContextLoader>[0]['externalActionMachineRequestPrivateKey'];
 }>;
 
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
@@ -260,6 +263,38 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
         },
         readLaunchProfile: (profileId) => params.serverHttpBaseUrl
           ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => readLaunchProfile(profileId)) : readLaunchProfile(profileId),
+        ...(params.serverId ? { readScheduledRoleManagedDefaults: async (project, machine) => {
+          await assertCurrent(machine.signal);
+          const [
+            { loadWorkspaceManagedSessionDefaultsContextV1 },
+            { createCliManagedSessionDefaultsContextLoader },
+            { readRequesterAccountActionContext },
+            { resolveServerHttpBaseUrl },
+            { getOrganizationPolicySessionDefaults },
+            { configuration },
+          ] = await Promise.all([
+            import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+            import('@/session/creation/cliManagedSessionDefaultsContext'),
+            import('@/daemon/sessionEncryption/requesterAccountActionContext'),
+            import('@/api/client/serverHttpBaseUrl'),
+            import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1'),
+            import('@/configuration'),
+          ]);
+          const requester = readRequesterAccountActionContext(target.caller?.externalActionExecutionAuthorization);
+          const defaults = await loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
+            serverId: params.serverIdentityId ?? params.serverId!,
+            policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
+          }, createCliManagedSessionDefaultsContextLoader({
+            credentials: requester?.credentials ?? operation?.credentials ?? params.credentials,
+            serverId: params.serverId!, serverIdentityId: params.serverIdentityId,
+            serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+            signal: machine.signal, context: target.caller,
+            externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+            externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
+          }));
+          await assertCurrent(machine.signal);
+          return defaults;
+        } } : {}),
         readDefaultSessionAgentTarget: async machine => {
           const { readDefaultSessionAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');
           await assertCurrent(machine.signal);

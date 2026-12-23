@@ -14,7 +14,7 @@ import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal'
 import { createRequesterAccountContextRetiredError, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
@@ -99,6 +99,9 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'home.governance.get'));
   return {
     ...(personalRows ? {
+      readWorkspaceRefs: (serverId: string) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () =>
+        (await readProjectAccountRows({ ...personalRows, serverId, selection: { kinds: ['workspace-ref'], serverId },
+          ...(input.signal ? { signal: input.signal } : {}) })).workspaceRefs),
       readPersonalDefaults: (project: Parameters<NonNullable<ManagedSessionDefaultsContextLoaderV1['readPersonalDefaults']>>[0]) =>
         runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectSessionDefaults({ ...personalRows,
           ...project, ...(input.signal ? { signal: input.signal } : {}) })),

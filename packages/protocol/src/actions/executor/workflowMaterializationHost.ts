@@ -1,6 +1,6 @@
 import { throwIfAborted } from '../../abortSignal.js';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginActionSchemasReadResponseSchema } from '../../daemon/contributionRegistryProjection.js';
-import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
+import { buildMachineAgentsDetectRequest, buildMachineAgentInventoryDescriptors, MachineAgentInventoryUnavailableError, projectMachineAgentsDetectResponse } from '../../capabilities/machineAgentInventory.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { listAgentExecutionTargetsV1 } from '../../agents/executionTargetV1.js';
 import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
@@ -32,6 +32,8 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
   /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
   readDefaultSessionAgentTarget?: (target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readDefaultSessionAgentTarget']>>;
+  readScheduledRoleManagedDefaults?: (...args: [...Parameters<NonNullable<Materialization['effects']['readScheduledRoleManagedDefaults']>>,
+    target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readScheduledRoleManagedDefaults']>>;
   readSetupConnectedServiceFacts?: (...args: [...Parameters<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>,
     target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>;
   readWorkflowDefinition: (ref: Parameters<NonNullable<Materialization['effects']['readWorkflowDefinition']>>[0], signal?: AbortSignal)
@@ -128,6 +130,21 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
     };
     let observation: ReturnType<typeof observeMachine> | undefined;
     const readMachine = () => observation ??= observeMachine();
+    const readScheduledRoleAgentInventory: NonNullable<Materialization['effects']['readScheduledRoleAgentInventory']> = async () => {
+      try {
+        const machine = await readMachine();
+        throwIfAborted(target.signal);
+        if (!machine || machine.inventory.unavailable?.length) return undefined;
+        return machine.inventory.items.flatMap(({ agentId, installed, title }) => {
+          const identity = machine.roster.projection.agentsById[agentId]?.identity;
+          return installed && identity ? listAgentExecutionTargetsV1(identity).map(target => ({ target, title })) : [];
+        });
+      } catch (error) {
+        throwIfAborted(target.signal);
+        if (error instanceof MachineAgentInventoryUnavailableError) return undefined;
+        throw error;
+      }
+    };
     const observeTargetReadiness = async (
       roster: NonNullable<Awaited<ReturnType<typeof observeRoster>>>,
       agentId: string,
@@ -293,6 +310,8 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         readWorkflowDefinition: (ref) => deps.readWorkflowDefinition(ref, target.signal),
         readLaunchProfile: (profileId) => deps.readLaunchProfile(profileId, target.signal),
         ...(deps.readDefaultSessionAgentTarget ? { readDefaultSessionAgentTarget: () => deps.readDefaultSessionAgentTarget!(target) } : {}),
+        ...(deps.readScheduledRoleManagedDefaults ? { readScheduledRoleManagedDefaults: project => deps.readScheduledRoleManagedDefaults!(project, target) } : {}),
+        readScheduledRoleAgentInventory,
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,

@@ -20,7 +20,9 @@ export type ResolveRoleSelectionV1Input = Readonly<{
   defaultEngine?: RoleEngineV1;
   availableAgentTargetKeys?: readonly string[];
 }>;
-export type RoleSelectionRefusalV1 = Readonly<{ code: 'role_target_unavailable' | 'role_source_incomplete' | 'target_unavailable'; roleId: string; agentTargetKey?: string; reason?: 'engine_unavailable' }>;
+export type RoleSelectionRefusalV1 = Readonly<{ code: 'role_target_unavailable' | 'role_source_incomplete' | 'target_unavailable';
+  roleId: string; agentTargetKey?: string; reason?: 'engine_unavailable' }
+  & import('./rolesV1.js').RoleEngineUnavailableDisplayV1>;
 export type ResolveRoleSelectionV1Result = Readonly<{ ok: true; selection: ResolvedRoleV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
 
 /** Complete spawn inventory, resolved by the same per-field owner as live roles. */

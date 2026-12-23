@@ -17,7 +17,11 @@ function readGovernance(value: unknown): unknown {
 /** Captured UI transports for the canonical loader, shared by reads and creation. */
 export function createUiManagedSessionDefaultsContextLoader(account: LazyActionAccountContext,
     homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>, context: ActionExecutorContext = {}): ManagedSessionDefaultsContextLoaderV1 {
+    const readRows = createUiProjectAccountRowsClient(account);
     return {
+        readWorkspaceRefs: async serverId => canUsePrivateProjectAccountAction(account, context)
+            && areServerProfileIdentifiersEquivalent(serverId, account.serverId)
+            ? (await readRows.read(context.signal)).workspaceRefs : [],
         readPersonalDefaults: project => {
             if (!canUsePrivateProjectAccountAction(account, context)) throw createActionExecuteFailureError({
                 ok: false, errorCode: 'project_organization_access_denied', error: 'project_organization_access_denied', effectAttempted: false,
@@ -25,7 +29,7 @@ export function createUiManagedSessionDefaultsContextLoader(account: LazyActionA
             if (!areServerProfileIdentifiersEquivalent(project.serverId, account.serverId)) throw createActionExecuteFailureError({
                 ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch', effectAttempted: false,
             });
-            return createUiProjectAccountRowsClient(account).readSessionDefaults({ ...project, serverId: account.serverId }, context.signal);
+            return readRows.readSessionDefaults({ ...project, serverId: account.serverId }, context.signal);
         },
         readSource: source => createProjectSourceActionDeps(account).projectSourcesRead(source, context),
         readTeam: async teamId => {

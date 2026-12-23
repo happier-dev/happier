@@ -236,6 +236,7 @@ type UiWorkflowActionInput = Readonly<{
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
     /** The ordinary Session start's own default Agent on this Machine. */
     resolveDefaultAgentTarget?: (machineId: string) => Promise<AgentExecutionTargetV1 | undefined>;
+    homeDomainAction?: NonNullable<ActionExecutorDeps['homeDomainAction']>;
 }>;
 
 export function deferUiWorkflowActionAutomationChecks(
@@ -720,6 +721,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
                 readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
                 ...(params.resolveDefaultAgentTarget ? { readDefaultSessionAgentTarget: machine => params.resolveDefaultAgentTarget!(machine.machineId) } : {}),
+                ...(params.homeDomainAction ? { readScheduledRoleManagedDefaults: (project, machine) =>
+                    withActionAccountRequestSignal(account, machine.signal, async signal => {
+                        const [{ loadWorkspaceManagedSessionDefaultsContextV1 }, { createUiManagedSessionDefaultsContextLoader },
+                            { resolveServerProfileScopeIdForIdentifier }] = await Promise.all([
+                            import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+                            import('@/sync/api/projects/projectSessionDefaultsActions'),
+                            import('@/sync/domains/server/serverProfiles'),
+                        ]);
+                        return loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
+                            serverId: resolveServerProfileScopeIdForIdentifier(account.serverId),
+                        }, createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, { ...caller, signal }));
+                    }) } : {}),
                 readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
                     const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
                     return readSessionStartConnectedServiceFactsInContext(account, choices, target, machine,

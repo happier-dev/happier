@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
 import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
@@ -436,12 +437,17 @@ export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCod
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     reason: WorkflowTargetUnavailableReasonV1;
     platformReason?: 'os' | 'arch';
-}>): WorkflowProblemPresentation {
+}> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
-    return present('target_unavailable', { ...UNAVAILABLE_TARGET,
+    const presentation = present('target_unavailable', { ...UNAVAILABLE_TARGET,
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
+    if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
+    const installed = diagnostic.installedAgents;
+    const inventory = installed === undefined ? t('workflows.problem.preExecution.machineCheckFailed')
+        : `${t('machineDetailPage.toolsTab.installed')} · ${installed.join(', ') || t('common.none')}`;
+    return { ...presentation, message: `${diagnostic.roleName} · ${t('workflows.issue.chooseWorkflowAgent')}\n${inventory}` };
 }
 
 const GENERIC_RUN_FAILURE: WorkflowProblemShape = {

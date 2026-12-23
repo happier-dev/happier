@@ -8,6 +8,9 @@ import { ProjectSessionDefaultsLeafV1Schema } from './projectSessionDefaultsStor
 import { ManagedSessionDefaultsContextV1Schema, buildManagedSessionDefaultsContext, resolveManagedSessionDefaultsTeamId,
   type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1, type ManagedDefaultsV1 } from '../teams/managedDefaults.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
+import { resolveSessionProjectKeyV1 } from '../workspaces/workspaceRefResolutionV1.js';
+import { resolveSessionProjectContextSourceV1 } from './projectListProjectionV1.js';
 
 export { ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsGetInputV1 } from './projectSessionDefaultsSelectionV1.js';
 
@@ -37,12 +40,31 @@ type SourceRead = Readonly<{ ok: true; source: ProjectSourceIdentityV1 & Pick<Pr
   sessionDefaults?: ProjectSessionDefaultsRowV1 }>
   | Readonly<{ ok: false; error: string }>;
 export type ManagedSessionDefaultsContextLoaderV1 = Readonly<{
+  /** The already-authorized Account's checkout census. */
+  readWorkspaceRefs?(serverId: string): Promise<readonly WorkspaceRefV1[]>;
   /** Absent when the invocation has no requester-private Account custody. */
   readPersonalDefaults?(project: NonNullable<ProjectSessionDefaultsContextSelectionV1['projectRef']>): Promise<ProjectSessionDefaultsRowV1 | null>;
   readSource(source: NonNullable<ProjectSessionDefaultsContextSelectionV1['sourceRef']>): Promise<SourceRead | z.infer<typeof ActionExecuteFailureSchema>>;
   readTeam?(teamId: string): Promise<TeamRead | z.infer<typeof ActionExecuteFailureSchema>>;
   readHome?(): Promise<Readonly<{ homeDefaults: ManagedSessionDefaultsV1 | null }>>;
 }>;
+
+/** Unattended starts select the same Project and Source that own defaults for this checkout. */
+export async function loadWorkspaceManagedSessionDefaultsContextV1(input: Readonly<{
+  serverId: string; machineId: string; checkoutRootPath: string; workspaceRefId?: string;
+  policyDefaults?: ManagedSessionDefaultsContext['policyDefaults'];
+}>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ManagedSessionDefaultsContext> {
+  const workspaceRefs = await deps.readWorkspaceRefs?.(input.serverId);
+  const resolution = resolveSessionProjectKeyV1({ machineId: input.machineId, path: input.checkoutRootPath,
+    workspaceId: input.workspaceRefId }, input.serverId, workspaceRefs);
+  const source = resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] });
+  const { context } = await loadManagedSessionDefaultsContextV1({
+    projectRef: resolution.kind === 'resolved' ? resolution.projectKey : undefined,
+    sourceRef: source.kind === 'source' ? { serverId: input.serverId, sourceId: source.sourceId } : undefined,
+    policyDefaults: input.policyDefaults,
+  }, deps);
+  return context;
+}
 
 /** One demanded read per selected record. Adapters own transport/admission;
  * the shared builder owns Team selection and every defaults layer. */

@@ -1785,6 +1785,7 @@ function deferActionPort<T>(create: () => T): () => T {
     workflowTriggerArmingPreset: opts?.workflowTriggerArmingPreset,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
+    homeDomainAction,
   })) : undefined;
   const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
   const readProjectSourceTeamMove = deferActionPort(() => {

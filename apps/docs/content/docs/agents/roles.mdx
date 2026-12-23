@@ -111,9 +111,12 @@ a saved workflow with a different model; the rehearsal executes real work.
 Each role field resolves in this order: run override, workflow pin, session
 copy or override, then your Account's role and personal override. An unset
 field falls through; choosing only an engine does not erase instructions.
-When none of them names an Agent, the step starts with the Agent a new session
-would use on that machine. If there is none either, scheduling the workflow is
-refused with `target_unavailable`, and its details name the role and the step.
+For scheduled steps that start new work, an unset Agent uses the managed default
+for the Project, Team, or Home. Without a managed default, the step uses Claude
+if it is installed on the Machine, or the only Agent installed there. If there
+are several other Agents or none, the schedule asks you to choose an Agent for
+the role and lists the installed Agents it could confirm. The scheduled Run
+resolves these defaults again when it starts.
 The accepted run freezes its choices. Repeating it shows those accepted role
 facts; a new invocation can seed choices from the workflow's prior accepted
 run. These choices do not create another role library. See

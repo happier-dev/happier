@@ -42,6 +42,13 @@ export type ResolvedRoleV1 = z.infer<typeof ResolvedRoleV1Schema>;
 export const ResolvedRolesSnapshotV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), ResolvedRoleV1Schema));
 export type ResolvedRolesSnapshotV1 = z.infer<typeof ResolvedRolesSnapshotV1Schema>;
 
+/** Display facts for a Role without a resolvable Agent on its Machine. */
+export const RoleEngineUnavailableDisplayV1Schema = lazyZodSchema(() => z.strictObject({
+  roleName: z.optional(z.string().check(z.minLength(1))),
+  installedAgents: z.optional(z.array(z.string().check(z.minLength(1)))),
+}));
+export type RoleEngineUnavailableDisplayV1 = z.infer<typeof RoleEngineUnavailableDisplayV1Schema>;
+
 /** Read-only PEP projection, not a second plugin manifest or catalog. */
 export type PluginRoleContributionV1 = Readonly<{
   pluginId: string;

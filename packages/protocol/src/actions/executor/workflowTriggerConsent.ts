@@ -33,6 +33,7 @@ type WorkflowTriggerConsentDefinition = Readonly<{
   project: WorkflowProjectTargetV1;
   triggerId: string;
   workflowRef?: string;
+  useScheduledRoleAgentDefaults?: boolean;
   resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
   materializer?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>;
 }>;
@@ -109,10 +110,12 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
   materializer?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>;
   /** A pre-guest review freezes effects; the enrolled Run decides actual target availability. */
   deferTargetAvailability?: boolean;
+  useScheduledRoleAgentDefaults?: boolean;
 }>) {
   const children: Record<string, WorkflowDefinitionV1> = {};
   const effects = input.materializer?.effects;
   const materialized = await materializeWorkflowDefinitionAuthorityV1({ definition: input.definition,
+    useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
     ...(input.materializer?.roleSelection ? { roleSelection: input.materializer.roleSelection } : {}),
     ...(input.roleOverrides ? { roleOverrides: input.roleOverrides } : {}),
     context: { source: { kind: 'inline' }, inputs: input.inputs, machineId: input.project.machineId,
@@ -147,6 +150,7 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
   definition: WorkflowDefinitionV1; context: WorkflowTriggerContextV1; project: WorkflowProjectTargetV1;
   resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
   readMaterializer(): Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
+  useScheduledRoleAgentDefaults?: boolean;
 }>) {
   const { defaults, blocks } = input.definition;
   if (!walkWorkflowBlocks(blocks).some(block => {
@@ -156,6 +160,7 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
     return engine !== undefined && 'roleId' in engine;
   })) return undefined;
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
+    useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
     inputs: input.context.inputs ?? {}, project: input.project, executionTarget: input.context.executionTarget,
     roleOverrides: input.context.roleOverrides, resolveWorkflow: input.resolveWorkflow,
     materializer: await input.readMaterializer(), deferTargetAvailability: true });
@@ -173,9 +178,10 @@ export async function readWorkflowTriggerActionConsent(input: WorkflowTriggerCon
       ? { ...field, required: false } : field) } : input.definition;
   const materializer = input.materializer;
   const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition,
+    useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
     inputs: resolveWorkflowRunStartInputsV1(definition, input.context.inputs), project: input.project,
     workflowRef: input.workflowRef, resolveWorkflow: input.resolveWorkflow, deferTargetAvailability: materializer !== undefined, materializer });
-  if (!materialized.ok) throw Object.assign(new Error(materialized.error.code), { code: materialized.error.code });
+  if (!materialized.ok) throw Object.assign(new Error(materialized.error.code), { code: materialized.error.code, details: materialized.error });
   const materializedLeaves = materialized.materializedLeaves;
   return { steps: projectWorkflowTriggerConsentSteps({ definition, children: program.children, materializedLeaves, deployment,
     ...(input.workflowRef === undefined ? {} : { workflowRef: input.workflowRef }) }),

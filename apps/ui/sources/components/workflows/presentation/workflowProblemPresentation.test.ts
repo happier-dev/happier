@@ -37,6 +37,21 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('names the Role and both installed Agents when schedule admission cannot choose one', () => {
+        const code = 'target_unavailable';
+        const failure = normalizeWorkflowActionThrownError(Object.assign(new Error(code), { code,
+            details: { code, reason: 'engine_unavailable', roleId: 'assistant', roleName: 'Digest assistant',
+                blockId: 'digest', installedAgents: ['OpenCode', 'Codex'] },
+        }), undefined, true, 'workflow.trigger.add');
+        const presentation = resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }));
+        expect(presentation.code).toBe(code);
+        expect(presentation.message).toContain('Digest assistant');
+        expect(presentation.message).toContain('OpenCode');
+        expect(presentation.message).toContain('Codex');
+    });
+
     it('explains why a Plain Account cannot open an encrypted Workflow', () => {
         const failure = normalizeWorkflowActionThrownError(Object.assign(new Error('recipient_key_unavailable'), {
             code: 'recipient_key_unavailable', details: { reason: 'plain_account' },
