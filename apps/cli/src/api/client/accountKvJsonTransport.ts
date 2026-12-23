@@ -163,7 +163,10 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
   return { mode, material, admittedWritePolicy, readPredecessorHistory: undefined };
 }
 
-/** Only this invocation's ordinary Home bearer can request the Account's signed history. */
+/**
+ * Only this invocation's ordinary Home bearer can request the Account's signed history. That includes a request this
+ * computer admitted for its own person and gave its keys; a Session's own process never requests it.
+ */
 function makePredecessorHistoryReader(input: Readonly<{
   credentials: StoredCredentials; serverBaseUrl: string; signal?: AbortSignal; shouldContinue?: () => boolean;
   authorizationHeaders?: Readonly<Record<string, string>>; currentness: AccountEncryptionIdentity;
@@ -172,7 +175,7 @@ function makePredecessorHistoryReader(input: Readonly<{
   const { token, encryption, credentialProvenance, requesterSessionCredentialScope } = input.credentials;
   const accountId = readAccountIdFromToken(token);
   if (!accountId || !encryption || !input.currentness.signingKeyFingerprint
-    || credentialProvenance === 'api_token' || requesterSessionCredentialScope) return undefined;
+    || credentialProvenance === 'api_token' || requesterSessionCredentialScope?.requesterSession) return undefined;
   const locator = encryption.type === 'dataKey' ? undefined : encryption.recoveryLocator;
   if (!locator) return undefined;
   const authorizationHeaders = input.authorizationHeaders ?? { Authorization: `Bearer ${token}` };

@@ -155,9 +155,9 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
       const row = (id: string) => ({ ...f.sharedRow(id, f.current), metadataVersion: 3, agentState: null, agentStateVersion: 2,
         ownerMetadata: sealRetired(created.ownerMetadata) });
-      const send = (served: ReturnType<typeof row>) => {
+      const send = (served: ReturnType<typeof row>, signIn: Partial<typeof f.credentials> = {}) => {
         f.home.state.sessions.set(served.id, createSessionRecordFixture({ ...served, encryptionMode: 'e2ee' }));
-        return f.counted(() => f.resolve(served.id, served.dataEncryptionKey, undefined, {}, served));
+        return f.counted(() => f.resolve(served.id, served.dataEncryptionKey, undefined, signIn, served));
       };
 
       const retired = row('own');
@@ -175,6 +175,16 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         result: { ok: true }, historyReads: 0 });
       const guest = { ...row('guest'), effectiveAccess: { level: 'admin' } };
       expect(await send(guest)).toMatchObject({ result: { ok: true, rawSession: { ownerMetadata: guest.ownerMetadata } }, historyReads: 0 });
+
+      // The App's request to this computer is bound to its Home and does the same; a Session's own process never reads the history.
+      const home = { serverId: homeId, serverHttpBaseUrl: f.home.origin };
+      const fromApp = await send(row('from-app'), { requesterSessionCredentialScope: home });
+      expect(fromApp.historyReads).toBe(1);
+      expect(readOwner((fromApp.result as { rawSession: object }).rawSession)).toMatchObject({ machineId: 'machine-1' });
+      const fromProcess = row('from-process');
+      expect(await send(fromProcess, { requesterSessionCredentialScope: { ...home, requesterSession: { sessionId: 'from-process',
+        attribution: { accountId, serverId: homeId, machineId: 'machine-1', installationId: 'installation-1' } } } }))
+        .toMatchObject({ result: { ok: true, rawSession: { ownerMetadata: fromProcess.ownerMetadata } }, historyReads: 0 });
 
       // Another client changed the Session first: its content comes back with its versions, so the next write keeps it.
       const raced = row('raced');

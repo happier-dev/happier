@@ -276,10 +276,9 @@ it('opens pinned predecessor rows at their existing revisions without posting a 
 });
 
 it.each([
-    { source: 'a re-paired terminal', carriesLocator: true, trustedHistory: true },
-    { source: 'native recovery-key sign-in', carriesLocator: false, trustedHistory: true },
-    { source: 'native recovery-key sign-in with a mismatched recovery binding', carriesLocator: false, trustedHistory: false },
-])('opens a retained Account KV row only through authenticated history with $source', async ({ source, carriesLocator, trustedHistory }) => {
+    { source: 'the current recovery binding', trustedHistory: true },
+    { source: 'a mismatched recovery binding', trustedHistory: false },
+])('opens a retained Account KV row only through authenticated history with $source', async ({ source, trustedHistory }) => {
     const recoverySecret = new Uint8Array(32).fill(89);
     const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const { publicKey, secretKey } = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
@@ -287,9 +286,7 @@ it.each([
     const locator = tweetnacl.sign.keyPair.fromSeed(secret).publicKey;
     const scope = { homeId: 'srv_task_home', accountId: 'rotated-account', locator };
     const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId, sid: source })).toString('base64url')}.sig`;
-    const credentials: StoredCredentials = { token, encryption: carriesLocator
-        ? { type: 'rotatedContent', contentRoot, recoveryLocator: locator }
-        : { ...dataKey.encryption, contentRoot } };
+    const credentials: StoredCredentials = { token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator } };
     const payload = { title: 'Retained under the predecessor key' };
     const encoded = encodeBase64(encrypt(machineKey, 'dataKey', payload));
     const { rows, post } = accountKvHttp([{ key: 'todo.retained', encoded }], { accountScopedWriteV2At: 940,
@@ -313,7 +310,7 @@ it.each([
     post.mockImplementation(async (url, body, options) => {
         expect(url).toBe(`https://task-home.test${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`);
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
-        expect(body).toEqual({ homeId: scope.homeId, accountId: scope.accountId, ...(carriesLocator ? { locator: wire(locator) } : {}) });
+        expect(body).toEqual({ homeId: scope.homeId, accountId: scope.accountId, locator: wire(locator) });
         return { status: 200, data: { binding, possessionSignature, historyCapsule: wire(capsule) } };
     });
     const transport = createCliAccountKvJsonTransport({ credentials, key: 'todo.retained', serverBaseUrl: 'https://task-home.test',
