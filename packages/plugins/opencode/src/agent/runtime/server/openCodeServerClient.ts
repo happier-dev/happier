@@ -906,49 +906,47 @@ export function createOpenCodeServerClient(input: Readonly<{
   const waitForV2LocationPlugins = async (
     query: ReturnType<typeof locationQuery>,
     operation?: OpenCodeServerRequestOperation,
-  ): Promise<boolean> => {
+  ): Promise<void> => {
     // OpenCode's V2 CLI waits for a nonempty location plugin list every 25ms
     // for up to 5s before reading native catalogs (cli/services/plugin-startup.ts).
     const deadline = performance.now() + 5_000;
-    try {
-      do {
-        lifecycleSignal?.throwIfAborted();
-        const response = await requestJson({
-          fetch: params.fetch, method: 'GET', path: '/api/plugin', query, operation, signal: lifecycleSignal,
-        });
-        lifecycleSignal?.throwIfAborted();
-        const plugins = readOpenCodeV2Data(response);
-        if (!Array.isArray(plugins)) return false;
-        if (plugins.length > 0) return true;
-        const remaining = deadline - performance.now();
-        if (remaining <= 0) return false;
-        await delay(Math.min(25, remaining), undefined, { signal: lifecycleSignal });
-      } while (performance.now() < deadline);
-    } catch (error) {
+    do {
       lifecycleSignal?.throwIfAborted();
-      if ((error instanceof Error && error.name === 'AbortError')
-        || (error instanceof OpenCodeServerHttpError && error.code === 'opencode_server_auth_failed')) throw error;
-      // The released client treats this activation probe as optional. The catalog
-      // endpoint itself still owns the outcome of the requested read.
-    }
-    return false;
+      const response = await requestJson({
+        fetch: params.fetch, method: 'GET', path: '/api/plugin', query, operation, signal: lifecycleSignal,
+      });
+      lifecycleSignal?.throwIfAborted();
+      const plugins = readOpenCodeV2Data(response);
+      if (!Array.isArray(plugins)) throw new Error('Invalid OpenCode plugin inventory');
+      if (plugins.length > 0) return;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(25, remaining), undefined, { signal: lifecycleSignal });
+    } while (performance.now() < deadline);
+    throw new Error('OpenCode workspace plugin activation timed out');
   };
-  const prepareV2CatalogLocation = async (value?: string | null, operation?: OpenCodeServerRequestOperation) => {
-    const directory = resolveDirectory(value);
+  const prepareV2CatalogLocation = async (options?: Readonly<{
+    directory?: string | null;
+    optionalActivation?: OpenCodeServerRequestOperation;
+  }>) => {
+    const directory = resolveDirectory(options?.directory);
     const query = openCodeV2LocationQuery(directory);
     let activation = v2LocationActivation.get(directory);
     if (!activation) {
-      activation = (async () => {
-        let activated = false;
-        try {
-          activated = await waitForV2LocationPlugins(query, operation);
-        } finally {
-          if (!activated) v2LocationActivation.delete(directory);
-        }
-      })();
+      activation = waitForV2LocationPlugins(query, options?.optionalActivation).catch(error => {
+        v2LocationActivation.delete(directory);
+        throw error;
+      });
       v2LocationActivation.set(directory, activation);
     }
-    await activation;
+    try {
+      await activation;
+    } catch (error) {
+      lifecycleSignal?.throwIfAborted();
+      if (!options?.optionalActivation || (error instanceof Error && error.name === 'AbortError')
+        || isOpenCodeServerAuthFailure(error)) throw error;
+      // Optional skill and command discovery can still use the catalog endpoint.
+    }
     lifecycleSignal?.throwIfAborted();
     return query;
   };
@@ -957,7 +955,7 @@ export function createOpenCodeServerClient(input: Readonly<{
     directory?: string | null,
   ): Promise<readonly unknown[]> => {
     const operation = path === '/api/command' ? 'command_catalog' : 'skill_catalog';
-    const query = await prepareV2CatalogLocation(directory, operation);
+    const query = await prepareV2CatalogLocation({ directory, optionalActivation: operation });
     const response = await requestJson({ fetch: params.fetch, method: 'GET', path, query, operation });
     return readOpenCodeV2DataArray(response);
   };

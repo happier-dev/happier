@@ -2033,6 +2033,25 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     } }]);
   });
 
+  it('distinguishes unavailable V2 inventories from ready empty ones', async () => {
+    let active = false;
+    const client = createClient({ directory: '/repo', dialect: 'v2', request: async ({ pathAndQuery }) => {
+      const path = new URL(pathAndQuery, 'http://native.invalid').pathname;
+      if (path === '/api/plugin') return active
+        ? createJsonResponse({ data: [{ id: 'models-dev' }] })
+        : createErrorResponse(503, 'Service Unavailable');
+      return createJsonResponse({ data: [] });
+    } });
+
+    await Promise.all([
+      expect(client.providersList()).rejects.toMatchObject({ status: 503 }),
+      expect(client.agentsList()).rejects.toMatchObject({ status: 503 }),
+    ]);
+    active = true;
+    await expect(client.providersList()).resolves.toEqual([]);
+    await expect(client.agentsList()).resolves.toEqual([]);
+  });
+
   it('combines the separate V2 provider and model inventories into one provider list', async () => {
     const requests: ManagedServiceRequest[] = [];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
