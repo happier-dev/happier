@@ -288,7 +288,10 @@ describe('executeExternalAction', () => {
     });
     const executor: ExternalActionExecutor = { execute: (id, value, context) => realExecutor.execute(id, value,
       { ...context, actionsSettings: settings, agentStartContext }) };
-    const dispatch = () => executeExternalAction({ actionId, envelope, principal: accountPrincipal, surface,
+    const dispatch = () => executeExternalAction({ actionId, envelope, principal: accountPrincipal,
+      ...(surface === 'agent'
+        ? { localRootInvocation: { caller: { kind: 'host' }, surface, authority: accountPrincipal.authority } as const }
+        : { surface }),
       executionAuthorization: authorization, currentMachineId: target.machineId, currentAccountId: accountPrincipal.accountId,
       currentServerId: 'srv_admission', currentInstallationId: 'admission-installation',
       externalActionMachineRequestPrivateKey: keys.secretKey, verifyExecutionAuthorization: async () => true,

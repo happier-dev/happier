@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { join } from 'node:path';
 import axios from 'axios';
 import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
@@ -8,7 +9,7 @@ import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStor
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2,
   sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -299,12 +300,13 @@ it.each([
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       expect(options?.params).toEqual({ resourceIds: [resourceId] });
       if (encryptedResource) return { status: 200, data: { resources: [encryptedResource] } };
-      const publicKey = sealedRequesterCredentials?.encryption?.publicKey;
-      if (!publicKey) throw new Error('Expected requester recipient key');
+      const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(
+        resolveAccountContentSecretKey((outsider ?? encryptedRequester).encryption),
+      ).publicKey;
       const resourceDataKey = randomBytes(32);
       encryptedResource = { resourceId, encryptionMode: 'e2ee',
         recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-          recipientContentPublicKey: decodeBase64(publicKey, 'base64'), randomBytes }),
+          recipientContentPublicKey, randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Model load', value: secretValue } }),
         entry: { ref: resourceRef, name: 'Model load', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',

@@ -118,7 +118,7 @@ describe('Machine current access (real SQLite)', () => {
         }
         for (const [accountId, kind] of [[requester.id, 'denied'], [owner.id, 'admitted']] as const) {
             expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, { actorAccountId: accountId, machineId: machine.id,
-                actionId: 'session.spawn_new', requesterStart: { kind: 'session' } }))).toMatchObject({ kind });
+                actionId: 'session.spawn_new', requesterStart: { kind: 'session', signIn: 'terminal' } }))).toMatchObject({ kind });
         }
         const rpcMethods = [RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
             RPC_METHODS.SESSION_SPAWN_NEW, 'session.spawn_new', RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,

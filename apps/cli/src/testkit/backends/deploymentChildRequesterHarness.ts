@@ -86,7 +86,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const rootInput = getActionSpec(binding.actionId).inputSchema.parse(options.rootInput ?? job.input);
     const e2eeWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: options.switchedRoot ? 27 : null });
     const switched = options.switchedRoot
-        ? prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, writePolicy: e2eeWritePolicy }, nacl.randomBytes)
+        ? prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, nacl.randomBytes)
         : null;
     const envelope = encryptionMode === 'plain'
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input: rootInput })

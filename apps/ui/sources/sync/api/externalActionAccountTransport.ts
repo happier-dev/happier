@@ -891,7 +891,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? async () => (await readActionMachineAtHome(account, receivingMachineId, params.signal)).row?.access?.custodian.accountId !== account.accountId
                 : foreignGuest || Boolean(deploymentReadCarrier && !custody));
             return resolveActionTransportCrypto(account, params.signal, retainedRoot ? 'identity' : 'fresh-authority',
-                foreignCustodian, savedProviderDescribe);
+                foreignCustodian);
         })())
         : undefined;
     const providerCatalogPromise = sourceConnectionId && receivingMachineId

@@ -1,7 +1,6 @@
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -91,8 +90,10 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
 }
 
 /** Whether the held keys are the Account's current ones: the current root after a replacement, else its content key. */
-export async function holdsCurrentAccountKeys(currentness: AccountEncryptionCurrentnessResponse, credentials: StoredCredentials,
-  signal?: AbortSignal): Promise<boolean> {
+export async function holdsCurrentAccountKeys(
+  currentness: Parameters<typeof resolveCliAccountContentStorageForIdentity>[0]['currentness'],
+  credentials: StoredCredentials, signal?: AbortSignal,
+): Promise<boolean> {
   if (currentness.mode !== 'e2ee' || !credentials.encryption) return false;
   if (currentness.rotatedContentKeyFingerprint) return await admitRotatedAccountContent(currentness, credentials, 'exclude', signal) !== null;
   if (!currentness.contentKeyFingerprint) return true;

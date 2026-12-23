@@ -693,7 +693,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
           externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installation.secretKey,
           readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
           actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(admitted.accountSettingsContext?.settings.actionsSettingsV1),
-            getAccountSettings: () => admitted.accountSettingsContext?.settings ?? {} },
+            getAccountSettings: () => admitted.accountSettingsContext?.settings ?? null },
           // Native managed provider delivery is the external boundary; real policy and custody stay active.
           managedMachineAction: async request => {
             expect(request.context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId).toBe('bob');

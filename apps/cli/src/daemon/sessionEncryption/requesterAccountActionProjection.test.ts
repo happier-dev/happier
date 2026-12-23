@@ -699,7 +699,7 @@ describe('admitted requester Action projection', () => {
         const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root,
           purpose: { kind: 'machine_rpc', method: RPC_METHODS.SESSION_SPAWN_NEW, params: value,
             recipient: { machineId: 'model-machine', installationId: installation.installationId } },
-          credentials: { token: 'bob-private', encryption: null },
+          credentials: { token: 'bob-private' },
           installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
         const execution = createExternalActionMachineRpcExecution({ context: { externalActionExecutionAuthorization: sealed,
           externalActionTarget: root.binding.target }, effectActionId: 'session.spawn_new', installationId: root.binding.installationId,

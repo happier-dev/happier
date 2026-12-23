@@ -1571,6 +1571,7 @@ describe('requester Session lifecycle custody', () => {
     reconnectCliActionAutomationsV1({ token: credentials.token, serverHttpBaseUrl: origin });
     const prepared = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
+      provenRequest: { request: null },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_requester_home' }, existingSessionId: sessionId,
       context: { signal: new AbortController().signal,
@@ -2395,6 +2396,7 @@ describe('requester Session lifecycle custody', () => {
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session', serverHttpBaseUrl: origin, boundary: host.boundary });
     const prepared = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
+      provenRequest: { request: null },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId, machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: current },
     });
@@ -2534,6 +2536,7 @@ describe('requester Session lifecycle custody', () => {
 
     const custody = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
+      provenRequest: { request: null },
       boundary: registration.requesterBootstrapBoundary,
       context: { signal: new AbortController().signal, machineAdmission, verifyMachineAdmissionCurrent: current },
       existingSessionId: 'session',
@@ -3221,6 +3224,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ custodianAccountId: 'alice', ...(role === 'manage' ? { machineGrantCount: 1 } : {}) });
     const prepared = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
+      provenRequest: { request: null },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
       context: { signal: new AbortController().signal,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine', installationId: 'installation', role, encryptionMode: 'plain' },
@@ -3714,6 +3718,7 @@ describe('requester Session lifecycle custody', () => {
     let beforeHomeRead: (() => Promise<void>) | undefined;
     const result = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester',
       credentials: { token: credentials.token }, sessionId: 'session', sessionCreationDisposition: 'rejoined' },
+      provenRequest: { request: null },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_retained_birth_home' },
       context: { signal: rpc.signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',

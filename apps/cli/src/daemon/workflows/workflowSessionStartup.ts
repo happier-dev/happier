@@ -611,7 +611,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
 
 /** The original startup operation, rather than its Workflow observer, owns launch custody. */
 export async function prepareWorkflowSessionRequester(
-  input: Omit<Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary'> & Readonly<{
+  input: Omit<Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary' | 'ownRequestEvidence'> & Readonly<{
     savedSecretOperationContext?: Pick<SavedSecretOperationContextV1, 'machineAdmission'>;
     boundary: Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0]['boundary'] & Readonly<{
       getObservedServerIdentityId(): string | null | Promise<string | null>;

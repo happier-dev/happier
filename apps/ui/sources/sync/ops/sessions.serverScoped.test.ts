@@ -513,7 +513,8 @@ describe('session resume and fork routing through the Home and Account boundary'
         const request = resumeRequests()[0]!;
         const call = await socketRpcCodec.decodeRequestParams(content, request.payload, `${request.targetId}:${request.method}`);
         const proof = readProvenMachineRpcAccountRequestV1({ machineId: machine.id, method: request.method }, call.params);
-        expect(verifyRequesterAccountKeyProofV1({ ...proof, accepts: { contentKey: machineKey } })).toBe(true);
+        expect(verifyRequesterAccountKeyProofV1({ request: proof.request,
+            proof: 'proof' in proof ? proof.proof : undefined, accepts: { contentKey: machineKey } })).toBe(true);
     });
 
     it('does not probe for an implicit persisted native model selection on resume', async () => {

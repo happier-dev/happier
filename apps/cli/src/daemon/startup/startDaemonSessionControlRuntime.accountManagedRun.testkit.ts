@@ -361,7 +361,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       restoreHome = () => { home.mockRestore(); projectRows.mockRestore(); restoreAxiosRequest(); };
       requesterChannel = await createRequesterCurrentnessSocketHarness();
       const admission = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: requesterCredentials },
-        existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        provenRequest: { request: null }, existingSessionId: 'parent-session', boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test',
           happyHomeDir: fixture.happyHomeDir, getObservedServerIdentityId: () => 'home' },
         context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account',
           machineId: fixture.machineId, installationId: await input.requesterInstallationId?.() ?? 'installation', role: 'use', encryptionMode: requesterMode },

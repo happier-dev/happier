@@ -25,7 +25,7 @@ const request = { requestId: 'request', input: { directory: '/repo' } };
 const prove = (sender: StoredCredentials, value: unknown = request) => ({ kind: 'request' as const,
   proven: { request: value, proof: createRequesterAccountKeyProofV1(value, resolveAccountProofKeys(sender)) } });
 const paired = installed({ type: 'dataKey', publicKey, machineKey, contentRoot });
-const attach = (daemon: StoredCredentials | null, signIn = requester, evidence: OwnMachineRequestEvidence = prove(paired)) =>
+const attach = (daemon: StoredCredentials | null, signIn: StoredCredentials = requester, evidence: OwnMachineRequestEvidence = prove(paired)) =>
   attachOwnMachineAccountKeys({ requester: signIn, requesterAccountId: 'owner', installed: daemon, evidence });
 
 it.each([

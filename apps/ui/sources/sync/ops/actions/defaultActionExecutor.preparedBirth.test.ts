@@ -472,7 +472,8 @@ it.each([
         // The Machine uses the keys it already holds. The box brings the public key and a proof, never a private key.
         expect(Object.keys(requesterCredentials).sort()).toEqual(mode === 'e2ee' ? ['accountXWingPublicKey', 'token'] : ['token']);
         if (mode === 'e2ee' && 'secret' in credentials) {
-            expect(verifyRequesterAccountKeyProofV1({ ...readProvenSessionRequesterRequestV1(openedBootstrap), accepts: {
+            const { request, proof } = readProvenSessionRequesterRequestV1(openedBootstrap);
+            expect(verifyRequesterAccountKeyProofV1({ request, proof, accepts: {
                 contentKey: resolveAccountContentSecretKey({ type: 'legacy', secret: decodeBase64(credentials.secret, 'base64url') }) } })).toBe(true);
             const ownAccountKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url')));
             expect(requesterCredentials.accountXWingPublicKey === encodeBase64(ownAccountKey, 'base64')).toBe(true);

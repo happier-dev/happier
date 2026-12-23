@@ -1621,7 +1621,7 @@ describe('callMachineRpc', () => {
       const opened = await openedWith(machineKey, payload.params, payload.method);
       const proven = readProvenMachineRpcAccountRequestV1(target, opened);
       expect(proven.request).toEqual({ kind: 'machine_rpc', ...target, request: { sessionId: 'session-1' } });
-      expect(verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts: { contentKey: machineKey } })).toBe(true);
+      expect(verifyRequesterAccountKeyProofV1({ request: proven.request, proof: 'proof' in proven ? proven.proof : undefined, accepts: { contentKey: machineKey } })).toBe(true);
       callback({
         ok: true,
         result: await responseForRequest(machineKey, payload, { type: 'success', sessionId: 'session-1' }),
