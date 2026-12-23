@@ -51,8 +51,8 @@ describe('sessionCapabilities', () => {
       usageReporting: 'supported',
       sessionListing: 'supported',
       sessionFork: {
-        conversation: 'unsupported',
-        fromMessage: 'unsupported',
+        conversation: 'supported',
+        fromMessage: 'supported',
       },
       sessionRollback: {
         conversation: 'unsupported',
@@ -68,13 +68,14 @@ describe('sessionCapabilities', () => {
       sessionListing: 'supported',
       sessionFork: {
         conversation: 'supported',
-        fromMessage: 'unsupported',
+        fromMessage: 'supported',
       },
       sessionRollback: {
         conversation: 'supported',
       },
       usageLimitRecovery: {
         checkNow: 'supported',
+        consumeResetCredit: 'supported',
       },
     });
 
@@ -83,10 +84,10 @@ describe('sessionCapabilities', () => {
       sessionListing: 'supported',
       sessionFork: {
         conversation: 'supported',
-        fromMessage: 'unsupported',
+        fromMessage: 'supported',
       },
       sessionRollback: {
-        conversation: 'unsupported',
+        conversation: 'supported',
       },
       usageLimitRecovery: {
         checkNow: 'unsupported',
@@ -98,11 +99,11 @@ describe('sessionCapabilities', () => {
       usageReporting: 'supported',
       sessionListing: 'unsupported',
       sessionFork: {
-        conversation: 'unsupported',
-        fromMessage: 'unsupported',
+        conversation: 'supported',
+        fromMessage: 'supported',
       },
       sessionRollback: {
-        conversation: 'unsupported',
+        conversation: 'supported',
       },
       usageLimitRecovery: {
         checkNow: 'unsupported',
@@ -117,7 +118,7 @@ describe('sessionCapabilities', () => {
     expect(getAgentSessionCapability('gemini', 'usageReporting')).toBe('unsupported');
     expect(getAgentSessionCapability('codex', 'sessionListing')).toBe('supported');
     expect(getAgentSessionCapability('codex', 'sessionFork.conversation')).toBe('supported');
-    expect(getAgentSessionCapability('codex', 'sessionFork.fromMessage')).toBe('unsupported');
+    expect(getAgentSessionCapability('codex', 'sessionFork.fromMessage')).toBe('supported');
     expect(getAgentSessionCapability('codex', 'sessionRollback.conversation')).toBe('supported');
     expect(getAgentSessionCapability('codex', 'usageLimitRecovery.checkNow')).toBe('supported');
     expect(getAgentSessionCapability('opencode', 'usageLimitRecovery.checkNow')).toBe('unsupported');
@@ -127,7 +128,7 @@ describe('sessionCapabilities', () => {
   });
 
   it('provides a boolean helper for supported session capabilities', () => {
-    expect(isAgentSessionCapabilitySupported('opencode', 'sessionFork.fromMessage')).toBe(false);
+    expect(isAgentSessionCapabilitySupported('opencode', 'sessionFork.fromMessage')).toBe(true);
     expect(isAgentSessionCapabilitySupported('claude', 'sessionRollback.conversation')).toBe(false);
     expect(isAgentSessionCapabilitySupported('opencode', 'usageLimitRecovery.checkNow')).toBe(false);
     expect(isAgentSessionCapabilitySupported('claude', 'usageLimitRecovery.checkNow')).toBe(false);
