@@ -101,8 +101,10 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     }, [props.artifactId, props.name, props.readBytes, props.initialBytes, reference.blobId, reference.mime, reference.sha256, reference.sizeBytes, previewable, key, attempt]);
     const ready = preview.key === key && preview.phase === 'ready' ? preview : null;
     // The read owner says whether another attempt can succeed; a deleted or refused file stays that way.
+    // An offline Home answers again, and its Account can be signed in again, so those keep Retry.
     const readFailedForGood = preview.key === key && preview.phase === 'failed'
-        && preview.failure instanceof HappyError && !preview.failure.canTryAgain;
+        && preview.failure instanceof HappyError && !preview.failure.canTryAgain
+        && preview.failure.code !== 'endpoint_offline' && preview.failure.code !== 'action_account_scope_changed';
     // Read after commit, so a caller's inline callback never re-runs this effect.
     const onReadFailedForGood = React.useRef(props.onReadFailedForGood);
     onReadFailedForGood.current = props.onReadFailedForGood;

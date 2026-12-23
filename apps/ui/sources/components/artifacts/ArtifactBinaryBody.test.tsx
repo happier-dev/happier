@@ -157,6 +157,26 @@ describe('ArtifactBinaryBody', () => {
         expect(screen.getTextContent()).toContain('common.retry');
         await screen.unmount();
     });
+    it('keeps Retry and Download while the Home is offline, and opens the file once it answers', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const { endpointStatus } = storage.getState();
+        const source = binarySource('offline-version', 'application/pdf');
+        await act(async () => storage.setState({ endpointStatus: 'offline' }));
+        const screen = await renderScreen(<ArtifactBinaryBody artifactId="offline-version" name="Report.pdf" {...source} readBytes={account.readArtifactBinary} />);
+        try {
+            const failure = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'artifact:previewFailed');
+            await vi.waitFor(() => expect(failure()).toBeDefined());
+            expect({ retry: failure()!.props.action?.label, download: screen.findByTestId('artifact:download') !== null, reads: source.request.mock.calls.length })
+                .toEqual({ retry: 'common.retry', download: true, reads: 0 });
+            await act(async () => storage.setState({ endpointStatus: 'online' }));
+            await act(async () => { failure()!.props.action.onPress(); });
+            await vi.waitFor(() => expect({ failed: failure() !== undefined, reads: source.request.mock.calls.length }).toEqual({ failed: false, reads: 1 }));
+        } finally {
+            await screen.unmount();
+            storage.setState({ endpointStatus });
+        }
+    });
     it('keeps PDF type and size visible and adds the page count reported by the viewer without another read', async () => {
         const previous = Platform.OS;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
