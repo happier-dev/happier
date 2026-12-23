@@ -55,7 +55,7 @@ function Entry() {
             navigation: { getState: () => undefined, dispatch: boundary.dispatch },
             router: { replace: boundary.replace },
             currentParams: { newSessionHostDraftId: String(shell?.host.params.draftId) },
-            routeParams: { profileId: 'native-profile' }, returnToHost: shell?.returnToHost,
+            routeParams: { machineId: 'native-machine' }, returnToHost: shell?.returnToHost,
         })} />
         <Pressable testID="native-secret-return" onPress={() => {
             boundary.secretResultId = storeTempData({ profileId: 'native-profile', revertOnCancel: false,
@@ -67,7 +67,7 @@ function Entry() {
                 routeParams: { secretRequirementResultId: boundary.secretResultId }, returnToHost: shell?.returnToHost,
             });
         }} />
-        {React.createElement('DockState', { visible: shell?.visible, draftId: shell?.host.params.draftId, profileId: shell?.host.params.profileId })}</>;
+        {React.createElement('DockState', { visible: shell?.visible, draftId: shell?.host.params.draftId, machineId: shell?.host.params.machineId })}</>;
 }
 
 function Journey() {
@@ -109,7 +109,7 @@ describe('native shell Docked composer', () => {
         expect(boundary.back).toHaveLength(0);
         if (os === 'android') expect(nativeInput().props.forwardHardwareBack).toBe(false);
         await screen.pressByTestIdAsync('native-picker-return');
-        expect(state().profileId).toBe('native-profile');
+        expect(state().machineId).toBe('native-machine');
         await screen.pressByTestIdAsync('native-secret-return');
         expect(boundary.secretResultId).not.toBe('');
         expect(peekTempData(boundary.secretResultId)).toBeNull();

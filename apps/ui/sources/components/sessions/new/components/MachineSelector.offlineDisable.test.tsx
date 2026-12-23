@@ -6,16 +6,23 @@ import { SelectionList } from '@/components/ui/selectionList';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
-import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 
-installNewSessionComponentsCommonModuleMocks();
+// The visible words are part of what these cases check, so the text stays real.
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
+// The list draws its rows after a layout pass this renderer has none of.
+vi.mock('@legendapp/list/react-native', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()),
+    LegendList: (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({ renderItems: true }).module.LegendList }));
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 beforeEach(async () => { home = await createPlainArtifactHomeFixture('https://machine-selector.test', { currentAccount: true, accountId: 'machine-selector-account' }); });
@@ -25,6 +32,11 @@ const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineS
 function MachineSelector(props: React.ComponentProps<typeof MachineSelectorOwner>) {
     return <MachineSelectorOwner serverId={home!.home.id} {...props} />;
 }
+
+/** What a row says about its computer: the state word, then the facts beneath it. */
+const rowFacts = (option: { titleAccessory?: unknown; subtitle?: string } | undefined) =>
+    [(option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word, option?.subtitle]
+        .filter(Boolean).join(' · ').toLowerCase();
 
 async function renderMachineSelector(element: React.ReactElement<React.ComponentProps<typeof MachineSelector>>, page = false) {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -231,7 +243,7 @@ describe('MachineSelector', () => {
         const shared: Machine = { ...machine('shared', false), isShared: true, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
             resourceMode: 'plain', accessState: 'ready',
-        }, managedInputRuntime: { nativeReady: false, wakeState, newSessionWake: { kind: 'available' } } };
+        }, managedInputRuntime: { nativeReady: false, wakeState, state: wakeState, newSessionWake: { kind: 'available' } } };
         const onSelect = vi.fn();
         const screen = await renderMachineSelector(<MachineSelector machines={[shared]} selectedMachine={null}
             presentation={presentation} onSelect={onSelect} showCliGlyphs={false} />);
@@ -239,14 +251,17 @@ describe('MachineSelector', () => {
         if (presentation === 'dropdown') {
             const props = screen.tree.findByType(DropdownMenu).props as React.ComponentProps<typeof DropdownMenu>;
             expect(props.items[0]?.disabled).toBe(false);
-            expect(props.items[0]?.subtitle).toContain(wakeReason);
+            await act(async () => { props.onOpenChange(true); });
+            expect(rowFacts((screen.tree.findByType(SelectionList).props as React.ComponentProps<typeof SelectionList>).rootStep.sections
+                .flatMap(section => section.kind === 'static' ? section.options : []).find(option => option.id === shared.id)))
+                .toContain(wakeReason.toLowerCase());
             await act(async () => { props.onSelect(shared.id); });
         } else {
             const props = screen.tree.findByType(SelectionList).props as React.ComponentProps<typeof SelectionList>;
             const option = props.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : [])
                 .find(option => option.id === shared.id);
             expect(option?.disabled).toBe(false);
-            expect(option?.subtitle).toContain(wakeReason);
+            expect(rowFacts(option)).toContain(wakeReason.toLowerCase());
             await act(async () => { option?.onSelect?.(); });
         }
         expect(onSelect).toHaveBeenCalledWith(shared);

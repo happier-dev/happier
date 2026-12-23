@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { act } from 'react-test-renderer';
+import { activeTemporaryLaunch } from './activeTemporaryLaunchFixture';
+import type { NewSessionTemporaryComputerLaunch } from './NewSessionLaunchSurface';
 
 type HardwareBackHandler = () => boolean | null | undefined;
 
@@ -41,10 +44,10 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
-async function surface(overlay: React.ReactNode | null, onRequestClose: () => void): Promise<React.ReactElement> {
+async function surface(launch?: NewSessionTemporaryComputerLaunch): Promise<React.ReactElement> {
     const { NewSessionLaunchSurface } = await import('./NewSessionLaunchSurface');
     return (
-        <NewSessionLaunchSurface overlay={overlay} onRequestClose={onRequestClose}>
+        <NewSessionLaunchSurface temporaryComputerLaunch={launch}>
             {React.createElement('View', { testID: 'authoring-tree' })}
         </NewSessionLaunchSurface>
     );
@@ -54,19 +57,20 @@ describe('NewSessionLaunchSurface native Back and accessibility', () => {
     beforeEach(() => { nativeBack.reset(); });
     afterEach(() => { nativeBack.reset(); });
 
-    it('routes native Back to the launch cancellation owner only while an attempt owns the screen', async () => {
-        const onRequestClose = vi.fn();
+    it('routes native Back to the launch owner only while an attempt owns the screen', async () => {
+        const onLeave = vi.fn();
+        const { launch } = activeTemporaryLaunch(onLeave);
 
-        const screen = await renderScreen(await surface(null, onRequestClose));
+        const ordinary = await renderScreen(await surface());
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(nativeBack.emit()).toBe(false);
-        expect(onRequestClose).not.toHaveBeenCalled();
+        await ordinary.unmount();
 
-        await screen.update(await surface(React.createElement('View', { testID: 'launch-overlay' }), onRequestClose));
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        const screen = await renderScreen(await surface(launch));
+        await vi.waitFor(() => expect(screen.findByTestId('temporary-computer-launch-surface')).not.toBeNull());
 
-        expect(nativeBack.emit()).toBe(true);
-        expect(onRequestClose).toHaveBeenCalledTimes(1);
+        await act(async () => { expect(nativeBack.emit()).toBe(true); });
+        expect(onLeave).toHaveBeenCalledTimes(1);
 
         // Back never unmounts the retained draft; only the launch owner decides.
         expect(screen.findByTestId('authoring-tree')).not.toBeNull();
@@ -74,10 +78,8 @@ describe('NewSessionLaunchSurface native Back and accessibility', () => {
     });
 
     it('hides the retained authoring tree from native accessibility and labels the launch dialog', async () => {
-        const screen = await renderScreen(
-            await surface(React.createElement('View', { testID: 'launch-overlay' }), () => undefined),
-        );
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        const screen = await renderScreen(await surface(activeTemporaryLaunch().launch));
+        await vi.waitFor(() => expect(screen.findByTestId('temporary-computer-launch-surface')).not.toBeNull());
 
         const authoring = screen.findByTestId('new-session-launch-authoring');
         expect(authoring?.props.accessibilityElementsHidden).toBe(true);

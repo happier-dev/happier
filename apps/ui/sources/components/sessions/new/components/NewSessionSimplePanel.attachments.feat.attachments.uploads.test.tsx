@@ -61,6 +61,7 @@ installNewSessionComponentsCommonModuleMocks({
     storage: async () => {
         const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleStub({
+            useWorkspaceRefsSelector: <T,>(select: (refs: readonly []) => T): T => select([]),
             useWorkspaceReviewCommentsDrafts: (scope: { rootPath?: string } | null | undefined) => (
                 scope?.rootPath ? (workspaceReviewDraftsState.draftsByRootPath.get(scope.rootPath) ?? []) : []
             ),

@@ -76,10 +76,7 @@ vi.mock('react-native-keyboard-controller', () => ({
     useReanimatedKeyboardAnimation: () => keyboardAnimationState,
 }));
 
-vi.mock('react-native-safe-area-context', () => ({
-    useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-    initialWindowMetrics: { insets: { top: 0, bottom: 0, left: 0, right: 0 } },
-}));
+vi.mock('react-native-safe-area-context', async () => (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock());
 
 // `react-native-reanimated` is a boundary the testkit owns (installed globally in
 // `dev/vitestSetup.ts`). A hand-rolled subset here previously shadowed it with four exports, so any
