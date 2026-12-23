@@ -10,6 +10,7 @@ import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/prot
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { applyConnectedAccountRequestAuthRecovery } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthRecovery';
+import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '@/daemon/connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
@@ -36,17 +37,22 @@ const spentCredit = JSON.stringify({ error: { code: 402, message: 'Insufficient 
 /** The Home's saved pool of two Accounts. Only this persistence is substituted. */
 function createSavedPool() {
   let active = 'first';
+  let borrowed = false;
   let generation = 1;
+  const turnedOff = new Set<string>();
   const readGroup = async () => QualifiedConnectedAccountGroupV4Schema.parse({
     v: 1, ref: { service, groupId: 'source-pool' }, incarnation: 'pool-incarnation', displayName: 'Pool',
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true },
-    activeConnectedAccountId: active, generation, runtimeStateRevision: generation, state: {}, createdAt: 1, updatedAt: 1,
-    members: ['first', 'second'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: index, enabled: true,
-      state: {}, createdAt: 1, updatedAt: 1 })),
+    activeConnectedAccountId: borrowed ? null : active, ...(borrowed ? { activeTeamCredentialMemberKey: 'team-member' } : {}), generation, runtimeStateRevision: generation, state: {}, createdAt: 1, updatedAt: 1,
+    members: [...['first', 'second'].map(connectedAccountId => ({ connectedAccountId })),
+      { memberKey: 'team-member', teamCredential: { teamId: 'team', resourceId: 'team-account' } },
+    ].map((member, priority) => ({ v: 1, ...member, priority, enabled: !('connectedAccountId' in member && turnedOff.has(member.connectedAccountId)), state: {}, createdAt: 1, updatedAt: 1 })),
   });
   return {
     readGroup,
-    active: () => ({ accountId: active, generation }),
+    /** The owner presses "Make active" on the Account borrowed from a Team. */
+    makeBorrowedActive: () => { borrowed = true; generation += 1; },
+    turnOff: (accountId: string) => { turnedOff.add(accountId); generation += 1; },
     listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
       accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'manual',
         revisionSemantics: 'revisioned', credentialRevision: revisions[accountId], configurationReady: true,
@@ -65,20 +71,20 @@ const unused = async (): Promise<never> => { throw new Error('Unrelated Account 
 /** The pool owner's Machine: real purpose, request-auth and switch owners around one vendor. */
 async function openPoolHost(homeDir: string) {
   const vendorKeys: (string | undefined)[] = [];
+  const spent = new Set(['Bearer key-first']);
   const vendor = (authorization: string | undefined) => {
     vendorKeys.push(authorization);
-    return authorization === 'Bearer key-first'
+    return spent.has(authorization!)
       ? { status: 402, body: spentCredit } : { status: 200, body: 'answered' };
   };
   const pool = createSavedPool();
   const owner = createConnectedAccountPurposeBindingOwner({
     store: { read: async () => ({ v: 1, bindings: [] }), update: unused, subscribe: () => ({ dispose() {} }) },
     selectTarget: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
-    resolveTarget: async target => {
-      if (target.kind === 'account') return { account: target.account, displayName: target.account.accountId };
-      const { accountId, generation } = pool.active();
-      return { account: { service, accountId }, displayName: accountId, group: { groupId: target.groupId, generation } };
-    },
+    resolveTarget: createPurposeTargetResolver({ available: true, readGroup: pool.readGroup,
+      resolveService: async () => ({ service, authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
+        outcomeReconciliation: 'none', fields: [{ id: 'key', title: 'Key', schema: { type: 'string' }, secret: true }] }] } }),
+      listAccounts: async () => (await pool.listAccounts()).accounts }),
     resolveCredentialRevision: async (account: QualifiedConnectedAccountRef) => revisions[account.accountId]!,
     materializeAccount: async request => {
       request.credentialRevisionBasis?.captureCredentialRevision(revisions[request.account.accountId]!);
@@ -101,17 +107,18 @@ async function openPoolHost(homeDir: string) {
   });
 
   // The managed gateway process asks for each request's credential and reports
-  // the vendor's refusal, as its own transport tests cover.
+  // the vendor's refusal, as its own transport tests cover. It ignores how that report ends.
   const managedGateway = createServer(async (request, response) => {
     request.resume();
     const subject = fixture.gateway!.requestAuthRegistry.authenticate(request.headers['x-fixture-capability']);
     if (!subject) { response.writeHead(403).end(); return; }
-    const material = await requestAuth.lookupRequestAuth({ subject, purpose });
+    const material = await requestAuth.lookupRequestAuth({ subject, purpose }).catch(() => null);
+    if (!material) { response.writeHead(503).end(); return; }
     const answer = vendor(material.headers.authorization);
     if (answer.status === 402) {
       await requestAuth.reportQuotaFailure({ subject, request: { credentialContext: material.credentialContext, normalizedFailure: {
         class: 'quota', evidence: { httpStatus: 402, limitCategory: 'usage_limit', quotaScope: 'unknown',
-          providerCode: 'openrouter_credits', evidenceSource: { kind: 'structured' } } } } });
+          providerCode: 'openrouter_credits', evidenceSource: { kind: 'structured' } } } } }).catch(() => undefined);
     }
     response.writeHead(answer.status).end(answer.body);
   });
@@ -122,7 +129,7 @@ async function openPoolHost(homeDir: string) {
   const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
     physicalGateway: true, sourceEnvelopeTransport: 'cpx-v1', upstreamUrl: `http://127.0.0.1:${address.port}/responses`,
     connectedAccountModels: [{ id: 'example', name: 'Example' }] });
-  return { vendorKeys, vendor, owner, requestAuth, fixture,
+  return { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture,
     accountAuthority: { readCredentials: async () => ({ token: 'home-token', encryption: null }), connectedAccountsOwner: owner,
       operationAuthority: fixture.gateway!.operationAuthority.forPurposeBindingOwner(owner) },
     async close() {
@@ -139,7 +146,7 @@ it.each([
   { gateway: 'direct', kind: 'execution_run' },
 ] as const)('moves a pool picked as the model source to its second Account once the first one\'s credit is spent ($gateway, $kind)', async ({ gateway: route, kind }) => {
   await withConfiguredDaemonTestHome({ prefix: 'pool-model-source-' }, async ({ homeDir }) => {
-    const { vendorKeys, vendor, owner, requestAuth, fixture, accountAuthority, close } = await openPoolHost(homeDir);
+    const { vendorKeys, vendor, spent, pool, owner, requestAuth, fixture, accountAuthority, close } = await openPoolHost(homeDir);
     let lease = fixture.lease;
     if (route === 'direct') {
       const contributes = lease.registry.contributes;
@@ -154,7 +161,7 @@ it.each([
         })) } } };
     }
     try {
-      const launched = await prepareProviderLaunch({
+      const launch = () => prepareProviderLaunch({
         selection: { v: 2, updatedAt: 1, ref: { source: 'connected_account', purpose, endpointTemplateId: 'api',
           agentTargetKey: fixture.agentTargetKey, modelId: 'example' } },
         backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
@@ -173,6 +180,7 @@ it.each([
               read: async () => chunks.shift() ?? null, cancel() {} };
           } }) },
       });
+      const launched = await launch();
       if (!launched.ok || launched.kind !== 'managedPurpose') throw new Error(`Launch refused: ${JSON.stringify(launched)}`);
       const running = await launched.materialize(kind === 'session'
         ? { kind, sessionId: 'pool-session' } : { kind, executionRunId: 'pool-run' });
@@ -190,6 +198,23 @@ it.each([
         expect(next.status).toBe(200);
         expect(await next.text()).toBe('answered');
         expect(await running.revalidateBeforeCommit()).toEqual({ ok: true });
+
+        // A launch can't use the borrowed Account here, so this one keeps the Account it had.
+        pool.makeBorrowedActive();
+        const kept = await send();
+        expect(await kept.text()).toBe('answered');
+        expect(vendorKeys.at(-1)).toBe('Bearer key-second');
+        expect(await launch()).toMatchObject({ ok: false });
+        // The owner's choice stands when the kept Account's credit is spent too.
+        spent.add('Bearer key-second');
+        const keptSpent = await send();
+        expect(await keptSpent.text()).toBe(spentCredit);
+        expect(await pool.readGroup()).toMatchObject({ activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'team-member' });
+        // An Account the owner turned off is not kept.
+        pool.turnOff('second');
+        const requests = vendorKeys.length;
+        expect((await send()).ok).toBe(false);
+        expect(vendorKeys).toHaveLength(requests);
       } finally { await running.cleanup(); }
     } finally {
       await close();

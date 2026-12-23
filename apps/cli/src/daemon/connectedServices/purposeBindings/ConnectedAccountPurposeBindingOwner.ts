@@ -130,6 +130,8 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1,
     signal: AbortSignal,
     observationOnly?: true,
+    /** The Account a running consumer of this pool last used. */
+    accountInUse?: QualifiedConnectedAccountRef,
   ): Promise<ConnectedAccountPurposeResolvedTarget | null>;
   /** Producer-owned materializer boundary for the exact resolved current account. */
   materializeAccount(input: Readonly<{
@@ -791,6 +793,7 @@ export function createConnectedAccountPurposeBindingOwner(
     bindingByPurposeKey: ReadonlyMap<string, QualifiedConnectedAccountPurposeBindingV1>;
     bindingSelectionByPurposeKey: ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>;
     memberPoolByPurposeKey: ReadonlyMap<string, QualifiedConnectedAccountPurposeBindingTargetV1>;
+    accountInUseByPurposeKey: Map<string, QualifiedConnectedAccountRef>;
     accountSelectionsByPurposeKey: ReadonlyMap<string, ReadonlyMap<string, ConnectedAccountPurposeBindingIntentSelection>>;
     finiteOperation?: true;
     bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
@@ -1186,6 +1189,7 @@ export function createConnectedAccountPurposeBindingOwner(
       bindingByPurposeKey,
       bindingSelectionByPurposeKey,
       memberPoolByPurposeKey,
+      accountInUseByPurposeKey: new Map<string, QualifiedConnectedAccountRef>(),
       accountSelectionsByPurposeKey,
       ...(finiteOperation ? { finiteOperation: true as const } : {}),
       bindings: Object.freeze(parsedBindings),
@@ -1326,7 +1330,8 @@ export function createConnectedAccountPurposeBindingOwner(
       if (input.useAdmittedExactAccount && subject?.finiteOperation && target.kind === 'account' && retainedSelection) {
         return { target, resolved: retainedSelection.resolved, directMaterialOrigin: null };
       }
-      const resolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(target, input.signal, input.observationOnly));
+      const resolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(target, input.signal, input.observationOnly,
+        subject?.accountInUseByPurposeKey.get(qualifiedPurposeKey(purpose))));
       input.signal.throwIfAborted();
       if (!resolved) return unavailableBinding(input, 'target_unavailable');
       assertResolvedTargetMatchesIntent(target, resolved);
@@ -1806,6 +1811,7 @@ export function createConnectedAccountPurposeBindingOwner(
       credentialRevision: revision.data,
       ...(after.group ? { group: after.group } : {}),
     });
+    if (after.group) purposeBindingsBySubjectId.get(subjectId)?.accountInUseByPurposeKey.set(qualifiedPurposeKey(binding.purpose), resolved.account);
     return { resolved, selection: after.current };
   };
 

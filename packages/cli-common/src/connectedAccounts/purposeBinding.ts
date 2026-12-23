@@ -240,7 +240,7 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
 export function createPurposeTargetResolver(input: ConnectedAccountPurposeTargetSource) {
   type Target = QualifiedConnectedAccountPurposeBindingTargetV1;
   type ResolvedAccount = ConnectedAccountPurposeResolvedTarget & Readonly<{ observation: ConnectedAccountPurposeTargetObservation }>;
-  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true): Promise<
+  const readSelection = async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<
     ResolvedAccount | Readonly<{ borrowedMemberKey: string }> | null> => {
     const service = await input.resolveService(target.kind === 'account' ? target.account.service : target.service, signal);
     if (!service || !input.available) return null;
@@ -248,12 +248,18 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
       ? await input.readGroup({ service: service.service, groupId: target.groupId }, signal) : null;
     signal.throwIfAborted();
     if (target.kind === 'group' && !group) return null;
-    if (group?.activeTeamCredentialMemberKey) {
+    // A borrowed member runs only through its Team's broker, which a consumer enters when it starts.
+    // One already running keeps its own Account while that is still an enabled member.
+    const keptAccount = group?.activeTeamCredentialMemberKey && accountInUse && group.members.some(member =>
+      isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.enabled !== false
+        && sameQualifiedConnectedAccountRef({ service: group.ref.service, accountId: member.connectedAccountId }, accountInUse))
+      ? accountInUse : null;
+    if (group?.activeTeamCredentialMemberKey && !keptAccount) {
       return { borrowedMemberKey: group.activeTeamCredentialMemberKey };
     }
     const accounts = await input.listAccounts(service.service, signal, observationOnly);
     signal.throwIfAborted();
-    const selectedRef = target.kind === 'account' ? target.account
+    const selectedRef = target.kind === 'account' ? target.account : keptAccount ? keptAccount
       : group?.activeConnectedAccountId && group.members.some(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member)
           && member.enabled !== false && member.connectedAccountId === group.activeConnectedAccountId)
         ? { service: target.service, accountId: group.activeConnectedAccountId } : null;
@@ -261,7 +267,7 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
     if (selected && isConnectedServiceCredentialHealthStatusReconnectRequired(selected.status)) {
       throw new ConnectedAccountSourceReconnectRequiredError();
     }
-    const profile = group ? resolveQualifiedConnectedAccountGroupActiveAccountV4({ group, accounts,
+    const profile = group && !keptAccount ? resolveQualifiedConnectedAccountGroupActiveAccountV4({ group, accounts,
       authentication: service.authentication, now: Date.now() })
       : selected && isQualifiedConnectedAccountProfileUsableV4({ profile: selected,
           authentication: service.authentication, now: Date.now() }) ? selected : null;
@@ -279,10 +285,10 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
     });
   };
   return Object.assign(
-    async (target: Target, signal: AbortSignal, observationOnly?: true): Promise<ResolvedAccount | null> => {
-      const selection = await readSelection(target, signal, observationOnly);
+    async (target: Target, signal: AbortSignal, observationOnly?: true, accountInUse?: QualifiedConnectedAccountRef): Promise<ResolvedAccount | null> => {
+      const selection = await readSelection(target, signal, observationOnly, accountInUse);
       return selection && 'borrowedMemberKey' in selection ? null : selection;
     },
-    { readBrokerSelection: readSelection },
+    { readBrokerSelection: (target: Target, signal: AbortSignal, observationOnly?: true) => readSelection(target, signal, observationOnly) },
   );
 }
