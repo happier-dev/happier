@@ -950,6 +950,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/browser/automation/notImplemented': () => require('@happier-dev/protocol/browser/automation/notImplemented'),
     '@happier-dev/protocol/browser/automation/redaction': () => require('@happier-dev/protocol/browser/automation/redaction'),
     '@happier-dev/protocol/browser/automation/reverseDispatchV1': () => require('@happier-dev/protocol/browser/automation/reverseDispatchV1'),
+    '@happier-dev/protocol/browser/automation/reviewedForm': () => require('@happier-dev/protocol/browser/automation/reviewedForm'),
     '@happier-dev/protocol/browser/automation/v1': () => require('@happier-dev/protocol/browser/automation/v1'),
     '@happier-dev/protocol/browser/capabilities/index': () => require('@happier-dev/protocol/browser/capabilities/index'),
     '@happier-dev/protocol/browser/capabilities/v1': () => require('@happier-dev/protocol/browser/capabilities/v1'),

@@ -1170,7 +1170,6 @@
 | `./agents/runtime` | `AgentAcpToolUpdateContentSanitizer` | type | daemon |
 | `./agents/runtime` | `AgentAcpToolUpdatePolicy` | type | daemon |
 | `./agents/runtime` | `AgentAcpTransport` | type | daemon |
-| `./agents/runtime` | `AgentAcpUsageLimitDiagnosticDefinition` | type | daemon |
 | `./agents/runtime` | `AgentAuthorRestoreCheckpointResult` | type | daemon |
 | `./agents/runtime` | `AgentAuthoredSessionRuntimeCapabilities` | type | daemon |
 | `./agents/runtime` | `AgentCliAuthCommandResultV1` | type | daemon |

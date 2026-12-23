@@ -951,6 +951,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/browser/automation/notImplemented': () => import('../../browser/automation/notImplemented.js'),
     '@happier-dev/protocol/browser/automation/redaction': () => import('../../browser/automation/redaction.js'),
     '@happier-dev/protocol/browser/automation/reverseDispatchV1': () => import('../../browser/automation/reverseDispatchV1.js'),
+    '@happier-dev/protocol/browser/automation/reviewedForm': () => import('../../browser/automation/reviewedForm.js'),
     '@happier-dev/protocol/browser/automation/v1': () => import('../../browser/automation/v1.js'),
     '@happier-dev/protocol/browser/capabilities/index': () => import('../../browser/capabilities/index.js'),
     '@happier-dev/protocol/browser/capabilities/v1': () => import('../../browser/capabilities/v1.js'),

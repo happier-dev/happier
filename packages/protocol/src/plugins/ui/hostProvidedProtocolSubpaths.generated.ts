@@ -949,6 +949,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/browser/automation/notImplemented',
     '@happier-dev/protocol/browser/automation/redaction',
     '@happier-dev/protocol/browser/automation/reverseDispatchV1',
+    '@happier-dev/protocol/browser/automation/reviewedForm',
     '@happier-dev/protocol/browser/automation/v1',
     '@happier-dev/protocol/browser/capabilities/index',
     '@happier-dev/protocol/browser/capabilities/v1',
