@@ -1258,6 +1258,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
+        // The Account asks before paid work, so each cost starts unaccepted.
+        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         const defaultProfileId = 'fixture.claude/review';
         const selectedProfileId = 'fixture.claude/security';
         const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
@@ -1482,6 +1484,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toEqual([]);
     });
     it.each([[1, 'claude'], [2, 'claude'], [1, 'deepsec']] as const)('acknowledges each of %i engine costs for this start while retaining the mixed roster (%s)', async (engineCount, engineId) => {
+        // The Account asks before paid work, so each cost starts unaccepted.
+        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         reviewCostEngineId = engineId;
         if (engineId === 'deepsec') backends.deepsec = { available: true, intents: ['review'] };
         reviewCostConsent = engineId === 'deepsec'
@@ -1619,6 +1623,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     });
 
     it('keeps Start unavailable until every engine cost in the roster is accepted (lab start-deep)', async () => {
+        // The Account asks before paid work, so each cost starts unaccepted.
+        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         // The engine inventory owner advertises the cost consent; the roster is the mounted draft's own input.
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
@@ -1634,6 +1640,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     // The daemon's own cases cover what happens after the relay: the paid start reaching the native reviewer
     // (review-deepsec activate.test) and fresh consent per round (Protocol actionExecutor.reviewRounds.test).
     it('relays the mounted DeepSec estimate consent on this start only, without saving it', async () => {
+        // The Account asks before paid work, so each cost starts unaccepted.
+        setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
