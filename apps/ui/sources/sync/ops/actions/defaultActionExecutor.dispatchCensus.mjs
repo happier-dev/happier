@@ -50,7 +50,7 @@ function recordSpecialized(call, operand, port) {
     return true;
 }
 for (const [file, port] of [
-    ['hooks/session/useConnectTerminal.ts', 'accountTerminalsApproveAction'],
+    ['hooks/session/useTerminalConnectContinuation.ts', 'accountTerminalsApproveAction'],
     ['components/account/restore/RestoreScanComputerQrView.tsx', 'accountDevicesApproveAction'],
     ['sync/ops/workspaceSync.ts', 'workspaceSyncConflictResolve'],
 ]) {
@@ -216,6 +216,9 @@ function collectBindings(node) {
                 collectAssignments(node);
             }
             else unresolvedSpreads.add(origin(node) + ' ' + node.getText());
+        } else if (ts.isCallExpression(node) && node.expression.getText() === 'Object.setPrototypeOf') {
+            // Lazy ports sit on an object whose prototype holds the others.
+            node.arguments.forEach(collectBindings);
         } else if (ts.isCallExpression(node)) {
             const callee = unwrap(node.expression);
             const fn = ts.isArrowFunction(callee) ? callee : ts.isIdentifier(callee) ? resolveFunction(callee) : undefined;
@@ -419,7 +422,7 @@ for (const file of [protocol + '/actionExecutor.ts', ...readDispatchers(protocol
             const row = rows.get(id);
             row.sites.add(loc + (ports.length ? ' [' + ports.join(',') + ']' : ''));
             for (const port of ports) if (hasDefaultPort(id, port)) row.bound.add(port);
-            if (!ports.length && /\b(?:executeHostChild|searchSerializedActionSpecsForSurface|testAutomationEventV1|getWorkflowStarterExamplesV1|previewActionSessionTargets)\b/.test(body.getText()))
+            if (!ports.length && /\b(?:executeHostChild|searchActionDiscoveryDefinitionsForSurface|testAutomationEventV1|listWorkflowStarterExamplesV1|getWorkflowStarterExamplesV1|previewActionSessionTargets|runTeamSetupBatch|createProjectFromStarter)\b/.test(body.getText()))
                 row.inline.add(loc);
         }
         // An optional-call ternary reports unsupported via its returned value,

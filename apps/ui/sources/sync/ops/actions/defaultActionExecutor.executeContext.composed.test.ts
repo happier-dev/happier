@@ -1191,9 +1191,9 @@ describe('withDefaultActionExecuteContext', () => {
         let pendingReads = false;
         let denied = false;
         for (const id of ['discussion-a', 'discussion-b']) {
-            harness.answer(serverId, `/v1/discussions/${id}`, { body: { discussion: row(id) } });
+            harness.answer(serverId, `/v1/discussions/${id}`, { select: () => id === 'discussion-a' && denied
+                ? { status: 403, body: { error: 'discussion_read_denied' } } : { body: { discussion: row(id) } } });
             harness.answer(serverId, `/v1/discussions/${id}/messages`, { select: () => {
-                if (id === 'discussion-a' && denied) return { status: 403, body: { error: 'discussion_read_denied' } };
                 if (!pendingReads) return { body: readBody(id, 1) };
                 (id === 'discussion-a' ? aArrived : bArrived).resolve();
                 return { body: readBody(id, 2), respondAfter: id === 'discussion-a' ? oldA.promise : currentB.promise };
@@ -1214,7 +1214,8 @@ describe('withDefaultActionExecuteContext', () => {
         const neighborRead = repository.refreshMessages('discussion-b');
         await Promise.all([aArrived.promise, bArrived.promise]);
         denied = true;
-        await repository.refreshMessages('discussion-a');
+        // A second message read would join the held one; the summary is what a withdrawn access refreshes first.
+        await repository.refreshSummary('discussion-a');
         oldA.resolve();
         currentB.resolve();
         await Promise.all([staleRead, neighborRead]);
@@ -1861,7 +1862,7 @@ describe('withDefaultActionExecuteContext', () => {
                 }),
             })]);
         } else {
-            expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(spawns).toEqual([]);
         }
     });
