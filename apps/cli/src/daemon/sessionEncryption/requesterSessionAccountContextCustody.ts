@@ -63,6 +63,15 @@ export function readTrackedRequester(tracked: TrackedSession | null | undefined,
 }
 
 /**
+ * This Session runs for another person without their sign-in. This Machine can't act as them for their Agent,
+ * and the credentials of its owner are never a substitute.
+ */
+export function runsWithoutRequesterSignIn(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
+  const scoped = tracked?.scopedSessionRequester;
+  return scoped !== undefined && !tracked?.requesterSessionRuntimeContext && scoped.attribution.accountId !== custodianAccountId;
+}
+
+/**
  * A scoped Session's exact requester: the start its person's Home signed for this installation.
  * It holds no Account sign-in, so it lends no credentials or keys. Only that person's admitted API
  * token input on this exact Session consumes it, and that token seals its own Session key.

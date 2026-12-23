@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, getActionSpec, type ActionId } from '@happier-dev/protocol';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpServer } from './createHappierMcpServer';
@@ -32,6 +33,32 @@ describe('restricted Session MCP Machine placement', () => {
       await expect(runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } }))
         .rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
           kind: 'authority_unavailable_before_effect' });
+      expect(daemon.actionRequestCount).toBe(0);
+    } finally {
+      await runtime.mcp.close();
+      await daemon.close();
+    }
+  });
+
+  it('tells the Agent of a Session without its person’s sign-in who can end the work', async () => {
+    const sessionId = 'guest-session';
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      execute: async () => ({ ok: false, errorCode: 'fixture_effect', error: 'fixture_effect' }),
+    });
+    const runtime = createHappierMcpServer({ sessionId,
+      getServerBinding: () => ({ serverId: 'home', serverUrl: 'https://machine-placement.test' }),
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }), updateMetadata() {},
+      hasOwnerMetadataAuthority: () => false,
+      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'machine-turn', inputId: 'machine-input',
+        userMessageSeq: 1, userMessageSeqs: [1] }),
+    }, { authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => null },
+    });
+    try {
+      expect(await runtime.executeTool({ toolName: 'action_execute', args: { actionId: 'machines.processes.stop',
+        input: { machineId: 'shared-machine', targets: [{ ref: 'other-work', expect: { level: 'proven' } }] } } }))
+        .toMatchObject(refuseAgentActionWithoutRequesterSignInV1());
       expect(daemon.actionRequestCount).toBe(0);
     } finally {
       await runtime.mcp.close();

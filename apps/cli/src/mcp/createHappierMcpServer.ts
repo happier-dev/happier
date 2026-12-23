@@ -9,6 +9,7 @@ import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { BrowserScreenshotMediaReferenceV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { SessionImageMediaReferenceV1Schema } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
@@ -974,9 +975,7 @@ function createHappierMcpToolRuntime(
         : undefined;
       if (policy === null) {
         // Another person's Session has no sign-in here to read their policy with, so its Agent is told what to do instead.
-        if (client.hasOwnerMetadataAuthority?.() === false) return { ok: false as const,
-          errorCode: 'native_agent_privileged_effect_authority_unavailable',
-          error: "This Session runs on another person's Machine, so it can't start Agents or use other Machines. Start this from a Session on your own Machine." };
+        if (client.hasOwnerMetadataAuthority?.() === false) return refuseAgentActionWithoutRequesterSignInV1();
         throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
       }
       return await accountExecutor.execute(actionId, input, {

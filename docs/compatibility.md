@@ -279,6 +279,13 @@ secret typed as plain text into the profile or the custom Agent, and a profile
 that adds instructions or skills from the requester's library. A variable counts
 as a secret by its name unless the profile marks it otherwise, as in the editor.
 
+The Agent of such a Session has no sign-in to act with. The daemon refuses its
+Account and Machine Actions with `requester_account_material_unavailable` and the
+reason `session_runs_without_requester_sign_in` before it reads anything, and never
+uses the Machine owner's credentials instead (`runsWithoutRequesterSignIn`). This
+includes stopping the person's other work on the same Machine: `confirmSessionAction`
+can't ask in such a Session, because Home admits only owner-tuple changes from it.
+
 Only the app and a CLI signed in with the Account can send this packet. A start
 from a paired terminal is refused before anything is created. Plain Accounts
 send no packet, so a custom Agent or a launch profile stays unavailable to them

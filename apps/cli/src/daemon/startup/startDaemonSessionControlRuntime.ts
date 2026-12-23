@@ -114,7 +114,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -307,6 +307,7 @@ import {
 } from '@/api/session/transcriptQueries';
 import { executeLegacyDaemonPresetStart } from './executeLegacyDaemonPresetStart';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 
 import { createLocalServicesDaemonRestartPreparation, createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
@@ -12977,6 +12978,8 @@ export async function startDaemonSessionControlRuntime(
     typeof createDaemonSessionAccountActionExecutor
   > | null = externalActionIngressOwner
     ? (operation, authority) => withWebLatencyTrace(operation.requestId, async (): Promise<ActionExecuteResult> => {
+        if (runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), authority.sessionId),
+          params.externalActionAccountId)) return refuseAgentActionWithoutRequesterSignInV1();
         const requesterStartedAt = Date.now();
         let requesterResolved = false;
         let requesterRuntime: RequesterSessionRuntimeContext | null = null;
@@ -13974,6 +13977,10 @@ export async function startDaemonSessionControlRuntime(
         authorizeExecutionRunAction: async (operation, { sessionId, trackedSession, signal: requestSignal }) => {
           const child = operation.executionRun;
           if (!child || !isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession)) return false;
+          if (runsWithoutRequesterSignIn(trackedSession, params.externalActionAccountId)) {
+            const { errorCode, error } = refuseAgentActionWithoutRequesterSignInV1();
+            throw new PluginError({ code: errorCode, retryable: false, message: error });
+          }
           const signal = AbortSignal.any([requestSignal, shutdownCancellationDomains.daemonWorkSignal]);
           return await withSessionAccountContext(sessionId, async requester => {
             const credentials = requester?.bootstrap.credentials ?? params.credentials;

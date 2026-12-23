@@ -19,6 +19,9 @@ export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without
 /** The same refusal for a CLI or SDK caller. The app words it in the person's language. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
   "This Session runs on someone else's computer without your Account sign-in. If it has stopped, start a new Session to continue.";
+/** The same refusal for the Agent of such a Session, which passes it on to the person. */
+const AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
+  "This Session runs on someone else's computer without your Account sign-in, so its Agent can't do this for you. You can do it yourself in the app.";
 
 function refuseSessionWithoutRequesterSignInV1<Code extends string>(errorCode: Code) {
   return { ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause: {
@@ -30,6 +33,11 @@ function refuseSessionWithoutRequesterSignInV1<Code extends string>(errorCode: C
 /** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
 export function refuseActionOnSessionWithoutRequesterSignInV1() {
   return refuseSessionWithoutRequesterSignInV1('requester_account_material_unavailable');
+}
+
+/** The Agent of such a Session asked: the Machine holds no sign-in to act as its person, and its owner's never stands in. */
+export function refuseAgentActionWithoutRequesterSignInV1() {
+  return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 };
 }
 
 /** A stopped scoped Session has no admitted requester custody for reopening it. */

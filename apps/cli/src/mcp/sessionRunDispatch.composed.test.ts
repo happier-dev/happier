@@ -1,3 +1,4 @@
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -447,16 +448,15 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     }
     // A failed MCP policy read must not become default spawn policy merely
     // because the subsequent shared-context read succeeds.
-    // A guest's Agent is also told where the Run can start.
+    // A guest's Agent is told that the person can do it in the app.
     if (scenario === 'policy_read_unavailable' || scenario === 'guest_policy_unavailable') {
       await setAccountPolicy({ sessionAgentSpawnPolicyV1: { v: 1, permissionCeiling: 'read-only' } });
       failNextPolicyRead = true;
       const refused = await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' });
-      expect.soft(refused).toMatchObject({
-        ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable',
-      });
-      if (scenario === 'guest_policy_unavailable') expect.soft(JSON.stringify(refused)).toMatch(/your own Machine/u);
-      else expect.soft(JSON.stringify(refused)).not.toMatch(/another person/u);
+      const guestRefusal = refuseAgentActionWithoutRequesterSignInV1();
+      expect.soft(refused).toMatchObject(scenario === 'guest_policy_unavailable'
+        ? { ok: false, errorCode: guestRefusal.errorCode, error: guestRefusal.error }
+        : { ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable' });
       expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
       return;
     }
