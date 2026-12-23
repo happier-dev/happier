@@ -371,10 +371,13 @@ export type PatchSessionDataKeyEnvelopeEntryV1 = Readonly<
 export const PatchSessionDataKeyEnvelopesV1Schema = lazyZodSchema(() => z.strictObject({
   delivery: z.optional(SessionAccountEnvelopeDeliveryV1Schema),
   entries: z.array(PatchSessionDataKeyEnvelopeEntryV1Schema).check(z.minLength(1), z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1), z.refine((entries) => new Set(entries.map((entry) => entry.recipientAccountId)).size === entries.length, { message: 'Duplicate recipientAccountId' })),
+  /** Required when the owner replaces their own copy, which goes alone: the stored copy they opened. */
+  expectedOwnerDataEncryptionKey: z.optional(SessionDataKeyEnvelopeBytesV1Schema),
 }));
 export type PatchSessionDataKeyEnvelopesV1 = Readonly<{
   entries: readonly PatchSessionDataKeyEnvelopeEntryV1[];
   delivery?: z.infer<typeof SessionAccountEnvelopeDeliveryV1Schema>;
+  expectedOwnerDataEncryptionKey?: string;
 }>;
 
 export const PatchSessionDataKeyEnvelopeRequestV1Schema = lazyZodSchema(() => z.union([

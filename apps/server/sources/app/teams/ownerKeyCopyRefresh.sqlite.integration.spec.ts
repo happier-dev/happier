@@ -73,16 +73,16 @@ describe("The owner's own key copy after a recovery-key replacement (SQLite)", (
             : db.discussion.findUniqueOrThrow({ where: { id }, select: { dataEncryptionKey: true, updatedAt: true } });
         const provenanceCopy = (await sealAccountRecipientDataKey({ recipient: ownRecipient, purpose: "artifact-provenance", dataKey: provenanceKey,
             randomBytes: bytes })).encryptedDataKey;
-        const refreshAs = async (actorAccountId: string, options?: { opened?: string; withoutProvenance?: true }) => {
+        const refresh = async (actorAccountId = owner.accountId) => {
             let refreshed: string | undefined;
             await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDiscussionRoutes(app); }, async app => { refreshed = await refreshOwnResourceKeyCopyV1({
-                purpose: kind, dataKey, openedDataEncryptionKey: options?.opened ?? copies.data, ownRecipient, randomBytes: bytes, opensContent: () => true,
+                purpose: kind, dataKey, openedDataEncryptionKey: copies.data, ownRecipient, randomBytes: bytes, opensContent: () => true,
                 commit: async input => {
                     const response = await app.inject({ headers: { "x-test-user-id": actorAccountId }, ...(kind === "artifact"
                         ? { method: "POST", url: `/v1/artifacts/${id}/access/key-envelopes`, payload: { ...input, artifactId: id,
-                            ...(options?.withoutProvenance ? {} : { expectedProvenanceDataEncryptionKey: copies.provenance }),
+                            expectedProvenanceDataEncryptionKey: copies.provenance,
                             recipientKeyEnvelopes: input.recipientKeyEnvelopes.map(row => ({ ...row,
-                                ...(options?.withoutProvenance ? {} : { encryptedProvenanceDataKey: provenanceCopy }) })) } }
+                                encryptedProvenanceDataKey: provenanceCopy })) } }
                         : { method: "PUT", url: DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(":discussionId", id), payload: input }) });
                     const body = response.json();
                     if (response.statusCode !== 200) throw Object.assign(new Error(body.error), { code: body.error });
@@ -93,12 +93,22 @@ describe("The owner's own key copy after a recovery-key replacement (SQLite)", (
         };
         const open = (copy: Uint8Array, purpose: "artifact" | "artifact-provenance" | "discussion") => openEncryptedDataKeyEnvelopeV1({
             envelope: new Uint8Array(copy), purpose, recipient: owner.currentRecipient, kem });
-        return { owner, manager, dataKey, provenanceKey, stored, refreshAs, open, updatedAt };
+        return { managerAccountId: manager.accountId, dataKey, provenanceKey, stored, refresh, open, updatedAt };
     }
 
     it.each(["artifact", "discussion"] as const)("stores the owner's resealed copy of an older %s's same key, once, without marking the item as changed", async kind => {
         const f = await retained(kind);
-        const refreshed = await f.refreshAs(f.owner.accountId);
+        const before = await f.stored();
+        await expect(f.refresh(f.managerAccountId)).rejects.toMatchObject({ code: "recipient_key_unavailable" });
+        const afterManagerRequest = await f.stored();
+        expect(Buffer.from(afterManagerRequest.dataEncryptionKey).equals(before.dataEncryptionKey)).toBe(true);
+        if ("provenanceDataEncryptionKey" in before && "provenanceDataEncryptionKey" in afterManagerRequest) {
+            const oldCopy = before.provenanceDataEncryptionKey;
+            const newCopy = afterManagerRequest.provenanceDataEncryptionKey;
+            expect(oldCopy !== null && newCopy !== null && Buffer.from(newCopy).equals(oldCopy)).toBe(true);
+        }
+
+        const refreshed = await f.refresh();
         const row = await f.stored();
         expect(encodeBase64(new Uint8Array(row.dataEncryptionKey)) === refreshed).toBe(true);
         expect(readEncryptedDataKeyEnvelopeV1Tag(row.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
@@ -110,7 +120,7 @@ describe("The owner's own key copy after a recovery-key replacement (SQLite)", (
         }
         expect(row.updatedAt).toEqual(f.updatedAt);
         // A second device that still holds the old copy loses, and the current one stays.
-        await expect(f.refreshAs(f.owner.accountId)).rejects.toMatchObject({ code: `${kind}_data_key_changed` });
+        await expect(f.refresh()).rejects.toMatchObject({ code: `${kind}_data_key_changed` });
         expect(Buffer.from((await f.stored()).dataEncryptionKey).equals(row.dataEncryptionKey)).toBe(true);
     });
 

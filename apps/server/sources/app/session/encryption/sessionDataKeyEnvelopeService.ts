@@ -17,7 +17,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from "@/app/encryption/accountContentKeyAdmission";
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
     needsSessionEmbedRecipientEnvelope, writeSessionEmbedRecipientEnvelopeInTx,
-    writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
+    writeSessionDataKeyEnvelopeInTx, writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
@@ -710,6 +710,19 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
         {
             const error = await readSessionFanoutRecipientRejectionInTx(tx, validated);
             if (error) return { ok: false, error };
+        }
+
+        if (validated.some(entry => entry.recipientAccountId === authorization.ownerAccountId)) {
+            // Only the owner replaces their own copy, alone, and only while the stored one is still the copy they opened.
+            const [own] = validated;
+            const expected = "entries" in input ? input.expectedOwnerDataEncryptionKey : undefined;
+            if (validated.length !== 1 || input.actorAccountId !== authorization.ownerAccountId || expected === undefined
+                || !Buffer.from(callerEnvelope.encryptedDataKey).equals(decodeBase64(expected))) {
+                return { ok: false, error: "recipient_changed" };
+            }
+            const written = await writeSessionDataKeyEnvelopeInTx(tx, { ...own!, sessionId: input.sessionId,
+                suite: "other", markRecipientChanged: true });
+            return written.ok ? { ok: true, appliedCount: 1 } : { ok: false, error: "invalid_request" };
         }
 
         return await writeSessionDataKeyEnvelopePageInTx(tx, {

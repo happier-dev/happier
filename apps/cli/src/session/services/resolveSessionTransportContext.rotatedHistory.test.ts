@@ -46,9 +46,11 @@ async function pairedTerminal(dir: string) {
 
   const session = (id: string, dataEncryptionKey: string) =>
     createSessionRecordFixture({ id, encryptionMode: 'e2ee', dataEncryptionKey });
-  const resolve = (id: string, dataEncryptionKey: string, usage?: 'read', signIn: Partial<typeof credentials> = {}) =>
+  const resolve = (id: string, dataEncryptionKey: string, usage?: 'read', signIn: Partial<typeof credentials> = {},
+    row: Partial<ReturnType<typeof session>> = {}) =>
     resolveSessionTransportContext({
-      reason: 'session-content', credentials: { ...credentials, ...signIn }, idOrPrefix: id, session: session(id, dataEncryptionKey),
+      reason: 'session-content', credentials: { ...credentials, ...signIn }, idOrPrefix: id,
+      session: { ...session(id, dataEncryptionKey), ...row },
       ...(usage ? { usage } : {}),
     });
   /** The Home requests one resolution makes; a thrown refusal is kept as its typed code. */
@@ -58,21 +60,24 @@ async function pairedTerminal(dir: string) {
     const result = await run().catch((error: unknown) => ({ thrown: (error as { code?: unknown }).code }));
     return { result, currentnessReads: home.state.currentnessReads - currentness, historyReads: home.state.historyReads - history };
   };
-  return { home, appStarted, machineStarted, current, resolve, counted };
+  const { openSessionDataEncryptionKeyForReseal } = await import('@/api/client/openSessionDataEncryptionKey');
+  const openForReseal = (row: Parameters<typeof openSessionDataEncryptionKeyForReseal>[0]['session']) =>
+    openSessionDataEncryptionKeyForReseal({ credential: credentials, session: row });
+  const { encodeBase64, encrypt } = await import('@/api/encryption');
+  /** A served row whose key-bound metadata proves the key, as the share paths require. */
+  const sharedRow = (id: string, key: typeof appStarted, content: object = { v: 1 }) => ({ id, dataEncryptionKey: key.dataEncryptionKey!,
+    metadataLayoutVersion: 1, metadata: encodeBase64(encrypt(key.dataKey!, 'dataKey', content)) });
+  return { home, appStarted, machineStarted, current, resolve, counted, openForReseal, sharedRow };
 }
 
 describe('a re-paired terminal reading Sessions written before two recovery-key replacements', () => {
-  it('reads retained App and Machine Sessions through the recovery history, and only reads', async () => {
+  it('reads retained App and Machine Sessions through the recovery history without changing them', async () => {
     await withTempDir('rotated-session-read-', async dir => {
       const f = await pairedTerminal(dir);
 
       // A current Session opens on current custody: one currentness read and no history read.
       expect(await f.counted(() => f.resolve('current', f.current.dataEncryptionKey!, 'read'))).toMatchObject({
         result: { ok: true, ctx: { encryptionKey: f.current.dataKey } }, currentnessReads: 1, historyReads: 0 });
-
-      // A writer never opens a replaced key: it keeps the typed refusal and reads no history.
-      expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!))).toMatchObject({
-        result: { ok: false, code: 'encryption_material_unavailable' }, historyReads: 0 });
 
       // A reader opens both retained Sessions from the signed history, on the currentness it already admitted.
       expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read'))).toMatchObject({
@@ -85,10 +90,47 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         { credentialProvenance: 'api_token' }))).toMatchObject({
         result: { ok: false, code: 'encryption_material_unavailable' }, currentnessReads: 1, historyReads: 0 });
 
-      // A history read the Home fails keeps the history owner's typed refusal and opens nothing.
+      // A history read the Home fails is reported as an unreachable Home and opens nothing.
       f.home.state.historyStatus = 503;
       expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read'))).toMatchObject({
-        result: { thrown: 'account_kv_unavailable' }, currentnessReads: 1, historyReads: 1 });
+        result: { thrown: 'server_unreachable' }, currentnessReads: 1, historyReads: 1 });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it('reseals its own Session key once before a write, then writes on current custody', async () => {
+    await withTempDir('rotated-session-write-', async dir => {
+      const f = await pairedTerminal(dir);
+      for (const [id, retained] of [['app-started', f.appStarted], ['machine-started', f.machineStarted]] as const) {
+        const row = f.sharedRow(id, retained);
+        const { result, historyReads } = await f.counted(() => f.resolve(id, retained.dataEncryptionKey!, undefined, {}, row));
+        expect(result, id).toMatchObject({ ok: true });
+        expect(historyReads, id).toBe(1);
+        const refresh = f.home.state.sessionKeyRefreshes.at(-1);
+        expect(refresh, id).toMatchObject({ sessionId: id, expectedOwnerDataEncryptionKey: retained.dataEncryptionKey,
+          entries: [{ recipientAccountId: accountId, recipientContentPublicKeyFingerprint: expect.any(String) }] });
+        const refreshed = refresh!.entries[0]!.encryptedDataKey;
+        // The served row carries the new copy on, and the next write needs neither history nor another refresh.
+        expect(result, id).toMatchObject({ rawSession: { dataEncryptionKey: refreshed } });
+        expect(await f.counted(() => f.resolve(id, refreshed, undefined, {}, { ...row, dataEncryptionKey: refreshed })), id).toMatchObject({
+          result: { ok: true, ctx: { encryptionKey: retained.dataKey } }, historyReads: 0 });
+      }
+      expect(f.home.state.sessionKeyRefreshes).toHaveLength(2);
+
+      // Sharing seals this key to someone else, so it refreshes the owner's copy through the same step.
+      const row = f.sharedRow('to-share', f.appStarted);
+      await expect(f.openForReseal(row)).resolves.toMatchObject({ dataKey: f.appStarted.dataKey });
+      expect(f.home.state.sessionKeyRefreshes.at(-1)).toMatchObject({ sessionId: 'to-share',
+        expectedOwnerDataEncryptionKey: f.appStarted.dataEncryptionKey });
+      await expect(f.openForReseal({ ...row, effectiveAccess: { level: 'admin' } })).resolves.toBeNull();
+      expect(f.home.state.sessionKeyRefreshes).toHaveLength(3);
+
+      // A Session from before layout 1 is proven by the folder and computer its metadata names.
+      const released = { ...f.sharedRow('released', f.appStarted, { path: '/work', host: 'computer' }), metadataLayoutVersion: 0 };
+      await expect(f.resolve('released', f.appStarted.dataEncryptionKey!, undefined, {}, released)).resolves.toMatchObject({
+        ok: true, ctx: { encryptionKey: f.appStarted.dataKey } });
+      expect(f.home.state.sessionKeyRefreshes).toHaveLength(4);
+
     });
   });
 });

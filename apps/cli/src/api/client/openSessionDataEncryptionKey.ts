@@ -34,11 +34,13 @@ export function openSessionDataEncryptionKey(params: {
   }
 }
 
-type ServedSessionKeyRow = Readonly<{
+export type ServedSessionKeyRow = Readonly<{
   id?: unknown;
   dataEncryptionKey?: unknown;
   metadata?: unknown;
   metadataLayoutVersion?: unknown;
+  effectiveAccess?: unknown;
+  share?: unknown;
 }>;
 
 export type AdmittedSessionDataKey = Readonly<{ sessionId: string; dataKey: Uint8Array }>;
@@ -101,8 +103,16 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   credential: StoredCredentials;
   session: ServedSessionKeyRow;
 }>): Promise<ProvenSessionDataKey | null> {
-  const opened = await openServedSessionDataEncryptionKey(params);
-  return proveServedSessionDataKey(params.session, opened?.key ?? null);
+  const { credential, session } = params;
+  let opened = await openServedSessionDataEncryptionKey(params);
+  if (!opened && typeof session.id === 'string' && typeof session.dataEncryptionKey === 'string') {
+    // The owner may still hold this key under a recovery key they have replaced; sealing it on needs their current copy.
+    const { isOwnServedSession, refreshOwnSessionDataKey } = await import('../session/refreshOwnSessionDataKey');
+    const dataEncryptionKey = !readProtectedSessionDataKeyScope(credential) && isOwnServedSession(session)
+      ? await refreshOwnSessionDataKey({ credentials: credential, sessionId: session.id, session }) : null;
+    if (dataEncryptionKey) opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey } });
+  }
+  return proveServedSessionDataKey(session, opened?.key ?? null);
 }
 
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {

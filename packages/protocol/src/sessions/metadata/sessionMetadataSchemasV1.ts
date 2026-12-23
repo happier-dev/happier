@@ -655,6 +655,18 @@ export function readSessionKeyBoundSharedMetadataV1(params: Readonly<{
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Whether bytes a key decrypted are a Session's metadata, for resealing the owner's own copy of that key. Layout 0
+ * has no strict form, so it must name a folder and a computer, as released writers do. That is enough here, where the key
+ * goes nowhere new; sealing it to someone else needs `readSessionKeyBoundSharedMetadataV1`.
+ */
+export function isOpenedSessionMetadataV1(params: Parameters<typeof readSessionKeyBoundSharedMetadataV1>[0]): boolean {
+  if (params.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) return readSessionKeyBoundSharedMetadataV1(params) !== null;
+  const { decryptedMetadata: metadata } = params;
+  return typeof metadata === 'object' && metadata !== null && 'path' in metadata && typeof metadata.path === 'string'
+    && 'host' in metadata && typeof metadata.host === 'string';
+}
+
 /** Stored reads discard unknown extensions while validating every known field. */
 export const StoredSessionSharedMetadataV1Schema: typeof SessionSharedMetadataV1Schema = createStoredReadSchema(SessionSharedMetadataV1Schema);
 export const StoredSessionOwnerMetadataEnvelopeV1Schema = createStoredReadSchema(SessionOwnerMetadataEnvelopeV1Schema);

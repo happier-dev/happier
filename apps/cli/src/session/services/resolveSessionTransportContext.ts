@@ -1,3 +1,4 @@
+import { isOwnServedSession, refreshOwnSessionDataKey } from '@/api/session/refreshOwnSessionDataKey';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -365,15 +366,25 @@ export async function resolveSessionTransportContext(
     }
     // A read may open a Session written before a recovery-key replacement with the Account's signed
     // history, fetched at most once and only when current custody cannot open the key. The history owner
-    // decides eligibility against the currentness this resolution already admitted.
-    const history = readOnly && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
+    // decides eligibility against the currentness this resolution already admitted. A write uses it only to
+    // reseal the owner's own copy; a signed Action request keeps its refusal, since its proof covers one request.
+    const history = (readOnly || !params.resolveAuthorizationHeaders) && accountEncryptionCurrentness ? createRecoverySelectedResealHistoryReader(async () => readCliAccountPredecessorHistory({
         credentials: params.credentials, admittedCurrentness: accountEncryptionCurrentness,
         ...(currentnessAuthorizationHeaders ? { authorizationHeaders: currentnessAuthorizationHeaders } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     }).catch(error => refuseHomeRead(error, 'session_transport.recovery_history', 'Account recovery history'))) : undefined;
     let ctx: Awaited<ReturnType<typeof openSessionEncryptionContextFromCredentials>>;
+    let servedSession = rawSession;
     try {
-        ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, history);
+        ctx = await openSessionEncryptionContextFromCredentials(params.credentials, rawSession, undefined, readOnly ? history : undefined);
+        if (!ctx && !readOnly && history && isOwnServedSession(rawSession) && typeof rawSession.dataEncryptionKey === 'string') {
+            const dataEncryptionKey = await refreshOwnSessionDataKey({ credentials: params.credentials, sessionId: resolved.sessionId,
+                session: rawSession, history, ...(params.signal ? { signal: params.signal } : {}) });
+            if (dataEncryptionKey) {
+                servedSession = { ...rawSession, dataEncryptionKey };
+                ctx = await openSessionEncryptionContextFromCredentials(params.credentials, servedSession);
+            }
+        }
     } finally {
         history?.dispose();
     }
@@ -389,7 +400,7 @@ export async function resolveSessionTransportContext(
     return {
         ok: true,
         sessionId: resolved.sessionId,
-        rawSession,
+        rawSession: servedSession,
         accountEncryptionCurrentness,
         ctx,
         mode,

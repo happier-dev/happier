@@ -35,7 +35,7 @@ import {
     buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { startSocket } from '@/app/api/socket';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -423,6 +423,37 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const narrowed = await publish(current);
             expect(narrowed.statusCode).toBe(409);
             expect(narrowed.json()).toEqual({ error: 'recipient_changed' });
+
+            // The owner refreshes their own copy of the old-format Session after replacing the recovery key. The Embed opened
+            // that copy itself, so it now waits for a key of its own.
+            const readOwned = async () => {
+                const response = await app.inject({ method: 'GET', url: '/v2/sessions/' + legacy, headers: { ...bearer(signed), ...contentHeaders } });
+                expect(response.statusCode, response.body).toBe(200);
+                return V2SessionByIdResponseSchema.parse(response.json()).session;
+            };
+            const owned = await readOwned();
+            const openedCopy = SessionDataKeyEnvelopeBytesV1Schema.parse(owned.dataEncryptionKey);
+            const legacyKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(openedCopy), recipientSecretKeyOrSeed: retiredContent.secretKey });
+            if (!legacyKey) throw new Error('Expected the owner to open the old-format Session');
+            keys.push(legacyKey);
+            const { signedXWingRecipient } = AccountEncryptionCurrentnessResponseSchema.parse((await app.inject({ method: 'GET',
+                url: `${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}?recipient=seal`, headers: bearer(signed) })).json());
+            const refreshedCopy = await refreshOwnResourceKeyCopyV1({
+                purpose: 'session', dataKey: legacyKey, openedDataEncryptionKey: openedCopy, randomBytes,
+                opensContent: async key => await createSessionContentEncryption(key).decryptRaw(owned.metadata) !== null,
+                ownRecipient: await requireOwnAccountSealRecipientV1({ homeId: serverIdentityId, signedXWingRecipient,
+                    own: { accountId, xWingPublicKey: currentRecipient.publicKey } }),
+                commit: async ({ expectedDataEncryptionKey, recipientKeyEnvelopes }) => {
+                    const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${legacy}/data-key/envelopes`, headers: bearer(signed),
+                        payload: { entries: recipientKeyEnvelopes, expectedOwnerDataEncryptionKey: expectedDataEncryptionKey } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toEqual({ appliedCount: 1 });
+                    return { appliedRecipientAccountIds: [accountId], skippedRecipientAccountIds: [] };
+                },
+            });
+            expect((await readOwned()).dataEncryptionKey).toBe(refreshedCopy);
+            await expect(embed.embed.createCredential({ ...frameInput, sessionId: legacy })).rejects.toMatchObject({ code: 'session_key_pending' });
+            expect((await readDue()).items).toEqual([{ sessionId: legacy, recipient }]);
 
             // A managed guest seals the owner's copy to the owner's public recipient at birth.
             const managedKey = new Uint8Array(randomBytes(32));

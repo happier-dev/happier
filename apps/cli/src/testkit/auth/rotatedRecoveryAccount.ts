@@ -17,6 +17,7 @@ import { verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machin
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { SessionExternalIdentityClaimRequestV1Schema, SessionLookupByTagsRequestV2Schema,
   SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
+import { PatchSessionDataKeyEnvelopesV1Schema, type PatchSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
@@ -126,6 +127,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     createdSessions: [] as Record<string, unknown>[],
     /** Session Item records by Session id, then local id; Board writes store theirs here. */
     sessionRecords: new Map<string, Map<string, Record<string, unknown>>>(),
+    /** Owner key copies a writer resealed, as it sent them. */
+    sessionKeyRefreshes: [] as (Readonly<{ sessionId: string }> & PatchSessionDataKeyEnvelopesV1)[],
     /** Historical transcript items each Session imported, as the writer sent them. */
     importedTranscript: new Map<string, unknown[]>(),
     /** `refuse`: creation answers 503. `commit`: creation commits the sent row and answers with it. */
@@ -353,6 +356,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
     schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
+  app.patch('/v2/sessions/:sessionId/data-key/envelopes', async request => {
+    state.sessionKeyRefreshes.push({ sessionId: (request.params as { sessionId: string }).sessionId,
+      ...PatchSessionDataKeyEnvelopesV1Schema.parse(request.body) });
+    return { appliedCount: 1 };
+  });
   app.patch('/v2/sessions/:sessionId', async (request, reply) => {
     const { sessionId } = request.params as { sessionId: string };
     const row = state.sessions.get(sessionId);

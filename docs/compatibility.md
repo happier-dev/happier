@@ -197,6 +197,12 @@ and signing in again restores Session starts. Existing Sessions keep their
 stored envelope on read and rejoin. Plain Accounts and encrypted Accounts that
 have yet to enroll keep their existing admission.
 
+After an owner replaces their recovery key, their next write or share first refreshes their own
+stored envelope through `PATCH /v2/sessions/:sessionId/data-key/envelopes`, with the optional
+`expectedOwnerDataEncryptionKey`. The request schema is closed, so a 0.3 Home from before this
+field refuses that request and the write stops before anything is sent; the Session stays readable.
+Older clients never send the field. No stored format changes.
+
 ## Portable Workflow Action inputs (unreleased 0.3)
 
 Workflow copies and Store publishing remove fixed Action bindings to local
