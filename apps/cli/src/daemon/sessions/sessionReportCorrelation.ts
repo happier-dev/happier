@@ -259,5 +259,6 @@ export function bindTrackedSessionIdentity(tracked: TrackedSession, sessionId: s
     if (lockCanonicalIdentity) tracked.spawnStartupCanonicalSessionId ??= sessionId;
   }
   tracked.happySessionId = sessionId;
+  tracked.sessionAcceptedAtMs ??= Date.now();
   return true;
 }

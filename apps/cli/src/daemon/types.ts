@@ -256,6 +256,11 @@ export interface TrackedSession {
    */
   sessionWebhookTimedOutAtMs?: number;
   /**
+   * When this daemon accepted the runner's first report for this tracked Session (a spawn, resume or
+   * attach to a warm host). Absent after a daemon restart, where the Session keeps its own idle time.
+   */
+  sessionAcceptedAtMs?: number;
+  /**
    * Legacy positive-classification witness and diagnostic snapshot. When a
    * process start time is available, command drift does not imply PID reuse.
    */
