@@ -285,7 +285,7 @@ patchedDependencies:
   socket.io@4.8.4: 558775ca27cc7ec4bd5a504c6b815d1129467d08455fb151310060cb3490ebb7
   tsx@4.23.12: 5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414
   vite@8.4.2: 978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf
-  vitest@5.1.2: f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95
+  vitest@5.1.2: b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0
 
 importers:
 
@@ -345,7 +345,7 @@ importers:
         version: 8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -376,7 +376,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   apps/cli:
     dependencies:
@@ -1004,7 +1004,7 @@ importers:
         version: 4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
 
   apps/desktop:
     dependencies:
@@ -1441,7 +1441,7 @@ importers:
         version: 5.1.4(supports-color@8.1.1)(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -2321,7 +2321,7 @@ importers:
         version: 1.1.2(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -2476,7 +2476,7 @@ importers:
         version: 8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/agent-session-host:
     dependencies:
@@ -2514,7 +2514,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/analytics: {}
 
@@ -2528,7 +2528,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/brand:
     dependencies:
@@ -2553,7 +2553,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/cli-common:
     dependencies:
@@ -2602,7 +2602,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/database-protocol:
     dependencies:
@@ -2618,7 +2618,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/databases:
     dependencies:
@@ -2646,7 +2646,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/deployment-protocol:
     devDependencies:
@@ -2658,7 +2658,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/deployments:
     dependencies:
@@ -2680,7 +2680,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/desktop-native:
     devDependencies:
@@ -2689,7 +2689,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/email-transports-protocol:
     devDependencies:
@@ -2701,7 +2701,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/embed:
     dependencies:
@@ -2729,7 +2729,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/forge-ci:
     dependencies:
@@ -2757,7 +2757,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/iroh-native:
     dependencies:
@@ -2773,7 +2773,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/model-packs:
     dependencies:
@@ -2792,7 +2792,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/peer-mediation:
     dependencies:
@@ -2805,7 +2805,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/peer-transport:
     dependencies:
@@ -2818,7 +2818,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugin-sdk:
     dependencies:
@@ -2879,7 +2879,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -2919,7 +2919,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/analytics-views:
     dependencies:
@@ -2947,7 +2947,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/antigravity:
     dependencies:
@@ -2963,7 +2963,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/app-context:
     dependencies:
@@ -2988,7 +2988,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/asciinema:
     dependencies:
@@ -3010,7 +3010,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/backup-destinations:
     dependencies:
@@ -3026,7 +3026,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/bot-templates:
     dependencies:
@@ -3055,7 +3055,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/channel-email:
     dependencies:
@@ -3116,7 +3116,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/channel-slack:
     dependencies:
@@ -3132,7 +3132,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/channel-telegram:
     dependencies:
@@ -3148,7 +3148,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/channels:
     dependencies:
@@ -3200,7 +3200,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/claude:
     dependencies:
@@ -3246,7 +3246,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/cliproxyapi:
     dependencies:
@@ -3268,7 +3268,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/cloudflare-ai-gateway:
     dependencies:
@@ -3284,7 +3284,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/codebuddy:
     dependencies:
@@ -3297,7 +3297,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/codex:
     dependencies:
@@ -3328,7 +3328,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/copilot:
     dependencies:
@@ -3341,7 +3341,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/cursor:
     dependencies:
@@ -3357,7 +3357,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/custom-acp:
     dependencies:
@@ -3370,7 +3370,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/database-bigquery:
     dependencies:
@@ -3446,7 +3446,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deepseek:
     dependencies:
@@ -3462,7 +3462,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deploy-cloudflare:
     dependencies:
@@ -3481,7 +3481,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deploy-railway:
     dependencies:
@@ -3527,7 +3527,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deployment-neon:
     dependencies:
@@ -3546,7 +3546,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deployment-railway:
     dependencies:
@@ -3565,7 +3565,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deployment-supabase:
     dependencies:
@@ -3584,7 +3584,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/deployment-templates:
     dependencies:
@@ -3600,7 +3600,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/design:
     dependencies:
@@ -3652,7 +3652,7 @@ importers:
         version: 19.3.0(react@19.3.0)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/devcontainer:
     dependencies:
@@ -3668,7 +3668,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/devin:
     dependencies:
@@ -3684,7 +3684,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/document-previews:
     dependencies:
@@ -3718,7 +3718,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/droid:
     dependencies:
@@ -3734,7 +3734,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/elevenlabs:
     dependencies:
@@ -3756,7 +3756,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/fx:
     dependencies:
@@ -3772,7 +3772,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/gemini:
     dependencies:
@@ -3788,7 +3788,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/google:
     dependencies:
@@ -3810,7 +3810,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/grok:
     dependencies:
@@ -3823,7 +3823,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/inspector:
     dependencies:
@@ -3848,7 +3848,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/jira:
     dependencies:
@@ -3882,7 +3882,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/kilo:
     dependencies:
@@ -3895,7 +3895,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/kimi:
     dependencies:
@@ -3914,7 +3914,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/kiro:
     dependencies:
@@ -3927,7 +3927,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/klipy:
     dependencies:
@@ -3940,7 +3940,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/lang-markdown:
     dependencies:
@@ -3966,7 +3966,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/lang-web:
     dependencies:
@@ -4010,7 +4010,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/lmstudio:
     dependencies:
@@ -4026,7 +4026,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-agent37:
     dependencies:
@@ -4042,7 +4042,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-boat:
     dependencies:
@@ -4058,7 +4058,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-coder:
     dependencies:
@@ -4071,7 +4071,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-crabbox:
     dependencies:
@@ -4087,7 +4087,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-cua:
     dependencies:
@@ -4106,7 +4106,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-daytona:
     dependencies:
@@ -4122,7 +4122,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-digitalocean:
     dependencies:
@@ -4141,7 +4141,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-docker-sandboxes:
     dependencies:
@@ -4166,7 +4166,7 @@ importers:
         version: 0.88.2(patch_hash=ef1c4262c262cc9d607aba6b7a739a35c2ff362c139e9a8b51c8b6cb9514b42d)(@types/react@19.3.3)(react@19.3.0)(supports-color@8.1.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-e2b:
     dependencies:
@@ -4182,7 +4182,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-fly:
     dependencies:
@@ -4204,7 +4204,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-freestyle:
     dependencies:
@@ -4220,7 +4220,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-hetzner:
     dependencies:
@@ -4236,7 +4236,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-lima:
     dependencies:
@@ -4249,7 +4249,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-lume:
     dependencies:
@@ -4268,7 +4268,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-maritime:
     dependencies:
@@ -4284,7 +4284,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-modal:
     dependencies:
@@ -4303,7 +4303,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-railway:
     dependencies:
@@ -4322,7 +4322,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-recipes:
     dependencies:
@@ -4335,7 +4335,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-services:
     dependencies:
@@ -4360,7 +4360,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-ssh:
     dependencies:
@@ -4376,7 +4376,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-superserve:
     dependencies:
@@ -4392,7 +4392,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-upstash-box:
     dependencies:
@@ -4408,7 +4408,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/machine-vercel:
     dependencies:
@@ -4427,7 +4427,7 @@ importers:
         version: 22.20.5
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/minimax:
     dependencies:
@@ -4443,7 +4443,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/muse:
     dependencies:
@@ -4468,7 +4468,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/ohmypi:
     dependencies:
@@ -4484,7 +4484,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/ollama:
     dependencies:
@@ -4500,7 +4500,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/onepassword:
     dependencies:
@@ -4513,7 +4513,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/openai:
     dependencies:
@@ -4535,7 +4535,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/openai-compat:
     dependencies:
@@ -4548,7 +4548,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/openai-models:
     dependencies:
@@ -4564,7 +4564,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/opencode:
     dependencies:
@@ -4589,7 +4589,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/openrouter:
     dependencies:
@@ -4605,7 +4605,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/outbound-notify:
     dependencies:
@@ -4618,7 +4618,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/pi:
     dependencies:
@@ -4676,7 +4676,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/posthog:
     dependencies:
@@ -4710,7 +4710,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/qwen:
     dependencies:
@@ -4729,7 +4729,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/review-coderabbit:
     dependencies:
@@ -4745,7 +4745,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/review-deepsec:
     dependencies:
@@ -4761,7 +4761,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/review-panels:
     dependencies:
@@ -4774,7 +4774,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/review-slices:
     dependencies:
@@ -4787,7 +4787,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/scm-azure-devops:
     dependencies:
@@ -4824,7 +4824,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/scm-bitbucket:
     dependencies:
@@ -4858,7 +4858,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/scm-git:
     dependencies:
@@ -4874,7 +4874,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/scm-github:
     dependencies:
@@ -4923,7 +4923,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
 
   packages/plugins/scm-gitlab:
     dependencies:
@@ -4957,7 +4957,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/scm-sapling:
     dependencies:
@@ -4973,7 +4973,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/sentry:
     dependencies:
@@ -5007,7 +5007,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/seo:
     dependencies:
@@ -5041,7 +5041,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/seo-dataforseo:
     dependencies:
@@ -5063,7 +5063,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/social:
     dependencies:
@@ -5097,7 +5097,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/telemetry:
     dependencies:
@@ -5143,7 +5143,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/triage:
     dependencies:
@@ -5189,7 +5189,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/vercel-ai-gateway:
     dependencies:
@@ -5205,7 +5205,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/xai:
     dependencies:
@@ -5224,7 +5224,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/plugins/zai:
     dependencies:
@@ -5240,7 +5240,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/privacy-kit:
     dependencies:
@@ -5268,7 +5268,7 @@ importers:
         version: 2.27.1(typescript@5.9.3)(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
 
   packages/protocol:
     dependencies:
@@ -5436,7 +5436,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/seo-protocol:
     devDependencies:
@@ -5467,7 +5467,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/sherpa-native:
     devDependencies:
@@ -5488,7 +5488,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/support:
     dependencies:
@@ -5525,7 +5525,7 @@ importers:
         version: 4.8.4(patch_hash=558775ca27cc7ec4bd5a504c6b815d1129467d08455fb151310060cb3490ebb7)(supports-color@8.1.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/terminal-native:
     devDependencies:
@@ -5537,7 +5537,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/tests:
     dependencies:
@@ -5619,7 +5619,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -5644,7 +5644,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/triage-protocol:
     devDependencies:
@@ -5656,7 +5656,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/triage-sources:
     dependencies:
@@ -5681,7 +5681,7 @@ importers:
         version: 5.9.3
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/vercel-api: {}
 
@@ -5702,7 +5702,7 @@ importers:
         version: 8.18.1
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
   packages/voice-visual:
     dependencies:
@@ -5712,7 +5712,7 @@ importers:
     devDependencies:
       vitest:
         specifier: 5.1.2
-        version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+        version: 5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
 
 packages:
 
@@ -33361,7 +33361,7 @@ snapshots:
       tsx: 4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414)
       yaml: 2.9.1
 
-  vitest@5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
+  vitest@5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
@@ -33384,7 +33384,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
+  vitest@5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
@@ -33407,7 +33407,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
+  vitest@5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
@@ -33430,7 +33430,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
+  vitest@5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
@@ -33453,7 +33453,7 @@ snapshots:
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
+  vitest@5.1.2(patch_hash=b0e048428d8ca022f1d784788f5f475f1c8f50eb77894e6d5e147d140d3454d0)(@opentelemetry/api@1.9.1)(@types/node@25.0.10)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@25.0.10)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))

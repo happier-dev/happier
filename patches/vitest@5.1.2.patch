@@ -41,3 +41,18 @@ diff --git a/dist/module-evaluator.js b/dist/module-evaluator.js
  			context[ssrExportAllKey],
  			__vite_track_exportName__ || __vite_ssr_exportName__
  		];
+diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
+--- a/dist/chunks/index.C7Nn66Gy.js
++++ b/dist/chunks/index.C7Nn66Gy.js
+@@ -807,7 +807,10 @@ function startVitestModuleRunner(options) {
+ 	// and the scheduled rerun picks up a file edited during a run.
+ 	let warmModules;
+ 	function fetchWarmModules() {
+-		warmModules ??= rpc().fetchWarmModules(environment(), state().ctx.files.map((file) => file.filepath)).catch(() => null);
++		const files = state().ctx.files.map((file) => file.filepath);
++		// Let the server load the import graph in parallel first. The snapshot of a new
++		// server is empty otherwise, and each module costs its own round trip.
++		warmModules ??= rpc().prewarmModuleGraph(environment(), files).catch(() => {}).then(() => rpc().fetchWarmModules(environment(), files)).catch(() => null);
+ 		return warmModules;
+ 	}
+ 	// setup files are re-evaluated before every test file, so a reused worker
