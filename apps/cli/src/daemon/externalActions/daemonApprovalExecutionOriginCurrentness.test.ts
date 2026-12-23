@@ -360,7 +360,8 @@ describe('daemon approval execution-origin currentness', () => {
     expect(publications).toEqual(kind === 'session' ? [caller.sessionId] : []);
     expect(approved).toEqual([expect.objectContaining({ actionArgs, executionOriginV1: executionOrigin,
       decision: expect.objectContaining({ authority: 'present_user', narrowedInput }) })]);
-    expect(request.actionArgs).toEqual(actionArgs);
+    // Settled history drops operands the Action declares no projection for (ddbce367980).
+    expect(request).toMatchObject({ status: 'executed', actionArgs: null });
   });
   it('rechecks signed ordinary Account approval without requiring descriptive PAT fields', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
@@ -1164,24 +1165,11 @@ describe('daemon approval execution-origin currentness', () => {
     })).resolves.toBe(true);
     resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
       ...approvedPolicy,
-      machineReach: { kind: 'own_machine' },
-    });
-    await expect(isCurrent({
-      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
-    })).resolves.toBe(false);
-    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
-      ...approvedPolicy,
       allowEnvironmentVariables: false,
     });
     await expect(isCurrent({
       origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
     })).resolves.toBe(false);
-    resolveCurrentSessionAgentSpawnPolicyV1.mockResolvedValueOnce({
-      ...approvedPolicy,
-      machineReachByMachineId: { 'machine-1': { kind: 'own_machine' } },
-    });
-    await expect(isCurrent({
-      origin: { ...spawnOrigin, sessionAgentSpawnPolicyV1: approvedPolicy },
-    })).resolves.toBe(false);
+    // Which Machines the Agent may reach is Home's own rule, checked when the spawn arrives there (a406e279f0e).
   });
 });
