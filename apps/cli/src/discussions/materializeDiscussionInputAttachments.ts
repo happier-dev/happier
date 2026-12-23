@@ -52,9 +52,10 @@ export async function materializeDiscussionInputAttachments(input: Readonly<{
       signal.throwIfAborted();
       const read = DiscussionAttachmentReadResultV1Schema.safeParse(await input.discussion.readOpenedAttachment({
         discussionId: addressing.discussionId, messageId, reference, key, throughSeq: addressing.throughSeq, signal }));
-      if (!read.success || read.data.blobId !== reference.blobId || read.data.mime !== reference.mime
-        || read.data.sizeBytes !== reference.sizeBytes || read.data.sha256 !== reference.sha256) throw unavailable();
+      if (!read.success || read.data.blobId !== reference.blobId) throw unavailable();
       if ('removedByAccountId' in read.data) throw new Error('discussion_attachment_removed');
+      if (read.data.mime !== reference.mime
+        || read.data.sizeBytes !== reference.sizeBytes || read.data.sha256 !== reference.sha256) throw unavailable();
       return decodeBase64(read.data.bytesBase64);
     },
   });
