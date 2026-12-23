@@ -19,7 +19,7 @@ export type DaemonChildExit = Readonly<{ reason: string; code: number | null; si
 
 export type SessionRunnerRespawnManager = Readonly<{
   markStopRequested: (sessionId: string, request: StopRequest) => void;
-  clearStopRequested: (sessionId: string) => void;
+  prepareExplicitResumeAdmission: (sessionId: string) => () => void;
   handleUnexpectedExit: (
     trackedSession: TrackedSession,
     exit: DaemonChildExit,
@@ -38,6 +38,7 @@ export type SessionRunnerRespawnOptionsResolver = (input: Readonly<{
 export type SessionRunnerRespawnTerminalReason =
   | 'already_running'
   | 'stop_requested'
+  | 'superseded_waiter'
   | 'missing_spawn_options'
   | 'directory_approval_required'
   | 'not_authenticated'
@@ -413,17 +414,16 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         }
       }
     },
-    clearStopRequested: (sessionIdRaw: string) => {
+    prepareExplicitResumeAdmission: (sessionIdRaw: string) => {
       const sessionId = normalizeSessionId(sessionIdRaw);
-      if (!sessionId) return;
-      stopRequestedBySessionId.delete(sessionId);
-      const existing = stateBySessionId.get(sessionId);
-      if (existing) {
-        existing.controller.clearStopRequested();
-      }
+      const witnessedStop = stopRequestedBySessionId.get(sessionId);
+      return () => {
+        if (!witnessedStop || stopRequestedBySessionId.get(sessionId) !== witnessedStop) return;
+        stopRequestedBySessionId.delete(sessionId);
+        stateBySessionId.get(sessionId)?.controller.clearStopRequested();
+      };
     },
     handleUnexpectedExit: (trackedSession: TrackedSession, exit: DaemonChildExit, options) => {
-      if (!params.enabled && options?.forceRestart !== true) return;
       if (trackedSession.startedBy !== 'daemon') return;
       const sessionId = normalizeSessionId(trackedSession.happySessionId);
       if (!sessionId) return;
@@ -435,6 +435,14 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
         return;
       }
 
+      const pending = stateBySessionId.get(sessionId)?.pending;
+      if (pending && pending.previousPid !== trackedSession.pid) {
+        clearTimer(sessionId);
+        endRespawnCycle(sessionId);
+        params.onRespawnTerminal?.({ sessionId, previousPid: pending.previousPid, reason: 'superseded_waiter' });
+      }
+
+      if (!params.enabled && !forceRestart) return;
       const spawnOptions = trackedSession.spawnOptions;
       if (!spawnOptions || typeof (spawnOptions as any).directory !== 'string' || !String((spawnOptions as any).directory).trim()) {
         if (forceRestart) {

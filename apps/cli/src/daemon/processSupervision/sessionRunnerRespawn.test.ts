@@ -679,7 +679,7 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(spawnSession).toHaveBeenCalledTimes(0);
   });
 
-  it('respawns after the stop request is cleared (e.g. on resume)', async () => {
+  it.each([false, true])('clears only the Stop witnessed by a successful explicit Resume (newer Stop: %s)', async (hasNewerStop) => {
     vi.useFakeTimers();
     const spawnSession = vi.fn(async (_opts: unknown) => ({ type: 'success' as const, pid: 123 }));
 
@@ -699,7 +699,11 @@ describe('createSessionRunnerRespawnManager', () => {
     // A user stop sets the flag; an explicit resume must clear it so a LATER genuine crash respawns
     // (otherwise the stale flag silently vetoes the respawn forever — see the exit-143 crash RCA).
     manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
-    manager.clearStopRequested('sess-1');
+    const completeResume = manager.prepareExplicitResumeAdmission('sess-1');
+    if (hasNewerStop) {
+      manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: 1_000 });
+    }
+    completeResume();
 
     const tracked: TrackedSession = {
       startedBy: 'daemon',
@@ -710,7 +714,7 @@ describe('createSessionRunnerRespawnManager', () => {
 
     manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null });
     await vi.advanceTimersByTimeAsync(50);
-    expect(spawnSession).toHaveBeenCalledTimes(1);
+    expect(spawnSession).toHaveBeenCalledTimes(hasNewerStop ? 0 : 1);
   });
 
   it('keeps an explicit Stop authoritative for a forced connected-service restart', async () => {
@@ -748,7 +752,7 @@ describe('createSessionRunnerRespawnManager', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
-  it.each(['stop_requested', 'already_running'] as const)(
+  it.each(['stop_requested', 'already_running', 'superseded_waiter'] as const)(
     'suppresses a respawn when %s arrives while preparing its launch options',
     async (reason) => {
       vi.useFakeTimers();
@@ -783,13 +787,25 @@ describe('createSessionRunnerRespawnManager', () => {
       expect(resolveRespawnOptions).toHaveBeenCalledOnce();
       if (reason === 'stop_requested') {
         manager.markStopRequested('sess-1', { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
-      } else {
+      } else if (reason === 'already_running') {
         replacementRunning = true;
+      } else {
+        manager.handleUnexpectedExit({
+          startedBy: 'daemon', pid: 222, happySessionId: 'sess-1',
+          spawnOptions: { directory: '/tmp', resume: 'successor-resume' },
+        }, { reason: 'process-missing', code: null, signal: null }, { forceRestart: true });
       }
       releasePreparation();
       await vi.advanceTimersByTimeAsync(0);
-      expect(spawnSession).not.toHaveBeenCalled();
       expect(onRespawnTerminal).toHaveBeenCalledWith({ sessionId: 'sess-1', previousPid: 111, reason });
+      if (reason === 'superseded_waiter') {
+        expect(spawnSession).toHaveBeenCalledTimes(1);
+        expect(spawnSession).toHaveBeenCalledWith(
+          expect.objectContaining({ resume: 'successor-resume' }), expect.any(Function),
+        );
+      } else {
+        expect(spawnSession).not.toHaveBeenCalled();
+      }
     },
   );
 

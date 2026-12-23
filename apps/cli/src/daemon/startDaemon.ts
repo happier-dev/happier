@@ -3230,6 +3230,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 logger.warn('[DAEMON RUN] Account settings freshness refresh failed before spawn; continuing with last available settings', serializeAxiosErrorForLog(error));
               }
             }
+            let onExplicitResumeAccepted: (() => void) | undefined;
             const normalizedExistingSessionId = typeof normalizedOptions.existingSessionId === 'string' ? normalizedOptions.existingSessionId.trim() : '';
             if (normalizedExistingSessionId) {
               const authorization = normalizedOptions.executionAuthorization;
@@ -3274,6 +3275,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                 }
               }
+              if (!respawn) {
+                onExplicitResumeAccepted = sessionRunnerRespawnManager.prepareExplicitResumeAdmission(normalizedExistingSessionId);
+              }
               const disconnectedHostCandidate = disconnectedTerminalHostCandidates.find(
                 (candidate) => candidate.sessionId === normalizedExistingSessionId
                   && !terminalizedDisconnectedTerminalHostIds.has(candidate.attachmentId),
@@ -3313,6 +3317,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   throw new SessionRunnerRespawnSuppressedError('already_running');
                 }
                 if (acceptedExistingSessionStartup.type === 'success') {
+                  onExplicitResumeAccepted?.();
                   logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
                     sessionId: normalizedExistingSessionId,
                   });
@@ -3449,6 +3454,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     sessionId: normalizedExistingSessionId,
                     runnerAcceptance,
                   } satisfies Extract<SpawnSessionResult, { type: 'success' }>;
+                  onExplicitResumeAccepted?.();
                   daemonSpawnAttemptRegistry.rememberAccepted({ spawnNonce: normalizedOptions.spawnNonce, result });
                   daemonSpawnAttemptRegistry.settle(normalizedOptions.spawnNonce ?? '', result);
                   return result;
@@ -4181,9 +4187,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   errorMessage: 'Accepted runner custody could not be persisted' });
                 throw error;
               }
-              if (normalizedExistingSessionId && !respawn) {
-                sessionRunnerRespawnManager.clearStopRequested(normalizedExistingSessionId);
-              }
+              onExplicitResumeAccepted?.();
               if (connectedServiceAuth && effectiveConnectedServicesBindings) {
                 registerConnectedServiceRuntimeTargetForDaemon({
                   runtimeRegistry: connectedServiceRuntimeRegistry,
@@ -5230,7 +5234,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           if (reason === 'already_running') {
             return { ok: false, status: 'partial_failure', reasonCode: 'restart_already_running', diagnostics };
           }
-          if (reason === 'stop_requested') {
+          if (reason === 'stop_requested' || reason === 'superseded_waiter') {
             return { ok: false, status: 'partial_failure', diagnostics };
           }
           return { ok: false, status: 'spawn_failed', diagnostics };

@@ -597,9 +597,11 @@ const sessionRespawnManagerCapture = vi.hoisted(() => {
         detail?: string;
       }) => void;
     }) => {
+      const clearStopRequested = vi.fn();
       const manager = {
         markStopRequested: vi.fn(),
-        clearStopRequested: vi.fn(),
+        clearStopRequested,
+        prepareExplicitResumeAdmission: (sessionId: string) => () => clearStopRequested(sessionId),
         handleUnexpectedExit: vi.fn(),
         __params: params,
       };
@@ -5744,6 +5746,11 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         settings: accountSettingsParse({ backendEnabledByTargetKey: { 'agent:codex': false } }),
       });
 
+      stopSessionMocks.stopSession.mockResolvedValueOnce({ status: 'incomplete', reason: 'tracked_runner_absent' });
+      await expect(harness.getStopSession()!('sess_already_running')).resolves.toMatchObject({ status: 'incomplete' });
+      const respawnManager = sessionRespawnManagerCapture.instances[0];
+      expect(respawnManager.markStopRequested).toHaveBeenCalledWith('sess_already_running', expect.anything());
+
       const result = await spawnSession({
         directory: '/tmp',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -5768,6 +5775,7 @@ describe('startDaemon spawn resume wiring (integration)', () => {
         sessionId: 'sess_already_running',
         runnerAcceptance: 'preexisting_or_adopted',
       });
+      expect(respawnManager.clearStopRequested).toHaveBeenCalledWith('sess_already_running');
       expect(await harness.getResolveSpawnSessionByNonce()!('adopt-ready-existing-runner'))
         .toEqual({ status: 'success', sessionId: 'sess_already_running' });
       expect(fetchSessionByIdCompat).toHaveBeenCalledWith(expect.objectContaining({
