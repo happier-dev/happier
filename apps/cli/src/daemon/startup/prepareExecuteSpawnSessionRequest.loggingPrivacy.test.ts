@@ -172,6 +172,7 @@ describe('prepareExecuteSpawnSessionRequest logging privacy', () => {
                 options: {
                     ...mapPrivateExternalTakeoverPlan(),
                     agentTarget: undefined,
+                    profileId: undefined,
                     existingSessionId: undefined,
                     resume: undefined,
                 },
@@ -238,6 +239,8 @@ describe('prepareExecuteSpawnSessionRequest logging privacy', () => {
                 ...mapPrivateExternalTakeoverPlan(),
                 existingSessionId: undefined,
                 resume: undefined,
+                // Session start admission already accepted this Preset; its row is read here.
+                spawnActionContext: { admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } },
             },
             credentials,
             api: {},

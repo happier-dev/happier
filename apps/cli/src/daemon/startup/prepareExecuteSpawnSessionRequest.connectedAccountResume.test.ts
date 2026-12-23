@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoredProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { prepareRetainedProfileAttachmentsV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
-import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
@@ -94,7 +94,8 @@ describe('connected-account session creation → inactive resume admission', () 
     if ('type' in result) throw new Error('Expected admitted cold restore');
     const resolved = result.retainedPresetLaunch?.retainedRole;
     expect(resolved?.instructions).toEqual([{ id: 'guidance', ref, enabled: true, required: true, kind: 'reference', scope: 'user_prompt' }]);
-    expect(renderSessionRoleBlockV1({ role: resolved })).toBe('');
+    // The guidance stays a library reference: the Role block repeats none of it.
+    expect(readRoleInlineInstructionsV1(resolved?.instructions ?? [])).toBe('');
   });
 
   it('restores the admitted guest target on a sparse inactive resume', async () => {
