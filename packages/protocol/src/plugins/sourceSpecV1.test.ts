@@ -7,7 +7,7 @@ import {
 } from './sourceSpecV1.js';
 
 describe('plugin source provenance', () => {
-  it('treats only registry-published artifact kinds as registry-custodied', () => {
+  it('treats only remotely resolved source kinds as registry-custodied', () => {
     const byKind = Object.fromEntries(
       PluginSourceKindV1Schema.options.map((kind) => [kind, isRegistryCustodiedPluginSourceKind(kind)]),
     );
@@ -18,6 +18,7 @@ describe('plugin source provenance', () => {
       marketplace: true,
       package: true,
       archive: true,
+      git: true,
     });
   });
 });

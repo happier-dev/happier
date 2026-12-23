@@ -131,6 +131,7 @@ describe('provider machine RPC contracts', () => {
     const modelLoad = z.discriminatedUnion('action', [
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(modelLoadIdentity, { action: z.literal('load') })),
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(modelLoadIdentity, { action: z.literal('cancel') })),
+      z.strictObject({ ...identity.shape, action: z.literal('unload'), instanceId: ProviderModelIdSchema }),
     ]);
 
     for (const target of ['draft-2020-12', 'draft-7'] as const) {

@@ -8,7 +8,9 @@ describe('Provider Action source import order', () => {
     const rpc = await import('../rpc/providers.js');
     const actions = await import('./providerActionsV1.js');
     expect(rpc.DaemonProviderModelRefreshRequestV1Schema).toBeDefined();
-    expect(actions.PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.models.refresh']).toBe(rpc.DaemonProviderModelRefreshRequestV1Schema);
+    const refresh = { machineId: 'machine', connectionId: 'pc_work', forceRefresh: true };
+    expect(rpc.DaemonProviderModelRefreshRequestV1Schema.safeParse(refresh).success).toBe(true);
+    expect(actions.PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.models.refresh'].safeParse(refresh).success).toBe(true);
     expect(actions.readRequesterProviderMachineActionRoleV1('providers.usage.refresh')).toBe('use');
   }, 30_000);
 });

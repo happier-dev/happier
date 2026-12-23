@@ -336,7 +336,8 @@ it('keeps creator identity out of ordinary inline catalog authority', async () =
 
 describe('Community Index detail', () => {
   it('projects the profile consent result through the existing pinned Registry Action', async () => {
-    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
+    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [],
+      communitySource: createHappierCommunitySourceV1('https://index.example.test') })
       .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
     const path = '/v1/community-index/listings/paper/versions/1.0.0';
     const creatorProfile = { profileUrl: 'https://profiles.example.test/@paper', avatarUrl: 'https://profiles.example.test/paper.png' };
