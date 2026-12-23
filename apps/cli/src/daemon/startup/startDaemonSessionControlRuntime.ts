@@ -17560,6 +17560,8 @@ export async function startDaemonSessionControlRuntime(
         if (actionContext?.externalActionExecutionAuthorization && !requesterAction) {
           throw new Error('Process Stop requester custody unavailable');
         }
+        const lifecycleControl = stopIntent === 'lifecycle_control';
+        const readWithRequesterCustody = lifecycleControl && requesterAction !== null;
         await withSessionAccountContext(sessionId, async requester => {
           const credentials = requesterAction?.credentials ?? requester?.bootstrap.credentials ?? params.credentials;
           const serverHttpBaseUrl = requesterAction?.serverHttpBaseUrl ?? requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
@@ -17570,7 +17572,7 @@ export async function startDaemonSessionControlRuntime(
           };
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
             if (!await verifyCurrent()) throw new Error('Process Stop requester retired');
-            const installation = readInstallationIdentityIfExistsSync();
+            const installation = readWithRequesterCustody ? undefined : readInstallationIdentityIfExistsSync();
             const resolveAuthorizationHeaders = (request: Parameters<NonNullable<Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders']>>[0]) => {
               const result = resolveExternalActionServerRequestHeaders({ context: actionContext,
                 effectActionId: actionContext?.externalActionExecutionAuthorization?.binding.actionId ?? 'machines.processes.kill',
@@ -17581,18 +17583,26 @@ export async function startDaemonSessionControlRuntime(
               if (!result.ok) throw new Error('Process Stop metadata authorization unavailable');
               return result.headers;
             };
-            const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId, resolveAuthorizationHeaders });
+            // The process root selects an exact Session inside a Machine Action. Read that Session
+            // with the admitted requester's Account custody when no Stop metadata will be written.
+            const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId,
+              ...(readWithRequesterCustody ? {} : { resolveAuthorizationHeaders }), ...(execution.signal ? { signal: execution.signal } : {}),
+            });
             if (!rawSession || rawSession.id !== sessionId) throw new Error('Exact process Stop Session unavailable');
-            const intent = resolveSessionExplicitControlIntent({ rawSession, actionContext });
+            const intent = resolveSessionExplicitControlIntent({ rawSession, actionContext,
+              ...(lifecycleControl ? { admittedSessionCaller: execution.rpcContext?.sessionActionOrigin?.caller } : {}),
+            });
             if (intent === 'unauthorized' || intent === 'self_stop_forbidden') throw new Error('Process Stop caller is not the admitted Session manager');
-            const accountEncryptionCurrentness = rawSession.metadataLayoutVersion === 1 || stopIntent !== 'lifecycle_control'
-              ? await fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token,
-                  authorizationHeaders: resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }) })
+            const accountEncryptionCurrentness = rawSession.metadataLayoutVersion === 1 || !lifecycleControl
+              ? await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token,
+                  ...(readWithRequesterCustody ? {} : { authorizationHeaders: resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }) }),
+                  ...(execution.signal ? { signal: execution.signal } : {}),
+                })
               : undefined;
             const owner = resolveSessionOwningMachineId({ credentials, rawSession,
               ...(accountEncryptionCurrentness ? { accountEncryptionMode: accountEncryptionCurrentness.mode } : {}) });
             if (!owner.ok || owner.machineId !== params.machineId) throw new Error('Process Stop Session Machine changed');
-            if (stopIntent === 'lifecycle_control') return;
+            if (lifecycleControl) return;
             await recordSessionStopIntent({ credentials, sessionId, rawSession,
               actionContext, stopIntent, requestId: actionContext?.actionRequestId ?? undefined, resolveAuthorizationHeaders, accountEncryptionCurrentness,
               currentness: { verifyCurrent }, ...(execution.signal ? { signal: execution.signal } : {}),
