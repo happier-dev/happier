@@ -13403,6 +13403,7 @@ const machineDetailPageTranslations = { pl: translated({
             kill: {
                 processTitle: ({ name }) => `Zabić ${name}?`,
                 processBody: ({ owner }) => `Uruchomiła go sesja ${owner}. Kończy się natychmiast, nie kończąc tego, co robi. Sesja działa dalej i może uruchomić go ponownie.`,
+                workProcessBody: ({ owner }) => `Uruchomiony przez: ${owner}. Kończy się natychmiast, nie kończąc tego, co robi.`,
                 treeTitle: ({ name, count }) => `Zabić ${name} i procesy (${count})?`,
                 treeBody: "Wszystko, co uruchomiła, kończy się natychmiast. Rozmowa zostaje; to, czego nie zapisano, przepada.",
                 workTreeBody: "Wszystko, co uruchomił, kończy się natychmiast. To, czego nie zapisano, przepada.",

@@ -13323,6 +13323,7 @@ const machineDetailPageTranslations = { ja: translated({
             kill: {
                 processTitle: ({ name }) => `${name} を強制終了しますか？`,
                 processBody: ({ owner }) => `${owner} が起動しました。作業を終えずにすぐ終了します。セッションは続き、もう一度起動できます。`,
+                workProcessBody: ({ owner }) => `${owner} が起動しました。作業を終えずにすぐ終了します。`,
                 treeTitle: ({ name, count }) => `${name} と ${count} 個のプロセスを強制終了しますか？`,
                 treeBody: "起動したものはすべてすぐ終了します。会話は残りますが、保存されていないものは失われます。",
                 workTreeBody: "起動したものはすべてすぐ終了します。保存されていないものは失われます。",

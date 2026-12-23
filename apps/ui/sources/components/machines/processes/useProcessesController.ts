@@ -648,7 +648,8 @@ export function useProcessesController(
       const met = row.evidence?.find((entry) => entry.state === 'met');
       const paragraphs = [
         proven
-          ? t('machineProcesses.kill.processBody', { owner: ownerTitle })
+          // Only a Session keeps working and can start it again.
+          ? t(ownerRef?.kind === 'session' ? 'machineProcesses.kill.processBody' : 'machineProcesses.kill.workProcessBody', { owner: ownerTitle })
           : row.level === 'left_behind'
             ? t('machineProcesses.kill.leftBehindBody')
             : t('machineProcesses.kill.likelyBody', {

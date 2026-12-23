@@ -13363,6 +13363,7 @@ const machineDetailPageTranslations = { pt: translated({
             kill: {
                 processTitle: ({ name }) => `Encerrar ${name}?`,
                 processBody: ({ owner }) => `${owner} o iniciou. Ele termina na hora, sem concluir o que está fazendo. A sessão continua trabalhando e pode iniciá-lo de novo.`,
+                workProcessBody: ({ owner }) => `${owner} o iniciou. Ele termina na hora, sem concluir o que está fazendo.`,
                 treeTitle: ({ name, count }) => `Encerrar ${name} e seus ${count} ${count === 1 ? 'processo' : 'processos'}?`,
                 treeBody: "Tudo que ela iniciou termina na hora. A conversa é mantida; o que não tinha sido salvo é perdido.",
                 workTreeBody: "Tudo que ele iniciou termina na hora. O que não tinha sido salvo é perdido.",

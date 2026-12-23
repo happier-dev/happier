@@ -13380,6 +13380,7 @@ const machineDetailPageTranslations = { de: translated({
             kill: {
                 processTitle: ({ name }) => `${name} abbrechen?`,
                 processBody: ({ owner }) => `${owner} hat ihn gestartet. Er endet sofort, ohne fertigzumachen, woran er arbeitet. Die Session läuft weiter und kann ihn wieder starten.`,
+                workProcessBody: ({ owner }) => `${owner} hat ihn gestartet. Er endet sofort, ohne fertigzumachen, woran er arbeitet.`,
                 treeTitle: ({ name, count }) => `${name} und ${count} ${count === 1 ? 'Prozess' : 'Prozesse'} abbrechen?`,
                 treeBody: "Alles, was gestartet wurde, endet sofort. Die Unterhaltung bleibt erhalten; was nicht gespeichert war, geht verloren.",
                 workTreeBody: "Alles, was gestartet wurde, endet sofort. Was nicht gespeichert war, geht verloren.",

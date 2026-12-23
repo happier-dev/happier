@@ -13404,6 +13404,7 @@ const machineDetailPageTranslations = { fr: translated({
             kill: {
                 processTitle: ({ name }) => `Tuer ${name} ?`,
                 processBody: ({ owner }) => `${owner} l’a lancé. Il s’arrête aussitôt, sans finir ce qu’il fait. La session continue et peut le relancer.`,
+                workProcessBody: ({ owner }) => `${owner} l’a lancé. Il s’arrête aussitôt, sans finir ce qu’il fait.`,
                 treeTitle: ({ name, count }) => `Tuer ${name} et ses ${count} ${count === 1 ? 'processus' : 'processus'} ?`,
                 treeBody: "Tout ce qu’elle a lancé s’arrête aussitôt. La conversation est conservée ; ce qui n’était pas enregistré est perdu.",
                 workTreeBody: "Tout ce qu’il a lancé s’arrête aussitôt. Ce qui n’était pas enregistré est perdu.",

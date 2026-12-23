@@ -13376,6 +13376,7 @@ const machineDetailPageTranslations = { it: translated({
             kill: {
                 processTitle: ({ name }) => `Terminare ${name}?`,
                 processBody: ({ owner }) => `${owner} lo ha avviato. Termina subito, senza finire ciò che sta facendo. La sessione continua e può riavviarlo.`,
+                workProcessBody: ({ owner }) => `${owner} lo ha avviato. Termina subito, senza finire ciò che sta facendo.`,
                 treeTitle: ({ name, count }) => `Terminare ${name} e i suoi ${count} ${count === 1 ? 'processo' : 'processi'}?`,
                 treeBody: "Tutto ciò che ha avviato termina subito. La conversazione resta; ciò che non era stato salvato va perso.",
                 workTreeBody: "Tutto ciò che ha avviato termina subito. Ciò che non era stato salvato va perso.",

@@ -13263,6 +13263,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             kill: {
                 processTitle: ({ name }) => `强制结束 ${name}？`,
                 processBody: ({ owner }) => `${owner} 启动了它。它会立即结束，不会完成正在做的事。会话会继续工作，并可以再次启动它。`,
+                workProcessBody: ({ owner }) => `${owner} 启动了它。它会立即结束，不会完成正在做的事。`,
                 treeTitle: ({ name, count }) => `强制结束 ${name} 及其 ${count} 个进程？`,
                 treeBody: "它启动的一切都会立即结束。对话会保留；尚未保存的内容会丢失。",
                 workTreeBody: "它启动的一切都会立即结束。尚未保存的内容会丢失。",

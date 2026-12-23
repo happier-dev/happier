@@ -2438,6 +2438,7 @@ export const english = {
         kill: {
             processTitle: ({ name }: { name: string }) => `Kill ${name}?`,
             processBody: ({ owner }: { owner: string }) => `${owner} started it. It ends at once, without finishing what it’s doing. The session keeps working and can start it again.`,
+            workProcessBody: ({ owner }: { owner: string }) => `${owner} started it. It ends at once, without finishing what it’s doing.`,
             treeTitle: ({ name, count }: { name: string; count: number }) => `Kill ${name} and its ${count} ${count === 1 ? 'process' : 'processes'}?`,
             treeBody: 'Everything it started ends at once. The conversation is kept; anything they hadn’t saved is lost.',
             workTreeBody: 'Everything it started ends at once. Anything it hadn’t saved is lost.',

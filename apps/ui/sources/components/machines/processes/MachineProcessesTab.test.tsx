@@ -1331,7 +1331,7 @@ describe('MachineProcessesTab', () => {
     // A terminal tree rooted at its shell, as the daemon reports a linked terminal.
     const answer = terminalPortsAnswer();
     answer.owners = answer.owners.map(owner => owner.rowId === 'terminal:dev'
-      ? { ...owner, root: { ref: owner.members[0]!.ref, level: owner.members[0]!.level } } : owner);
+      ? { ...owner, root: { ref: owner.members[0]!.ref, level: 'proven' as const } } : owner);
     const { screen } = await mount({ answer, askBeforeKill: true });
     await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, 'o:terminal:dev', 'kill-tree')); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree')).not.toBeNull()); });
@@ -1342,6 +1342,22 @@ describe('MachineProcessesTab', () => {
     await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
     expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
+  });
+
+  it("promises a continuing Session only when killing a Session's own process", async () => {
+    const { screen } = await mount({ answer: terminalPortsAnswer(), askBeforeKill: true });
+    const openKill = async (owner: string, process: string) => {
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`machine-processes-row-o:${owner}`)).not.toBeNull()); });
+      await act(async () => { screen.pressByTestId(`machine-processes-row-o:${owner}`); });
+      await act(async () => { await vi.waitFor(() => chooseMenuItem(screen, `p:${process}`, 'kill')); });
+      await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process')).not.toBeNull()); });
+      return textOf(screen.findByTestId('machine-processes-kill-process'));
+    };
+    const terminalBody = await openKill('terminal:dev', 'term-server');
+    expect(terminalBody).toContain('It ends at once');
+    expect(terminalBody).not.toContain('The session keeps working');
+    await act(async () => { screen.pressByTestId('machine-processes-kill-process-cancel'); });
+    expect(await openKill('session:refactor', 'vite')).toContain('The session keeps working');
   });
 
   it.each([

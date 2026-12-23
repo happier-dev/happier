@@ -13264,6 +13264,7 @@ const machineDetailPageTranslations = { es: translated({
             kill: {
                 processTitle: ({ name }) => `¿Matar ${name}?`,
                 processBody: ({ owner }) => `${owner} lo inició. Termina de inmediato, sin acabar lo que está haciendo. La sesión sigue trabajando y puede iniciarlo de nuevo.`,
+                workProcessBody: ({ owner }) => `${owner} lo inició. Termina de inmediato, sin acabar lo que está haciendo.`,
                 treeTitle: ({ name, count }) => `¿Matar ${name} y sus ${count} ${count === 1 ? 'proceso' : 'procesos'}?`,
                 treeBody: "Todo lo que inició termina de inmediato. La conversación se conserva; lo que no se había guardado se pierde.",
                 workTreeBody: "Todo lo que inició termina de inmediato. Lo que no se había guardado se pierde.",

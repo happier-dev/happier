@@ -13369,6 +13369,7 @@ const machineDetailPageTranslations = { ca: translated({
             kill: {
                 processTitle: ({ name }) => `Vols matar ${name}?`,
                 processBody: ({ owner }) => `${owner} l’ha iniciat. Acaba de seguida, sense acabar el que fa. La sessió continua treballant i el pot tornar a iniciar.`,
+                workProcessBody: ({ owner }) => `${owner} l’ha iniciat. Acaba de seguida, sense acabar el que fa.`,
                 treeTitle: ({ name, count }) => `Vols matar ${name} i els seus ${count} ${count === 1 ? 'procés' : 'processos'}?`,
                 treeBody: "Tot el que ha iniciat acaba de seguida. La conversa es conserva; el que no s’havia desat es perd.",
                 workTreeBody: "Tot el que ha iniciat acaba de seguida. El que no s’havia desat es perd.",

@@ -13283,6 +13283,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             kill: {
                 processTitle: ({ name }) => `強制結束 ${name}？`,
                 processBody: ({ owner }) => `${owner} 啟動了它。它會立即結束，不會完成正在做的事。工作階段會繼續，並可以再次啟動它。`,
+                workProcessBody: ({ owner }) => `${owner} 啟動了它。它會立即結束，不會完成正在做的事。`,
                 treeTitle: ({ name, count }) => `強制結束 ${name} 及其 ${count} 個程序？`,
                 treeBody: "它啟動的一切都會立即結束。對話會保留；尚未儲存的內容會遺失。",
                 workTreeBody: "它啟動的一切都會立即結束。尚未儲存的內容會遺失。",
