@@ -832,7 +832,10 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         // Find, header, destination chain, atmosphere glass: 90. What remains draws from focus or visibility
         // (test IDs, display/inert, the atmosphere stage), is a null leaf that runs focus-gated effects, or is
         // this harness's wrapper; see P03-UI-RESIDUALS.
-        expect(total, summary).toBeLessThan(100);
+        // Since then, measured 105: focus readers that did not exist yet, each drawn once per hide and per show (the
+        // review suggestion, header Task links and their provider, the header menu's demand, the pending pill, the
+        // composer corner, route hydration, the presented list and the Inbox summary).
+        expect(total, summary).toBeLessThan(110);
     } finally {
         await screen.unmount();
     }
