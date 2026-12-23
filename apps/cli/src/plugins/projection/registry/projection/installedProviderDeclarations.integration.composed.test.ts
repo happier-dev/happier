@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
@@ -11,6 +11,29 @@ import {
     readAccountProviderDeclarations,
 } from '../../../../../../ui/sources/providers/catalog/accountProviderDeclarations';
 import { buildSessionModelPickerSections } from '../../../../../../ui/sources/components/sessions/modelPicker/buildSessionModelPickerSections';
+
+// The model picker reaches native App packages that do not exist in a CLI test host.
+await vi.hoisted(async () => {
+    const path = new URL('../../../../../../ui/sources/dev/vitestRnShim.ts', import.meta.url).href;
+    const { installVitestRnShim } = await import(path);
+    installVitestRnShim();
+});
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+vi.mock('expo-updates', async () => {
+    const { createExpoUpdatesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+    return createExpoUpdatesMock();
+});
+vi.mock('@shopify/react-native-skia', async () => {
+    const { createReactNativeSkiaMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/reactNativeSkia');
+    return createReactNativeSkiaMock();
+});
+vi.mock('expo-file-system', async () => {
+    const { createExpoFileSystemFileMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/expoFileSystem');
+    return createExpoFileSystemFileMock().module;
+});
 
 describe('installed Agent and managed Provider declaration projection', () => {
     it('carries the admitted installed declarations through the Machine projection into client broker discovery', async () => {
@@ -47,7 +70,7 @@ describe('installed Agent and managed Provider declaration projection', () => {
                 protocol: 'openai-responses',
             });
             const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-                id: 'resource-1', teamId: 'team-1', displayName: 'Installed Provider', resourceRevision: 1,
+                id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Installed Provider' }, recipientEnvelope: null }, resourceRevision: 1,
                 readiness: { kind: 'available' }, recoveryAction: null,
                 mayBroker: true, mayReceiveDirect: false,
                 directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',

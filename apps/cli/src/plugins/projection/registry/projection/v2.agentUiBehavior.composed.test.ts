@@ -1,5 +1,5 @@
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     PluginContributesV2Schema,
     PluginProjectionV2Schema,
@@ -17,6 +17,16 @@ import { readBundledPluginManifest } from '../builtIn/locators';
 import { ingestCanonicalPluginManifest } from '../../../manifest/ingest';
 import { createMcpServerActionExecuteV1, MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { loadMcpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+
+// The App's theme runtime and native update emitter do not exist in a CLI test host.
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+vi.mock('expo-updates', async () => {
+    const { createExpoUpdatesMock } = await import('../../../../../../ui/sources/dev/testkit/mocks/expoUpdates');
+    return createExpoUpdatesMock();
+});
 
 function emptyRegistry(): ResolvedContributionRegistry {
     return createResolvedContributionRegistry({});
@@ -175,14 +185,6 @@ describe('external Agent UI-behavior descriptor projection', () => {
                 ui: {
                     identityColor: { light: '#112233', dark: '#aabbcc' },
                     behavior: {
-                        permissions: {
-                            footer: {
-                                usePermissionUpdates: true,
-                                forceReadOnlyAfterStop: false,
-                                supportsExecPolicyAmendment: true,
-                                stopHandling: 'denyOnly',
-                            },
-                        },
                         newSession: { transcriptStorageModes: ['persisted', 'direct'] },
                     },
                     session: {
