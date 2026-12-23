@@ -1013,7 +1013,8 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   transportMaterial?: ExternalActionInvocationMaterialV2;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
   installationPublicKey: Uint8Array;
-  /** The sender's own Account keys. They stay here; an own encrypted request carries only a proof made with them. */
+  /** The sender's own Account keys. They stay here; an own encrypted request carries only a proof made with them.
+   * A Plain Account passes the keys it kept only to continue an older encrypted Session. */
   accountProofKeys?: AccountProofKeysV1;
   /** The recipient Machine's key pin from content this Account opened. */
   executorKeyPin?: InstallationKeyPinV1 | null;
@@ -1050,12 +1051,13 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
     });
   }
-  const ownRequest = mode === 'e2ee' && destinationOwnerAccountId === authorization.binding.accountId;
+  const ownDestination = destinationOwnerAccountId === authorization.binding.accountId;
+  const ownRequest = mode === 'e2ee' && ownDestination;
   // A forwarded native request can name an exact recipient without an Account id on the sender.
   // Its receiving admission determines whether that installation can use the proof.
   const forwardedRequest = mode === 'e2ee' && destinationOwnerAccountId === undefined
     && (moveRecipient !== undefined || preparation !== undefined);
-  const accountKeyProof = (ownRequest || forwardedRequest) && input.accountProofKeys
+  const accountKeyProof = (ownDestination || forwardedRequest) && input.accountProofKeys
     ? createRequesterAccountKeyProofV1(plaintext, input.accountProofKeys) : undefined;
   if (ownRequest && !accountKeyProof) throw createActionExecuteFailureError({
     ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,

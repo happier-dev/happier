@@ -6,6 +6,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import type { AccountE2eeCustody } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
@@ -17,8 +18,9 @@ import { preserveStoredCredentialsHostContext, readAccountE2eeCustody,
   type StoredCredentials } from '@/persistence';
 
 /** The installed keys without the recovery secret, which stays with the installed sign-in. */
-function projectInstalledAccountKeys(installed: StoredCredentials): Exclude<AccountEncryptionCredentials, { type: 'legacy' }> | null {
-  if (!installed.encryption || readAccountE2eeCustody(installed) !== 'active') return null;
+function projectInstalledAccountKeys(installed: StoredCredentials, custody: AccountE2eeCustody = 'active'):
+  Exclude<AccountEncryptionCredentials, { type: 'legacy' }> | null {
+  if (!installed.encryption || readAccountE2eeCustody(installed) !== custody) return null;
   const { encryption } = installed;
   if (encryption.type !== 'legacy') return encryption;
   const contentRoot = deriveAccountContentRootV2(encryption.secret);
@@ -87,6 +89,25 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
     throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
   }
   return preserveStoredCredentialsHostContext(requester, { ...requester, encryption });
+}
+
+/**
+ * A Plain Account's request to continue an older encrypted Session. When it proves the key this computer kept, that key
+ * reads the older Session for this one request. The sign-in the request runs on stays without keys. Undefined without a
+ * kept key or a matching proof.
+ */
+export function readOlderSourceCredentials(input: Readonly<{
+  requester: StoredCredentials;
+  installed: StoredCredentials | null | undefined;
+  proven: ProvenRequesterRequestV1;
+}>): StoredCredentials | undefined {
+  const { requester, installed, proven } = input;
+  const accountId = readAccountIdFromToken(requester.token);
+  const encryption = installed && accountId !== null && readAccountIdFromToken(installed.token) === accountId
+    ? projectInstalledAccountKeys(installed, 'historical') : null;
+  if (!installed || !encryption || !verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof,
+    accepts: resolveAccountProofKeys(installed, 'historical') })) return undefined;
+  return preserveStoredCredentialsHostContext(requester, { ...requester, encryption, accountE2eeCustody: 'historical' });
 }
 
 /** Whether the held keys are the Account's current ones: the current root after a replacement, else its content key. */

@@ -643,6 +643,12 @@ or **historical**. The marker is device-local (`custody: 'historical'` beside th
 key bytes in the UI credential record and the CLI `access.key`); it never changes
 the bytes and is never sent to a Home.
 
+On a plain Account, **Continue in a new session** from an older encrypted Session
+carries the App's proof of its historical key in the private request to the person's
+own computer. When the computer keeps the same key as historical, it reads that source
+Session with it for this one request. The new Session stays plain. Without a matching
+kept key the start is refused as `session_data_key_unavailable`.
+
 One pure decision, `admitReportedAccountMode` in `packages/sync-client`, admits a
 Home-reported `plain` only when this device's custody is historical or absent.
 Active material plus a reported `plain` is the typed, locked, non-retryable

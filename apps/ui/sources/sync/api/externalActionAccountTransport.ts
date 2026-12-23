@@ -97,6 +97,7 @@ import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRequesterAccountXWingPublicKey, resolveAccountProofKeys, serializeRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
@@ -221,6 +222,16 @@ function readOpenedExecutorKeyPin(account: LazyActionAccountContext, machineId: 
     if (!machine?.metadata || machine.availability?.kind === 'locked' || !machine.storageMode) return undefined;
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
         installationPublicKey: machine.metadata.installationPublicKey });
+}
+
+/** Whether this device lists the Session as encrypted. An older one stays encrypted after its Account moved to Plain. */
+function isEncryptedSessionHere(account: LazyActionAccountContext, sessionId: string | undefined): boolean {
+    if (!sessionId) return false;
+    const { sessions, sessionListRowsByServerId } = storage.getState();
+    const opened = sessions[sessionId];
+    const session = opened && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId)
+        ? opened : readSessionListRowForServerId(sessionListRowsByServerId, account.serverId, sessionId);
+    return session !== null && session.encryptionMode !== 'plain';
 }
 
 function projectActionMachine(source: (Pick<MachinePublishedRowV1, 'id' | 'kind' | 'active' | 'revokedAt' | 'replacedByMachineId'
@@ -1267,7 +1278,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), installationPublicKey: custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
-                        ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials) }),
+                        ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
+                            custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
+                                ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
                 if (wake && controllerPublicKey) executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,

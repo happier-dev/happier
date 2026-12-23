@@ -36,6 +36,8 @@ export type RequesterAccountActionContext = Readonly<{
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   credentials: StoredCredentials;
+  /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
+  olderSourceCredentials?: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   accountSettingsContext: AccountSettingsContext | null;
   savedSecretOperationContext: SavedSecretOperationContextV1;
@@ -263,6 +265,7 @@ export function createRequesterEncryptionResolver(credentials: StoredCredentials
 export function createAdmittedRequesterAccountActionContext(params: Readonly<{
   input: Readonly<{
     credentials: StoredCredentials;
+    olderSourceCredentials?: StoredCredentials;
     serverIdentityId: string;
     serverHttpBaseUrl: string;
     isCurrent(): Promise<boolean>;
@@ -344,6 +347,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     requesterAccountProjection: { value: projection, enumerable: false },
   });
   const context: RequesterAccountActionContext = Object.freeze({ credentials: input.credentials, accountEncryptionCurrentness: currentness,
+    ...(input.olderSourceCredentials ? { olderSourceCredentials: input.olderSourceCredentials } : {}),
     accountSettingsContext,
     savedSecretOperationContext,
     ...(input.deploymentChildExecution ? { deploymentChildExecution: input.deploymentChildExecution } : {}),

@@ -1505,12 +1505,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // child so the authoring draft and its chip stay intact.
       let replaySeededCreation: ReplaySeededSessionCreationV1 | undefined;
       let managedDirectorySeed: Parameters<typeof createSpawnedSession>[0]['managedDirectorySeed'];
+      // Only the source is read with a key a Plain Account kept. The new Session is created on the requester's own sign-in.
+      const sourceCredentials = admittedRequester?.olderSourceCredentials ?? params.credentials;
       if (sourceContext && resumeActionRequest !== true) {
         let sourceAuthority: Awaited<ReturnType<typeof resolveReplaySourceContextAuthority>>;
         try {
           const { resolveReplaySourceContextAuthority } = await import("@/session/replay/resolveReplaySourceContextAuthority");
           sourceAuthority = await resolveReplaySourceContextAuthority({
-            credentials: params.credentials,
+            credentials: sourceCredentials,
             sourceSessionId: sourceContext.sourceSessionId,
           });
         } catch (error) {
@@ -1537,7 +1539,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ? { reason: 'cross_machine' as const } : undefined;
         const { buildReplaySeededSpawnRecipe } = await import("@/session/replay/buildReplaySeededSpawnRecipe");
         const recipeResult = await buildReplaySeededSpawnRecipe({
-          credentials: params.credentials,
+          credentials: sourceCredentials,
           cwd: normalizedDirectory,
           source: {
             sourceSessionId: sourceContext.sourceSessionId,

@@ -21,7 +21,7 @@ import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/art
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
@@ -48,7 +48,7 @@ import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import type { ProvenRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys } from './ownMachineAccountKeys';
+import { admitOwnMachineAccount, admitRotatedAccountContent, attachOwnMachineAccountKeys, holdsCurrentAccountKeys, readOlderSourceCredentials } from './ownMachineAccountKeys';
 import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, readAccountE2eeCustody,
   type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
@@ -1136,6 +1136,10 @@ async function admitRequesterAccountActionContextForAccount(
     }
     phase = 'requester_encryption_currentness';
     bindRequesterSessionCredentialScope(credentials, { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl });
+    const olderSourceCredentials = ownCustody && parsed.data.binding.accountEncryptionMode === 'plain'
+      && parsed.data.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      ? readOlderSourceCredentials({ requester: credentials, installed: ownCustody.ownCredentials, proven: ownCustody.provenRequest })
+      : undefined;
     observation = acquireRequesterAccountEncryptionCurrentness({ accountId: parsed.data.binding.accountId,
       token: credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
     const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(credentials);
@@ -1317,6 +1321,7 @@ async function admitRequesterAccountActionContextForAccount(
     // The verified sealed invocation can retain its admitted authority even
     // though its private Settings are deliberately unavailable to this host.
     const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials,
+      ...(olderSourceCredentials ? { olderSourceCredentials } : {}),
       isRetainedCustodyCurrent: accountSettingsContext || foreignInvocation ? input.isRetainedCustodyCurrent : undefined }, authorization, currentness,
       accountSettingsContext, savedSecretOperationContext, settingsPublication, observation,
       onRetire: async () => { live = false;

@@ -106,10 +106,10 @@ export async function readRequesterAccountXWingPublicKey(
 
 /**
  * The one Account key this device uses for a proof, for a request to the person's own Machine. After a recovery-key
- * replacement only the current root counts.
+ * replacement only the current root counts. Keys an Account kept after moving to Plain are used only when named as `historical`.
  */
-export function resolveAccountProofKeys(credentials: AuthCredentials): AccountProofKeysV1 {
-    if (readAccountE2eeCustody(credentials) !== 'active') return {};
+export function resolveAccountProofKeys(credentials: AuthCredentials, custody: 'active' | 'historical' = 'active'): AccountProofKeysV1 {
+    if (readAccountE2eeCustody(credentials) !== custody) return {};
     if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator || isRotatedContentAuthCredentials(credentials)) {
         const { contentRoot } = resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true);
         return contentRoot ? { contentRoot } : {};
