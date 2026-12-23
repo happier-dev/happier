@@ -17489,7 +17489,7 @@ settingsSession: {
     currentHome: "Home attuale",
     logoutHome: ({ home }: { home: string }) => `Esci da ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Esci da ${home} su questo dispositivo. Gli altri Home salvati e il servizio di accesso resteranno connessi.`,
-    forgetAllCredentials: "Dimentica tutte le credenziali",
+    forgetAllCredentials: "Disconnettiti ovunque su questo dispositivo",
     forgetAllCredentialsSubtitle: "Esci da tutti gli Home e i servizi di accesso ed elimina ciò che questo dispositivo conserva per loro, incluse bozze e messaggi non inviati",
     deleteAccount: "Elimina account",
     deleteAccountSubtitle: "Elimina definitivamente questo account e i suoi dati dall’Home",

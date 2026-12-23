@@ -19630,7 +19630,7 @@ const enSettingsAccount = {
   logoutHome: ({ home }: { home: string }) => `Sign out of ${home}`,
   logoutHomeSubtitle: ({ home }: { home: string }) =>
     `Sign out of ${home} on this device. Other saved Homes and your sign-in service stay signed in.`,
-  forgetAllCredentials: 'Forget all credentials',
+  forgetAllCredentials: 'Sign out everywhere on this device',
   forgetAllCredentialsSubtitle:
     'Sign out of every Home and sign-in service, and delete what this device keeps for them, including drafts and unsent messages',
   deleteAccount: 'Delete account',

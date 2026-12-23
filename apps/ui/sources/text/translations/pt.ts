@@ -17381,7 +17381,7 @@ settingsSession: {
     currentHome: "Home atual",
     logoutHome: ({ home }: { home: string }) => `Sair de ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Sair de ${home} neste dispositivo. Os outros Homes guardados e o serviço de início de sessão continuarão ligados.`,
-    forgetAllCredentials: "Esquecer todas as credenciais",
+    forgetAllCredentials: "Terminar sessão em todos os serviços neste dispositivo",
     forgetAllCredentialsSubtitle: "Sair de todos os Homes e serviços de login e excluir o que este dispositivo guarda para eles, incluindo rascunhos e mensagens não enviadas",
     deleteAccount: "Excluir conta",
     deleteAccountSubtitle: "Excluir permanentemente esta conta e seus dados deste Home",

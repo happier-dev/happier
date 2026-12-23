@@ -17105,7 +17105,7 @@ settingsSession: {
     currentHome: "Bieżący Home",
     logoutHome: ({ home }: { home: string }) => `Wyloguj się z ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Wyloguj się z ${home} na tym urządzeniu. Inne zapisane Home i usługa logowania pozostaną zalogowane.`,
-    forgetAllCredentials: "Zapomnij wszystkie dane logowania",
+    forgetAllCredentials: "Wyloguj się wszędzie na tym urządzeniu",
     forgetAllCredentialsSubtitle: "Wyloguj się ze wszystkich Home i usług logowania oraz usuń to, co przechowuje dla nich to urządzenie, w tym wersje robocze i niewysłane wiadomości",
     deleteAccount: "Usuń konto",
     deleteAccountSubtitle: "Trwale usuń to konto i jego dane z tego Home",

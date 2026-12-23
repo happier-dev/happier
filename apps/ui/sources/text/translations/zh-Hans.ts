@@ -16781,7 +16781,7 @@ settingsSession: {
     currentHome: "当前 Home",
     logoutHome: ({ home }: { home: string }) => `退出 ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `在此设备上退出 ${home}。其他已保存的 Home 和登录服务将保持登录。`,
-    forgetAllCredentials: "忘记所有凭据",
+    forgetAllCredentials: "在此设备上退出所有登录",
     forgetAllCredentialsSubtitle: "退出所有 Home 和登录服务，并删除此设备为它们保存的内容，包括草稿和未发送的消息",
     deleteAccount: "删除账户",
     deleteAccountSubtitle: "从此Home永久删除该账户及其数据",

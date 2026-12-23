@@ -17350,7 +17350,7 @@ settingsSession: {
         currentHome: 'Aktuelles Home',
         logoutHome: ({ home }: { home: string }) => `Abmelden: ${home}`,
         logoutHomeSubtitle: ({ home }: { home: string }) => `Gilt nur für ${home} auf diesem Gerät. Andere gespeicherte Homes und dein Anmeldedienst bleiben angemeldet.`,
-        forgetAllCredentials: 'Alle Anmeldedaten vergessen',
+        forgetAllCredentials: 'Überall auf diesem Gerät abmelden',
         forgetAllCredentialsSubtitle: 'Von allen Homes und Anmeldediensten abmelden und löschen, was dieses Gerät dafür gespeichert hat, auch Entwürfe und nicht gesendete Nachrichten',
         deleteAccount: "Konto löschen",
         deleteAccountSubtitle: "Dieses Konto und seine Daten dauerhaft von diesem Home löschen",

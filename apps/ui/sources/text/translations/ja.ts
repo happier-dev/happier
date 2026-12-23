@@ -17552,7 +17552,7 @@ settingsSession: {
     currentHome: "現在の Home",
     logoutHome: ({ home }: { home: string }) => `${home} からサインアウト`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `この端末上の ${home} からサインアウトします。他の保存済み Home とサインインサービスはサインインしたままです。`,
-    forgetAllCredentials: "すべての認証情報を消去",
+    forgetAllCredentials: "このデバイスですべてのサインインを解除",
     forgetAllCredentialsSubtitle: "すべてのHomeとサインインサービスからサインアウトし、下書きや未送信メッセージを含め、このデバイスに保存された内容を削除します",
     deleteAccount: "アカウントを削除",
     deleteAccountSubtitle: "このアカウントとHome上のデータを完全に削除します",
