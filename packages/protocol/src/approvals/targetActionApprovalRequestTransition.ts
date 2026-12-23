@@ -78,6 +78,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     approvalInputCustody: request.approvalInputCustody,
     accountId: request.accountId,
     resourceId: request.resourceId,
+    answeringApp: request.answeringApp,
     sourceCustody: request.sourceCustody,
     policyFingerprint: request.policyFingerprint,
     subjectFingerprint: request.subjectFingerprint,

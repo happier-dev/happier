@@ -7,7 +7,8 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -36,7 +37,7 @@ const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'delivery', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'device',
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -108,7 +109,7 @@ const QUESTION_AGENT_STATE = AgentStateSchema.parse({ requests: { [QUESTION_ID]:
 const QUESTION_REQUESTS: readonly PendingPermissionRequest[] = [{ id: QUESTION_ID, ...QUESTION_REQUEST }];
 
 /** The waiting and failed Browser open an Agent asks for, and a request with a longer list of facts. */
-function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'question'>, scope: ServerAccountScope): ApprovalRequest {
+function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'question' | 'inApp' | 'inAppNotRun'>, scope: ServerAccountScope): ApprovalRequest {
   // A current request, as an Agent's ask is stored today: it carries the origin it replays from.
   const origin = (actionId: string) => ({
     v: 1 as const,
@@ -319,6 +320,23 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
     approval,
   });
   if (scene === 'question') return [];
+  if (scene === 'inApp' || scene === 'inAppNotRun') {
+    // A plugin Action that runs in one of the person's open Apps: the card names that App before they decide.
+    const approval = TargetActionApprovalRequestV1Schema.parse({
+      v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId: SESSION_ID }, requestedSurface: 'agent',
+      qualifiedActionId: 'happier.database/actions/ui/navigate', summary: 'Navigate database workbench', secretInputPaths: [],
+      input: { address: { mountId: 'orders-workbench' }, mode: 'data', relation: { schema: 'public', name: 'orders' } },
+      approvalInputCustody: 'live_only', answeringApp: { id: 'dev-app', deviceLabel: 'Chrome on Studio Mac' },
+      sourceCustody: { kind: 'development', registeredRootId: 'dev-root' },
+      policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64),
+      ...(scene === 'inApp' ? {} : { status: 'failed', updatedAtMs: 3, decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: false, effectAttempted: false, errorCode: 'client_not_available', error: 'client_not_available' } }),
+    });
+    return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
+      actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval), body: JSON.stringify(approval) },
+      approval }];
+  }
   if (scene === 'delivery') return deliveryRequests(scope);
   if (scene !== 'earlierFailures') return [entry(scene, sceneApproval(scene, scope))];
   const notRun = {
@@ -409,7 +427,7 @@ export function ApprovalCardSpecimen(
       <View style={styles.tray}>
         <SharePrincipalNamesContext.Provider value={principalNames}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' || props.scene.endsWith('Settled') ? (
+          {props.scene === 'delivery' || props.scene === 'inAppNotRun' || props.scene.endsWith('Settled') ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (

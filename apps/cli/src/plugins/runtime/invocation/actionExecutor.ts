@@ -120,6 +120,8 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   /** Private live inputs resume only in their original captured invoking host. */
   approvalInputCustody?: 'live_only';
   action: ResolvedTargetAction;
+  /** The person's App this effect runs in, chosen before they are asked. */
+  answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
   fingerprint: string;
   /** Declared target capability surface. */
   surface: string;

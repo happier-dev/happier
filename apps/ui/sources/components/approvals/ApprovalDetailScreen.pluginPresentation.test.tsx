@@ -199,7 +199,9 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
         expect(screen.getTextContent()).toContain('approvals.status.executed');
     } else {
         const text = screen.getTextContent();
-        expect(text.split('approvals.status.failed')).toHaveLength(2);
+        // The receipt proves that nothing was attempted.
+        expect(text.split('approvals.status.notRun')).toHaveLength(2);
+        expect(text).not.toContain('approvals.status.failed');
         const { presentProviderError } = await import('@/providers/connection/errorPresentation');
         expect(text).toContain(presentProviderError('provider_connection_invalid').descriptionKey);
     }

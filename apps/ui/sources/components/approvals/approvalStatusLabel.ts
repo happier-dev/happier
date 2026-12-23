@@ -1,6 +1,7 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -77,6 +78,11 @@ export function resolveApprovalDisplayStatus(
     return failure ? failure.effectAttempted === false ? 'not_run' : 'failed' : request.status;
 }
 
+/** A contributed Action whose receipt proves that nothing started did not fail. */
+export function resolveTargetApprovalDisplayStatus(request: Pick<TargetActionApprovalRequestV1, 'status' | 'execution'>): string {
+    return request.status === 'failed' && request.execution?.effectAttempted === false ? 'not_run' : request.status;
+}
+
 /**
  * Lifecycle statuses whose outcome only the request body decides: {@link resolveApprovalDisplayStatus}
  * reads an execution as Failed, Not run, Not entered or Outcome unknown, and the header has no execution.
@@ -91,7 +97,7 @@ const BODY_DECIDED_APPROVAL_STATUSES: ReadonlySet<string> = new Set(['executed',
 export function readApprovalArtifactDisplayStatus(artifact: Pick<DecryptedArtifact, 'header' | 'body'>): string | null {
     const parsed = typeof artifact.body === 'string'
         ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (parsed) return parsed.family === 'built_in' ? resolveApprovalDisplayStatus(parsed.request) : parsed.request.status;
+    if (parsed) return parsed.family === 'built_in' ? resolveApprovalDisplayStatus(parsed.request) : resolveTargetApprovalDisplayStatus(parsed.request);
     const status = artifact.header?.approvalStatus;
     return typeof status === 'string' && !BODY_DECIDED_APPROVAL_STATUSES.has(status) ? status : null;
 }

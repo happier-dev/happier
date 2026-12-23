@@ -9,6 +9,7 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } fro
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
+import { resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
@@ -30,6 +31,18 @@ it('names the Action, who uses it and the answer when a rule change asks for app
     expect(view![0]).toEqual(workspace![0]);
     expect(view![1]![2]).toBe('browser.view.open');
     expect(workspace![1]![2]).toBe('browser.workspace.open');
+});
+
+it('names the App a contributed Action runs in, and reads as Not run when nothing started', () => {
+    const request = { kind: 'plugin_target_action' as const, input: {}, secretInputPaths: [] };
+    const app = (deviceLabel: string | null) => describeApprovalRequestFields({ ...request, answeringApp: { id: 'socket-1', deviceLabel } }).rows
+        .find(row => row.path === 'answeringApp');
+    expect(app('Studio Mac')).toEqual({ kind: 'value', path: 'answeringApp', title: t('settingsKeyboard.groupApp'), value: 'Studio Mac' });
+    expect(app(null)).toMatchObject({ value: t('common.unknown') });
+    expect(describeApprovalRequestFields(request).rows.some(row => row.path === 'answeringApp')).toBe(false);
+    const failed = { executedAtMs: 1, ok: false, errorCode: 'client_not_available', error: 'client_not_available' };
+    expect(resolveTargetApprovalDisplayStatus({ status: 'failed', execution: { ...failed, effectAttempted: false } })).toBe('not_run');
+    expect(resolveTargetApprovalDisplayStatus({ status: 'failed', execution: failed })).toBe('failed');
 });
 
 it('names the app\'s own audience, and what the default is only where the request can tell', () => {

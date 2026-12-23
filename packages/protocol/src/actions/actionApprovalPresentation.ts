@@ -1907,6 +1907,9 @@ export function projectTargetActionApprovalOperandRows(
   });
 }
 
+/** The row that names the App an approved Action runs in; outside `input.`, so no operand can take its place. */
+export const TARGET_ACTION_ANSWERING_APP_FIELD_PATH = 'answeringApp';
+
 function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsRequest, context?: ApprovalPresentationContext): ApprovalActionFieldsPresentation {
   const unavailable = (): ApprovalActionFieldsPresentation => {
     const details = { path: 'input', reason: 'missing_required_context' as const };
@@ -1983,6 +1986,8 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
         ...(reference ? { reference } : {}),
         ...(isDeclaredFact(key) || structured || checkOnly ? { technical: true as const } : {}) });
     }
+    if (request.answeringApp) rows.push({ kind: 'value', path: TARGET_ACTION_ANSWERING_APP_FIELD_PATH, title: 'App',
+      value: request.answeringApp.deviceLabel ?? '' });
     // Two plugins can give their Actions the same name: the exact Action stays readable.
     if (request.qualifiedActionId) rows.push({ kind: 'value', path: 'action', title: 'Action id', value: request.qualifiedActionId, technical: true });
     // Only the original admitted invocation can supply the hidden operands.
@@ -2000,6 +2005,7 @@ type TargetActionApprovalFieldsRequest = Readonly<{
   secretInputLabels?: Readonly<Record<string, string>>;
   inputFields?: Readonly<NonNullable<TargetActionApprovalRequestV1['inputFields']>>;
   approvalInputCustody?: 'live_only';
+  answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
 }>;
 
 function isTargetActionApprovalFieldsRequest(request: object): request is TargetActionApprovalFieldsRequest {

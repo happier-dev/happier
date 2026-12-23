@@ -20,7 +20,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
-import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
+import { formatApprovalStatusLabel, resolveApprovalDisplayStatus, resolveTargetApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 
 /**
  * A private draft or request waiting on this viewer, decided in the Discussion thread the way a Session
@@ -50,7 +50,7 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
     onDismiss={failure ? dismissFailure : undefined}
     title={parsed && parsed.request.status !== 'open'
       ? formatApprovalStatusLabel(parsed.family === 'built_in'
-        ? resolveApprovalDisplayStatus(parsed.request) : parsed.request.status) : undefined} />;
+        ? resolveApprovalDisplayStatus(parsed.request) : resolveTargetApprovalDisplayStatus(parsed.request)) : undefined} />;
   if (!artifact || !parsed || !request) return fallback;
   return <Card {...props} fallback={fallback} artifact={artifact} parsed={parsed as BuiltInApproval} request={request} />;
 });

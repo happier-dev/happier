@@ -8,6 +8,8 @@ import { createTargetActionApprovalDecision } from '@happier-dev/protocol/action
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveDefaultSessionApprovalProfileIdForSource,
   type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -286,17 +288,31 @@ it.each([
   },
 );
 
+type OpenApp = Readonly<{ id: string; label: string; focusedAt?: number }>;
+
 /** A Session whose approval profile asks for this App Action. Only the App and the Artifact store are substituted. */
 async function profileAskHarness(action: Readonly<{ pluginId: string; localId: string }>, respond: (input: unknown) => unknown,
   open: (executeClientAction: ReturnType<typeof createClientActionMachineRpcExecutor>) =>
-    Promise<Pick<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>, 'controller' | 'dispose'>>) {
+    Promise<Pick<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>, 'controller' | 'dispose'>>,
+  readApps: () => readonly OpenApp[] = () => [{ id: 'app', label: 'Studio Mac' }]) {
   const delivered: unknown[] = [];
+  const deliveredTo: string[] = [];
   const fixture = await open(createClientActionMachineRpcExecutor(() => ({
-    callConnectedClientRpc: async (_method, raw, options) => {
+    callConnectedClientRpc: async (method, raw, options) => {
+      // Home's own choice among the Apps that are open right now.
+      const { selectRpcTarget } = await import('../../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
+      const selected = selectRpcTarget({ answeringClient: options.answeringClient, targets: readApps().map(app => ({ id: app.id,
+        data: { rpcDeviceLabel: app.label, ...(app.focusedAt === undefined ? {} : { uiLastFocusedAt: app.focusedAt }) },
+        timeout: () => ({ emitWithAck: async () => undefined }) })) });
+      if (selected.type === 'ambiguous') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_AMBIGUOUS, answeringClients: selected.clients };
+      if (selected.type !== 'target') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+      const answered = { answeringClientId: selected.target.id, ...(selected.clients ? { answeringClients: selected.clients } : {}) };
+      if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) return { ok: true, result: { v: 1, sessionId: null }, ...answered };
       const request = UiContributedActionExecuteRequestV1Schema.parse(raw);
       delivered.push({ action: request.action, input: request.input });
+      deliveredTo.push(selected.target.id);
       options.onIssued();
-      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse(respond(request.input)) };
+      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse(respond(request.input)), ...answered };
     },
   })));
   let stored: TargetActionApprovalRequestV1 | undefined;
@@ -322,8 +338,8 @@ async function profileAskHarness(action: Readonly<{ pluginId: string; localId: s
     }),
   });
   return {
-    delivered, readStored: () => stored,
-    invoke: (input: unknown) => executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, {
+    delivered, deliveredTo, readStored: () => stored,
+    invoke: (input: unknown, clientId?: string) => executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input, ...(clientId ? { clientId } : {}) }, {
       surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
       actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
       runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
@@ -387,6 +403,53 @@ it.each([
     } else {
       expect(await pending).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
       expect(h.delivered).toEqual([]);
+    }
+  } finally { await h.dispose(); }
+});
+
+it.each([
+  { name: 'runs in the App chosen before asking, though the person approves on another', approveOn: 'phone' },
+  { name: 'runs nothing when that App has gone, and names it', approveOn: 'phone', gone: true },
+  { name: 'runs in the App the agent named', clientId: 'phone' },
+  { name: 'asks nobody when it is unclear which App', unused: true, refusal: 'client_ambiguous' },
+  { name: 'asks nobody when no App is open', closed: true, refusal: 'plugin_action_client_target_unavailable' },
+])('$name', async scenario => {
+  const action = { pluginId: WORKBENCH_MANIFEST.id, localId: 'ui/open' };
+  let apps: readonly OpenApp[] = 'closed' in scenario ? [] : 'unused' in scenario
+    ? [{ id: 'desktop', label: 'Studio Mac' }, { id: 'phone', label: 'Pixel 9' }]
+    : [{ id: 'desktop', label: 'Studio Mac', focusedAt: 2 }, { id: 'phone', label: 'Pixel 9', focusedAt: 1 }];
+  const h = await profileAskHarness(action, () => ({ ok: true, result: { status: 'opened', subPath: '' } }), executeClientAction =>
+    createAdmittedPluginRuntimeFixture({ runtimeOptions: { contributes: createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: {
+      loadedPlugins: loadCurrentBundledPluginLocatorResult().loadedPlugins.filter(plugin => plugin.pluginId === action.pluginId), diagnosticsByPluginId: {},
+    }, provenance: 'first_party' })), pluginIds: [action.pluginId], executeClientAction, ...machineOrigin } }), () => apps);
+  try {
+    const pending = h.invoke({}, scenario.clientId);
+    if (scenario.refusal) {
+      expect(await pending).toMatchObject({ ok: false, errorCode: scenario.refusal });
+      expect({ stored: h.readStored(), deliveredTo: h.deliveredTo }).toEqual({ stored: undefined, deliveredTo: [] });
+      return;
+    }
+    await h.untilAsked(pending);
+    const chosen = scenario.clientId ? { id: 'phone', deviceLabel: 'Pixel 9' } : { id: 'desktop', deviceLabel: 'Studio Mac' };
+    const asked = h.readStored();
+    if (!asked) throw new Error('Missing approval');
+    expect(asked.answeringApp).toEqual(chosen);
+    expect(describeApprovalRequestFields(asked).rows).toContainEqual({ kind: 'value', path: 'answeringApp', title: 'App', value: chosen.deviceLabel });
+    // Opening the phone to approve makes it the App used last.
+    if (scenario.approveOn) apps = apps.map(app => app.id === scenario.approveOn ? { ...app, focusedAt: 3 } : app);
+    // A reload gives an App a new address.
+    if (scenario.gone) apps = apps.map(app => app.id === chosen.id ? { ...app, id: 'desktop-after-reload' } : app);
+    await h.decide('approve');
+    const result = await pending;
+    if (scenario.gone) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'client_not_available', error: expect.stringContaining('Studio Mac') });
+      expect(h.deliveredTo).toEqual([]);
+      const execution = h.readStored()?.execution;
+      expect(execution).toMatchObject({ ok: false, errorCode: 'client_not_available', effectAttempted: false });
+      expect(execution?.error).toBe('client_not_available');
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      expect(h.deliveredTo).toEqual([chosen.id]);
     }
   } finally { await h.dispose(); }
 });

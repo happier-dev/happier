@@ -53,7 +53,7 @@ import {
   useProjectCommandApprovalTitle,
 } from './ProjectCommandApprovalFacts';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from './approvalRequestTitle';
-import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from './approvalStatusLabel';
+import { formatApprovalStatusLabel, resolveApprovalDisplayStatus, resolveTargetApprovalDisplayStatus } from './approvalStatusLabel';
 import { WorkspaceSyncConflictDetailsView } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
 import { describeApprovalRequestFields, resolveApprovalRequestApproveAdmission } from './approvalFieldValues';
 import { ApprovalPreviewSummary } from './ApprovalPreviewCard';
@@ -203,7 +203,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   ), [parsed]);
   const settledDisplayStatus = React.useMemo(() => parsed?.kind === 'built_in'
     ? resolveApprovalDisplayStatus(parsed.request, builtInExecutionFailure)
-    : parsed?.request.status, [parsed, builtInExecutionFailure]);
+    : parsed ? resolveTargetApprovalDisplayStatus(parsed.request) : undefined, [parsed, builtInExecutionFailure]);
   const completionHandledRef = React.useRef(false);
   React.useEffect(() => {
     if (completionHandledRef.current || settledDisplayStatus !== 'executed' || !props.completionHref) return;

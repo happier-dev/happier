@@ -10,6 +10,7 @@ import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testin
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
+import { selectRpcTarget } from '../../../../server/sources/app/api/socket/rpc/rpcTargetSelection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -24,7 +25,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionExecution
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionActionIdV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
+import { createClientActionReverseDispatcher, type ClientActionMachineRpc } from '@/session/actions/clientActionReverseDispatch';
 import { executeAdmittedClientActionChild } from '@/session/actions/admittedClientActionChildren';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -80,6 +81,7 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemon
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from './sessionBridgeAuthorization';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import * as installationStore from '@/daemon/identity/store';
@@ -197,7 +199,7 @@ beforeAll(async () => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 afterAll(() => vi.unstubAllEnvs());
 
-async function admittedClientActionFixture() {
+async function admittedClientActionFixture(callConnectedClientRpc?: ClientActionMachineRpc['callConnectedClientRpc']) {
   let effects = 0;
   const bundled = loadCurrentBundledPluginLocatorResult();
   const contributes = createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: {
@@ -208,12 +210,12 @@ async function admittedClientActionFixture() {
     hasConnectedClientRpcHandler: () => true,
     // Only the answering UI socket is substituted. Its public ingress schema,
     // Machine-side source admission, descriptor and invocation remain real.
-    callConnectedClientRpc: async (_method, raw, options) => {
+    callConnectedClientRpc: callConnectedClientRpc ?? (async (_method, raw, options) => {
       UiContributedActionExecuteRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       options.onIssued();
       effects++;
       return { ok: true, result: { ok: true, result: { v: 1, kind: 'createTask', draftId: 'client-draft' } } };
-    },
+    }),
   }));
   const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
     contributes, pluginIds: [triageManifest.id], executeClientAction,
@@ -1878,6 +1880,80 @@ it.each([
         ? { ok: true, result: { v: 1, kind: 'createTask', draftId: 'client-draft' } }
         : { ok: false, errorCode: 'client_not_available', error: expect.stringContaining('Session owner') });
       expect(clientAction.effects()).toBe(delivered ? 1 : 0);
+    } finally {
+      await runtime.mcp.close(); await daemon.close(); await clientAction.runtime.dispose(); await f.close();
+      process.env = previousEnv; reloadConfiguration();
+    }
+  });
+});
+
+it('sends an Agent\u2019s plugin Action to the App a built-in screen Action would reach, and lets the Agent name another', async () => {
+  await withTempDir('two-open-apps-', async homeDir => {
+    const previousEnv = process.env;
+    process.env = { ...previousEnv, HAPPIER_HOME_DIR: homeDir };
+    reloadConfiguration();
+    const delivered: string[] = [];
+    let focused: Readonly<{ phone?: number; computer?: number }> = {};
+    // Home's real selection over two connected Apps: the phone shows this Session, the computer another page.
+    const callConnectedClientRpc: ClientActionMachineRpc['callConnectedClientRpc'] = async (method, _raw, options) => {
+      const app = (id: 'phone' | 'computer', deviceLabel: string, uiSessionIds: string[]) => ({ id,
+        data: { rpcDeviceLabel: deviceLabel, uiSessionIds, ...(focused[id] === undefined ? {} : { uiLastFocusedAt: focused[id] }) },
+        timeout: () => ({ emitWithAck: async () => undefined }) });
+      const selected = selectRpcTarget({ answeringClient: options.answeringClient,
+        targets: [app('phone', 'Phone', [sessionId]), app('computer', 'Computer', ['another-session'])] });
+      if (selected.type === 'ambiguous') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_AMBIGUOUS, answeringClients: selected.clients };
+      if (selected.type !== 'target') return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+      options.onIssued();
+      delivered.push(selected.target.id);
+      return { ok: true, result: method === RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE ? { ok: true, result: { v: 1, kind: 'createTask', draftId: 'draft' } }
+        : { v: 1, execution: { ok: true, result: { navigation: { area: 'settings', screen: 'usage' }, commands: [] } } } };
+    };
+    const clientAction = await admittedClientActionFixture(callConnectedClientRpc);
+    const f = await fixture(1, undefined, false, false, true, clientAction);
+    installClientMachineControlHttp(clientAction);
+    const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
+      capabilities: { serverIdentity: { serverIdentityId: storage.state.homeId } } });
+    vi.stubGlobal('fetch', async () => Response.json(features));
+    const witness = { ...f.operation('action.invoke', {}).witness, turnId: 'two-app-turn',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' },
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'owner-turn',
+        requester: { serverId, accountId: storage.account.id }, persona: { serverId, sessionId }, origin: null }) };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      execute: operation => f.execute(operation, { sessionId, isCurrent: async () => true }) });
+    const runtime = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }),
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }), updateMetadata() {},
+      getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0, getPermissionMode: () => 'default',
+      getActiveTurnAdmissionWitness: () => witness, getActiveTurnPermissionWitness: () => witness,
+    }, { credentials: f.credentials, actionsSettingsProvider: f.actionsSettingsProvider, pluginToolCatalog: [] });
+    const builtIn = createClientActionReverseDispatcher(() => ({ hasConnectedClientRpcHandler: () => true, callConnectedClientRpc }));
+    const plugin = (extra: Readonly<Record<string, unknown>> = {}) => runtime.executeTool({ toolName: 'action_execute', args: {
+      actionId: 'action.invoke', input: { action: clientAction.action, input: {}, ...extra } } });
+    const screen = () => builtIn({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent', authority: 'account_automation',
+      defaultSessionId: sessionId, actionCaller: witness.agentStartCaller, runtimeAccountId: storage.account.id,
+      actionRequestAttributionV1: witness.actionRequestAttributionV1 } });
+    try {
+      // Both follow the App the person used last, even when only the other one shows the Session.
+      focused = { phone: 1, computer: 2 };
+      expect(await screen()).toMatchObject({ ok: true });
+      expect(await plugin()).toMatchObject({ ok: true });
+      focused = { phone: 3, computer: 2 };
+      expect(await screen()).toMatchObject({ ok: true });
+      expect(await plugin()).toMatchObject({ ok: true });
+      expect(delivered.splice(0)).toEqual(['computer', 'computer', 'phone', 'phone']);
+      // Neither was used since it connected: both ask which App, and the Agent can answer with one it was given.
+      focused = {};
+      const choice = { ok: false, errorCode: 'client_ambiguous', details: { recovery: { kind: 'choose_client', inputField: 'clientId' },
+        clients: [{ id: 'computer', deviceLabel: 'Computer' }, { id: 'phone', deviceLabel: 'Phone' }] } };
+      expect(await screen()).toMatchObject(choice);
+      const asked = await plugin();
+      expect(asked, JSON.stringify(asked)).toMatchObject(choice);
+      expect(await runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: `${clientAction.action.pluginId}/actions/${clientAction.action.localId}`, input: {} } })).toMatchObject(choice);
+      expect(delivered).toEqual([]);
+      const named = await plugin({ clientId: 'phone' });
+      expect(named, JSON.stringify(named)).toMatchObject({ ok: true });
+      expect(delivered).toEqual(['phone']);
     } finally {
       await runtime.mcp.close(); await daemon.close(); await clientAction.runtime.dispose(); await f.close();
       process.env = previousEnv; reloadConfiguration();

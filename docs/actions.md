@@ -7858,8 +7858,11 @@ nobody spoke them, so it is not evidence.
 Wakes from followed work and from `session.wake.schedule` name no requester yet, so an
 App Action in such a turn is refused until the owner sends a message.
 When only the Session's or Workflow's approval profile asks, the App cannot know it. The
-daemon then raises the ordinary live approval, holds the call while the person decides, and
-sends it to the App after they approve. An Ask from the Account's own settings stays with the App.
+daemon first has Home choose the App, by the rule that would deliver the call, so opening another
+App to approve can't move it. The live approval names that App (`answeringApp`), and the call goes
+only there. If that App has disconnected, nothing runs and the caller hears which App was missing;
+a reload counts, because an App's address ends with its connection. With no App open, or an unclear
+choice, nobody is asked. The receipt keeps success or the error code, and whether anything started. An Ask from the Account's own settings stays with the App.
 The root invocation's approval-origin record does not make it a daemon replay:
 the answering app rechecks the declared caller surface, current plugin occurrence,
 Action settings and required approval before running the client handler. Plugin

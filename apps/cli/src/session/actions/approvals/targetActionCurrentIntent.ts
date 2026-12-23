@@ -69,6 +69,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
     ...(action.accountId ? { accountId: action.accountId } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {}),
+    ...(currentIntent.answeringApp ? { answeringApp: currentIntent.answeringApp } : {}),
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,

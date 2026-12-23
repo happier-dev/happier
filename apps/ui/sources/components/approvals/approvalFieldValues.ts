@@ -9,6 +9,7 @@ import {
     type ApprovalRequestApproveAdmission,
     type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
+import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -180,6 +181,13 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
 
+/** A contributed Action's App row: the host's own word, and a device that gave no name is said to be unknown. */
+function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    return presentation.rows.some(row => row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH) ? { ...presentation,
+        rows: presentation.rows.map(row => row.kind === 'value' && row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH
+            ? { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') } : row) } : presentation;
+}
+
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
@@ -201,7 +209,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     });
     const localized = 'actionId' in input && typeof input.actionId === 'string'
         ? localizeHostApprovalFieldTitles(input.actionId, presentation)
-        : presentation;
+        : localizeAnsweringApp(presentation);
     return presentTriggerUpdateAutomationName(localized, automationName);
 }
 
@@ -216,7 +224,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
         formatFieldChoice,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
-    if (!('actionId' in request)) return admission;
+    if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };
     const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
     return presentation === admission.presentation ? admission : { ...admission, presentation };
 }

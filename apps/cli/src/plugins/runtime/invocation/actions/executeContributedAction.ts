@@ -101,12 +101,16 @@ export type PluginActionExecutionAttempt = Readonly<
   | { matched: true; result: PluginActionExecutorResult }
 >;
 
+/** The connected App that an approval was asked for. Its id ends when that App disconnects. */
+export type ChosenAnsweringApp = NonNullable<TargetActionCurrentIntentRequest['answeringApp']>;
+
 export type ClientContributedActionExecutor = (
   request: UiContributedActionExecuteRequestV1,
   options: Readonly<{ signal?: AbortSignal; clientId?: string; principalAccountId?: string; selectAccountClientCustody?: true;
     /** Origin policy runs after the existing Account/client occurrence selection, before sending. */
     admitDispatch?: (accountDeclaration: PluginActionContributionV2 | undefined,
-      dispatch: () => Promise<PluginActionExecutorResult>) => Promise<PluginActionExecutorResult> }>,
+      dispatch: (approvedFor?: ChosenAnsweringApp) => Promise<PluginActionExecutorResult>,
+      chooseApp: () => Promise<Readonly<{ app: ChosenAnsweringApp } | { refusal: PluginActionExecutorResult }>>) => Promise<PluginActionExecutorResult> }>,
 ) => Promise<PluginActionExecutorResult>;
 
 type PluginActionExecutionRegistry = ResolvedContributionRegistry | ResolvedExecutablePluginRuntimeRegistry;
@@ -967,7 +971,7 @@ export async function executeContributedAction(params: Readonly<{
       || params.approvalContext?.newSessionApprovalProfileId !== undefined;
     return { matched: true, result: await runtimeRegistry.executeClientAction(request.data, {
       ...(hasOriginProfile && resolveContributedApproval ? {
-        admitDispatch: async (accountDeclaration, dispatch) => {
+        admitDispatch: async (accountDeclaration, dispatch, chooseApp) => {
           const definition = accountDeclaration ? toActionDefinition(accountDeclaration) : action.definition;
           const actionInput = request.data.input;
           // The App's executable parser runs after dispatch. Only a declaration
@@ -984,6 +988,9 @@ export async function executeContributedAction(params: Readonly<{
           if (!requestCurrentIntent || !sourceCustody || !declaration) return actionHandlerNotStartedFailure(
             'plugin_action_current_intent_unavailable', 'Client Action requires approval on its invoking host');
           approvalProfileSource = approval.routing.approvalProfileSource;
+          // Approving can itself change which App was used last, so the App is fixed before the person is asked.
+          const chosen = await chooseApp();
+          if ('refusal' in chosen) return chosen.refusal;
           const secretInputs = readTargetActionSecretInputs(declaration);
           let settled: PluginActionExecutorResult | undefined;
           const asked = await createTargetActionExecutor({
@@ -1002,13 +1009,14 @@ export async function executeContributedAction(params: Readonly<{
               resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
             resolveHostBinding: async resolved => ({ action: resolved,
               serviceBinding: createUnavailablePluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) }),
-            requestCurrentIntent,
+            requestCurrentIntent: request => requestCurrentIntent({ ...request, answeringApp: chosen.app }),
             invoke: async () => {
-              settled = await dispatch();
+              settled = await dispatch(chosen.app);
               // What the App answers is the person's own data (a draft's SQL, a value in an error). It goes to the
-              // caller; the approval's stored receipt gets only success or the error code.
+              // caller; the approval's stored receipt gets only success, or the error code and whether anything started.
               return settled.ok ? { status: 'executed', value: null }
-                : { status: 'failed', code: settled.errorCode, message: settled.errorCode };
+                : { status: 'failed', code: settled.errorCode, message: settled.errorCode,
+                  ...(settled.actionHandlerInvocation ? { actionHandlerInvocation: settled.actionHandlerInvocation } : {}) };
             },
             hostConsumesExecutedValue: true,
           }).execute({ pluginId, localId: definition.id, input: actionInput, surface: invocationSurface,
