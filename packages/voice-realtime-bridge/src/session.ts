@@ -638,7 +638,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               send('error', { error: { code: 'voice_audio_input_unavailable' } });
               return;
             }
-            if ((hasImage || hasAudio) && (active || pendingTools)) {
+            // Settled tools wait only for the next reply, which this turn asks for.
+            const toolsRunning = pendingTools !== undefined && pendingTools.results.size !== pendingTools.calls.length;
+            if ((hasImage || hasAudio) && (active || toolsRunning)) {
               send('error', { error: { code: hasImage ? 'voice_image_turn_started' : 'voice_audio_turn_started' } });
               return;
             }

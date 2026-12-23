@@ -539,6 +539,59 @@ it.each(['user turn', 'matching tool result'] as const)('continues a native Gemi
   }
 });
 
+it('answers the next words with a picture after the person stopped Voice at a tool call', async () => {
+  const requests: string[] = [];
+  const nativeFetch = globalThis.fetch;
+  const leaseId = 'stopped-tool-call';
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.pathname.endsWith('/claim')) return Response.json({ ok: true, reservedSeconds: 30, supportsImageInput: true });
+    if (url.pathname.endsWith('/close')) return Response.json({ ok: true });
+    if (url.pathname.endsWith('/audio/speech')) return new Response(Buffer.from([1, 0]));
+    if (url.hostname !== 'generativelanguage.googleapis.com') return nativeFetch(input, init);
+    requests.push(String(init?.body));
+    const parts = requests.length === 1 ? [{ functionCall: { id: 'click', name: 'action_execute', args: {} } }] : [{ text: 'Going on.' }];
+    return new Response(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2, promptTokensDetails: [
+        { modality: 'TEXT', tokenCount: 3 }, { modality: 'IMAGE', tokenCount: 2 }] } })}\n\n`,
+    { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const bridge = createVoiceRealtimeBridgeFromEnv(fundedGeminiEnv);
+  let socket: WebSocket | undefined;
+  try {
+    bridge.server.listen(0, '127.0.0.1');
+    await once(bridge.server, 'listening');
+    const endpointUrl = `ws://127.0.0.1:${(bridge.server.address() as AddressInfo).port}/v1/realtime`;
+    const token = createHostedRealtimeBridge({ ...env, VOICE_BRIDGE_WS_URL: endpointUrl })!.mintLease(leaseId, new Date(Date.now() + 30_000));
+    const connection = socket = new WebSocket(endpointUrl, { headers: { authorization: `Bearer ${token}` } });
+    const events: Array<{ type: string; error?: unknown; response?: { output: Array<{ call_id: string }> } }> = [];
+    connection.on('message', data => events.push(JSON.parse(String(data))));
+    await once(connection, 'open');
+    const send = (event: object) => connection.send(JSON.stringify(event));
+    const say = (...content: object[]) => {
+      send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content } });
+      send({ type: 'response.create' });
+    };
+    const done = () => events.filter(event => event.type === 'response.done');
+    send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'action_execute', parameters: { type: 'object' } }] } });
+    say({ type: 'input_text', text: 'Place the order.' });
+    await vi.waitFor(() => expect(done()).toHaveLength(1));
+    // The person said "Stop": the call is settled as cancelled and no reply is asked for.
+    send({ type: 'response.cancel' });
+    send({ type: 'conversation.item.create', item: { type: 'function_call_output',
+      call_id: done()[0]!.response!.output[0]!.call_id, output: '{"errorCode":"tool_cancelled"}' } });
+    say({ type: 'input_text', text: 'Continue.' }, { type: 'input_image', image_url: `data:image/png;base64,${voiceImage}` });
+    await vi.waitFor(() => expect(done()).toHaveLength(2));
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    expect(requests[1]).toContain('tool_cancelled');
+    expect(requests[1]).toContain(voiceImage);
+  } finally {
+    socket?.terminate();
+    bridge.close();
+    vi.unstubAllGlobals();
+  }
+});
+
 it.each(['unsigned', 'signed', 'formatted'] as const)('preserves Gemini part boundaries after synthesis abort with %s speech first', async (first) => {
   const firstSentence = 'I can check.';
   const signedSentence = `The signed reply ${'includes the run details '.repeat(15)}and its outcome.`;

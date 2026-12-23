@@ -967,7 +967,8 @@ export function createVoiceConversationController(
             const barrier = attempt.toolBarrier;
             if (!barrier) throw new Error('voice_tool_barrier_unavailable');
             const responseId = event.responseId ?? event.calls[0]?.responseId;
-            if (!responseId || attempt.stoppedResponseIds.has(responseId)) continue;
+            // A stopped reply's calls run nothing, yet the provider waits for their results.
+            if (!responseId) continue;
             const unattributedOrigin = attempt.pendingResponseInput?.origin === 'before_person_input'
               ? 'before_person_input' : unattendedTurnOrigin(attempt);
             const attributedInput = event.responseId === undefined

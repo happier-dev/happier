@@ -2496,6 +2496,39 @@ describe('VoiceConversationController', () => {
     }
   });
 
+  it('settles tool calls that arrive after Stop as cancelled so the conversation can go on', async () => {
+    const fixture = createConnectionFixture('sdk_handle');
+    const submitted = deferred<readonly unknown[]>();
+    const executeCall = vi.fn(async () => ({ ok: true }));
+    const continueResponse = vi.fn(async () => {});
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => [raw as VoiceRealtimeCanonicalEvent] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: () => createRealtimeToolBarrier({
+        classifyCall: () => 'mutation', executeCall, redactResult: value => value,
+        submitResults: async (_id, results) => { submitted.resolve(results); },
+        continueResponse,
+      }),
+    });
+    await controller.start({ controlSessionId: 'late-tools' });
+    try {
+      fixture.emitControl({ type: 'response_created', responseId: 'stopped' });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      controller.stopActiveResponse();
+      fixture.emitControl({ type: 'tool_calls', responseId: 'stopped', calls: [
+        { v: 1, responseId: 'stopped', callId: 'late-call', toolName: 'sendSessionMessage', order: 0, arguments: { message: 'late' } },
+      ] });
+      expect(await submitted.promise).toEqual([expect.objectContaining({ callId: 'late-call', status: 'cancelled' })]);
+      expect(executeCall).not.toHaveBeenCalled();
+      expect(continueResponse).not.toHaveBeenCalled();
+    } finally {
+      await controller.stop();
+    }
+  });
+
   it('keeps the active tool result after Stop without running the remaining tools or continuing the response', async () => {
     const connection = createConnectionFixture();
     const first = {
