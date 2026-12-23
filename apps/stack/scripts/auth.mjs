@@ -30,7 +30,7 @@ import { ensureDir, readTextIfExists } from './utils/fs/ops.mjs';
 import { stackExistsSync } from './utils/stack/stacks.mjs';
 import { checkDaemonStatePingAware, stopLocalDaemon } from './daemon.mjs';
 import { isTty, prompt, promptSelect, withRl } from './utils/cli/wizard.mjs';
-import { configureStackQaCliCompileCache, parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
+import { configureStackCliIdentityCompileCache, parseCliIdentityOrThrow, resolveCliHomeDirForIdentity } from './utils/stack/cli_identities.mjs';
 import {
   getCliHomeDirFromEnvOrDefault,
   getServerLightDataDirFromEnvOrDefault,
@@ -1447,7 +1447,7 @@ async function cmdLogin({ argv, json }) {
   };
   env = applyStackDaemonLifecycleScopeEnv({ env, stackName, cliIdentity: identity });
   env = applyStackActiveServerScopeEnv({ env, stackName, cliIdentity: identity });
-  configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity: identity });
+  configureStackCliIdentityCompileCache({ env, cliHomeDir, cliIdentity: identity });
   const loginEnv = applyStackCredentialScopeEnv({ serverUrl: internalServerUrl, env });
 
   const cliExecutable = await resolveStackAuthCliExecutable({ rootDir, env: loginEnv });

@@ -37,11 +37,16 @@ export function resolveCliHomeDirForIdentity({ cliHomeDir, identity }) {
   return join(identitiesDir, id);
 }
 
-export function configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity = env.HAPPIER_STACK_CLI_IDENTITY }) {
+/**
+ * Named CLI identities of any Stack on a POSIX host share one UID-scoped V8
+ * compile cache instead of filling one per identity Home. The env and directory
+ * names predate non-QA Stacks; the CLI consumer and reclaimToolCaches read them.
+ */
+export function configureStackCliIdentityCompileCache({ env, cliHomeDir, cliIdentity = env.HAPPIER_STACK_CLI_IDENTITY }) {
   const uid = process.getuid?.();
   const identity = String(cliIdentity ?? '').trim();
   delete env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR;
-  if (process.platform === 'win32' || uid === undefined || !env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim()) return;
+  if (process.platform === 'win32' || uid === undefined) return;
   if (!cliHomeDir || !identity || identity === 'default' || basename(cliHomeDir) !== identity
       || basename(dirname(cliHomeDir)) !== 'cli-identities') return;
   env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR = join(

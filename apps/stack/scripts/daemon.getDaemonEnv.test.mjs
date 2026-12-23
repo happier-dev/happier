@@ -50,11 +50,10 @@ test('getDaemonEnv leaves installed launch PATH and command publication unchange
   await assert.rejects(access(fixture.path('cli', 'source-runtime', 'bin')), { code: 'ENOENT' });
 });
 
-test('named QA daemon CLI commands share the host cache without enabling it at Node startup',
+test('named daemon CLI commands share the host cache on a Stack without QA targets, without enabling it at Node startup',
   { skip: process.platform === 'win32' }, async t => {
     const fixture = await createTempFixture(t);
     const baseEnv = {
-      HAPPIER_STACK_QA_DAEMON_TARGETS: 'fixture-target',
       HAPPIER_STACK_CANONICAL_HOME_DIR: fixture.path('canonical-home'),
     };
     const env = await getDaemonEnv({

@@ -504,7 +504,7 @@ test('stack happier keeps recorded local daemon placement despite a configured r
   assert.equal(result.stdout.trim(), 'LOCAL CLI');
 });
 
-test('two named QA identities on one CLI tree write their compilation cache once', { skip: process.platform === 'win32' }, async (t) => {
+test('two named identities on one CLI tree write their compilation cache once, on a Stack without QA targets', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createStackHappierCliCommandFixture(t, {
     prefix: 'hstack-qa-compile-cache-',
     stackName: 'agent-qa-compile-cache',
@@ -520,7 +520,6 @@ flushCompileCache();
 console.log(JSON.stringify({ home: process.env.HAPPIER_HOME_DIR, dir: getCompileCacheDir() }));
 `,
   });
-  await appendFile(fixture.envPath, 'HAPPIER_STACK_QA_DAEMON_TARGETS=fixture-target\n');
   const sourceModule = fixture.path('cache-fixture.mjs');
   await writeFile(sourceModule, 'export const fixture = 123;\n');
   const canonicalHome = fixture.path('canonical-home');
