@@ -241,6 +241,11 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                     : {}),
                 ...(request.replaySummaryRunner ? { replaySummaryRunner: request.replaySummaryRunner } : {}),
             }, { actionRequestId: requestId });
+            if (!action.ok && action.errorCode === 'approval_canceled') {
+                // The person declined their own review: nothing failed, so the choices simply return.
+                applyPhase({ type: 'choosing' });
+                return;
+            }
             if (!action.ok && action.errorCode === 'action_disabled') {
                 if (mountedRef.current) setFailure({ route, kind: 'error', message: null,
                     actionFailure: { ...action, requestId: action.requestId ?? requestId } });
