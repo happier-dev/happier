@@ -2960,7 +2960,7 @@ export const ja: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "ドキュメント", audience: "公開対象", anonymous: "リンクを知っている全員", signedIn: "ログイン済みの閲覧者", consent: "同意を求める", networkOff: "ネットワークアクセスを無効にする", preserveExisting: "既存の公開を維持する" },
-    projectFields: { project: "プロジェクト", yourDefaults: "あなたの既定値", sharedDefaults: "共有の既定値", profileNotSet: "ここでは設定しません。以前ここでプロファイルを設定していた場合は削除されます。", profileEachAccount: "各自のアカウント設定" },
+    projectFields: { project: "プロジェクト", checkout: "ワークツリー", yourDefaults: "あなたの既定値", sharedDefaults: "共有の既定値", profileNotSet: "ここでは設定しません。以前ここでプロファイルを設定していた場合は削除されます。", profileEachAccount: "各自のアカウント設定" },
     defaultsFields: { thenAccount: "その後は各自のアカウント設定が適用されます。", thenHome: "その後は Home の既定値、なければ各自のアカウント設定が適用されます。", thenTeam: "その後は別のグループ、チーム、Home のいずれかの既定値、なければ各自のアカウント設定が適用されます。", unlistedGroups: "ここに記載のないグループは、承認プロファイルを含むすべての既定値を失います。", others: "その他の既定値", othersRemoved: "ここに記載のないものは、権限モードやマシンも含めてすべて削除されます。" },
     requesterRunsAs: "実行アカウント",
     requesterWritesWith: "書き込みに使用",
@@ -3086,6 +3086,7 @@ export const ja: TranslationStructure = {
     currentEnvironmentRevision: "現在の環境リビジョン",
     remedy: "復旧方法",
   },
+    cleared: "クリア済み",
     clearsField: ({ field }: { field: string }) => `${field}をクリア`,
     confidentialSupplied: "指定済み（非表示）",
     linkRemoved: "このリンクはもう存在しません",

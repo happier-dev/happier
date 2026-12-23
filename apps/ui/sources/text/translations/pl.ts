@@ -2811,7 +2811,7 @@ export const pl: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Dokument", audience: "Odbiorcy", anonymous: "Każdy z linkiem", signedIn: "Zalogowane osoby", consent: "Wymagaj zgody", networkOff: "Wyłącz dostęp do sieci", preserveExisting: "Zachowaj istniejącą publikację" },
-    projectFields: { project: "Projekt", yourDefaults: "Twoje ustawienia domyślne", sharedDefaults: "Wspólne ustawienia domyślne", profileNotSet: "Tutaj nie ustawiono żadnego. Jeśli wcześniej ustawiono tu profil, zostanie usunięty.", profileEachAccount: "Własne ustawienia konta każdej osoby" },
+    projectFields: { project: "Projekt", checkout: "Worktree", yourDefaults: "Twoje ustawienia domyślne", sharedDefaults: "Wspólne ustawienia domyślne", profileNotSet: "Tutaj nie ustawiono żadnego. Jeśli wcześniej ustawiono tu profil, zostanie usunięty.", profileEachAccount: "Własne ustawienia konta każdej osoby" },
     defaultsFields: { thenAccount: "Potem obowiązują własne ustawienia konta każdej osoby.", thenHome: "Potem obowiązuje ustawienie domyślne Home, a jeśli go nie ma, własne ustawienia konta każdej osoby.", thenTeam: "Potem obowiązuje ustawienie domyślne innej grupy, zespołu lub Home, a jeśli go nie ma, własne ustawienia konta każdej osoby.", unlistedGroups: "Każda grupa, której tu nie wymieniono, traci wszystkie swoje ustawienia domyślne, w tym profil zatwierdzania.", others: "Pozostałe ustawienia domyślne", othersRemoved: "Wszystko, czego tu nie wymieniono, zostanie usunięte, w tym tryby uprawnień i maszyna." },
     requesterRunsAs: "Wykonuje jako",
     requesterWritesWith: "Zapisuje przy użyciu",
@@ -2937,6 +2937,7 @@ export const pl: TranslationStructure = {
     currentEnvironmentRevision: "Bieżąca wersja środowiska",
     remedy: "Odzyskiwanie",
   },
+    cleared: "Wyczyszczone",
     clearsField: ({ field }: { field: string }) => `Czyści ${field}`,
     confidentialSupplied: "Podano i ukryto",
     linkRemoved: "To łącze już nie istnieje",

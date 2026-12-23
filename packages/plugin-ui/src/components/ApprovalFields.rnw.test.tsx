@@ -152,6 +152,22 @@ describe('public ApprovalFields', () => {
   });
 });
 
+describe('HappierApprovalFields grouped facts', () => {
+  it.each(['card', 'page'] as const)('%s table: reads a grouped fact beneath its label, never in a narrow column beside it (VC 64)', (density) => {
+    const mounted = mount(<HappierApprovalFields testID="fields" density={density} rows={[rows[0], rows[1]]} />);
+    try {
+      const value = mounted.container.querySelector('[data-testid="fields.row:keep"]') as HTMLElement;
+      const grouped = mounted.container.querySelector('[data-testid="fields.row:wake"]') as HTMLElement;
+      // A one-line value keeps its label beside it; a group's own labels would squeeze that column at 390 px.
+      expect(getComputedStyle(value).flexDirection).toBe('row');
+      expect(getComputedStyle(grouped).flexDirection).not.toBe('row');
+      expect(grouped.textContent).toBe('WakeOnMessageYes');
+    } finally {
+      mounted.unmount();
+    }
+  });
+});
+
 describe('HappierApprovalFields page density', () => {
   it('lays a short facts list on the page: label beside value on the compact key column, without the card inset', () => {
     const mounted = mount(

@@ -1365,6 +1365,8 @@ it.each([
     await screen.unmount();
 });
 
+/** A label and the value read beside it, whatever space the card puts between them. */
+const beside = (label: string, value: string) => new RegExp(`${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
 const PROJECT_DEFAULTS_REPLACEMENTS = [
     { name: 'cleared', defaults: null },
     { name: 'emptied', defaults: {} },
@@ -1391,7 +1393,13 @@ it.each(PROJECT_DEFAULTS_REPLACEMENTS.flatMap(({ name, defaults }) => [
         expect(text.indexOf(notSet)).toBeLessThan(text.indexOf(fold));
         // The profile reads first in its group: a long Source name can't push it down.
         if (request.actionId === 'projects.sources.update') expect(text.indexOf(notSet)).toBeLessThan(text.indexOf('A long Source name'));
-        if (defaults === null) expect(text).toContain(t('approvals.clearsField', { field: group() }));
+        // The group label names what it clears; its value says only that (VC 64: "Clears Your defaults" said it twice).
+        if (defaults === null) expect(text).toMatch(beside(group(), t('approvals.cleared')));
+        // The checkout choice reads in the worktree picker's own words, never as its stored value.
+        if (defaults !== null && 'preferredLocalCheckout' in defaults) {
+            expect(text).toMatch(beside(t('approvals.projectFields.checkout'), t('newSession.checkout.useOwnWorktree')));
+            expect(text).not.toContain('own_worktree');
+        }
         expect(text).not.toMatch(/approvals\.projectFields\./);
         await screen.unmount();
     }

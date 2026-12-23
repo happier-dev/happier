@@ -3015,7 +3015,7 @@ export const pt: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Público", anonymous: "Qualquer pessoa com o link", signedIn: "Pessoas com sessão iniciada", consent: "Exigir consentimento", networkOff: "Desativar acesso à rede", preserveExisting: "Manter publicação existente" },
-    projectFields: { project: "Projeto", yourDefaults: "Os seus padrões", sharedDefaults: "Padrões partilhados", profileNotSet: "Nenhum definido aqui. Se antes foi definido um perfil aqui, é removido.", profileEachAccount: "As definições da conta de cada pessoa" },
+    projectFields: { project: "Projeto", checkout: "Worktree", yourDefaults: "Os seus padrões", sharedDefaults: "Padrões partilhados", profileNotSet: "Nenhum definido aqui. Se antes foi definido um perfil aqui, é removido.", profileEachAccount: "As definições da conta de cada pessoa" },
     defaultsFields: { thenAccount: "Depois aplicam-se as definições da conta de cada pessoa.", thenHome: "Depois aplica-se a predefinição da Home ou, se não houver, as definições da conta de cada pessoa.", thenTeam: "Depois aplica-se uma predefinição de outro grupo, da equipa ou da Home ou, se não houver, as definições da conta de cada pessoa.", unlistedGroups: "Qualquer grupo que não esteja listado aqui perde todas as suas predefinições, incluindo o perfil de aprovação.", others: "Outras predefinições", othersRemoved: "Tudo o que não esteja listado aqui é removido, incluindo os modos de permissões e a máquina." },
     requesterRunsAs: "Executa como",
     requesterWritesWith: "Escreve com",
@@ -3141,6 +3141,7 @@ export const pt: TranslationStructure = {
     currentEnvironmentRevision: "Revisão atual do ambiente",
     remedy: "Recuperação",
   },
+    cleared: "Limpo",
     clearsField: ({ field }: { field: string }) => `Limpa ${field}`,
     confidentialSupplied: "Fornecido e mantido oculto",
     linkRemoved: "Esta ligação já não existe",

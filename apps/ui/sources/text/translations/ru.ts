@@ -2812,7 +2812,7 @@ export const ru: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Документ", audience: "Аудитория", anonymous: "Все, у кого есть ссылка", signedIn: "Вошедшие пользователи", consent: "Запрашивать согласие", networkOff: "Отключить доступ к сети", preserveExisting: "Сохранить существующую публикацию" },
-    projectFields: { project: "Проект", yourDefaults: "Ваши настройки по умолчанию", sharedDefaults: "Общие настройки по умолчанию", profileNotSet: "Здесь не задан. Если ранее здесь был задан профиль, он будет удалён.", profileEachAccount: "Собственные настройки аккаунта каждого" },
+    projectFields: { project: "Проект", checkout: "Worktree", yourDefaults: "Ваши настройки по умолчанию", sharedDefaults: "Общие настройки по умолчанию", profileNotSet: "Здесь не задан. Если ранее здесь был задан профиль, он будет удалён.", profileEachAccount: "Собственные настройки аккаунта каждого" },
     defaultsFields: { thenAccount: "Затем действуют собственные настройки аккаунта каждого.", thenHome: "Затем действует настройка по умолчанию для Home, а если её нет — собственные настройки аккаунта каждого.", thenTeam: "Затем действует настройка по умолчанию другой группы, команды или Home, а если её нет — собственные настройки аккаунта каждого.", unlistedGroups: "Любая группа, не указанная здесь, теряет все свои настройки по умолчанию, включая профиль одобрения.", others: "Другие настройки по умолчанию", othersRemoved: "Всё, что здесь не указано, будет удалено, включая режимы разрешений и машину." },
     requesterRunsAs: "Выполняется от имени",
     requesterWritesWith: "Запись с помощью",
@@ -2938,6 +2938,7 @@ export const ru: TranslationStructure = {
     currentEnvironmentRevision: "Текущая ревизия окружения",
     remedy: "Восстановление",
   },
+    cleared: "Очищено",
     clearsField: ({ field }: { field: string }) => `Очищает ${field}`,
     confidentialSupplied: "Указано и скрыто",
     linkRemoved: "Эта связь больше не существует",

@@ -50,6 +50,11 @@ function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescrip
         if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
         if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
     }
+    // The worktree picker's own words for the checkout a new Session starts in.
+    if (key === 'preferredLocalCheckout') {
+        if (value === 'own_worktree') return { label: t('newSession.checkout.useOwnWorktree') };
+        if (value === 'same_folder') return { label: t('newSession.checkout.noWorktree') };
+    }
     return null;
 }
 

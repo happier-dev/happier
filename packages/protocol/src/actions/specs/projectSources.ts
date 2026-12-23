@@ -202,7 +202,8 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
         { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true },
         { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true },
         { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
-        { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' }] },
+        { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
+        { path: 'patch.sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' }] },
     },
   },
   {

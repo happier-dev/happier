@@ -2793,7 +2793,7 @@ export const it: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Documento", audience: "Pubblico", anonymous: "Chiunque abbia il link", signedIn: "Persone con accesso effettuato", consent: "Richiedi consenso", networkOff: "Disattiva accesso alla rete", preserveExisting: "Mantieni pubblicazione esistente" },
-    projectFields: { project: "Progetto", yourDefaults: "I tuoi valori predefiniti", sharedDefaults: "Valori predefiniti condivisi", profileNotSet: "Qui non ne è impostato nessuno. Un eventuale profilo impostato qui in precedenza viene rimosso.", profileEachAccount: "Le impostazioni dell’account di ciascuno" },
+    projectFields: { project: "Progetto", checkout: "Worktree", yourDefaults: "I tuoi valori predefiniti", sharedDefaults: "Valori predefiniti condivisi", profileNotSet: "Qui non ne è impostato nessuno. Un eventuale profilo impostato qui in precedenza viene rimosso.", profileEachAccount: "Le impostazioni dell’account di ciascuno" },
     defaultsFields: { thenAccount: "Dopo valgono le impostazioni dell’account di ciascuno.", thenHome: "Dopo vale il predefinito della Home, altrimenti le impostazioni dell’account di ciascuno.", thenTeam: "Dopo vale un predefinito di un altro gruppo, del team o della Home, altrimenti le impostazioni dell’account di ciascuno.", unlistedGroups: "Ogni gruppo non elencato qui perde tutti i suoi predefiniti, incluso il profilo di approvazione.", others: "Altri predefiniti", othersRemoved: "Tutto ciò che non è elencato qui viene rimosso, incluse le modalità permessi e la macchina." },
     requesterRunsAs: "Eseguita come",
     requesterWritesWith: "Scrive con",
@@ -2919,6 +2919,7 @@ export const it: TranslationStructure = {
     currentEnvironmentRevision: "Revisione attuale dell’ambiente",
     remedy: "Ripristino",
   },
+    cleared: "Cancellato",
     clearsField: ({ field }: { field: string }) => `Cancella ${field}`,
     confidentialSupplied: "Fornito e mantenuto nascosto",
     linkRemoved: "Questo collegamento non esiste più",

@@ -652,6 +652,8 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
                 value: entry.homeSetting?.cleared ? t('homeSettings.row.notSet')
                     : entry.value === null ? null
                     : governance && isGovernancePrincipal(entry.reference) ? t('common.unavailable')
+                    // Its group label already names what it clears.
+                    : entry.valueFormat === 'clear' ? t('approvals.cleared')
                     : literalApprovalValue({ ...entry, value: entry.value }, readApprovalFieldLabel(entry.label)),
                 ...(entry.reference ? { source: { reference: scopeApprovalReferenceToHome(entry.reference, serverId, homeAlias), serverId, exactRead: false } } : {}),
             };

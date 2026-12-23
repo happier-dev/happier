@@ -2589,7 +2589,7 @@ export const de: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Dokument", audience: "Zielgruppe", anonymous: "Alle mit dem Link", signedIn: "Angemeldete Personen", consent: "Einwilligung verlangen", networkOff: "Netzwerkzugriff deaktivieren", preserveExisting: "Bestehende Veröffentlichung behalten" },
-    projectFields: { project: "Projekt", yourDefaults: "Deine Standards", sharedDefaults: "Gemeinsame Standards", profileNotSet: "Hier ist keins festgelegt. Falls hier zuvor ein Profil festgelegt war, wird es entfernt.", profileEachAccount: "Die eigenen Kontoeinstellungen jeder Person" },
+    projectFields: { project: "Projekt", checkout: "Worktree", yourDefaults: "Deine Standards", sharedDefaults: "Gemeinsame Standards", profileNotSet: "Hier ist keins festgelegt. Falls hier zuvor ein Profil festgelegt war, wird es entfernt.", profileEachAccount: "Die eigenen Kontoeinstellungen jeder Person" },
     defaultsFields: { thenAccount: "Danach gelten die eigenen Kontoeinstellungen jeder Person.", thenHome: "Danach gilt der Home-Standard, sonst die eigenen Kontoeinstellungen jeder Person.", thenTeam: "Danach gilt ein Standard einer anderen Gruppe, des Teams oder der Home, sonst die eigenen Kontoeinstellungen jeder Person.", unlistedGroups: "Jede Gruppe, die hier nicht aufgeführt ist, verliert alle ihre Standards, auch ihr Freigabeprofil.", others: "Weitere Standards", othersRemoved: "Alles, was hier nicht aufgeführt ist, wird entfernt, auch Berechtigungsmodi und die Maschine." },
     requesterRunsAs: "Ausführung als",
     requesterWritesWith: "Schreibzugriff über",
@@ -2715,6 +2715,7 @@ export const de: TranslationStructure = {
     currentEnvironmentRevision: "Aktuelle Umgebungsrevision",
     remedy: "Wiederherstellung",
   },
+        cleared: "Geleert",
         clearsField: ({ field }: { field: string }) => `Leert ${field}`,
         confidentialSupplied: 'Angegeben und verborgen gehalten',
         linkRemoved: 'Diese Verbindung existiert nicht mehr',
@@ -21557,7 +21558,7 @@ settingsSession: {
             context: "Kontext",
             deployments: "Deployments",
             memory: "Gedächtnis",
-            defaults: "Sitzungsstandards",
+            defaults: "Session-Standards",
             unavailable: "Diese Seite ist für diesen Checkout noch nicht verfügbar.",
         },
         deployments: {

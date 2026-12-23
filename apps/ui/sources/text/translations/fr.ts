@@ -2807,7 +2807,7 @@ export const fr: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Document", audience: "Public", anonymous: "Toute personne avec le lien", signedIn: "Personnes connectées", consent: "Exiger le consentement", networkOff: "Désactiver l’accès réseau", preserveExisting: "Conserver la publication existante" },
-    projectFields: { project: "Projet", yourDefaults: "Vos valeurs par défaut", sharedDefaults: "Valeurs par défaut partagées", profileNotSet: "Aucun n’est défini ici. Un éventuel profil défini ici auparavant est retiré.", profileEachAccount: "Les réglages du compte de chaque personne" },
+    projectFields: { project: "Projet", checkout: "Worktree", yourDefaults: "Vos valeurs par défaut", sharedDefaults: "Valeurs par défaut partagées", profileNotSet: "Aucun n’est défini ici. Un éventuel profil défini ici auparavant est retiré.", profileEachAccount: "Les réglages du compte de chaque personne" },
     defaultsFields: { thenAccount: "Les réglages du compte de chaque personne s’appliquent ensuite.", thenHome: "La valeur par défaut de la Home s’applique ensuite, sinon les réglages du compte de chaque personne.", thenTeam: "Une valeur par défaut d’un autre groupe, de l’équipe ou de la Home s’applique ensuite, sinon les réglages du compte de chaque personne.", unlistedGroups: "Tout groupe absent de cette liste perd toutes ses valeurs par défaut, y compris son profil d’approbation.", others: "Autres valeurs par défaut", othersRemoved: "Tout ce qui n’est pas indiqué ici est retiré, y compris les modes d’autorisation et la machine." },
     requesterRunsAs: "S’exécute en tant que",
     requesterWritesWith: "Écrit avec",
@@ -2933,6 +2933,7 @@ export const fr: TranslationStructure = {
     currentEnvironmentRevision: "Révision actuelle de l’environnement",
     remedy: "Récupération",
   },
+    cleared: "Effacé",
     clearsField: ({ field }: { field: string }) => `Efface ${field}`,
     confidentialSupplied: "Fournie et gardée masquée",
     linkRemoved: "Ce lien n’existe plus",

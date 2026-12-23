@@ -2814,7 +2814,7 @@ export const ca: TranslationStructure = {
 
   approvals: {
     publicLinkFields: { document: "Document", audience: "Públic", anonymous: "Qualsevol persona amb l’enllaç", signedIn: "Persones amb sessió iniciada", consent: "Demana consentiment", networkOff: "Desactiva l’accés a la xarxa", preserveExisting: "Conserva la publicació existent" },
-    projectFields: { project: "Projecte", yourDefaults: "Els teus valors predeterminats", sharedDefaults: "Valors predeterminats compartits", profileNotSet: "Aquí no se'n defineix cap. Si abans s'hi havia definit un perfil, se suprimeix.", profileEachAccount: "La configuració del compte de cada persona" },
+    projectFields: { project: "Projecte", checkout: "Arbre de treball", yourDefaults: "Els teus valors predeterminats", sharedDefaults: "Valors predeterminats compartits", profileNotSet: "Aquí no se'n defineix cap. Si abans s'hi havia definit un perfil, se suprimeix.", profileEachAccount: "La configuració del compte de cada persona" },
     defaultsFields: { thenAccount: "Després s'aplica la configuració del compte de cada persona.", thenHome: "Després s'aplica el valor predeterminat de la Home o, si no n'hi ha, la configuració del compte de cada persona.", thenTeam: "Després s'aplica un valor predeterminat d'un altre grup, de l'equip o de la Home o, si no n'hi ha, la configuració del compte de cada persona.", unlistedGroups: "Qualsevol grup que no surti aquí perd tots els seus valors predeterminats, inclòs el perfil d'aprovació.", others: "Altres valors predeterminats", othersRemoved: "Tot el que no surti aquí se suprimeix, inclosos els modes de permisos i la màquina." },
     requesterRunsAs: "S’executa com",
     requesterWritesWith: "Escriu amb",
@@ -2940,6 +2940,7 @@ export const ca: TranslationStructure = {
     currentEnvironmentRevision: "Revisió actual de l’entorn",
     remedy: "Recuperació",
   },
+        cleared: "Esborrat",
         clearsField: ({ field }: { field: string }) => `Esborra ${field}`,
         confidentialSupplied: 'Proporcionat i mantingut ocult',
         linkRemoved: 'Aquest enllaç ja no existeix',

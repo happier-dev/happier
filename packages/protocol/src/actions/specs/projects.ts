@@ -188,6 +188,7 @@ function createProjectContextActionSpecs() {
         { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
         { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
       ] },
     },
   } satisfies PreNormalizedActionSpec,
