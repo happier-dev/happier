@@ -24,7 +24,7 @@ import { ProviderEnforcedPermissionHandler } from './handler';
 import { createMcpAlwaysAllowController } from '../../../../../ui/sources/components/tools/shell/permissions/mcpAlwaysAllow';
 import { answerSessionPermission } from '../../../../../ui/sources/sync/ops/sessionPermissionAnswers';
 import { buildPermissionPromptModel } from '../../../../../ui/sources/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
-import { readCapabilityEnableApproval, resolveCapabilityAlwaysWrite, createCapabilityEnableApprovalController } from '../../../../../ui/sources/components/sessions/capabilities/capabilityEnableApproval';
+import { readCapabilityEnableApproval, resolveCapabilityAlwaysWrite, createCapabilityEnableApprovalController } from '../../../../../ui/sources/components/sessions/capabilities/capabilityEnableApprovalModel';
 import { useReachRulesState } from '../../../../../ui/sources/sync/domains/capabilities/reach/useReachRulesState';
 import { renderHook, act } from '../../../../../ui/sources/dev/testkit';
 
@@ -113,10 +113,10 @@ async function fixture() {
             approvals.push(parsed); return { artifactId: 'approval' };
         },
         approvalsGet: async () => ApprovalRequestSchema.parse(read('approval').content),
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
             const current = read('approval');
             const next = ApprovalRequestSchema.parse(request);
-            const transition = decideApprovalRequestTransition(ApprovalRequestSchema.parse(current.content), next);
+            const transition = decideApprovalRequestTransition(ApprovalRequestSchema.parse(current.content), next, { expectedStatus });
             if (!transition.ok) return transition;
             const result = db.prepare('UPDATE rows SET content = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
                 .run(JSON.stringify(next), 'approval', current.revision);
