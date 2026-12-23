@@ -23,6 +23,9 @@ import { projectProviderRuntimeBindingBasis } from '@/providers/spawn/runtimeBin
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { setProviderConnectionGrant } from '@/providers/connections/service/grants';
+import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import * as persistence from '@/persistence';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -425,4 +428,61 @@ describe('real Claude registry Provider transition authorization composition', (
       preparedActiveHaiku.attempt.cleanupOnFailure();
     }
   });
+});
+
+it('keeps the running model of a Provider without a key authorized on its own Machine', async () => {
+  const fixture = await createManagedRunLaunchFixture({
+    externalProvider: true, credentiallessProvider: true, probeCatalog: true,
+  });
+  const { machineId, agentId, agentTargetKey, record, lease } = fixture;
+  try {
+    const { catalog, defaults } = splitProviderSettingsV1(setProviderConnectionGrant({
+      settings: fixture.providerSettings, connectionId: record.connectionId, machineId, scope: 'account', enabled: true,
+      connectionSecurityFingerprint: record.connectionSecurityFingerprint,
+      endpointSetFingerprint: record.endpointSetFingerprint, now: 1,
+    }));
+    const credentials = {
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: 'own-machine' })).toString('base64url')}.fixture`,
+      encryption: null,
+    };
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    setActiveAccountSettingsSnapshot({ source: 'network',
+      settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+    });
+    const resolveAddresses = async () => ['1.1.1.1'];
+    const models = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir: fixture.happyHomeDir, registry: fixture.contributes,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }),
+      modelSettingsMutation: async () => { throw new Error('Transition must not mutate Model Settings'); },
+      resolveAddresses,
+      client: createProviderProbeHttpClient({ resolveAddresses, transport: async () => ({
+        status: 200, headers: { 'content-type': 'application/json' },
+        body: Buffer.from(JSON.stringify({ object: 'list',
+          data: [{ id: 'local-model', object: 'model', created: 1, owned_by: 'fixture' }] })),
+      }) }),
+    });
+    expect(await models.probe({ machineId, connectionId: record.connectionId })).toMatchObject({ status: 'success' });
+    // The Machine RPC reaches this same Machine's real projector.
+    transport.call.mockImplementation(async call => models.projectModels(
+      DaemonProviderModelProjectionRequestV1Schema.parse(call.request), call.signal));
+    const ref = { agentTargetKey, providerConnectionId: record.connectionId, modelId: 'local-model' };
+    const launched = await createRuntimeProviderSpawnAuthorizationAttempt({
+      selection: { v: 1, updatedAt: 1, ref }, machineId, agentTargetKey, agentId, lease,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+      runtimeModelDescriptor: { id: ref.modelId, name: ref.modelId },
+      materializationBaseDir: fixture.happyHomeDir,
+    });
+    if (!launched.ok) throw new Error(launched.error.code);
+    const { sessionBindingMetadata } = launched.attempt.authorization;
+    launched.attempt.cleanupOnFailure();
+    await expect(authorizeSessionModelTransitionProviderTargetWithLease({
+      sessionId: 'session-own-machine', machineId, agentId, agentTargetKey, lease,
+      input: { selection: ref, activeSelection: ref, activeSessionBindingMetadata: sessionBindingMetadata },
+    })).resolves.toMatchObject({ selection: ref,
+      sessionBindingMetadata: { bindingSecurityFingerprint: sessionBindingMetadata.bindingSecurityFingerprint } });
+  } finally { await fixture.cleanup(); }
 });

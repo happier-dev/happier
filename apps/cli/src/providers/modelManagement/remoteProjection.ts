@@ -113,14 +113,10 @@ export function withLocalAdmittedProviderModelProjection(
   local: LocalAdmittedProviderModelProjection,
 ): ProviderRuntimeModelProjectionReader {
   return (request, signal, admittedPrimaryCredential) => {
-    if (request.machineId !== local.machineId || !request.sourceCatalog || !request.providerConnection) {
-      return remote(request, signal);
-    }
-    // The local worker has the Agent adapter and can project custom connections.
-    // Keep the exact connection selector, security fingerprint and host-private
-    // admission. The remote transport has its own Account material authority.
-    const { sourceCatalog: _sourceCatalog, ...selection } = request;
-    return local.read(selection, signal, admittedPrimaryCredential);
+    // Keep host-private admission on this Machine. The remote transport has its own Account material authority.
+    return request.machineId === local.machineId && request.providerConnection
+      ? local.read(request, signal, admittedPrimaryCredential)
+      : remote(request, signal);
   };
 }
 

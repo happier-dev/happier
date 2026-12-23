@@ -154,7 +154,9 @@ async function readProviderRuntimeCatalogSelectionProjection(
   const response = DaemonProviderModelProjectionResponseV1Schema.parse(await input.readModelProjection(
     { ...createAccountConnectionModelProjectionRequest({ machineId,
       connectionId: record.connectionId, expectedConnectionSecurityFingerprint: record.connectionSecurityFingerprint,
-      agentTargetKey: input.selection.ref.agentTargetKey, refreshPolicy: 'current_only' }), sourceCatalog: true }, input.signal,
+      agentTargetKey: input.selection.ref.agentTargetKey, refreshPolicy: 'current_only' }),
+    // Another Machine may lack this Agent. This one has it, and only its Agent projection covers a Provider without a key.
+    ...(machineId === input.machineId ? {} : { sourceCatalog: true as const }) }, input.signal,
   ));
   input.signal.throwIfAborted();
   if (response.status === 'error') throw response.error;
