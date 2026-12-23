@@ -613,6 +613,35 @@ describe('Codex MCP approval subjects through real session grants', () => {
     }
   });
 
+  it.each(['default', 'read-only', 'plan'] as const)('answers an equal request that was already waiting, except in Read only and Plan (%s)', async mode => {
+    const fixture = createFixture();
+    stops.push(fixture.stop);
+    fixture.setPermissionMode(mode);
+    const waiting = () => Object.entries(fixture.session.state.requests ?? {});
+    const ask = async <T>(start: () => Promise<T>) => {
+      const known = new Set(waiting().map(([id]) => id));
+      const result = start();
+      await vi.waitFor(() => expect(waiting()).toHaveLength(known.size + 1));
+      return { id: waiting().find(([id]) => !known.has(id))![0], result };
+    };
+    const file = await ask(() => fixture.fileChange('change-1'));
+    const sameFile = await ask(() => fixture.fileChange('change-2'));
+    const otherFile = await ask(() => fixture.fileChange('change-3', ['/workspace/c.txt']));
+    const tool = await ask(() => fixture.request('call-1', { server: 'deployment', tool: 'create' }));
+    const sameTool = await ask(() => fixture.request('call-2', { server: 'deployment', tool: 'create' }));
+
+    await fixture.respond(file.id, 'approved_for_session');
+    await fixture.respond(tool.id, 'approved_for_session');
+    await expect(file.result).resolves.toEqual({ decision: 'accept' });
+    await expect(tool.result).resolves.toEqual(approvedAnswer);
+    const stillAsked = mode === 'default' ? [otherFile] : [sameFile, otherFile, sameTool];
+    await vi.waitFor(() => expect(waiting().map(([id]) => id).sort()).toEqual(stillAsked.map(({ id }) => id).sort()));
+    for (const { id } of stillAsked) await fixture.respond(id, 'denied');
+    await expect(sameFile.result).resolves.toEqual({ decision: mode === 'default' ? 'accept' : 'decline' });
+    await expect(sameTool.result).resolves.toEqual(mode === 'default' ? approvedAnswer : deniedAnswer);
+    await expect(otherFile.result).resolves.toEqual({ decision: 'decline' });
+  });
+
   it('gives approvals without an MCP item a distinct subject for each call', async () => {
     const fixture = createFixture();
     stops.push(fixture.stop);

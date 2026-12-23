@@ -4137,18 +4137,17 @@ export abstract class BasePermissionHandler {
     private autoApproveNowAllowedPendingRequests(excludePermissionId: string): void {
         for (const [permissionId, pending] of this.pendingRequests.entries()) {
             if (permissionId === excludePermissionId) continue;
-            if (pending.nativeChoices !== undefined) continue;
             if (resolveAgentRequestKind(pending.toolName) !== 'permission') continue;
             // A causal external source is its own permission authority. A
             // present-user session allowlist update for one prompt must not
             // silently settle a different mediated prompt outside that
             // source-owned request flow.
             if (pending.owner?.sourceAuthority) continue;
-            if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner, pending.causalPermissionContext)) continue;
-
             const resolveCurrentPermissionDecision = (): PermissionResult | null => {
-                if (!this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner, pending.causalPermissionContext)) return null;
-                return pending.resolveCurrentPermissionDecision?.() ?? { decision: 'approved' };
+                const answer = this.resolveSessionAnswerForPendingRequest(pending);
+                if (!answer) return null;
+                const current = pending.resolveCurrentPermissionDecision?.();
+                return current?.decision === 'denied' || current?.decision === 'abort' ? current : answer;
             };
             const currentResult = resolveCurrentPermissionDecision();
             if (!currentResult) continue;
@@ -4160,6 +4159,13 @@ export abstract class BasePermissionHandler {
                 resolveCurrentPermissionDecision,
             );
         }
+    }
+
+    /** What an earlier Session answer says about a request that is already waiting. */
+    protected resolveSessionAnswerForPendingRequest(pending: PendingRequest): PermissionResult | null {
+        return pending.nativeChoices === undefined
+            && this.isGrantedForSessionForOwner(pending.toolName, pending.input, pending.owner, pending.causalPermissionContext)
+            ? { decision: 'approved' } : null;
     }
 
     protected isAllowedForSession(toolName: string, input: unknown): boolean {
