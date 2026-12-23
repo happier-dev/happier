@@ -215,6 +215,20 @@ describe('ActionOperationLedgerView', () => {
         expect(onDismissOperation).toHaveBeenCalledWith(operation);
         expect(onOpenOperation).not.toHaveBeenCalled();
     });
+    it('keeps the heading and the sentence of a two-part failure apart on the one-line Inbox row', async () => {
+        const operation = {
+            serverId: 'server-1',
+            snapshot: { version: 1 as const, operationId: 'operation-two-part', revision: 2, actionId: 'session.spawn_new',
+                state: 'failed' as const, scope: { accountId: 'account-1', machineId: 'machine-1' }, title: 'Create session',
+                createdAt: 100, settledAt: 120, cancellation: 'unsupported' as const,
+                error: { errorCode: 'failed', error: 'Needs confirmation\n\nReview the notice first.' } },
+            observation: 'available' as const,
+            isUnavailableProjection: false,
+        };
+        const screen = await renderScreen(<ActionOperationRows operations={[operation]} presentation="inbox"
+            onOpenOperation={() => {}} onDismissOperation={() => {}} />);
+        expect(screen.getTextContent()).toContain('Needs confirmation · Review the notice first.');
+    });
     it('folds a work item\'s repeated failures into one Inbox row that counts them, red only on its mark', async () => {
         const attempt = (operationId: string, settledAt: number) => ({
             serverId: 'server-1',

@@ -162,7 +162,9 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
             determinateProgress,
             sourceContext.contextLine,
         ]));
-    const accessibleDetail = failureReason ? joinHappierFacts(failureReason, detailText) : detailText;
+    // A failure can be a heading and a sentence on separate lines; a one-line row shows them as two facts.
+    const failureFacts = failureReason?.split(/\n+/) ?? [];
+    const accessibleDetail = failureReason ? joinHappierFacts(...failureFacts, detailText) : detailText;
     const attemptCount = props.attempts?.length ?? 1;
     const stateWord = attemptCount > 1 ? t('inbox.actionOperations.status.failedTimes', { count: attemptCount }) : statusLabel;
     const accessibilityLabel = `${snapshot.title}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
@@ -205,7 +207,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     if (inboxPresentation) return <InboxWorkRow
         testID={`inbox.action-operation.${snapshot.operationId}`} title={snapshot.title} narrow={props.narrow}
         // A narrow row has no state column, so a folded row's count leads its line ("Failed 3× · Exit code 1 · 1m").
-        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, failureReason, sourceTitle, determinateProgress, sourceContext.contextLine]}
+        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
         phase={workStatus.bucket === 'working' ? 'live' : workStatus.bucket === 'needs_you' ? 'attention' : 'finished'}
         // Repeated failures of one work item read as one row: "Failed 3×" at the latest failure's time.
         status={attemptCount > 1 ? { ...workStatus, word: stateWord } : workStatus}
