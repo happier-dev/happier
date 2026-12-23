@@ -1,4 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import {
   normalizeActionExecuteResult,
@@ -29,5 +30,13 @@ export function normalizeSessionStartActionResults(
   const results = isRecord(payload) && Array.isArray(payload.results)
     ? payload.results
     : [];
+  const firstRefusal = readActionFailureEnvelope(results[0]);
+  if (firstRefusal && results.every(result => isRecord(result) && result.ok === false)) {
+    const failure = normalizeActionExecuteResult({
+      ...firstRefusal,
+      ...(actionResult.automationNotices ? { automationNotices: actionResult.automationNotices } : {}),
+    });
+    if (!failure.ok) return failure;
+  }
   return { ok: true, results };
 }

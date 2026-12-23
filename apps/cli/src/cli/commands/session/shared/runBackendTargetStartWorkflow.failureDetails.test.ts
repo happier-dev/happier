@@ -5,7 +5,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { runBackendTargetStartWorkflow } from './runBackendTargetStartWorkflow';
 
-it('prints the complete typed start refusal after public Action transport', async () => {
+it.each(['action', 'backend', 'partial'] as const)('prints a typed %s start refusal after public Action transport', async (refusalAt) => {
   const actionId = 'subagents.delegate.start';
   const failure = { ok: false, errorCode: 'credential_scope_denied', error: 'Start refused',
     requestId: 'start-refusal-request', effectAttempted: false, failureCause: {
@@ -24,7 +24,12 @@ it('prints the complete typed start refusal after public Action transport', asyn
     response.end(JSON.stringify({ v: 1, actionId: options ? 'action.options.resolve' : actionId, requestId,
       execution: options ? { ok: true, result: { actionId, fieldPath: 'backendTargetKeys',
         optionsSourceId: 'execution.backends.enabled', options: [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }] } }
-        : failure }));
+        : refusalAt === 'action' ? failure : { ok: true, result: { intent: 'delegate', sessionId: 'c123456789012345678901234',
+          results: [
+            { ...failure, requestId, key: 'agent:happier.agent.codex/codex' },
+            ...(refusalAt === 'partial' ? [{ key: 'agent:happier.agent.opencode/opencode', ok: true, result: { runId: 'live-run' } }] : []),
+          ],
+        } } }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -46,6 +51,12 @@ it('prints the complete typed start refusal after public Action transport', asyn
       const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('fixture-process-exit'); });
       try {
         await runBackendTargetStartWorkflow(workflow, [...argv, '--json'], deps);
+        if (refusalAt === 'partial') {
+          expect(output.json()).toMatchObject({ ok: true, data: { results: [
+            { ok: false, errorCode: failure.errorCode }, { ok: true, result: { runId: 'live-run' } },
+          ] } });
+          return;
+        }
         expect(output.json()).toMatchObject({ ok: false, error: { code: failure.errorCode,
           failureCause: failure.failureCause, requestId: startRequestId, effectAttempted: false } });
         await expect(runBackendTargetStartWorkflow(workflow, argv, deps)).rejects.toThrow('fixture-process-exit');
