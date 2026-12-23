@@ -117,7 +117,7 @@ it('saves and removes Crew rows for the paired-terminal owner while the Session 
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
           approvalWaivedSurfaces: { 'session.roles.add': ['cli'], 'session.roles.remove': ['cli'] } }) },
       });
-      const context = { surface: 'cli', authority: 'present_user' } as const;
+      const context = { surface: 'cli', defaultSessionId: sessionId } as const;
       const row = { rowId: 'scout', as: 'session', label: 'Scout', job: 'Read the release notes' };
       expect(await executor.execute('session.roles.add', { sessionId, row }, context))
         .toMatchObject({ ok: true, result: { updated: true } });

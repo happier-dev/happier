@@ -1923,6 +1923,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       // The Account sign-in of this computer takes the same placement and automation ceiling as a paired terminal.
       const machineCliSignIn = originalCliCaller && isMachineCliSignIn(credentials);
+      const presentRequester = ordinary || (machineCliSignIn && context.authority !== 'account_automation');
       let controlControllerTarget: Awaited<ReturnType<typeof resolveManagedControlControllerTarget>> = null;
       try {
         if (originalCliCaller) controlControllerTarget = await resolveManagedControlControllerTarget({
@@ -2018,7 +2019,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!transport.ok) return { context,
           invocation: createOneShotPatInvocation(async () => actionResolutionFailure(transport)) };
         const request = buildTrustedHostSessionInputAdmissionV1(context.surface, context.actionRequestAttributionV1).request;
-        if (actionId === 'session.message.send' && (ordinary || machineCliSignIn && context.authority !== 'account_automation')
+        if (actionId === 'session.message.send' && presentRequester
           && !requireDaemonIngress
           && !params.machineId && context.externalActionTarget?.kind !== 'machine') {
           const send = SessionSendMessageInputSchema.safeParse(admittedInput);
@@ -2046,7 +2047,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
             return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
           }
-          if (!requireDaemonIngress && context.authority === 'present_user'
+          if (!requireDaemonIngress && presentRequester
             && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
             && (isSessionCrewRowActionIdV1(actionId) || actionId === CREW_UPDATE_ACTION_ID_V1)) {
             // The signed-in owner edits saved Crew metadata in this process.
@@ -2238,7 +2239,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           const providerHomeId = context.serverIdentityId;
           const providerMachineId = target?.kind === 'machine' ? target.machineId : undefined;
-          const presentRequester = ordinary || (machineCliSignIn && context.authority !== 'account_automation');
           const providerAccountId = presentRequester && providerHomeId && providerMachineId && isProviderActionIdV1(parsedActionId.data)
             ? readAccountIdFromToken(credentials.token) : undefined;
           const consumeMachineApproval = (result: ActionExecuteResult, requestId: string) => consumeDeferredCliApprovalResult(result, {
