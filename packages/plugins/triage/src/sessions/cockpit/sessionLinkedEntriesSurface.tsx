@@ -128,8 +128,9 @@ function entryMark(row: LinkedRow, sources: SurfaceContext['targetedContribution
         case 'merged':
         case 'done':
             return { name: readTriageEntryGlyphV1('resolved', subject), tone: 'accent' };
+        // Red says a pull request was closed without merging. A closed issue is simply over.
         case 'closed':
-            return { name: readTriageEntryGlyphV1('closed', subject), tone: 'danger' };
+            return { name: readTriageEntryGlyphV1('closed', subject), tone: subject === 'pullRequest' ? 'danger' : 'muted' };
         case 'notPlanned':
             return { name: readTriageEntryGlyphV1('closed', subject), tone: 'muted' };
         case 'suppressed':
@@ -144,7 +145,7 @@ function lifecycleTone(entry: LinkedEntry): TextTone {
         case 'open': return 'success';
         case 'merged':
         case 'done': return 'accent';
-        case 'closed': return 'danger';
+        case 'closed': return entry.kind === 'pullRequest' ? 'danger' : 'secondary';
         default: return 'secondary';
     }
 }
