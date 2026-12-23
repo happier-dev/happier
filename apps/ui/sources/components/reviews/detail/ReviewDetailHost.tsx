@@ -931,6 +931,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
         {decisionBar ? <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.reviewDecision} testID="review-detail:decision-bar" visible
+          // Three equal answers: one that doesn't fit whole waits in ⋯, never cut.
+          overflowBehavior="more"
           accessibilityLabel={row.finding.title}
           actions={[...REVIEW_FINDING_DECISIONS.map(decision => ({ id: decision, label: reviewFindingDecisionLabel(decision),
             emphasis: 'secondary' as const, selected: row.decision === decision, testID: `review-detail:decision:${decision}`,
