@@ -2,14 +2,30 @@ import type { UsageAnalyticsQueryRequest as Query } from '@happier-dev/protocol/
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import type { UsageAnalyticsSnapshot } from '../../usageQueryService';
 import type { UsageAnalyticsPopulation } from '../projectUsageAnalyticsPopulation';
-import { foldScopedUsageContributions as foldHead } from './headScopedUsageContributionFold';
+import { foldScopedUsageContributions as foldFrozenHead } from './headScopedUsageContributionFold';
 import { orderRuntimeObservations, usageAccountingSubjectKey } from '../resolveScopedUsageContributions';
+import { foldScopedUsageContributions } from '../scopedUsageContributionFold';
 import { isPublicEligibleUsageRow, toScopedUsageEventRow } from '../scopedUsageEventRow';
 import { canMatchUsageFilters, matchesUsageFilters } from '../usageQueryFilters';
 import { projectUsageAnalyticsDemands } from '../projectUsageAnalyticsDemands';
 import { resolveUsageCostMode } from '../resolveUsageCostMode';
 
 type Row = UsageAnalyticsSnapshot['rows'][number];
+
+/**
+ * The frozen fold counted a total that repeats its messages as one more event. That is the one intended difference:
+ * the marks come from the current fold, whose exact counts the cumulative overlap spec owns. All other bytes stay frozen.
+ */
+export function foldHead(...args: Parameters<typeof foldFrozenHead>): ReturnType<typeof foldFrozenHead> {
+    const repeats = new Set(foldScopedUsageContributions(...args).totalContributions.flatMap(row => row.repeatsCountedUsage ? [row.id] : []));
+    const frozen = foldFrozenHead(...args);
+    const mark = (rows: typeof frozen.totalContributions) => rows.map(row => {
+        if (!repeats.has(row.id)) return row;
+        const { coverageReasons, ...facts } = row;
+        return { ...facts, repeatsCountedUsage: true as const, coverageReasons };
+    });
+    return { ...frozen, totalContributions: mark(frozen.totalContributions), bucketAttributions: mark(frozen.bucketAttributions) };
+}
 
 export function bySubject(rows: readonly ReturnType<typeof toScopedUsageEventRow>[]) {
     const groups = new Map<string, (typeof rows)[number][]>();

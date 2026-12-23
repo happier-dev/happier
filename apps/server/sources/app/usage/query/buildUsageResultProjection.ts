@@ -7,7 +7,7 @@ import { resolveUsageContributionDimensionKey } from "@happier-dev/protocol/usag
 import { hasMeasuredUsageTokenCategories, resolveObservedUsageTokenCategories } from "@happier-dev/protocol/usage/usageTokenCategories";
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from "@happier-dev/protocol/providers/ids";
 
-import type { ScopedUsageContribution } from "./resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution } from "./resolveScopedUsageContributions";
 import { resolveUsageContributionSourceContext } from "./resolveScopedUsageContributions";
 import { projectUsageCoverageEvidence, type UsageCoverageEvidence } from './projectUsageCoverageEvidence';
 
@@ -52,7 +52,7 @@ export interface UsageResultProjectionInput {
 function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
     categories: UsageObservationTokens | null): UsageAnalyticsContribution {
     return {
-        id: row.id, eventCount: row.contributingEventIds.length, context: { usedTokens: row.contextUsedTokens, windowTokens: row.contextWindowTokens },
+        id: row.id, eventCount: usageContributionEventCount(row), context: { usedTokens: row.contextUsedTokens, windowTokens: row.contextWindowTokens },
         observedAtMs: row.observedAt.getTime(), sessionId: row.sessionId, turnId: row.turnId,
         agentId: row.agentId, modelId: row.modelId, backendMode: row.backendMode, machineId: row.machineId ?? null, projectKey: row.projectKey,
         ...resolveUsageContributionProviderAttribution(row),

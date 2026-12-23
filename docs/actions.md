@@ -4609,6 +4609,9 @@ zero-token money observation adds no tariff population and cannot make otherwise
 fully priced tokens incomplete. These overlap references are derived query
 evidence, not persisted accounting or producer-supplied admission authority.
 
+`eventCount` counts recorded activity: each message or measurement that reports work, not turns or requests. A
+running total or cost that only repeats messages already counted is not another event, so Agents compare fairly.
+
 Timeline buckets partition the selected query population after resolving these
 overlaps once. A whole reported charge appears at its observation time; covered
 earlier estimates remain raw facts and are not counted again. This differs from

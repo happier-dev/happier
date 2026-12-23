@@ -7,8 +7,7 @@ import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAgg
 import type { AgentUsageObservedPayloadV1 } from '@happier-dev/protocol/runtime/agentUsageObservedPayloadV1';
 import { describe, expect, it } from 'vitest';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageCost';
-import { foldScopedUsageContributions as foldHead } from './query/__fixtures__/headScopedUsageContributionFold';
-import { bySubject, headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
+import { bySubject, foldHead, headBatchRow, headPopulation } from './query/__fixtures__/headUsagePopulation';
 import { foldScopedUsageContributions } from './query/scopedUsageContributionFold';
 import { normalizeUsageAnalyticsEvidenceRows, prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
 import { orderRuntimeObservations, usageAccountingSubjectKey } from './query/resolveScopedUsageContributions';

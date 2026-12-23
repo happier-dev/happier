@@ -1988,6 +1988,10 @@ describe('native usage producer → ingest → query', () => {
         }
         const result = await querySession({ breakdowns: ['model', 'source', 'session'] });
         expect(result.totals.tokens.total).toBe(100);
+        // Claude's result is activity only for the tokens its messages didn't report.
+        expect(result.totals.eventCount).toBe(earlierTokens === 100 ? 1 : 2);
+        // Coverage keeps both records as evidence.
+        expect(result.coverage?.sources.reduce((sum, source) => sum + source.eventCount, 0)).toBe(2);
         expect(result.costPresentation?.effectiveUsd).toBeCloseTo(0.12, 10);
         expect(result.contributions).toContainEqual(expect.objectContaining({
             cost: expect.objectContaining({ reportedUsd: 0.12 }),

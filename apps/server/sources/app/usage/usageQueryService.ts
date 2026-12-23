@@ -13,7 +13,7 @@ import {
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { hasCompleteUsageCostEvidence, projectUsageAnalyticsSummarySteps, readUsagePageCostProjectionBasis, repriceUsageAnalyticsCoverage, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
-import type { ScopedUsageContribution, ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
+import { usageContributionEventCount, type ScopedUsageContribution, type ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
@@ -38,7 +38,7 @@ function readContributionContext(row: ScopedUsageContribution): UsageObservation
 
 function toUsageTotals(rows: ScopedUsageContribution[]): UsageAnalyticsTotals {
     return projectUsageContributionTotals(rows.map(row => ({ tokens: row.tokens,
-        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), createEmptyUsageCost());
+        eventCount: usageContributionEventCount(row), context: readContributionContext(row) })), createEmptyUsageCost());
 }
 
 function buildSeriesFromGrouped(
@@ -49,7 +49,7 @@ function buildSeriesFromGrouped(
         let tokens = createEmptyUsageTokens();
         let context: UsageObservationContext | undefined;
         for (const row of rows) {
-            eventCount += row.contributingEventIds.length;
+            eventCount += usageContributionEventCount(row);
             tokens = addUsageMeasuredTokens(tokens, row.tokens);
             context = readContributionContext(row) ?? context;
         }
