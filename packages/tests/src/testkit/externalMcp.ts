@@ -1,4 +1,4 @@
-import type { CallToolResult } from '@modelcontextprotocol/core';
+import type { CallToolResult } from '@modelcontextprotocol/client';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { CliTestLaunchSpec } from './process/cliLaunchSpec';
