@@ -242,7 +242,7 @@ describe('exact Workflow recovery observation', () => {
       } } });
     expect(await observe({ progress, terminalParent: true, cancellationRequested: true })).toEqual(outcome === 'terminal'
       ? { kind: 'stopped', code: 'execution_run_input_not_observed' }
-      : { kind: 'unresolved', code: 'workflow_outcome_unresolved' });
+      : { kind: 'unresolved', code: outcome === 'read_failed' ? 'execution_run_read_unavailable' : 'workflow_outcome_unresolved' });
   });
   it.each(['failed', 'succeeded', 'cancelled'] as const)('retires only terminal-parent custody for a historical %s Run with unknown input effects', async status => {
     const run = { runId: 'native-run', callId: 'call', sidechainId: 'side', intent: 'agent',

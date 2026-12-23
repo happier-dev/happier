@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -569,7 +569,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     });
   });
 
-  it('D1-R2 & D1-R8: binds canonical requester-scoped Action broker without fake machines.command.run admission and awaits nested approvals', async () => {
+  it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and awaits nested approvals', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const prepareCalls: Array<{ actionId: string; input: unknown; context: Record<string, unknown> }> = [];
     const observedApprovals: Array<{ artifactId: string; actionRequestId: string; actionId?: string; lifecycleWhileWaiting?: string }> = [];
@@ -599,6 +599,9 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         executor: {
           prepare: async (actionId: string, input: unknown, ctx: Record<string, unknown>) => {
             prepareCalls.push({ actionId, input, context: ctx });
+            if (actionId === 'machines.command.run') {
+              return { kind: 'ready' as const, invocation: { run: async () => { throw new Error('The admission is never run as a command'); } } };
+            }
             if (actionId === 'action.spec.search') {
               return {
                 kind: 'ready' as const,
@@ -655,7 +658,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
 
-    expect(allowed.state).toBe('succeeded');
+    expect(allowed.state, allowed.reason).toBe('succeeded');
     if (allowed.state === 'succeeded') {
       expect(allowed.finalOutput).toEqual({
         outcome: 'continue',
@@ -664,15 +667,14 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       });
     }
     expect(waitForNewWorkAdmission).toHaveBeenCalledTimes(1);
-    expect(prepareCalls.some((c) => c.actionId === 'machines.command.run')).toBe(false);
-    expect(prepareCalls.map((c) => c.actionId)).toEqual(['action.spec.search', 'session.title.set']);
+    expect(prepareCalls.map((c) => c.actionId)).toEqual(['machines.command.run', 'action.spec.search', 'session.title.set']);
     expect(observedApprovals).toHaveLength(1);
     expect(observedApprovals[0]).toMatchObject({
       artifactId: 'approval-art-1',
       actionId: 'session.title.set',
       lifecycleWhileWaiting: 'waiting_for_approval',
     });
-    expect(observedApprovals[0]!.actionRequestId).toBe(prepareCalls[1]!.context.actionRequestId);
+    expect(observedApprovals[0]!.actionRequestId).toBe(prepareCalls[2]!.context.actionRequestId);
 
     // Denied nested approval propagates typed refusal instead of resolving approval_required.
     const deniedStore = createInMemoryWorkflowCoordinatorStore();
@@ -771,6 +773,8 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
           serverId: 'srv-1',
           workflowRunId: ctx.runId,
           workflowAuthorization: ctx.authorization,
+          // The Code step's own Ask has its cases below; this one is about its tool calls.
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] } }),
         } as never),
         observeRun: async () => { throw new Error('unused'); },
         executor: realExecutor,
@@ -808,7 +812,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
     });
 
-    expect(outcome.state).toBe('succeeded');
+    expect(outcome.state, outcome.reason).toBe('succeeded');
     if (outcome.state === 'succeeded') {
       expect(outcome.finalOutput).toEqual({
         outcome: 'continue',
