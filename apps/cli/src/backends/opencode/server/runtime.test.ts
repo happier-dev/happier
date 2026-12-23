@@ -7201,6 +7201,7 @@ describe('createOpenCodeServerRuntime', () => {
       let promptUserMessageId = '';
       let steeredUserMessageId = '';
       let promptSubmitted = false;
+      let executionFinished = false;
       client.sessionPromptAsync = vi.fn(async (input) => {
         if (input.delivery === 'steer') {
           steeredUserMessageId = input.messageId ?? '';
@@ -7217,14 +7218,14 @@ describe('createOpenCodeServerRuntime', () => {
                 { id: 'msg_exhausted_1', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'TRUNC_1' },
               ],
             }),
-            ...buildExactParentAssistantInventory({
+            ...(executionFinished ? buildExactParentAssistantInventory({
               promptMessageId: steeredUserMessageId || promptUserMessageId,
               assistants: [
                 { id: 'msg_exhausted_2', createdAtMs: 1_025, completedAtMs: 1_035, finish: 'length', text: 'TRUNC_2' },
                 { id: 'msg_exhausted_3', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'length', text: 'TRUNC_3' },
               ],
-            }).slice(steeredUserMessageId ? 0 : 1),
-            {
+            }).slice(steeredUserMessageId ? 0 : 1) : []),
+            ...(executionFinished ? [{
               info: {
                 id: 'msg_idle_output_limit_failed',
                 role: 'idle',
@@ -7234,7 +7235,7 @@ describe('createOpenCodeServerRuntime', () => {
                 time: { created: 1_055 },
               },
               parts: [],
-            },
+            }] : []),
           ]
         : []));
 
@@ -7251,11 +7252,30 @@ describe('createOpenCodeServerRuntime', () => {
       });
       runtime = started.runtime;
       promptPromise = started.promptPromise;
+      const outcome = observePromiseSettlement(promptPromise);
+      const messageId = 'msg_exhausted_1';
+      await emitAssistantMessageUpdated(client, {
+        messageId, finish: 'length', completed: 1_020, extraInfo: { parentID: promptUserMessageId },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'message.part.updated', properties: { part: {
+          id: 'part_exhausted_1', type: 'text', sessionID: 'ses_1', messageID: messageId, text: 'TRUNC_1',
+        } } },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await advanceTimersAndFlush(5);
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+
       if (steered) {
         await runtime.steerPrompt('adjust course', { localId: 'steered-output-limit' });
         expect(steeredUserMessageId).not.toBe('');
       }
-      const outcome = observePromiseSettlement(promptPromise);
+      executionFinished = true;
 
       const normalizedFailed = normalizeOpenCodeV2Event('session.execution.failed', {
         sessionID: 'ses_1',

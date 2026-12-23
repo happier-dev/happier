@@ -412,7 +412,7 @@ export function createOpenCodeServerRuntime(params: {
   const turnLiveKnownAssistantMessageIds = new Set<string>();
   const turnLiveKnownToolCallKeys = new Set<string>();
   let turnAssistantTranscriptActivitySeen = false;
-  let turnTerminalAssistantEvidenceSeen = false;
+  let turnTerminalAssistantEvidence: 'length' | 'terminal' | null = null;
   let turnRequiresPostToolAssistantCompletion = false;
   let idleWithoutTerminalAssistantTimer: ReturnType<typeof setTimeout> | null = null;
   let idleSignal: 'idle' | 'failed-execution' | null = null;
@@ -590,13 +590,13 @@ export function createOpenCodeServerRuntime(params: {
 
     if (completion.kind === 'continuation') {
       turnRequiresPostToolAssistantCompletion = true;
-      turnTerminalAssistantEvidenceSeen = false;
+      turnTerminalAssistantEvidence = null;
       return false;
     }
 
     if (completion.kind === 'terminal_success') {
       compactionInProgress = false;
-      turnTerminalAssistantEvidenceSeen = true;
+      turnTerminalAssistantEvidence = completion.finish === 'length' ? 'length' : 'terminal';
       turnRequiresPostToolAssistantCompletion = false;
       clearIdleWithoutTerminalAssistantTimer();
       return true;
@@ -1301,7 +1301,7 @@ export function createOpenCodeServerRuntime(params: {
   const settleThinkingOnOpenCodeIdleSignal = (): void => {
     if (
       openCodePrimarySessionHasActiveProviderWork()
-      || (Boolean(turnDeferred) && (!turnTerminalAssistantEvidenceSeen || turnRequiresPostToolAssistantCompletion))
+      || (Boolean(turnDeferred) && (!turnTerminalAssistantEvidence || turnRequiresPostToolAssistantCompletion))
     ) {
       markOpenCodeSessionActive();
       return;
@@ -1315,7 +1315,7 @@ export function createOpenCodeServerRuntime(params: {
       return;
     }
     if (turnPromptActive) {
-      if (idleSignal && turnTerminalAssistantEvidenceSeen && !turnRequiresPostToolAssistantCompletion) {
+      if (idleSignal && turnTerminalAssistantEvidence && !turnRequiresPostToolAssistantCompletion) {
         setThinking(false);
       }
       return;
@@ -1350,7 +1350,7 @@ export function createOpenCodeServerRuntime(params: {
     turnLiveKnownAssistantMessageIds.clear();
     turnLiveKnownToolCallKeys.clear();
     turnAssistantTranscriptActivitySeen = false;
-    turnTerminalAssistantEvidenceSeen = false;
+    turnTerminalAssistantEvidence = null;
     turnRequiresPostToolAssistantCompletion = false;
     idleSignal = null;
     statusPollBusySeen = false;
@@ -1995,8 +1995,10 @@ export function createOpenCodeServerRuntime(params: {
 
       const settlementSignal = idleSignal;
       const isStillSettling = () => isStillOwnedTurn() && idleSignal === settlementSignal;
+      const hasTerminalAssistantEvidence = () => turnTerminalAssistantEvidence === 'terminal'
+        || (!isV2 && turnTerminalAssistantEvidence === 'length');
       const needsTerminalEvidence = (
-        !turnTerminalAssistantEvidenceSeen
+        !hasTerminalAssistantEvidence()
         || turnRequiresPostToolAssistantCompletion
         || turnStreamedAssistantMessageIds.size === 0
       );
@@ -2039,7 +2041,7 @@ export function createOpenCodeServerRuntime(params: {
 
       if (!isStillSettling()) return;
       if (
-        !turnTerminalAssistantEvidenceSeen
+        !hasTerminalAssistantEvidence()
         || turnRequiresPostToolAssistantCompletion
         || (settlementSignal === 'failed-execution' && !hasConfirmedExecution)
       ) {
