@@ -54,7 +54,7 @@ describe('session authoring selection persistence', () => {
         const rawCurrent = { ...canonical, retired: true, selection: {
             ...canonical.selection, retired: true, ref: { ...canonical.selection.ref, retired: true },
         } };
-        const rawLegacy = { backendTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5.5', addedAtMs: 456, retired: true };
+        const rawLegacy = { backendTargetKey: 'agent:codex', modelId: 'gpt-5.5', addedAtMs: 456, retired: true };
         const raw = { favoriteModelSelectionsV1: [rawCurrent, rawLegacy] };
         const projected = attachFavoriteProjection(raw);
         expect(projected.currentFavoriteModelSelectionsV1).toEqual([

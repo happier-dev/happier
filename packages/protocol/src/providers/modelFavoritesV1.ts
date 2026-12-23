@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { AgentModelOptionValueIdSchema } from '../models/descriptor.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ProviderConnectionDisplaySnapshotV1Schema } from './sessions/bindingMetadataV1.js';
 import { isNativeAutomaticModelSelectionInputV1, SessionModelSelectionV1Schema } from './selection/v1.js';
 import { ConnectedAccountSessionModelSelectionV2Schema, PersonalSessionModelRefSchema, TeamResourceSessionModelRefV2Schema, TeamResourceSessionModelSelectionV2Schema } from './selection/schemas.js';
@@ -126,7 +127,7 @@ function normalizeFavoriteModelSelection(value: unknown, storedRead = false): un
             v: 1,
             updatedAt: addedAtMs,
             ref: {
-                agentTargetKey: backendTargetKey,
+                agentTargetKey: storedRead ? readBackendTargetKeyV2(backendTargetKey) ?? backendTargetKey : backendTargetKey,
                 providerConnectionId: null,
                 modelId,
             },
