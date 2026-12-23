@@ -49,6 +49,7 @@ import { ApiClient } from '@/api/api';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { createDeferred } from '@/testkit/async/deferred';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 import { SESSION_REQUESTED_DIRECTORY_ENV } from '@/agent/runtime/resolveRequestedSessionDirectory';
@@ -334,7 +335,8 @@ vi.mock('node:child_process', async importOriginal => {
       const child = new actual.ChildProcess();
       Object.defineProperty(child, 'pid', { value: storage.runnerWrapperPid });
       child.stdout = new PassThrough(); child.stderr = new PassThrough();
-      child.kill = () => true;
+      // Shutdown kills a host that isn't ready yet and waits for its exit.
+      child.kill = signal => { if (signal === 'SIGKILL') void closeHost(); return true; };
       storage.runnerCommand = [command, ...argv].join(' ');
       const exit = (code: number) => { child.exitCode = code; child.emit('exit', code, null); child.emit('close', code, null); };
       const hostReady = startSessionHost({ process: hostProcess, exit,
@@ -657,6 +659,26 @@ function fixturePlainSessionBirthResponse(session: V2SessionByIdResponse['sessio
   return homeResponse({ session, created, organizationPlacement: { folderId: null, tagIds: [] }, launchWitness });
 }
 
+/** Home's owner metadata write for the one Session a case creates. */
+function installFixtureSessionMetadataWrites(sessionId: string, read: () => V2SessionByIdResponse['session'] | undefined,
+  write: (session: V2SessionByIdResponse['session']) => void) {
+  const writes = vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    const session = read();
+    if (path !== `/v2/sessions/${sessionId}` || !session) throw new Error(`Unexpected Home PATCH ${path}`);
+    const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+    if (patch.mode !== 'owner') throw new Error('Expected the ordinary owner metadata tuple');
+    const next = V2SessionByIdResponseSchema.parse({ session: { ...session, metadataLayoutVersion: patch.metadataLayoutVersion,
+      metadata: patch.sharedMetadata.ciphertext, metadataVersion: patch.sharedMetadata.expectedVersion + 1,
+      ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
+      agentStateVersion: patch.agentState.expectedVersion + 1 } }).session;
+    write(next);
+    return homeResponse(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
+      sharedMetadata: { version: next.metadataVersion }, agentState: { version: next.agentStateVersion } }));
+  });
+  onTestFinished(() => writes.mockRestore());
+}
+
 function installPlainLaunchFeatures() {
   const fetchHome = globalThis.fetch;
   const homeOrigin = new URL(configuration.serverUrl).origin;
@@ -794,6 +816,26 @@ async function prepareFailedSpawnManagedTarget(accountId: string, sessionId: str
   };
 }
 
+/** The terminal snapshot the operation owner publishes, whatever the host's load. */
+function observeSettledOperation() {
+  const settled = Promise.withResolvers<ActionOperationSnapshotV1>();
+  return { settled: settled.promise, publishSnapshot: (snapshot: ActionOperationSnapshotV1) => {
+    if (snapshot.settledAt !== undefined) settled.resolve(snapshot);
+  } };
+}
+
+/** The Session the launch owner tracks first, handed over when it is registered. */
+function observeTrackedSession(sessions: Map<SessionTrackingKey, TrackedSession>): Promise<TrackedSession> {
+  const tracked = Promise.withResolvers<TrackedSession>();
+  const track = sessions.set.bind(sessions);
+  sessions.set = (key, session) => {
+    const result = track(key, session);
+    tracked.resolve(session);
+    return result;
+  };
+  return tracked.promise;
+}
+
 describe('Custom ACP fresh daemon launch composition', () => {
   it.each([
     { interrupt: 'disconnect', expected: 'completes exactly one accepted Start' },
@@ -819,8 +861,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const sessionId = 'cplaincommand00000000001';
     const options = { ...input.options, spawnNonce: 'disconnect-cold-start', terminal: { mode: 'plain' as const } };
     const sessionHost = createDaemonSessionHost({ processEnv: input.processEnv!, directory: storage.home, logDebug: () => {} });
-    const add = vi.spyOn(sessionHost, 'addSession');
-    const operations = createHostActionOperationRuntime({ machineId: 'df38-machine',
+    const addSession = sessionHost.addSession.bind(sessionHost);
+    const addRequested = Promise.withResolvers<void>();
+    const add = vi.spyOn(sessionHost, 'addSession').mockImplementation((...args) => {
+      addRequested.resolve();
+      return addSession(...args);
+    });
+    const trackedSession = observeTrackedSession(input.trackedSessionsByKey);
+    const { settled, publishSnapshot } = observeSettledOperation();
+    const operations = createHostActionOperationRuntime({ machineId: 'df38-machine', publishSnapshot,
       resolveAccountId: async () => 'df38-owner', generateOperationId: () => 'cold-start-operation',
       supportsCoreCancellation: () => true });
     const scope = { accountId: 'df38-owner', machineId: 'df38-machine' };
@@ -845,17 +894,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
       } });
     void request.catch(() => undefined);
     try {
-      await vi.waitFor(() => expect(add).toHaveBeenCalledOnce());
+      await Promise.race([addRequested.promise, settled.then(operation => {
+        throw new Error(`Start settled before the host Add: ${JSON.stringify({ launched, operation })}`);
+      })]);
+      expect(add).toHaveBeenCalledOnce();
       expect(runnerStarts).toBe(0);
       expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'running' });
       if (interrupt === 'cancel') {
         expect(await operations.handlers.cancel({ operationId: 'cold-start-operation' })).toEqual({ kind: 'requested' });
         // The daemon must return before readiness. Only the real retained operation
         // signal can end this wait, since the wire caller remains connected.
-        await vi.waitFor(() => {
-          expect(launched).toMatchObject({ type: 'error' });
-          expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'cancelled' });
-        });
+        await expect(settled).resolves.toMatchObject({ state: 'cancelled' });
+        expect(launched).toMatchObject({ type: 'error' });
         ready.resolve();
         await vi.waitFor(() => expect(sessionHost.isRunning?.()).toBe(true));
         expect(runnerStarts).toBe(0);
@@ -865,11 +915,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       client.abort();
       expect(callerDemand?.aborted).toBe(true);
       ready.resolve();
-      const tracked = await vi.waitFor(() => {
-        const [record] = input.trackedSessionsByKey.values();
-        expect(record).toBeDefined();
-        return record!;
-      });
+      const tracked = await trackedSession;
       if (tracked.acceptedSpawnMarkerGate) {
         await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
       }
@@ -877,8 +923,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         spawnAwaiterByKey: input.spawnAwaiterByKey, readCredentialsFn: async () => null });
       await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
         undefined, undefined, tracked.trackingKey);
-      await vi.waitFor(() => expect(launched).toMatchObject({ type: 'success', sessionId }));
-      await vi.waitFor(() => expect(operations.store.get(scope, 'cold-start-operation')).toMatchObject({ state: 'succeeded' }));
+      await expect(settled).resolves.toMatchObject({ state: 'succeeded' });
+      expect(launched).toMatchObject({ type: 'success', sessionId });
       expect(runnerStarts).toBe(1);
       expect(input.trackedSessionsByKey.size).toBe(1);
     } finally {
@@ -916,7 +962,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     } }));
     const allowBirth = Promise.withResolvers<void>();
     let reachedBirth = false;
+    const transportGateReached = Promise.withResolvers<void>();
     let row: V2SessionByIdResponse['session'] | undefined;
+    installFixtureSessionMetadataWrites(sessionId, () => row, session => { row = session; });
     const accountForBearer = (bearer: unknown) => bearer === `Bearer ${guestCredentials.token}` ? requesterAccountId : 'df38-owner';
     const fetchHome = globalThis.fetch;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -946,7 +994,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v1/sessions') {
         expect(AxiosHeaders.from(config?.headers).get('authorization')).toBe(`Bearer ${guestCredentials.token}`);
         reachedBirth = true;
-        if (gate === 'birth') await allowBirth.promise;
+        if (gate === 'birth') {
+          transportGateReached.resolve();
+          await allowBirth.promise;
+        }
         row = createFixturePlainSession(body, sessionId);
         return fixturePlainSessionBirthResponse(row, config);
       }
@@ -965,13 +1016,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (!addReachedHost && event === 'request' && message instanceof IncomingMessage
         && message.method === 'POST' && message.url === '/v1/session-host/add') {
         addReachedHost = true;
+        transportGateReached.resolve();
         void admitAdd.promise.then(() => Reflect.apply(emit, this, [event, ...args]));
         return true;
       }
       return Reflect.apply(emit, this, [event, ...args]);
     });
-    const warnings = vi.spyOn(logger, 'warn');
+    const warn = logger.warn.bind(logger);
+    const stopRefused = Promise.withResolvers<unknown>();
+    const warnings = vi.spyOn(logger, 'warn').mockImplementation((message, ...details) => {
+      const [detail] = details;
+      if (detail && typeof detail === 'object' && Reflect.get(detail, 'status') === 'termination_unavailable') {
+        stopRefused.resolve(detail);
+      }
+      warn(message, ...details);
+    });
     const launch = params('alpha', async () => true);
+    const trackedSession = observeTrackedSession(launch.trackedSessionsByKey);
     let daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | undefined;
     let requester: RequesterSessionRuntimeContext | null = null;
     let prepared: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> = null;
@@ -1022,7 +1083,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted',
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
       } });
-      const operations = createHostActionOperationRuntime({ machineId: attribution.machineId,
+      const { settled, publishSnapshot } = observeSettledOperation();
+      const operations = createHostActionOperationRuntime({ machineId: attribution.machineId, publishSnapshot,
         resolveAccountId: async () => requesterAccountId, generateOperationId: () => 'guest-start-operation',
         supportsCoreCancellation: () => true });
       let result: Awaited<ReturnType<typeof runtime.spawnSession>> | undefined;
@@ -1042,18 +1104,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         } });
       void request.catch(() => undefined);
       if (gate !== 'binding_refusal') {
-        await vi.waitFor(() => {
-          if (result) throw new Error(`Start settled before the transport gate: ${JSON.stringify(result)}`);
-          expect(gate === 'birth' ? reachedBirth : addReachedHost).toBe(true);
-        });
+        await Promise.race([transportGateReached.promise, settled.then(() => {
+          throw new Error(`Start settled before the transport gate: ${JSON.stringify(result)}`);
+        })]);
         expect(await operations.handlers.cancel({ operationId: 'guest-start-operation' })).toEqual({ kind: 'requested' });
         if (gate === 'birth') allowBirth.resolve();
       }
-      await vi.waitFor(() => {
-        expect(result).toMatchObject(gate === 'add' ? { type: 'error', sessionId } : { type: 'error' });
-        expect(operations.store.get({ accountId: requesterAccountId, machineId: attribution.machineId }, 'guest-start-operation'))
-          .toMatchObject({ state: gate === 'binding_refusal' ? 'failed' : 'cancelled' });
-      });
+      await expect(settled).resolves.toMatchObject({ state: gate === 'binding_refusal' ? 'failed' : 'cancelled' });
+      expect(result).toMatchObject(gate === 'add' ? { type: 'error', sessionId } : { type: 'error' });
       expect(runner).toBeUndefined();
       // The public reply has settled before the transport gate can release. No
       // tracked Session exists yet to retain the guest runtime.
@@ -1067,13 +1125,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       await expect(requester.isCurrent()).resolves.toBe(true);
       admitAdd.resolve();
 
-      const tracked = await vi.waitFor(() => {
-        const [record] = launch.trackedSessionsByKey.values();
-        expect(record?.requesterSessionRuntimeContext).toBe(requester);
-        return record!;
-      });
-      await vi.waitFor(() => expect(warnings).toHaveBeenCalledWith(
-        expect.any(String), expect.objectContaining({ trackingKey: tracked.trackingKey, status: 'termination_unavailable' })));
+      const tracked = await trackedSession;
+      expect(tracked.requesterSessionRuntimeContext).toBe(requester);
+      await expect(stopRefused.promise).resolves.toMatchObject({ trackingKey: tracked.trackingKey });
       await expect(readSessionMarker(tracked.trackingKey)).resolves.toMatchObject({
         happySessionId: sessionId, requesterWorkAttributionV1: attribution,
       });
@@ -1638,6 +1692,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const env = createEnvKeyScope(['HAPPIER_CODEX_PATH']);
     env.patch({ HAPPIER_CODEX_PATH: executable });
     let row: V2SessionByIdResponse['session'] | undefined;
+    installFixtureSessionMetadataWrites(sessionId, () => row, session => { row = session; });
     const mutations: SessionTurnMutationV1[] = [];
     const originalFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (input: string | URL | Request) => {
@@ -3184,7 +3239,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let admissionChecks = 0;
     let daemonResult: unknown;
     const boundaryReads: string[] = [];
+    const createdSessionId = 'cfix54actionfront000000001';
     let createdSession: V2SessionByIdResponse['session'] | undefined;
+    installFixtureSessionMetadataWrites(createdSessionId, () => createdSession, session => { createdSession = session; });
     const snapshot = getActiveAccountSettingsSnapshot();
     if (snapshot?.acpCatalog?.status !== 'ready') throw new Error('Expected the configured ACP fixture');
     const savedCatalog = snapshot.acpCatalog;
@@ -3222,7 +3279,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
       if (path === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
       if (path === '/v1/sessions') {
-        createdSession = createFixturePlainSession(body, 'cfix54actionfront000000001');
+        createdSession = createFixturePlainSession(body, createdSessionId);
         return fixturePlainSessionBirthResponse(createdSession, config);
       }
       if (path.endsWith('/access-key')) return homeResponse({ success: true });
@@ -3340,6 +3397,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
       secretBindings: { TOKEN: secretRef('profile') }, definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({
         id: 'native-profile', name: 'Native Profile', envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
       }) } });
+    const storedProfile = { revision: 1, content: sealProfileRecordContentV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) };
     const originalCredentials = storage.credentials;
     storage.credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'df38-owner', session: 'ordinary-owner-terminal' })).toString('base64url')}.fixture`, encryption: null };
     storage.persistedToken = storage.credentials.token;
@@ -3577,7 +3636,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (path === '/v1/account/entity-rows/profiles/reference-guard') return homeResponse({ status: 'ready', revision: 1 });
           if (path === '/v1/account/entity-rows/profiles/transfer') return homeResponse({ status: 'absent' });
           if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed',
-            rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
+            rows: [{ id: profile.id, ...storedProfile }],
             nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
           if (path === '/v1/account/authoring-memory/lastUsedProfile') return homeResponse({ status: 'absent' });
           if (path === '/v1/account/saved-secrets/resources/materials') return homeResponse(SavedSecretResourceMaterialsResponseV1Schema.parse({
@@ -3621,6 +3680,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
         const availability = readBundledPluginAvailabilityHttpFixture(parsedUrl.pathname, body);
         if (availability) return homeResponse(availability);
         if (parsedUrl.pathname === '/v1/home/governance/get') return homeResponse({ homeDefaults: null });
+        if (secretPrecedence && parsedUrl.pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+          expect(ProfileRowReadRequestV1Schema.parse(body)).toEqual({ id: profile.id, includeTransferControl: true });
+          return homeResponse(ProfileRowReadWithTransferV1Schema.parse({
+            row: { status: 'present', ...storedProfile }, transferControl: { status: 'absent' },
+          }));
+        }
         if (parsedUrl.pathname === '/v1/sessions') {
           sessionRow = createFixturePlainSession(body, sessionId, sessionRow);
           if (lifecycleCase && !earlyExit) {
