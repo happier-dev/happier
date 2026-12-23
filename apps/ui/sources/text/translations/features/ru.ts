@@ -21568,7 +21568,7 @@ const voicePresenceTranslations = { ru: {
         recovery: { allow: "Разрешить", setUp: "Настроить" },
         readAloud: { preparing: "Подготовка к чтению", speaking: "Читает вслух", stop: "Остановить чтение" },
         nativeGuidance: { point: "Указать", viewerFallback: "Подсказки на экране недоступны. Используйте окно просмотра общего экрана.", localMacOnly: "Для подсказок на экране нужен Happier на Mac, который показывает экран. Используйте окно просмотра." },
-        runWatch: { start: "Следить за запуском с Voice", stop: "Перестать следить за запуском", finished: "Запуск завершён.", failed: "Запуск завершился с ошибкой.", unavailable: "Не удалось следить за этим запуском." },
+        runWatch: { start: "Следить за запуском с Voice", stop: "Перестать следить за запуском", finished: "Запуск завершён.", failed: "Запуск завершился с ошибкой.", cancelled: "Запуск отменён.", unavailable: "Не удалось следить за этим запуском." },
         heldPicture: { marked: "Изображение с твоими пометками", modes: "Указатель", interact: "Управлять", point: "Указать", draw: "Рисовать", watchRegion: "Следить за областью", watch: "Следить", stopWatch: "Перестать следить за областью", changed: "Область изменилась.", unavailable: "Не удалось следить за областью." },
         browser: {
             chooseTab: "Поделиться вкладкой браузера", noTabs: "Сначала откройте вкладку в браузере сессии или проекта. После этого она появится здесь.", shareUnavailable: "Вкладка изменилась. Выберите её ещё раз, чтобы поделиться ею.",
@@ -22125,7 +22125,6 @@ const ru: VoiceSettingsPagesCopy = {
       accountTitle: 'Аккаунт',
       accountDescription: 'Это тот же сервис в обоих случаях; меняется только, кто платит.',
       payWithTitle: 'Оплата через',
-      happierBillingUnavailable: "Оплата через Happier недоступна на этом сервере.",
       voiceAgentOff: "Выключен",
       agentTitle: "Агент",
       agentSameAsSession: "Как в сессии",

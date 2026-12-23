@@ -2624,7 +2624,7 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     await hook.unmount();
   });
 
-  it('names the unreachable Home through its label owner and leaves its Retry to the Home', async () => {
+  it('names the unreachable Home through its label owner and offers Retry in the smallest transport', async () => {
     const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
@@ -2637,10 +2637,14 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
     });
     expect(hook.getCurrent()).toMatchObject({
       surfaceState: 'error',
-      // The page and the sidebar say it in these words, with the Home's own Retry.
+      // The page and the sidebar say it in these words.
       captionLabel: t('sidebarFooter.homeUnreachableTitle', { home }),
-      recoveryOwnedByHome: true,
+      recoveryLabel: t('common.retry'),
     });
+    const { VoiceTransport } = await import('@/components/voice/presence/VoiceTransport');
+    const screen = await renderScreen(<VoiceTransport voice={hook.getCurrent()} size="pill" />);
+    expect(screen.findByTestId('voice-transport-recover')).not.toBeNull();
+    await screen.unmount();
     await hook.unmount();
   });
 

@@ -119,7 +119,7 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
 
   function projectError(
     code: string | null | undefined,
-    fallback: 'provider_response_invalid' | 'voice_transcription_failed' = 'provider_response_invalid',
+    fallback: 'provider_response_invalid' | 'voice_transcription_failed' | 'voice_response_incomplete' = 'provider_response_invalid',
     cause?: unknown,
   ): VoiceRealtimeCanonicalEvent {
     const failureCause = cause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(cause);
@@ -136,7 +136,8 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
     const providerCode = xai ? normalizeVoiceFailureCode(code) : null;
     return {
       type: 'provider_error', code: code === 'rate_limit_exceeded' ? 'rate_limited' : fallback,
-      terminal: Boolean(xai), ...(providerCode ? { providerCode } : {}), ...facts,
+      // One reply that failed leaves the call open for the person's next words.
+      terminal: Boolean(xai) && fallback !== 'voice_response_incomplete', ...(providerCode ? { providerCode } : {}), ...facts,
     };
   }
 
@@ -187,9 +188,11 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
           const metadata = responseMetadataSchema.safeParse(response);
           if (!metadata.success || (response?.output !== undefined && !responseOutputSchema.safeParse(response.output).success)) return [];
           if (!admit(eventId)) return [];
-          if (status === 'failed') events.push(projectError(metadata.data.status_details?.error?.code));
-          if (status === 'incomplete') events.push({ type: 'provider_error', code: 'voice_response_incomplete', terminal: false });
         } else if (!admit(eventId)) return [];
+        if (status === 'failed' || status === 'incomplete') {
+          const cause = providerErrorCodeSchema.safeParse(record(response?.status_details)?.error);
+          events.push(projectError(cause.data?.code, 'voice_response_incomplete'));
+        }
         const pending = xai?.takeToolCalls(responseId);
         if (status === 'completed' || (xai && status === undefined)) {
           const calls = decodeResponseToolGroup(response?.output, responseId, Boolean(xai), pending);

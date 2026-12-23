@@ -16032,6 +16032,7 @@ settingsSession: {
                 provider_error: 'El proveïdor de veu ha fallat.',
                 audio_buffer_limit: "S’ha acumulat massa àudio del micròfon. Inicia una nova trucada de veu per tornar-ho a provar.",
                 provider_response_invalid: "El proveïdor de veu ha notificat un error en aquest torn.",
+                voice_response_incomplete: "Voice no ha pogut respondre. Torna-ho a provar.",
                 provider_auth_invalid: 'Afegeix o actualitza la clau API del proveïdor de veu seleccionat.',
                 audio_user_gesture_required: "Selecciona Torna-ho a provar per iniciar l’àudio en aquest navegador.",
                 audio_context_suspended: 'La sortida d’àudio està suspesa.',

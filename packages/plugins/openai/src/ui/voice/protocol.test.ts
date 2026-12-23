@@ -152,6 +152,15 @@ describe('OpenAI Realtime protocol adapter', () => {
       { type: 'response_finished', responseId: 'response' }]);
   });
 
+  it('reports a reply the provider could not finish as an unanswered turn', () => {
+    const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
+    expect(adapter.decodeControl({
+      type: 'response.done', event_id: 'failed-reply',
+      response: { id: 'response', status: 'failed', status_details: { type: 'failed', error: { code: 'server_error' } } },
+    })).toEqual([{ type: 'provider_error', code: 'voice_response_incomplete', terminal: false },
+      { type: 'response_finished', responseId: 'response' }]);
+  });
+
   it('keeps cancelled responses inert and reports incomplete output without ending the session', () => {
     const adapter = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
     expect(adapter.decodeControl({ type: 'response.done', event_id: 'interrupted', response: { id: 'response', status: 'cancelled', status_details: { type: 'cancelled', reason: 'turn_detected' } } })).toEqual([

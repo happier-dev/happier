@@ -172,7 +172,8 @@ export function createVoiceMachineError(params: Readonly<{
         ...(params.reason === 'empty_transcript'
             || (params.kind === 'transport_disconnect' && params.reason === 'voice_capture_recovered')
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
-        ...(params.reason === 'observation_unavailable'
+        // The call is still open: the person simply asks again.
+        ...(params.reason === 'observation_unavailable' || params.reason === 'voice_response_incomplete'
             ? { presentation: 'notice' as const, recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
         ...(providerError ? {
             providerError,

@@ -17163,6 +17163,7 @@ settingsSession: {
         provider_error: "Il provider vocale ha restituito un errore.",
         audio_buffer_limit: "Si è accumulato troppo audio dal microfono. Avvia una nuova chiamata vocale per riprovare.",
         provider_response_invalid: "Il fornitore vocale ha segnalato un errore per questo turno.",
+        voice_response_incomplete: "Voice non è riuscito a rispondere. Riprova.",
         provider_auth_invalid: "Aggiungi o aggiorna la chiave API del provider vocale selezionato.",
         audio_user_gesture_required: "Seleziona Riprova per avviare l’audio in questo browser.",
         audio_context_suspended: "L'uscita audio è sospesa.",

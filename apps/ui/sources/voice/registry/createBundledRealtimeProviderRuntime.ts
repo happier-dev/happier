@@ -1508,6 +1508,10 @@ export function createBundledRealtimeProviderRuntime(
     },
     onCanonicalEvent: async (event) => {
       if (disposed || !isCurrentGeneration()) return;
+      // The call goes on without this reply. Other provider errors may still be followed by one.
+      if (event.type === 'provider_error' && (event.code === 'voice_response_incomplete' || event.code === 'rate_limited')) {
+        noteOnLiveCall('voice_response_incomplete');
+      }
       if (event.type === 'assistant_output_started') {
         bargeInCoordinator?.onAssistantOutputStarted({ itemId: event.itemId });
       }
@@ -1652,7 +1656,8 @@ export function createBundledRealtimeProviderRuntime(
     };
     if (projected.status !== 'connected') projected.inUseVoice = undefined;
     if (projected.status !== 'connected') projected.preparedInstructionsFor = undefined;
-    const terminalCode = projected.errorCode === 'provider_error'
+    // A connected call can carry a notice; only an ended one has a terminal code.
+    const terminalCode = projected.status !== 'connected' && projected.errorCode === 'provider_error'
       && typeof projected.errorMessage === 'string'
       && projected.errorMessage.startsWith('voice_')
       ? normalizeVoiceRuntimeFailureCode(projected.errorMessage)
@@ -1717,6 +1722,15 @@ export function createBundledRealtimeProviderRuntime(
     ]);
   };
 
+  /** Something the live call could not do, said on the call without ending it. */
+  function noteOnLiveCall(reason: string): void {
+    const controlSessionId = runtime?.getOwnedControlSessionId();
+    const attemptId = runtime?.getOwnedAttemptId();
+    if (!controlSessionId || attemptId == null) return;
+    host.machine.setCaptureNotice?.(controlSessionId, providerId,
+      host.createMachineError({ kind: 'provider_error', reason }), attemptId);
+  }
+
   async function sendSpokenObservation(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean> {
     if (isPrivateEntryOpen()) return true;
     const destination = config.readImageTurnDestination?.();
@@ -1746,12 +1760,7 @@ export function createBundledRealtimeProviderRuntime(
       const code = observation.status === 'refused' ? observation.code
         : observation.result.source.signal.aborted || observation.result.source.isCurrent?.() === false ? 'observation_unavailable' : null;
       if (code) {
-        const controlSessionId = runtime?.getOwnedControlSessionId();
-        const attemptId = runtime?.getOwnedAttemptId();
-        if (code !== 'tool_cancelled' && controlSessionId && attemptId != null) {
-          host.machine.setCaptureNotice?.(controlSessionId, providerId,
-            host.createMachineError({ kind: 'provider_error', reason: code }), attemptId);
-        }
+        if (code !== 'tool_cancelled') noteOnLiveCall(code);
         return false;
       }
       if (observation.status !== 'sent') return false;

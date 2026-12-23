@@ -11,6 +11,7 @@ import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/s
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createBundledHostedConversationService } from '@/voice/registry/bundledConversationRuntimeHost';
+import { classifyVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 
 const credentials = { token: 'test' } satisfies AuthCredentials;
 const fetchSpy = vi.fn<RuntimeFetch>();
@@ -97,6 +98,27 @@ describe('apiVoice', () => {
             await expect(fetchHappierVoiceToken(credentials, { sessionId: 'session-1' })).rejects.toThrow(
                 'Voice token request returned an invalid response',
             );
+        });
+
+        it.each([502, 504])('reports a Home that cannot be reached behind its proxy (%s)', async status => {
+            fetchSpy.mockResolvedValue(new Response('<html></html>', { status }));
+
+            const failure: unknown = await fetchHappierVoiceToken(credentials, {}).catch(error => error);
+            expect(failure).toMatchObject({ code: 'server_unreachable' });
+            // The Voice card names the Home from this reason.
+            expect(classifyVoiceMachineError(failure)).toMatchObject({ kind: 'provider_error', reason: 'server_unreachable', recoveryAction: 'retry' });
+        });
+
+        it('reports a Home that never answers, and keeps the caller’s own cancel a cancel', async () => {
+            fetchSpy.mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+                init!.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+            }));
+
+            await expect(fetchHappierVoiceToken(credentials, { timeoutMs: 1 })).rejects.toMatchObject({ code: 'server_unreachable' });
+            const cancelled = new AbortController();
+            const request = fetchHappierVoiceToken(credentials, { signal: cancelled.signal });
+            cancelled.abort();
+            await expect(request).rejects.toMatchObject({ name: 'AbortError' });
         });
 
         it('throws on unexpected non-OK statuses', async () => {

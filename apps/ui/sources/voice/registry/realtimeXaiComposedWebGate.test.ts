@@ -156,6 +156,35 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     },
   );
 
+  it('says a failed reply on the live call and clears it when the next reply speaks', async () => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const socket = FakeWebSocket.instances[0]!;
+      const finish = (id: string, status: string) => socket.emit('message', { data: JSON.stringify({
+        type: 'response.done', event_id: `done-${id}`, response: { id, status },
+      }) });
+      finish('stopped-reply', 'cancelled');
+      finish('failed-reply', 'failed');
+      const failed = await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
+        snapshot => snapshot.errorMessage !== undefined);
+      // The call stays open: the person asks again, so no control restarts it.
+      expect(failed).toMatchObject({ status: 'connected', canStop: true,
+        errorCode: 'provider_error', errorMessage: 'voice_response_incomplete', errorRecoveryAction: 'none' });
+      const captureContext = environment.audioContexts.find(context => context.processor.onaudioprocess !== null)!;
+      socket.emit('message', { data: JSON.stringify({
+        type: 'response.output_audio.delta', event_id: 'next-audio', item_id: 'next-reply', delta: 'AQACAA==',
+      }) });
+      await captureContext.sourceCreated();
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, composed.runtime.adapter.getSnapshot,
+        snapshot => snapshot.mode === 'speaking' && !snapshot.errorMessage);
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+    }
+  });
+
   it.each(['buffer_full', 'closed_after_send'] as const)(
     'offers Retry after xAI transport failure without replaying the tool result (%s)', async transportLoss => {
     await environment.installSettings(true);

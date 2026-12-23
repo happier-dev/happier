@@ -141,6 +141,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         });
         if (!selection.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selection.refusal.code,
             error: selection.refusal.code, details: selection.refusal, effectAttempted: false });
+        // The same refusal the receiving Machine gives, so the asker can choose a folder.
+        if (!selection.input.directory) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters',
+            error: 'invalid_parameters', details: { missing: 'directory' }, effectAttempted: false });
         const { connectedServicesAuthIntent, ...authoredInput } = selection.input;
         const connectedServices = connectedServicesAuthIntent
             ? ports.resolveConnectedServices ? await ports.resolveConnectedServices(connectedServicesAuthIntent, agentTarget, executionTarget, context)

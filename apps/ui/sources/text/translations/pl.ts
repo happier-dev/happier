@@ -16770,6 +16770,7 @@ settingsSession: {
         provider_error: "Usługa głosowa zakończyła się błędem.",
         audio_buffer_limit: "Nagromadziło się zbyt dużo dźwięku z mikrofonu. Rozpocznij nowe połączenie głosowe, aby spróbować ponownie.",
         provider_response_invalid: "Dostawca głosu zgłosił błąd w tej turze.",
+        voice_response_incomplete: "Voice nie udało się odpowiedzieć. Spróbuj ponownie.",
         provider_auth_invalid: "Dodaj lub zaktualizuj klucz API wybranego dostawcy głosu.",
         audio_user_gesture_required: "Wybierz Spróbuj ponownie, aby uruchomić dźwięk w tej przeglądarce.",
         audio_context_suspended: "Wyjście audio zostało wstrzymane.",

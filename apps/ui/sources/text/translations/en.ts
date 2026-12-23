@@ -18978,6 +18978,7 @@ const enSettingsVoice = {
       provider_error: 'Voice provider failed.',
       audio_buffer_limit: "Too much microphone audio built up. Start a new Voice call to try again.",
       provider_response_invalid: "The Voice provider reported an error for this turn.",
+      voice_response_incomplete: "Voice couldn’t answer. Try again.",
       provider_auth_invalid:
         'Add or update the selected voice provider API key.',
       audio_user_gesture_required: "Select Retry to start audio in this browser.",

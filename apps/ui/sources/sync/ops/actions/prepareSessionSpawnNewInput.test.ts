@@ -59,6 +59,14 @@ describe('UI Session authoring preparation', () => {
         expect(prepared.input.multiProviderPoolId).toBeUndefined();
     });
 
+    it('names the missing folder instead of failing without a cause', async () => {
+        const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: async () => settingsDefaults,
+            createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }) });
+        await expect(prepare({ executionTarget, agentTarget: authoredAgent }, { surface: 'voice' })).rejects.toMatchObject({
+            errorCode: 'invalid_parameters', details: { missing: 'directory' }, effectAttempted: false,
+        });
+    });
+
     it.each(['ui', 'voice'] as const)('carries the requester’s unique Team share into the %s spawn input', async surface => {
         const prepare = createUiPrepareSessionSpawnNewInput({ readSettings: async () => settingsDefaults,
             createLoader: () => ({ readSource: async () => { throw new Error('No Source was requested'); } }) });

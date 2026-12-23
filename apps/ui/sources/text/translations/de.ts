@@ -17004,6 +17004,7 @@ settingsSession: {
                 provider_error: 'Der Voice-Provider ist fehlgeschlagen.',
                 audio_buffer_limit: "Es hat sich zu viel Mikrofonaudio angesammelt. Starte einen neuen Sprachanruf, um es erneut zu versuchen.",
                 provider_response_invalid: "Der Voice-Anbieter hat für diesen Gesprächsschritt einen Fehler gemeldet.",
+                voice_response_incomplete: "Voice konnte nicht antworten. Versuche es erneut.",
                 provider_auth_invalid: 'Füge den API-Key des gewählten Voice-Providers hinzu oder aktualisiere ihn.',
                 audio_user_gesture_required: "Wähle Erneut versuchen, um Audio in diesem Browser zu starten.",
                 audio_context_suspended: 'Die Audioausgabe ist pausiert.',

@@ -21194,7 +21194,7 @@ const voicePresenceTranslations = { de: {
         recovery: { allow: "Erlauben", setUp: "Einrichten" },
         readAloud: { preparing: "Vorlesen wird vorbereitet", speaking: "Liest vor", stop: "Vorlesen beenden" },
         nativeGuidance: { point: "Zeigen", viewerFallback: "Die Bildschirmführung ist nicht verfügbar. Verwende die geteilte Ansicht.", localMacOnly: "Für die Bildschirmführung muss Happier auf dem geteilten Mac laufen. Verwende die geteilte Ansicht." },
-        runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", failed: "Der Run ist fehlgeschlagen.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
+        runWatch: { start: "Run mit Voice beobachten", stop: "Beobachtung beenden", finished: "Der Run ist beendet.", failed: "Der Run ist fehlgeschlagen.", cancelled: "Der Run wurde abgebrochen.", unavailable: "Dieser Run konnte nicht beobachtet werden." },
         heldPicture: { marked: "Bild mit deinen Markierungen", modes: "Zeiger", interact: "Bedienen", point: "Zeigen", draw: "Zeichnen", watchRegion: "Bereich beobachten", watch: "Beobachten", stopWatch: "Bereich nicht mehr beobachten", changed: "Der Bereich hat sich geändert.", unavailable: "Der Bereich konnte nicht beobachtet werden." },
         browser: {
             chooseTab: "Browser-Tab teilen", noTabs: "Öffne zuerst einen Tab im Browser einer Session oder eines Projekts. Danach erscheint er hier.", shareUnavailable: "Der Tab hat sich geändert. Wähle ihn zum Teilen erneut aus.",
@@ -21583,7 +21583,6 @@ const de: VoiceSettingsPagesCopy = {
       accountTitle: 'Konto',
       accountDescription: 'Es ist in beiden Fällen derselbe Dienst; nur wer bezahlt, ändert sich.',
       payWithTitle: 'Bezahlen mit',
-      happierBillingUnavailable: "Happier-Abrechnung ist auf diesem Server nicht verfügbar.",
       voiceAgentOff: "Aus",
       agentTitle: "Agent",
       agentSameAsSession: "Wie die Session",

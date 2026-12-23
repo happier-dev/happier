@@ -247,12 +247,16 @@ describe('a watch started by speaking', () => {
         });
     });
 
-    it('says once that the Run finished', async () => {
+    it.each([
+        ['succeeded', 'voicePresence.runWatch.finished'],
+        ['cancelled', 'voicePresence.runWatch.cancelled'],
+        ['failed', 'voicePresence.runWatch.failed'],
+    ] as const)('says once how the Run ended (%s)', async (outcome, sentence) => {
         const run = { runId: 'run_docs', callId: 'call_docs', sidechainId: 'side_docs', intent: 'delegate',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
-        let finish = (_status: 'succeeded' | 'failed') => {};
-        const finished = new Promise<'succeeded' | 'failed'>(resolve => { finish = resolve; });
+        let finish = (_status: typeof outcome) => {};
+        const finished = new Promise<typeof outcome>(resolve => { finish = resolve; });
         sessionRpc.mockImplementation(async (method, params) => {
             if (!method.startsWith(`${SESSION_ID}:execution.run.`)) return undefined;
             if ((params as { runId?: string }).runId !== run.runId) {
@@ -275,19 +279,19 @@ describe('a watch started by speaking', () => {
             call.beginReply('confirmed');
             call.playReply('confirmed');
             await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
-            finish('succeeded');
+            finish(outcome);
             await settled();
             expect(call.spokenTexts()).toEqual([]);
             call.endReply('confirmed');
             for (const source of call.speaker.sources) source.onended?.();
-            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t('voicePresence.runWatch.finished'))]));
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t(sentence))]));
 
             call.beginReply('report');
             call.endReply('report');
             await settled();
             expect(call.spokenTexts()).toHaveLength(1);
             // Voice says it, so the screen reader is not told a second time.
-            expect(announcer.getTextContent()).not.toContain(t('voicePresence.runWatch.finished'));
+            expect(announcer.getTextContent()).not.toContain(t(sentence));
             await announcer.unmount();
         });
     });

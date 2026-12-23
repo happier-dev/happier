@@ -21464,7 +21464,7 @@ const voicePresenceTranslations = { es: {
         recovery: { allow: "Permitir", setUp: "Configurar" },
         readAloud: { preparing: "Preparando la lectura", speaking: "Leyendo en voz alta", stop: "Detener la lectura" },
         nativeGuidance: { point: "Señalar", viewerFallback: "La guía en pantalla no está disponible. Usa el visor compartido.", localMacOnly: "La guía en pantalla requiere Happier en el Mac compartido. Usa el visor compartido." },
-        runWatch: { start: "Seguir la ejecución con Voice", stop: "Dejar de seguir la ejecución", finished: "La ejecución ha terminado.", failed: "La ejecución falló.", unavailable: "No se pudo seguir esta ejecución." },
+        runWatch: { start: "Seguir la ejecución con Voice", stop: "Dejar de seguir la ejecución", finished: "La ejecución ha terminado.", failed: "La ejecución falló.", cancelled: "La ejecución se canceló.", unavailable: "No se pudo seguir esta ejecución." },
         heldPicture: { marked: "Imagen con tus marcas", modes: "Puntero", interact: "Interactuar", point: "Señalar", draw: "Dibujar", watchRegion: "Vigilar zona", watch: "Vigilar", stopWatch: "Dejar de vigilar zona", changed: "La zona ha cambiado.", unavailable: "No se pudo vigilar la zona." },
         browser: {
             chooseTab: "Compartir pestaña del navegador", noTabs: "Abre primero una pestaña en el navegador de una sesión o de un proyecto. Después aparecerá aquí.", shareUnavailable: "La pestaña ha cambiado. Vuelve a seleccionarla para compartirla.",
@@ -22021,7 +22021,6 @@ const es: VoiceSettingsPagesCopy = {
       accountTitle: 'Cuenta',
       accountDescription: 'Es el mismo servicio en ambos casos; solo cambia quién paga.',
       payWithTitle: 'Pagar con',
-      happierBillingUnavailable: "La facturación de Happier no está disponible en este servidor.",
       voiceAgentOff: "Desactivado",
       agentTitle: "Agente",
       agentSameAsSession: "Igual que la sesión",

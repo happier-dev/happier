@@ -93,9 +93,7 @@ export const VoiceTransport = React.memo(function VoiceTransport(props: Readonly
     const geometry = GEOMETRY[size];
     const filled = size !== 'pill';
 
-    // A Home that does not answer is stated and retried by the Home's own line and page; the capsule
-    // says what it means for Voice without a second filled Retry (the mark and the glance still retry).
-    const recovery = controls.recovery && voice.recoveryOwnedByHome !== true
+    const recovery = controls.recovery
         ? (
             <RoundButton
                 testID={`${testID}-recover`}

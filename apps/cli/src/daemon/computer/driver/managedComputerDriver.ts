@@ -49,6 +49,8 @@ const desktopStateSchema = z.object({ display: z.literal('primary'), capture_id:
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const win32PermissionsSchema = z.object({ uia: z.boolean(), post_message: z.boolean() });
 const inputEvidenceSchema = z.array(z.object({ kind: z.enum(['value_readback', 'window_change']) }));
+/** Some systems report the running file ("ledger.py") as the app; the window title names that window. */
+const PROGRAM_FILE_NAME = /\.(?:exe|com|bat|cmd|ps1|sh|py|pyw|rb|pl|jar|bin|appimage)$/iu;
 const listWindowsResponseSchema = z.object({ windows: z.array(z.object({ pid: z.nullable(z.number().check(z.int(), z.positive())), window_id: z.number().check(z.int(), z.positive()), title: z.string(), app_name: z.optional(z.string()) })) });
 const clipboardReadResponseSchema = z.object({ supported: z.boolean(), text: z.nullable(z.string()) });
 const clipboardWriteResponseSchema = z.object({ supported: z.boolean(), written_type: z.literal('text') });
@@ -384,7 +386,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       if (!windows.success) throw new ComputerDriverError('driver_result_invalid');
       const targets: ComputerTargetsListResponseV1['targets'] = windows.data.windows.flatMap(window => window.pid === null ? [] : [{
         target: { kind: 'window' as const, displayId: params.displayId, pid: window.pid, windowId: window.window_id }, title: window.title,
-        ...(window.app_name?.trim() ? { appName: window.app_name.trim() } : {}),
+        ...(window.app_name?.trim() && !PROGRAM_FILE_NAME.test(window.app_name.trim()) ? { appName: window.app_name.trim() } : {}),
       }]);
       const screen = await native.call('get_screen_size', {});
       const size = screenSizeSchema.safeParse(screen.structuredContent);

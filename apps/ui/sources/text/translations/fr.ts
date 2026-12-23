@@ -16813,6 +16813,7 @@ settingsSession: {
         provider_error: "Le provider vocal a échoué.",
         audio_buffer_limit: "Trop d’audio du micro s’est accumulé. Lancez un nouvel appel vocal pour réessayer.",
         provider_response_invalid: "Le fournisseur vocal a signalé une erreur pour ce tour.",
+        voice_response_incomplete: "Voice n’a pas pu répondre. Réessaie.",
         provider_auth_invalid: "Ajoute ou mets à jour la clé API du provider vocal sélectionné.",
         audio_user_gesture_required: "Sélectionnez Réessayer pour démarrer l’audio dans ce navigateur.",
         audio_context_suspended: "La sortie audio est suspendue.",

@@ -264,7 +264,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
 
             const endingAfterCaptureNotice = transition.toState === 'ending'
                 && (current.error?.reason === 'voice_capture_recovered' || current.error?.reason === 'empty_transcript'
-                    || current.error?.reason === 'observation_unavailable');
+                    || current.error?.reason === 'observation_unavailable' || current.error?.reason === 'voice_response_incomplete');
             // The words may still get a response. Keep the picture result visible through that reply.
             const answeringWithoutPicture = current.error?.reason === 'observation_unavailable'
                 && (transition.toState === 'thinking' || transition.toState === 'speaking');

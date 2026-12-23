@@ -21542,7 +21542,7 @@ const voicePresenceTranslations = { ca: {
         recovery: { allow: "Permet", setUp: "Configura" },
         readAloud: { preparing: "Preparant la lectura", speaking: "Llegint en veu alta", stop: "Atura la lectura" },
         nativeGuidance: { point: "Assenyala", viewerFallback: "La guia en pantalla no està disponible. Fes servir el visor compartit.", localMacOnly: "La guia en pantalla necessita Happier al Mac compartit. Fes servir el visor compartit." },
-        runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", unavailable: "No s’ha pogut seguir l’execució." },
+        runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", cancelled: "L’execució s’ha cancel·lat.", unavailable: "No s’ha pogut seguir l’execució." },
         heldPicture: { marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
         browser: {
             chooseTab: "Comparteix una pestanya", noTabs: "Obre primer una pestanya al navegador d’una sessió o d’un projecte. Després apareixerà aquí.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
@@ -22099,7 +22099,6 @@ const ca: VoiceSettingsPagesCopy = {
       accountTitle: 'Compte',
       accountDescription: 'És el mateix servei en tots dos casos; només canvia qui paga.',
       payWithTitle: 'Paga amb',
-      happierBillingUnavailable: "La facturació de Happier no està disponible en aquest servidor.",
       voiceAgentOff: "Desactivat",
       agentTitle: "Agent",
       agentSameAsSession: "Igual que la sessió",

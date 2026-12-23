@@ -414,6 +414,20 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
     } finally { await routes.dispose(); }
   });
 
+  it('leaves out an app name that is only the program file, so the window is named by its title', async () => {
+    const named = (window_id: number, title: string, app_name: string) => ({ pid: target.pid, window_id, title, app_name });
+    native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: {
+      windows: [named(1, 'Stock Ledger', 'ledger.py'), named(2, 'Untitled - Notepad', 'Notepad.EXE'), named(3, 'Home', 'Node.js')],
+    } } : { structuredContent: { x11: true, xsend_event: true } });
+    const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/cua-driver' });
+    try {
+      expect((await driver.listTargets()).map(({ title, appName }) => ({ title, appName }))).toEqual([
+        { title: 'Stock Ledger', appName: undefined }, { title: 'Untitled - Notepad', appName: undefined },
+        { title: 'Home', appName: 'Node.js' },
+      ]);
+    } finally { await driver.close(); }
+  });
+
   it('requests the full structured accessibility response on every tree read', async () => {
     native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult() : { structuredContent: { effect: 'unverifiable' } });
     const driver = await createManagedComputerDriver({ displayId: ':73', executablePath: '/managed/cua-driver' });

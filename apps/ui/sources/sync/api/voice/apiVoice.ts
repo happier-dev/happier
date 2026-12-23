@@ -10,6 +10,8 @@ import {
     type ResolvedHttpConditionalScope,
 } from '@/sync/api/httpConditionalCache';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import {
     hostedVoiceBalanceSchema,
     hostedVoiceDeadlineCauseSchema,
@@ -82,6 +84,10 @@ function resolveVoiceBalanceConditionalScope(params: Readonly<{
     });
 }
 
+function homeUnreachable(): HappyError {
+    return new HappyError(SERVER_UNREACHABLE_ERROR_CODE, true, { kind: 'network', code: SERVER_UNREACHABLE_ERROR_CODE });
+}
+
 export async function fetchHappierVoiceToken(
     credentials: AuthCredentials,
     opts?: { sessionId?: string | null; purpose?: HostedVoicePurpose; personaId?: HappierVoicePersonaId;
@@ -121,6 +127,10 @@ export async function fetchHappierVoiceToken(
             body: JSON.stringify(body),
             signal: controller.signal,
         }, { includeAuth: false, retry: 'none' });
+    } catch (error) {
+        // Our own wait ran out: the Home never answered. A caller's cancel stays a cancel.
+        if (controller.signal.aborted && !upstreamSignal?.aborted) throw homeUnreachable();
+        throw error;
     } finally {
         if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
         clearTimeout(timeout);
@@ -141,6 +151,9 @@ export async function fetchHappierVoiceToken(
         if (isVoiceTokenResponse(parsed)) return parsed;
         return { allowed: false, reason: 'upstream_error' };
     }
+
+    // Only a proxy in front of the Home answers these.
+    if (response.status === 502 || response.status === 504) throw homeUnreachable();
 
     throw new Error(`Voice token request failed: ${response.status}`);
 }

@@ -233,7 +233,6 @@ export type VoiceSettingsPagesCopy = Readonly<{
       accountTitle: string;
       accountDescription: string;
       payWithTitle: string;
-      happierBillingUnavailable: string;
       voiceAgentOff: string;
       agentTitle: string;
       agentSameAsSession: string;
@@ -578,7 +577,6 @@ export const en: VoiceSettingsPagesCopy = {
       accountTitle: 'Account',
       accountDescription: 'It is the same service either way; this only changes who pays.',
       payWithTitle: 'Pay with',
-      happierBillingUnavailable: "Happier billing isn’t available on this server.",
       voiceAgentOff: "Off",
       agentTitle: "Agent",
       agentSameAsSession: "Same as session",

@@ -81,7 +81,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { VoiceConversationActionOutputSchemas, type VoiceConversationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { isVoiceAttemptHomeUnreachable, projectVoiceAttemptPresentation } from './projectVoiceAttemptPresentation';
+import { projectVoiceAttemptPresentation } from './projectVoiceAttemptPresentation';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { resolveVoiceMachineErrorKind } from '@/voice/runtime/machine/voiceMachineError';
@@ -270,11 +270,6 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     alternateRecoveryLabel?: string | null;
     alternateRecoveryIcon?: VoiceRecoveryIcon | null;
     onAlternateRecovery?: () => void | Promise<boolean>;
-    /**
-     * The failure is its Home not answering: the Home's own surfaces state it and own its Retry, so
-     * the capsule states the Voice consequence without a second filled Retry (the glance keeps one).
-     */
-    recoveryOwnedByHome?: boolean;
     /** Display-only label of the active input track, when known by capture. */
     inputDeviceLabel?: string;
     /** Placement-neutral, privacy-safe microphone status copy. */
@@ -1034,7 +1029,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             : statusOverride ?? t(statusPresentation.wordKey ?? statusPresentation.labelKey)
     );
     const recoveryLabel = publicPresentation.recovery?.label ?? null;
-    const recoveryOwnedByHome = isVoiceAttemptHomeUnreachable(snap);
     const recoveryIcon = publicPresentation.recovery?.icon ?? null;
     // Offered only beside the cause's own leading remedy, never under a provider's or permission's.
     const alternate = recoveryLabel !== null && publicPresentation.recovery?.action === recoveryAction
@@ -1121,7 +1115,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             recoveryLabel,
             recoveryIcon,
             ...(alternateRecoveryLabel ? { alternateRecoveryLabel, alternateRecoveryIcon, onAlternateRecovery } : {}),
-            recoveryOwnedByHome,
             micStateLabel,
             inputDeviceLabel: snap.inputDeviceLabel,
             captionLabel,
@@ -1184,7 +1177,6 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             alternateRecoveryLabel,
             alternateRecoveryIcon,
             onAlternateRecovery,
-            recoveryOwnedByHome,
             micStateLabel,
             captionLabel,
             failureMessage,

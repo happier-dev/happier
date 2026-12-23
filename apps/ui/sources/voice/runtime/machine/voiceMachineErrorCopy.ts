@@ -80,6 +80,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     execution_run_protocol_unsupported: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     [SERVER_UNREACHABLE_ERROR_CODE]: 'settingsPlugins.targetSelection.unreachableThisHome',
     provider_response_invalid: 'settingsVoice.local.machineErrors.provider_response_invalid',
+    voice_response_incomplete: 'settingsVoice.local.machineErrors.voice_response_incomplete',
     plugin_voice_provider_operation_failed: 'settingsVoice.local.machineErrors.provider_response_invalid',
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
     observation_unavailable: 'hunkReview.imageUnreadable',
@@ -109,6 +110,7 @@ export function resolveVoiceMachineErrorTranslationKey(
         || (kind === 'transport_disconnect' && copyReason === 'voice_capture_recovered')
         || (kind === 'provider_error' && (copyReason === 'empty_transcript' || copyReason === 'daemon_streaming_stt_runtime_unavailable' || copyReason === 'usage_limit' || copyReason === 'too_many_sessions'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
+            || copyReason === 'voice_response_incomplete'
             || copyReason === 'provider_response_invalid' || copyReason === 'plugin_voice_provider_operation_failed'
             || copyReason === 'source_runtime_reload_required'
             || isHostedVoiceConversationStopCause(copyReason))))
