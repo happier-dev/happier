@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Credencial de Home per a {account}",
   "plugins.social.compose.cloud.credentialMissing": "Permet una credencial de publicació de Home a Ajustos per a {account}.",
   "plugins.social.compose.cloud.disclosure": "Permet que Home llegeixi aquesta publicació programada, els seus fitxers multimèdia i la credencial de publicació consentida",
+  "plugins.social.compose.cloud.planRequired": "Programar des de Home requereix un pla que inclogui publicacions de Social al núvol. Encara pots programar des d’una màquina.",
   "plugins.social.compose.cloud.site": "Lloc",
   "plugins.social.compose.delivery": "Enviament programat",
   "plugins.social.compose.delivery.cloud": "Des de Home (Cloud)",

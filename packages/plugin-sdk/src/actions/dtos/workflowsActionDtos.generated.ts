@@ -563,6 +563,9 @@ export type WorkflowsActionInputById = {
     } | {
         scope: 'account_all' | 'account_inline' | 'account_source_unavailable';
     } | {
+        scope: 'account_inline';
+        automationIds: string[];
+    } | {
         subject: ActionDtoShape_4e5d879adecaf759;
         contextSubjects?: (ActionDtoShape_4e5d879adecaf759)[] | undefined;
         limit?: unknown;

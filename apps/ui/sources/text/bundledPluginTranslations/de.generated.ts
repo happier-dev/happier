@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Home-Zugangsdaten für {account}",
   "plugins.social.compose.cloud.credentialMissing": "Erlaube in den Einstellungen Zugangsdaten von Home zum Veröffentlichen für {account}.",
   "plugins.social.compose.cloud.disclosure": "Home erlauben, diesen geplanten Post, seine Medien und die freigegebenen Zugangsdaten zum Veröffentlichen zu lesen",
+  "plugins.social.compose.cloud.planRequired": "Aus Home zu planen erfordert einen Tarif, der Social-Posts aus der Cloud enthält. Von einem Rechner aus kannst du weiterhin planen.",
   "plugins.social.compose.cloud.site": "Website",
   "plugins.social.compose.delivery": "Geplanter Versand",
   "plugins.social.compose.delivery.cloud": "Von Home (Cloud)",

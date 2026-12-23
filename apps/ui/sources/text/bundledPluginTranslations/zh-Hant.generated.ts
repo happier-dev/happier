@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "{account} 的 Home 憑證",
   "plugins.social.compose.cloud.credentialMissing": "請在設定中為 {account} 允許一組 Home 發佈憑證。",
   "plugins.social.compose.cloud.disclosure": "允許 Home 讀取這則排程貼文、其媒體，以及已同意使用的發佈憑證",
+  "plugins.social.compose.cloud.planRequired": "從 Home 排程需要包含雲端 Social 貼文的方案。你仍然可以從機器排程。",
   "plugins.social.compose.cloud.site": "網站",
   "plugins.social.compose.delivery": "排程傳送方式",
   "plugins.social.compose.delivery.cloud": "從 Home（雲端）傳送",

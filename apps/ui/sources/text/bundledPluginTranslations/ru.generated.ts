@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Учётные данные Home для {account}",
   "plugins.social.compose.cloud.credentialMissing": "Разрешите учётные данные Home для публикации в настройках для {account}.",
   "plugins.social.compose.cloud.disclosure": "Разрешить Home читать эту запланированную публикацию, её медиа и учётные данные для публикации, на которые дано согласие",
+  "plugins.social.compose.cloud.planRequired": "Чтобы планировать из Home, нужен тариф с облачными публикациями Social. Запланировать с машины по-прежнему можно.",
   "plugins.social.compose.cloud.site": "Сайт",
   "plugins.social.compose.delivery": "Запланированная отправка",
   "plugins.social.compose.delivery.cloud": "Из Home (облако)",

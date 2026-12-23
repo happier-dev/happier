@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Identifiant Home pour {account}",
   "plugins.social.compose.cloud.credentialMissing": "Autorise un identifiant de publication Home dans Réglages pour {account}.",
   "plugins.social.compose.cloud.disclosure": "Autoriser Home à lire cette publication programmée, ses médias et l’identifiant de publication consenti",
+  "plugins.social.compose.cloud.planRequired": "Programmer depuis Home nécessite un forfait qui inclut les publications Social dans le cloud. Tu peux toujours programmer depuis une Machine.",
   "plugins.social.compose.cloud.site": "Site",
   "plugins.social.compose.delivery": "Envoi programmé",
   "plugins.social.compose.delivery.cloud": "Depuis Home (Cloud)",

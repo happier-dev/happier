@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "{account} 的 Home 凭据",
   "plugins.social.compose.cloud.credentialMissing": "请在设置中为 {account} 允许 Home 发布凭据。",
   "plugins.social.compose.cloud.disclosure": "允许 Home 读取此定时帖子、其媒体以及已授权的发布凭据",
+  "plugins.social.compose.cloud.planRequired": "从 Home 定时需要包含云端 Social 帖子的套餐。你仍然可以从 Machine 定时。",
   "plugins.social.compose.cloud.site": "站点",
   "plugins.social.compose.delivery": "定时发送方式",
   "plugins.social.compose.delivery.cloud": "从 Home（Cloud）发送",

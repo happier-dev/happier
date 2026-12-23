@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Poświadczenie Home dla {account}",
   "plugins.social.compose.cloud.credentialMissing": "Zezwól na poświadczenie publikowania Home dla {account} w Ustawieniach.",
   "plugins.social.compose.cloud.disclosure": "Zezwól Home na odczyt tego zaplanowanego posta, jego multimediów i poświadczenia publikowania, na które wyrażono zgodę",
+  "plugins.social.compose.cloud.planRequired": "Planowanie z Home wymaga planu obejmującego posty Social w chmurze. Nadal możesz planować z maszyny.",
   "plugins.social.compose.cloud.site": "Witryna",
   "plugins.social.compose.delivery": "Zaplanowana publikacja",
   "plugins.social.compose.delivery.cloud": "Z Home (Cloud)",

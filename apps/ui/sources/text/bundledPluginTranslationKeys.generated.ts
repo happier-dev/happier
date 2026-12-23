@@ -4699,6 +4699,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.cloud.credential'
     | 'plugins.social.compose.cloud.credentialMissing'
     | 'plugins.social.compose.cloud.disclosure'
+    | 'plugins.social.compose.cloud.planRequired'
     | 'plugins.social.compose.cloud.site'
     | 'plugins.social.compose.delivery'
     | 'plugins.social.compose.delivery.cloud'
@@ -11218,6 +11219,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.cloud.credential",
   "plugins.social.compose.cloud.credentialMissing",
   "plugins.social.compose.cloud.disclosure",
+  "plugins.social.compose.cloud.planRequired",
   "plugins.social.compose.cloud.site",
   "plugins.social.compose.delivery",
   "plugins.social.compose.delivery.cloud",

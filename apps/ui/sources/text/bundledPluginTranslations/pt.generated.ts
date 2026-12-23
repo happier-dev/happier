@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Credencial do Home para {account}",
   "plugins.social.compose.cloud.credentialMissing": "Permita uma credencial de publicação do Home em Configurações para {account}.",
   "plugins.social.compose.cloud.disclosure": "Permitir que o Home leia esta publicação agendada, suas mídias e a credencial de publicação autorizada",
+  "plugins.social.compose.cloud.planRequired": "Agendar pelo Home requer um plano que inclua publicações do Social na nuvem. Você ainda pode agendar a partir de uma máquina.",
   "plugins.social.compose.cloud.site": "Site",
   "plugins.social.compose.delivery": "Envio agendado",
   "plugins.social.compose.delivery.cloud": "Do Home (Cloud)",

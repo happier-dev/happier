@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "Home credential for {account}",
   "plugins.social.compose.cloud.credentialMissing": "Allow a Home publishing credential in Settings for {account}.",
   "plugins.social.compose.cloud.disclosure": "Allow Home to read this scheduled post, its media, and the consented publishing credential",
+  "plugins.social.compose.cloud.planRequired": "Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.",
   "plugins.social.compose.cloud.site": "Site",
   "plugins.social.compose.delivery": "Scheduled delivery",
   "plugins.social.compose.delivery.cloud": "From Home (Cloud)",

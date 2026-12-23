@@ -4701,6 +4701,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.cloud.credential": "{account} のホーム認証情報",
   "plugins.social.compose.cloud.credentialMissing": "{account} について、設定でホームの公開用認証情報を許可してください。",
   "plugins.social.compose.cloud.disclosure": "ホームがこの予約投稿、そのメディア、および同意済みの公開用認証情報を読み取ることを許可する",
+  "plugins.social.compose.cloud.planRequired": "ホームから予約するには、クラウドの Social 投稿を含むプランが必要です。マシンからは引き続き予約できます。",
   "plugins.social.compose.cloud.site": "サイト",
   "plugins.social.compose.delivery": "予約配信",
   "plugins.social.compose.delivery.cloud": "ホームから（クラウド）",
