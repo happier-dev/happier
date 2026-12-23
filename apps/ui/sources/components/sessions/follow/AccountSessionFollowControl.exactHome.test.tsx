@@ -64,7 +64,7 @@ describe('AccountSessionFollowControl background-sync warning', () => {
         await renderScreen(<AccountSessionFollowControl address={{ serverId: HOME_B, sessionId: SESSION_ID }} />);
         const editorProps = editorSpy.mock.calls.at(-1)?.[0] as { sessionMark: React.ReactElement };
         const mark = await renderScreen(editorProps.sessionMark);
-        expect(mark.tree.root.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props.agentId)).toEqual(['acme.agent']);
+        expect(mark.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props.agentId)).toEqual(['acme.agent']);
     });
 
     it('reads the linked-external fact from the Home it was opened for', async () => {
