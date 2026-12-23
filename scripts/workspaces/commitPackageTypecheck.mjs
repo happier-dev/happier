@@ -4771,7 +4771,8 @@ export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bu
 
 /**
  * A landed caller can name a member whose implementation was left uncommitted in the shared checkout. Its runtime
- * effect is silent: an ignored option or an undefined function. Returns the uncommitted files that add the name.
+ * effect is silent: an ignored option or an undefined function. Returns the uncommitted files that add the name,
+ * in the same workspace or a shared package.
  */
 function uncommittedImplementations({ repo, git, head, rows }) {
   const names = new Map(rows.map(row => [row, /^(?:Property|Cannot find name) .*?'(\w+)'|, (?:and|but) '(\w+)' does not exist/u.exec(row.text)?.slice(1).find(Boolean)]));
@@ -4785,7 +4786,8 @@ function uncommittedImplementations({ repo, git, head, rows }) {
   const missingAtHead = (name, path) => !new RegExp(`\\b${name}\\b`, 'u').test(readBlobs(repo, [`${head}:${path}`])[0] ?? '');
   return row => {
     const name = names.get(row);
-    const files = [...(found.get(name) ?? [])].filter(path => path !== row.file && missingAtHead(name, path));
+    const files = [...(found.get(name) ?? [])].filter(path => path !== row.file
+      && (path.split('/')[1] === row.file.split('/')[1] || /^packages\/(?!plugins\/)/u.test(path)) && missingAtHead(name, path));
     // A name added in many files is a common word, not evidence.
     return files.length <= 3 ? files.map(path => ({ name, path })) : [];
   };
@@ -4841,7 +4843,7 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
       const halves = [...new Map(items.flatMap(({ row }) => row ? uncommitted(row).map(half => ({ ...half, row })) : [])
         .map(half => [`${half.name}\0${half.path}`, half])).values()];
       const lane = commit ? commitLane(git, commit) : undefined;
-      await postRollingVerdict({ repo, git, head, kind: 'type errors', status: 'RED', noticeRevision: commit || head, lane, post,
+      const send = addressee => postRollingVerdict({ repo, git, head, kind: 'type errors', status: 'RED', noticeRevision: commit || head, lane: addressee, post,
         rows: items.map(({ text }) => text), subject: halves.length ? `Your commit calls code that is not on v0.3: ${halves[0].name}`
           : `${items.length} new type error(s) at ${head.slice(0, 11)}`,
         body: [
@@ -4852,6 +4854,12 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
           ...items.slice(0, 8).map(({ text }) => `  - ${text}`),
           ...(items.length > 8 ? [`  - ${items.length - 8} more in ${inlineCode('runs/rolling.log')}`] : []),
         ].join('\n') });
+      try { await send(lane); }
+      catch (error) {
+        // The board refuses a lane that has ended. One such lane must not hold back everybody's errors.
+        if (!lane) throw error;
+        await send(`${ROLLING_NOTICE_OWNER}, ${lane}`);
+      }
     }
   } catch (error) {
     // Keep the old checkpoint: an unreported error must stay in the next range.

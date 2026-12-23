@@ -4515,6 +4515,32 @@ test('rolling types reports a landed type error to its lane and never passes an 
   assert.equal(posts.length, 2);
 });
 
+test('rolling types still reports every error when one lane has ended', async t => {
+  const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim());
+  const files = ['packages/protocol/src/index.ts', 'packages/leaf/src/index.ts'];
+  await commit(files[0], 'export const value = 5;', 'fix: one\n\nLane: LANE-ENDED');
+  const head = await commit(files[1], 'export const value = 6;', 'fix: two\n\nLane: LANE-B');
+  const posts = [];
+  const run = post => rollingTypesPass({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, head, log: () => {}, post,
+    compare: async () => ({ fresh: files.map(file => ({ file, line: 1, column: 1, code: 2322, text: 'wrong' })), unowned: [], roots: 2 }) });
+  assert.equal(await run(entry => {
+    if (entry.includes(' → LANE-ENDED — ')) throw new Error('Refusing a post whose addressees have all ended');
+    posts.push(entry);
+  }), 10);
+  assert.equal(posts.length, 2);
+  assert.match(posts[0], / → P03 ORCH, LANE-ENDED — URGENT — /u);
+  assert.match(posts[1], / → LANE-B — URGENT — /u);
+  assert.equal(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
+
+  await writeFile(join(state, 'rolling-head-types'), execFileSync('git', ['rev-parse', `${head}~2`], { cwd: repo, encoding: 'utf8' }).trim());
+  assert.equal(await run(() => { throw new Error('board unavailable'); }), 75, 'an undelivered error keeps its range open');
+  assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
+});
+
 test('rolling types names the uncommitted file a landed caller depends on', async t => {
   const { rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
