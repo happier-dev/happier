@@ -399,6 +399,12 @@ export function readRetainedAutomationRunExecutionInputForWorkflowAdmission(para
     return retained.recipe;
 }
 
+/** A template 0.2 left encrypted can't run unattended once its Account is Plain: the person has to save it again. */
+export function isRetainedAutomationRunInputEncryptedInPlainAccount(raw: string | null, mode: "plain" | "e2ee"): boolean {
+    return raw !== null && mode === "plain"
+        && parseRetainedAutomationRunExecutionInputV2({ raw })?.template.envelope.kind === "happier_automation_template_encrypted_v1";
+}
+
 export function assertAutomationExecutionInputEnvelopeOuterForMode(params: {
     raw: string | null;
     mode: "plain" | "e2ee";

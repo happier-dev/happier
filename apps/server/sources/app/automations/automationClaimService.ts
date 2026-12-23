@@ -50,6 +50,7 @@ import {
 } from "./automationPersistenceSelect";
 import {
     validateAutomationStoredContentEnvelopeOuterForMode,
+    isRetainedAutomationRunInputEncryptedInPlainAccount,
     validateRetainedAutomationRunExecutionInputV2OuterForMode,
 } from "./automationStoredContentRead";
 import {
@@ -1287,8 +1288,8 @@ export async function claimAutomationRun(params: {
                     workflowCustodyState: firstFreeze.workflowDefinitionEnvelope !== null ? "pending" : null };
             }
             // Frozen template bridges may enter the same Workflow admission
-            // owner. Retained Session ciphertext stays held without opening or
-            // inferring consent from the Automation's now-mutable definition.
+            // owner. Retained ciphertext is never opened here, nor is consent
+            // inferred from the Automation's now-mutable definition.
             const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
             const candidateRecipeKind: "legacy" | "workflow-v2" | "action-v1" = candidate.workflowCustodyState !== null
                 ? "workflow-v2"
@@ -1300,7 +1301,18 @@ export async function claimAutomationRun(params: {
                 && (params.scope === "workflow" || params.scope === "execution")
                 ? firstFreeze?.predecessorInput ?? readRetainedAutomationRunInput(candidate, preclaimCurrentness.mode) : null;
             if (!actionRecipe && candidate.workflowCustodyState === null
-                && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) continue;
+                && (params.scope === "workflow" || params.scope === "execution") && !predecessorInput) {
+                if (candidateState === "queued" && candidate.automationId !== null
+                    && isRetainedAutomationRunInputEncryptedInPlainAccount(candidate.executionInputEnvelope, preclaimCurrentness.mode)) {
+                    await failInvalidAutomationRunBeforeClaimTx({
+                        tx, accountId: params.accountId, automationId: candidate.automationId,
+                        runId: candidate.id, state: candidateState, runRevision: candidate.revision,
+                        executionInputEnvelope: originalExecutionInputEnvelope,
+                        errorCode: "automation_rearm_required", accountCurrentness: preclaimCurrentness, now,
+                    });
+                }
+                continue;
+            }
             if (predecessorInput && isUnstartedRetainedAutomationRun(candidate, preclaimCurrentness.mode)) {
                 if (retainedReadinessHold === undefined) {
                     const machine = machineCustodianAccountId === params.accountId && machineInstallationId

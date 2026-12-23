@@ -585,7 +585,8 @@ export async function prepareUnstartedPredecessorInputTx(tx: Tx, params: Readonl
         raw: frozen.executionInputEnvelope, mode: params.accountMode,
         retainedV2OriginKind: retainedV2OriginKindForRun(candidate),
     });
-    return predecessorInput ? { ...frozen, predecessorInput } : null;
+    // Null when this Account's mode can't read the retained template; the claim owner settles that.
+    return { ...frozen, predecessorInput };
 }
 
 function prepareAutomationRunAdmission(params: Readonly<{

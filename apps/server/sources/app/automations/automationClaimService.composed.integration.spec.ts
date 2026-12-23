@@ -577,6 +577,37 @@ describe("automationClaimService (integration)", () => {
     });
 
     it.each([
+        ['existing_session', AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED],
+        ['new_session', AUTOMATION_TEMPLATE_V02_ENCRYPTED],
+    ] as const)('settles a due Run whose retained 0.2 %s template is still encrypted in a Plain Account, and claims the next one', async (targetType, templateCiphertext) => {
+        const machineId = 'legacy-assigned-machine';
+        const { accountId } = await createAccountWithMachine(machineId, 'plain');
+        const locked = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Scheduled message' });
+        const readable = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Readable' });
+        await db.automation.update({ where: { id: locked.id }, data: { targetType, templateVersion: 1, templateCiphertext } });
+        await db.automation.update({ where: { id: readable.id }, data: {
+            targetType: 'new_session', templateVersion: 1, templateCiphertext: AUTOMATION_TEMPLATE_V02_PLAIN } });
+        const definition = await db.automation.findUniqueOrThrow({ where: { id: locked.id } });
+        const due = (automation: typeof locked, at: number) => db.automationRun.create({ data: {
+            accountId, linkedAccountId: accountId, automationId: automation.id, state: 'queued',
+            scheduledAt: new Date(at), dueAt: new Date(at), executionInputEnvelope: null,
+            assignments: frozenRunAssignments([machineId]), ...scheduleRunCause(automation.triggerId),
+        } });
+        const lockedRun = await due(locked, Date.now() - 2_000);
+        const readableRun = await due(readable, Date.now() - 1_000);
+
+        await expect(claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000,
+            scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true } })).resolves.toMatchObject({ run: { id: readableRun.id } });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: lockedRun.id },
+            select: { state: true, errorCode: true, attempt: true, startedAt: true, finishedAt: true, executionInputEnvelope: true } }))
+            .toEqual({ state: 'failed', errorCode: 'automation_rearm_required', attempt: 0, startedAt: null,
+                finishedAt: expect.any(Date), executionInputEnvelope: null });
+        // The schedule and its template wait for the person's own review.
+        expect(await db.automation.findUniqueOrThrow({ where: { id: locked.id } }))
+            .toMatchObject({ enabled: definition.enabled, targetType, templateVersion: 1, templateCiphertext });
+    });
+
+    it.each([
         { mode: 'plain', causeKind: 'manual' }, { mode: 'plain', causeKind: 'schedule' },
         { mode: 'e2ee', causeKind: 'manual' }, { mode: 'e2ee', causeKind: 'schedule' },
     ] as const)('first-freezes a retained 0.2 null-input $mode $causeKind Run under the current write policy and preserves it on reclaim', async ({ mode, causeKind }) => {
