@@ -221,13 +221,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       }) } : {}),
     });
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
-      : canReadPrivateSessionDefaults(custody.credentials, context)
-        ? await readSessionStartConnectedServiceFacts({ choices: connectedSetup, overrides: input, agentId: resolvedAgent.agentId,
+      : await readSessionStartConnectedServiceFacts({ choices: connectedSetup, overrides: input, agentId: resolvedAgent.agentId,
           credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
           context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
           serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
-          externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey })
-        : unavailable('requester_account_unavailable');
+          externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
     const decision = selected.complete({ setupConnectedServiceFacts, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } });

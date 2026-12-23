@@ -8,6 +8,8 @@ import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readSessionTeamCredentialResourceCatalog } from '@/session/services/sessionTeamCredentialCatalog';
 import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { canReadPrivateSessionDefaults } from './cliManagedSessionDefaultsContext';
 import { ConnectedServicesDefaultUnavailableError, readAgentPurposeDefaults, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 
 export async function readSessionStartConnectedServiceFacts(input: Readonly<{
@@ -22,8 +24,22 @@ export async function readSessionStartConnectedServiceFacts(input: Readonly<{
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome):
 Promise<SessionStartConnectedServiceFactsV1> {
-  const { choices, agentId, credentials, operationContext, context } = input;
-  const signal = context.signal;
+  const { choices, agentId } = input;
+  const signal = input.context.signal;
+  // A start from a Session carries its person's own Account transport. The accounts are read as
+  // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
+  const requester = canReadPrivateSessionDefaults(input.credentials, input.context) ? undefined
+    : readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization);
+  // Their own saved default is in their private Settings, which only some Sessions hold.
+  if (requester === null || requester && !requester.readAccountSettings
+    && usesRequesterSessionSetupConnectedAccountsV1(choices, readAgentPurposeDefaults({ agentId }), input.overrides)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
+      error: 'target_unavailable', details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
+  }
+  const { externalActionExecutionAuthorization: _root, externalActionTarget: _target, ...ownContext } = input.context;
+  const { credentials, operationContext, context, serverHttpBaseUrl } = requester
+    ? { credentials: requester.credentials, operationContext: undefined, context: ownContext, serverHttpBaseUrl: requester.serverHttpBaseUrl }
+    : input;
   const purposes = await (async () => {
     const declared = readAgentPurposeDefaults({ agentId });
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;
@@ -44,9 +60,9 @@ Promise<SessionStartConnectedServiceFactsV1> {
   const resourceIds = readSessionSetupConnectedResourceIdsV1(choices, purposes, input.overrides);
   if (!resourceIds.length) return { purposes };
   const fixedHome: AccountServerActionFixedHome = input.serverId === undefined ? {}
-    : { serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl };
+    : { serverId: input.serverId, serverHttpBaseUrl: serverHttpBaseUrl ?? input.serverHttpBaseUrl };
   const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token,
-    ...fixedHome, serverIdentityId: input.serverIdentityId,
+    ...fixedHome, ...(requester ? { isCredentialCurrent: () => requester.isCurrent() } : {}), serverIdentityId: input.serverIdentityId,
     externalActionMachineInstallationId: input.externalActionMachineInstallationId,
     externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
   });

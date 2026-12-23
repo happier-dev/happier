@@ -366,12 +366,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       return snapshot ? readCrewRecipientChoicesForIdV1(snapshot.settings.crewRecipientChoicesV1, crewId) : undefined;
     },
     readCrewRunSetupConnectedServiceFacts: async ({ choices, agentTarget, machineId, context }) => {
-      if (!params.credentials || !canReadPrivateSessionDefaults(params.credentials, context)) {
+      if (!params.credentials) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
           details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
       }
-      const { credentials, operation } = resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
-        authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const { credentials, operation } = canReadPrivateSessionDefaults(params.credentials, context)
+        ? resolveRequesterSavedSecretActionCustody({ credentials: params.credentials,
+          authorization: context.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext })
+        : { credentials: params.credentials, operation: undefined };
       const [{ readSessionCreationAgentTarget }, { readSessionStartConnectedServiceFacts }] = await Promise.all([
         import('./resolveSessionCreationAgentTarget'), import('./readSessionStartConnectedServiceFacts'),
       ]);
