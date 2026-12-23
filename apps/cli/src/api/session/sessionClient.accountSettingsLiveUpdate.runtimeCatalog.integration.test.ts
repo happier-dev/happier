@@ -1,3 +1,4 @@
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
 import { createSessionSocketTransport } from '@/api/session/connection/createSessionSocketTransport';
@@ -234,20 +235,26 @@ describe('ApiSessionClient live account settings convergence', () => {
         await vi.waitFor(() => expect((client as never as { currentConnectionState: { phase: string } }).currentConnectionState.phase).toBe('online'));
         expect(client.getProtectedSessionSettings()).toEqual(projection);
         const localId = 'causal-input';
-        const content = { role: 'user', content: { type: 'text', text: 'Reply to the sender' }, meta: {
+        const session = createMockSession();
+        const seal = (text: string, meta: Record<string, unknown>) => ({ t: 'encrypted', c: encodeBase64(encrypt(
+            session.encryptionKey, session.encryptionVariant, { role: 'user', content: { type: 'text', text }, meta })) });
+        const causalContent = seal('Reply to the sender', {
             happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
             happierInputRequestV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
                 sourceSession: { sourceSessionId: 'sender', sourceTurnId: 'turn', via: 'action' },
                 replyIntent: { mode: 'wait' }, permission: {} },
-        } };
-        const session = createMockSession();
-        const finalContent = { t: 'encrypted', c: encodeBase64(encrypt(session.encryptionKey, session.encryptionVariant, content)) };
+        });
+        // What the App sends for a person: no copy of their "Check in after" choice.
+        const personAdmission = buildTrustedHostSessionInputAdmissionV1('ui');
+        const personContent = seal('Start an exchange', {
+            happierProvenanceV1: personAdmission.provenance, happierInputRequestV1: personAdmission.request });
+        let storedContent = personContent;
         const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             if (path.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
             if (path.includes('/messages/by-local-id/')) return { status: 200, data: { message: {
                 id: 'causal-message', seq: 9, localId, messageRole: 'user', createdAt: 1000, updatedAt: 1000,
-                content: finalContent, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+                content: storedContent, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
             } } };
             throw new Error('Unexpected protected runner HTTP read');
         });
@@ -257,11 +264,15 @@ describe('ApiSessionClient live account settings convergence', () => {
         });
         const reconcile = () => client.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal });
         expect(getActiveAccountSettingsSnapshot()).toBeNull();
-        await expect(reconcile()).resolves.toBe('admitted');
-        expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
-            expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit',
-                validation: expect.objectContaining({ autonomousCheckIn: { afterTurns: 9 } }),
-            }) }));
+        for (const content of [personContent, causalContent]) {
+            storedContent = content;
+            sessionSocket.emitWithAck.mockClear();
+            await expect(reconcile()).resolves.toBe('admitted');
+            expect(sessionSocket.emitWithAck).toHaveBeenCalledWith('session-pending-admission-settlement-v1',
+                expect.objectContaining({ decision: expect.objectContaining({ kind: 'admit',
+                    validation: expect.objectContaining({ autonomousCheckIn: { afterTurns: 9 } }),
+                }) }));
+        }
 
         // A refresh refusal retains the barrier. A different installation Account
         // is deliberately present and cannot be used to retry this input.
