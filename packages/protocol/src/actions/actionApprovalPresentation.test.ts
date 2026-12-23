@@ -4,6 +4,7 @@ import { describeApprovalActionFields, projectApprovalExecutionForObservation, p
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { ActionOperationCredentialUseV1Schema } from './actionExecutionResult.js';
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
+import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
 import { MACHINE_PRESET_ACTION_IDS_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../machines/managed/actionIdsV1.js';
@@ -1077,7 +1078,7 @@ describe('approval field presentation', () => {
     }
   });
   it('reviews the full saved profile even when its observer preview deliberately contains only identity', () => {
-    const profile = { v: 2, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2,
+    const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile-a', name: 'Payments release workspace', createdAt: 1, updatedAt: 2,
       placement: { fixed: { serverId: 'home-a', machineId: 'machine-a' }, directory: '/tmp/checkout-service' } };
     const actionArgs = { id: profile.id, expectedRevision: 'absent', profile };
     const spec = getActionSpec('launch_profiles.save');

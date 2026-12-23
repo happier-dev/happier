@@ -26,6 +26,7 @@ import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
+import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { createActionExecutor } from './actionExecutor.js';
@@ -571,8 +572,15 @@ describe('Home and Teams Action family', () => {
         // Allow only declarative reading/visibility metadata: no default, example,
         // placeholder, option source or any other carrier for a secret value.
         expect.soft(Object.keys(field ?? {}).filter(key => ![
-          'path', 'title', 'titleKey', 'description', 'descriptionKey', 'widget', 'required',
+          'path', 'title', 'titleKey', 'description', 'descriptionKey', 'widget', 'required', 'requiredWhen',
         ].includes(key)), `${actionId}:${path}`).toEqual([]);
+        // A condition can carry a compared value, so only this exact one is
+        // allowed: it asks for the token when no continuation was supplied.
+        expect.soft(field?.requiredWhen, `${actionId}:${path}`).toEqual(
+          actionId === 'teams.invitations.accept' && path === 'token'
+            ? { op: 'not', predicate: { op: 'truthy', path: 'continuation' } }
+            : undefined,
+        );
       }
     }
     const serializedHints = JSON.stringify(
@@ -830,11 +838,14 @@ describe('Home and Teams Action family', () => {
   /**
    * Placement and authority belong to each domain owner. Lane 01's governance
    * and Team transactions are Account-placed; the shared transport family also
-   * carries intents answered by Session or client owners.
+   * carries intents answered by Session or client owners. The private webhook
+   * credential write is signed in the App, so the client answers it.
    */
   it('keeps every organization mutation Account-placed, including the many-Session batch writes', () => {
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
-      expect(getActionSpec(actionId).executionPlacement, actionId).toBe('account');
+      expect(getActionSpec(actionId).executionPlacement, actionId).toBe(
+        actionId === PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 ? 'client' : 'account',
+      );
     }
   });
 
@@ -848,7 +859,7 @@ describe('Home and Teams Action family', () => {
   });
 
   it('exposes Home policy and the consumed Team lifecycle and invitation intents on MCP', () => {
-    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
+    const mcpActions = new Set(['home.policy.set', 'teams.create', 'teams.update', 'teams.archive', 'teams.restore', 'teams.members.add', 'teams.policy.set',
       'teams.invitations.create', 'teams.invitations.reissue', 'teams.invitations.preview',
       'teams.invitations.accept', 'teams.get', 'teams.list']);
     for (const actionId of LANE_01_ACTION_IDS) {
