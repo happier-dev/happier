@@ -142,8 +142,10 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { DiscussionIdSchema } from '../discussions/references.js';
 
 import {
+  ActionAutomationNoticesV1Schema,
   ActionExecuteFailureSchema,
   parseActionExecuteFailure,
+  readActionAutomationNoticesV1,
   type ActionExecuteResult,
 } from './actionExecutionResult.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -228,7 +230,9 @@ export function projectExternalActionExecutionResultV1(value: unknown): ActionEx
   if (!result) return null;
 
   if (result.ok === true && Object.prototype.hasOwnProperty.call(result, 'result')) {
-    return { ok: true, result: result.result };
+    // Refusals already carry these notices; a success must not hide a skipped check.
+    const automationNotices = readActionAutomationNoticesV1(result.automationNotices);
+    return { ok: true, result: result.result, ...(automationNotices ? { automationNotices } : {}) };
   }
   if (result.ok !== false) return null;
 
@@ -251,6 +255,7 @@ export function readExternalActionProtectedRequestId(value: unknown): string | u
 const ExternalActionExecutionSuccessV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   result: z.unknown(),
+  automationNotices: z.optional(ActionAutomationNoticesV1Schema),
 }).check(z.superRefine((value, context) => {
   if (!Object.prototype.hasOwnProperty.call(value, 'result')) {
     context.addIssue({

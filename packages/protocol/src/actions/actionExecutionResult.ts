@@ -41,7 +41,7 @@ export const ActionAutomationNoticeV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type ActionAutomationNoticeV1 = Readonly<z.infer<typeof ActionAutomationNoticeV1Schema>>;
 export const ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 = 'matching_unavailable';
-const ActionAutomationNoticesV1Schema = lazyZodSchema(() => z.array(ActionAutomationNoticeV1Schema));
+export const ActionAutomationNoticesV1Schema = lazyZodSchema(() => z.array(ActionAutomationNoticeV1Schema));
 
 export function readActionAutomationNoticesV1(value: unknown): readonly ActionAutomationNoticeV1[] | undefined {
   if (value === undefined) return undefined;
