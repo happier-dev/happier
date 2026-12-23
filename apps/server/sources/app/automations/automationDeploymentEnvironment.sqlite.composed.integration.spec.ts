@@ -839,7 +839,7 @@ describe('Environment-owned Automation controller assignment', () => {
                     const stored = projectPlainArtifactSharingResourceV1(result.artifact);
                     if (!stored?.body) throw new Error('Expected a Plain Workflow artifact');
                     return { definition: WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(stored.body)).definition,
-                        revision: stored.revision };
+                        revision: stored.revision, owner: { kind: 'account', accountId } };
                 },
                 async resolveWorkflowTeamIds(artifactId) {
                     const result = await listArtifactAccessGrants({ actorAccountId: accountId, artifactId });
@@ -872,7 +872,13 @@ describe('Environment-owned Automation controller assignment', () => {
                         if (response.statusCode !== 200) throw new Error(response.json().message ?? response.json().error);
                         return AutomationDefinitionDetailSchema.parse(response.json());
                     },
-                    listDetails: unexpected, delete: unexpected,
+                    listDetails: async query => {
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/query',
+                            headers: { 'x-test-user-id': accountId }, payload: { ...query, details: true } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                    },
+                    delete: unexpected,
                 },
             });
             const request = { workflow: workflowId,
