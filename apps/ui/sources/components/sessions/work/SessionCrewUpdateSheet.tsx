@@ -4,9 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import { prepareCrewUpdateV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 import type { SessionCrewRosterV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createCrewEditorActions, type CrewActionFailure } from '@/components/settings/crews/crewEditorActions';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
+import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewDetail } from '@/components/settings/crews/useCrewCollection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -41,6 +43,8 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
     const { execute, ready } = useMountedActionExecution(props.scope);
     const api = React.useMemo(() => createCrewEditorActions(execute), [execute]);
     const { result, retry } = useCrewDetail(api, props.source.crewId, ready);
+    const catalog = useRoleCatalog(props.scope.serverId);
+    const roles = React.useMemo(() => new Map(catalog.entries.map(entry => [entry.roleId, entry])), [catalog.entries]);
     const [state, setState] = React.useState<UpdateState>('idle');
     const opened = result?.ok ? result.value : null;
     const reviewed = React.useMemo(() => opened ? prepareCrewUpdateV1({ roster: props.roster, crew: opened.crew, revision: opened.revision })
@@ -75,7 +79,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                 {reviewed?.changes.map(change => {
                     const row = change.kind === 'removed' ? change.previous : change.row;
                     return <Item key={change.rowId} testID={`session-crew-update-row:${change.rowId}`} mode="info" density="compact"
-                        title={rowTitle(row)} quietTitle={change.kind === 'removed'}
+                        title={crewRowTitle(row, roles.get(row.roleId ?? ''), catalog.status)} quietTitle={change.kind === 'removed'}
                         titleStyle={change.kind === 'removed' ? styles.removed : undefined}
                         subtitle={change.kind === 'changed' ? describeChange(change.previous, change.row) : row.job}
                         detail={change.kind === 'new' ? t(row.as === 'subagent' ? 'crews.changeNewSubagent' : 'crews.changeNewSession')
@@ -97,10 +101,6 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
             </View>
         </ScrollView>
     );
-}
-
-function rowTitle(row: CrewRowV1): string {
-    return row.label ?? row.roleId ?? row.rowId;
 }
 
 function setupName(row: CrewRowV1): string | null {

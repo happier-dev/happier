@@ -62,3 +62,30 @@ it.each(['direct', 'nested'] as const)('opens independent requester documents to
     expect(events.indexOf('open ' + name), events.join(', ')).toBeLessThan(events.indexOf('settled reviewer'));
   }
 });
+
+it('names each member by its Role, reading only the Roles this start has not opened', async () => {
+  const opened: string[] = [];
+  const result = await openCrewStartDocumentsV1({ kind: 'session', crewId: 'delivery' }, {
+    roles: {},
+    openCrew: async () => ({ ok: true, revision: { headerVersion: 1, bodyVersion: 1 }, crew: CrewArtifactV1Schema.parse({ name: 'Delivery',
+      lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: '' },
+      members: [
+        { rowId: 'builds', as: 'session', roleId: 'builder', job: '' },
+        { rowId: 'checks', as: 'session', roleId: 'role-of-mine', job: '' },
+        { rowId: 'checks-again', as: 'subagent', roleId: 'role-of-mine', label: 'Second check', job: '' },
+        { rowId: 'gone', as: 'subagent', roleId: 'deleted-role', job: '' },
+      ] }) }),
+    openRole: async roleId => {
+      opened.push(roleId);
+      return roleId === 'deleted-role' ? { ok: false, errorCode: 'role_not_found', error: 'role_not_found' }
+        : { ok: true, role: { roleId, name: roleId === 'role-of-mine' ? 'Release checker' : 'Orchestrator', enabled: true,
+          instructions: roleInstructionsFromTextV1('Check.'), runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' } };
+    },
+    openPreset: async () => { throw new Error('No row uses a Preset'); },
+  });
+  if (!result.ok) throw new Error(result.errorCode);
+  expect(result.crew?.rows.map(row => [row.rowId, row.title])).toEqual([
+    ['builds', 'Builder'], ['checks', 'Release checker'], ['checks-again', 'Release checker'], ['gone', undefined],
+  ]);
+  expect(opened.sort()).toEqual(['deleted-role', 'orchestrator', 'role-of-mine']);
+});

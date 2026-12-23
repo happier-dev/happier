@@ -4,6 +4,7 @@ import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { isLaunchProfileV2 } from '../../profiles/read.js';
 import type { LaunchProfileV2 } from '../../profiles/v2/schema.js';
+import { BUILT_IN_ROLES_V1 } from '../../prompts/roles/builtInRolesV1.js';
 import type { ResolvedRoleV1, ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import {
   inheritSessionCrewV1, readSessionCrewRowTitleV1, selectSessionCrewRowsV1,
@@ -144,11 +145,20 @@ export async function openCrewStartDocumentsV1(
 
   if (crewId && opened) {
     const { members, name } = opened.crew;
+    // The lead and the Agents panel name a member by its Role. A Role this start hasn't opened yet is read once for
+    // its name; one that can't be opened refuses when that member starts, not here.
+    const names = new Map<string, string>(Object.values(ports.roles).map(role => [role.roleId, role.name]));
+    if (launchRole) names.set(launchRole.roleId, launchRole.name);
+    for (const [roleId, role] of Object.entries(BUILT_IN_ROLES_V1)) if (!names.has(roleId)) names.set(roleId, role.name);
+    const unnamed = new Set(members.flatMap(row => row.label === undefined && row.roleId && !names.has(row.roleId) ? [row.roleId] : []));
+    for (const read of await Promise.allSettled([...unnamed].map(openRole))) {
+      if (read.status === 'fulfilled' && read.value.ok && read.value.role) names.set(read.value.role.roleId, read.value.role.name);
+    }
     crew = {
       source: !launchCrewId && defaultList ? defaultList.source
         : { kind: 'crew', crewId, crewName: name, revision: opened.revision },
       rows: members.map(row => {
-        const title = row.roleId && ports.roles[row.roleId]?.name;
+        const title = row.roleId && names.get(row.roleId);
         return title ? { ...row, title } : row;
       }),
     };
