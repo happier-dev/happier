@@ -53,7 +53,8 @@ describe('native crypto worker central routing architecture', () => {
             'sync/engine/socket/socket.ts',
             ...walkTypeScriptFiles('components/sessions'),
             ...walkTypeScriptFiles('app/(app)/session'),
-        ];
+            // Tests install the shared fake worker at the native boundary; only shipped code is held to the seam.
+        ].filter((file) => !/\.(?:test|spec)\.tsx?$/.test(file));
         const forbiddenWorkerImport = /from\s+['"][^'"]*(?:nativeCryptoWorker|sessionCryptoWorkletProbe)|require\([^)]*(?:nativeCryptoWorker|sessionCryptoWorkletProbe)/;
         const violations = callerSeamFiles.filter((file) => forbiddenWorkerImport.test(readSource(file)));
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import type {
     PatchSessionDataKeyEnvelopesV1,
@@ -6,15 +6,17 @@ import type {
     SessionDataKeyEnvelopePageV1,
     SessionDataKeyEnvelopeSummaryV1,
 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
-import {
-    SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1,
-    encodeSessionDataKeyEnvelopeCursorV1} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import { encodeSessionDataKeyEnvelopeCursorV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import {
     openEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
     signAccountContentKeyBindingV1,
 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 
+import { sha256 } from '@noble/hashes/sha2.js';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+
+import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 
@@ -24,56 +26,83 @@ import {
     type CurrentSessionPreparationScope,
 } from './prepareCurrentSessionDataKeyEnvelopes';
 
-const SERVER_ID = 'home-1';
+/** The Home identity every recipient's signed binding names, and this device's saved profile for that Home. */
+const HOME_ID = 'srv_session_audience_home';
+let SERVER_ID: string;
 const SESSION_ID = 'session-1';
-const PAGE_MAX = SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1;
 
 /** The one Session DEK this manager already opened locally; every envelope must carry exactly it. */
 const SESSION_DATA_KEY = new Uint8Array(32).fill(7);
 
-const scope: CurrentSessionPreparationScope = {
-    session: { serverId: SERVER_ID, sessionId: SESSION_ID },
-};
+let scope: CurrentSessionPreparationScope;
 
-/** One content/signing key pair per recipient Account, so a substitution is actually detectable. */
-const recipientKeys = new Map<string, {
-    content: tweetnacl.BoxKeyPair;
-    signing: tweetnacl.SignKeyPair;
-}>();
+beforeEach(async () => {
+    SERVER_ID = await saveAccountResourceRecipientTestHome(HOME_ID);
+    scope = { session: { serverId: SERVER_ID, sessionId: SESSION_ID } };
+});
 
-function keysFor(accountId: string) {
-    let existing = recipientKeys.get(accountId);
+const seedFor = (accountId: string, purpose: string) => sha256(new TextEncoder().encode(`${purpose}:${accountId}`));
+
+/** One key set per recipient Account, signed for this Home, so a substitution is actually detectable. */
+const signedRecipients = new Map<string, ReturnType<typeof makeSignedAccountResourceRecipient>>();
+
+function signedRecipientFor(accountId: string) {
+    let existing = signedRecipients.get(accountId);
     if (!existing) {
-        existing = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
-        recipientKeys.set(accountId, existing);
+        existing = makeSignedAccountResourceRecipient({
+            homeId: HOME_ID,
+            accountId,
+            recoverySecret: seedFor(accountId, 'recovery'),
+            incumbentSigningSeed: seedFor(accountId, 'incumbent'),
+            pqSigningSeed: seedFor(accountId, 'pq'),
+        });
+        signedRecipients.set(accountId, existing);
     }
     return existing;
 }
 
+/** An Account that advertises only its predecessor content key, correctly signed. */
+function predecessorOnlyItem(recipientAccountId: string): SessionDataKeyEnvelopeItemV1 {
+    const content = tweetnacl.box.keyPair();
+    const signing = tweetnacl.sign.keyPair();
+    return {
+        recipientAccountId,
+        envelopeState: 'missing',
+        contentKey: {
+            status: 'available',
+            accountSigningPublicKey: encodeHex(signing.publicKey),
+            contentPublicKey: encodeBase64(content.publicKey, 'base64'),
+            contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
+                accountSigningSecretKey: signing.secretKey,
+                contentPublicKey: content.publicKey,
+            }), 'base64'),
+        },
+    };
+}
+
 /**
- * The exact wire encodings the shared recipient content-key contract uses: the Account signing key
- * is Hex, the content key and its signature are canonical Base64. `signedBy` lets one item advertise
- * an Account while the binding is signed by another key — the only substitution a client can detect.
+ * One audience row as the Home serves it for an enrolled Account: the signed current recipient beside
+ * the predecessor key. `signedBy` keeps the Account's own binding but carries another Account's
+ * signature, which is the substitution a client has to detect.
  */
-function availableItem(
+async function availableItem(
     recipientAccountId: string,
     options?: Readonly<{
         envelopeState?: SessionDataKeyEnvelopeItemV1['envelopeState'];
-        signedBy?: tweetnacl.SignKeyPair;
+        signedBy?: string;
     }>,
-): SessionDataKeyEnvelopeItemV1 {
-    const keys = keysFor(recipientAccountId);
+): Promise<SessionDataKeyEnvelopeItemV1> {
+    const { projection } = await signedRecipientFor(recipientAccountId);
+    const signer = options?.signedBy ? (await signedRecipientFor(options.signedBy)).projection : projection;
     return {
-        recipientAccountId,
+        ...predecessorOnlyItem(recipientAccountId),
         envelopeState: options?.envelopeState ?? 'missing',
-        contentKey: {
-            status: 'available',
-            accountSigningPublicKey: encodeHex(keys.signing.publicKey),
-            contentPublicKey: encodeBase64(keys.content.publicKey, 'base64'),
-            contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: (options?.signedBy ?? keys.signing).secretKey,
-                contentPublicKey: keys.content.publicKey,
-            }), 'base64'),
+        currentRecipient: {
+            ...projection,
+            signedXWingRecipient: {
+                ...projection.signedXWingRecipient,
+                incumbentSignature: signer.signedXWingRecipient.incumbentSignature,
+            },
         },
     };
 }
@@ -127,17 +156,20 @@ function createTransport(
 }
 
 /** Opens one uploaded envelope with the recipient's real secret key. */
-function openAs(recipientAccountId: string, encryptedDataKey: string): Uint8Array | null {
+async function openAs(recipientAccountId: string, encryptedDataKey: string): Promise<Uint8Array | null> {
+    const { xWingSeed } = await signedRecipientFor(recipientAccountId);
     return openEncryptedDataKeyEnvelopeV1({
         envelope: decodeBase64(encryptedDataKey, 'base64'),
-        recipientSecretKeyOrSeed: keysFor(recipientAccountId).content.secretKey,
+        purpose: 'session',
+        recipient: await createXWingDraft11Recipient(xWingSeed),
+        kem: await loadXWingDraft11(),
     });
 }
 
 describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     it('does not report a selected recipient repaired when it is no longer in the audience', async () => {
         const transport = createTransport([
-            requiredPage({ items: [availableItem('another-account', { envelopeState: 'prepared' })] }),
+            requiredPage({ items: [await availableItem('another-account', { envelopeState: 'prepared' })] }),
         ]);
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee', scope, transport,
@@ -151,7 +183,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     it('does not let targeted repair completion override a scope change after the write', async () => {
         let current = true;
         const transport = createTransport([
-            requiredPage({ items: [availableItem('account-a', { envelopeState: 'prepared' })] }),
+            requiredPage({ items: [await availableItem('account-a', { envelopeState: 'prepared' })] }),
         ], request => { current = false; return request.entries.length; });
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee', scope, transport,
@@ -163,7 +195,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
 
     it('does not send a Session key to an Account with only a predecessor recipient', async () => {
         const transport = createTransport([
-            requiredPage({ items: [availableItem('account-a')] }),
+            requiredPage({ items: [predecessorOnlyItem('account-a')] }),
             requiredPage({ items: [], summary: summary({ prepared: 1 }) }),
         ]);
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
@@ -176,7 +208,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
 
     it('seals the one Session DEK to every pending recipient and commits the page once', async () => {
         const transport = createTransport([
-            requiredPage({ items: [availableItem('account-a'), availableItem('account-b')] }),
+            requiredPage({ items: [await availableItem('account-a'), await availableItem('account-b')] }),
             requiredPage({ items: [], summary: summary({ prepared: 2 }) }),
         ]);
         const onProgress = vi.fn();
@@ -199,10 +231,10 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         // Each recipient really recovers the exact Session DEK the manager holds — not a re-keyed
         // or per-recipient key, and not another Session's key.
         for (const entry of request.entries) {
-            expect(openAs(entry.recipientAccountId, entry.encryptedDataKey)).toEqual(SESSION_DATA_KEY);
+            expect(await openAs(entry.recipientAccountId, entry.encryptedDataKey)).toEqual(SESSION_DATA_KEY);
         }
         // A recipient cannot open another recipient's envelope.
-        expect(openAs('account-b', request.entries[0]!.encryptedDataKey)).toBeNull();
+        expect(await openAs('account-b', request.entries[0]!.encryptedDataKey)).toBeNull();
         // The aggregate the Collaboration row renders is the server's, refreshed by the last page.
         expect(outcome.summary).toEqual(summary({ prepared: 2 }));
         expect(onProgress).toHaveBeenCalledWith({
@@ -246,7 +278,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     });
 
     it('refuses to start when this device holds no transferable standalone Session DEK', async () => {
-        const transport = createTransport([requiredPage({ items: [availableItem('account-a')] })]);
+        const transport = createTransport([requiredPage({ items: [await availableItem('account-a')] })]);
 
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee',
@@ -264,7 +296,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     });
 
     it('rejects a wrong-length local key instead of sealing whatever bytes it was handed', async () => {
-        const transport = createTransport([requiredPage({ items: [availableItem('account-a')] })]);
+        const transport = createTransport([requiredPage({ items: [await availableItem('account-a')] })]);
 
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee',
@@ -283,7 +315,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             requiredPage({
                 items: [
                     unavailableItem('account-plain', 'plain_account'),
-                    availableItem('account-b'),
+                    await availableItem('account-b'),
                     unavailableItem('account-setup', 'encryption_setup_required'),
                 ],
             }),
@@ -313,10 +345,9 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     });
 
     it('skips only the recipient whose content key its advertised Account did not sign', async () => {
-        const forger = tweetnacl.sign.keyPair();
         const transport = createTransport([
             requiredPage({
-                items: [availableItem('account-forged', { signedBy: forger }), availableItem('account-b')],
+                items: [await availableItem('account-forged', { signedBy: 'forger' }), await availableItem('account-b')],
             }),
             requiredPage({ items: [] }),
         ]);
@@ -340,7 +371,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
     it('re-seals a structurally invalid tuple so Prepare again repairs it through the same PATCH', async () => {
         const transport = createTransport([
             requiredPage({
-                items: [availableItem('account-a', { envelopeState: 'invalid' })],
+                items: [await availableItem('account-a', { envelopeState: 'invalid' })],
                 summary: summary({ invalid: 1 }),
             }),
             requiredPage({ items: [], summary: summary({ prepared: 1 }) }),
@@ -356,13 +387,13 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
 
         const request = transport.patchPage.mock.calls[0]![0] as PatchSessionDataKeyEnvelopesV1;
         expect(request.entries).toHaveLength(1);
-        expect(openAs('account-a', request.entries[0]!.encryptedDataKey)).toEqual(SESSION_DATA_KEY);
+        expect(await openAs('account-a', request.entries[0]!.encryptedDataKey)).toEqual(SESSION_DATA_KEY);
         expect(outcome.status).toBe('complete');
     });
 
     it('counts only what the server committed, not what it sealed locally', async () => {
         const transport = createTransport(
-            [requiredPage({ items: [availableItem('account-a'), availableItem('account-b')] })],
+            [requiredPage({ items: [await availableItem('account-a'), await availableItem('account-b')] })],
             // A concurrent manager already prepared one of them.
             () => 1,
         );
@@ -383,7 +414,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         // Two recipients at the lane chunk of 1 guarantee one real inter-chunk yield: a single-item
         // batch never releases the thread, so a one-recipient page could not exercise this at all.
         const transport = createTransport([
-            requiredPage({ items: [availableItem('account-a'), availableItem('account-b')] }),
+            requiredPage({ items: [await availableItem('account-a'), await availableItem('account-b')] }),
         ]);
         const onProgress = vi.fn();
 
@@ -418,7 +449,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         );
 
         const transport = createTransport([
-            requiredPage({ items: [availableItem('account-a'), availableItem('account-b')] }),
+            requiredPage({ items: [await availableItem('account-a'), await availableItem('account-b')] }),
         ]);
 
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
@@ -443,15 +474,16 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         expect(transport.patchPage).not.toHaveBeenCalled();
     });
 
-    it('pages a large audience within the atomic commit bound and settles on the final recheck', async () => {
-        const total = PAGE_MAX * 2 + 3;
+    it('commits each served page as its own PATCH and settles on the final recheck', async () => {
+        const pageSize = 3;
+        const total = pageSize * 2 + 1;
         const accountIds = Array.from({ length: total }, (_, index) => `account-${index + 1}`);
         const pages: SessionDataKeyEnvelopePageV1[] = [];
-        for (let start = 0; start < total; start += PAGE_MAX) {
-            const slice = accountIds.slice(start, start + PAGE_MAX);
-            const isLast = start + PAGE_MAX >= total;
+        for (let start = 0; start < total; start += pageSize) {
+            const slice = accountIds.slice(start, start + pageSize);
+            const isLast = start + pageSize >= total;
             pages.push(requiredPage({
-                items: slice.map((accountId) => availableItem(accountId)),
+                items: await Promise.all(slice.map((accountId) => availableItem(accountId))),
                 nextCursor: isLast ? null : encodeSessionDataKeyEnvelopeCursorV1(slice[slice.length - 1]!),
                 summary: start === 0 ? summary({ pending: total }) : null,
             }));
@@ -470,18 +502,16 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
 
         expect(outcome.status).toBe('complete');
         expect(outcome.preparedCount).toBe(total);
-        const expectedPages = Math.ceil(total / PAGE_MAX);
-        expect(transport.patchPage).toHaveBeenCalledTimes(expectedPages);
-        for (const [request] of transport.patchPage.mock.calls) {
-            expect((request as PatchSessionDataKeyEnvelopesV1).entries.length).toBeLessThanOrEqual(PAGE_MAX);
-        }
+        // The Home bounds a page to what one atomic PATCH accepts, so a commit never spans two pages.
+        expect(transport.patchPage.mock.calls.map(([request]) =>
+            (request as PatchSessionDataKeyEnvelopesV1).entries.map((entry) => entry.recipientAccountId)))
+            .toEqual([accountIds.slice(0, 3), accountIds.slice(3, 6), accountIds.slice(6)]);
         expect(outcome.summary).toEqual(summary({ prepared: total }));
     });
     it('yields during binding verification even when every binding is invalid', async () => {
-        const forger = tweetnacl.sign.keyPair();
         const transport = createTransport([requiredPage({ items: [
-            availableItem('invalid-a', { signedBy: forger }),
-            availableItem('invalid-b', { signedBy: forger }),
+            await availableItem('invalid-a', { signedBy: 'forger' }),
+            await availableItem('invalid-b', { signedBy: 'forger' }),
         ] })]);
         let yields = 0;
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
@@ -492,9 +522,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             yieldBetweenChunks: async () => { yields += 1; },
         });
         expect(yields).toBeGreaterThan(0);
-        {
-            expect(outcome.recipientsNeedingSetup.map(item => item.recipientAccountId)).toEqual(['invalid-a', 'invalid-b']);
-        }
+        expect(outcome.invalidBindingRecipients).toEqual(['invalid-a', 'invalid-b']);
         expect(transport.patchPage).not.toHaveBeenCalled();
     });
 
