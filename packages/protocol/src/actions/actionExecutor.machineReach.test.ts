@@ -217,12 +217,15 @@ describe('Machine reach through existing Session Action targets', () => {
   });
 
   it.each([
-    ['execution.run.start', false],
-    ['execution.run.start', true],
-    ['subagents.delegate.start', false],
-    ['subagents.delegate.start', true],
+    ['execution.run.start', 'default'],
+    ['execution.run.start', 'agent'],
+    ['execution.run.start', 'full'],
+    ['subagents.delegate.start', 'default'],
+    ['subagents.delegate.start', 'agent'],
+    ['subagents.delegate.start', 'full'],
   ] as const)(
-    'starts only the selected Crew Run row through %s with custom Setup %s', async (actionId, customSetup) => {
+    'starts only the selected Crew Run row through %s with %s Setup', async (actionId, setupKind) => {
+      const customSetup = setupKind === 'full';
       const starts: unknown[] = [];
       const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' } as const;
       const purpose = { consumer, purpose: 'auth' };
@@ -243,7 +246,8 @@ describe('Machine reach through existing Session Action targets', () => {
       const { agentStartContext } = agent;
       if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
       const crewTarget = 'agent:happier.agent.claude/claude';
-      const setup = customSetup ? { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({
+      const setup = setupKind === 'agent' ? { kind: 'custom' as const,
+        setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: crewTarget }) } : customSetup ? { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({
         preferredAgentTargetKey: crewTarget,
         connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account', account: chosenProfile } } }],
         preferredModelSelection: { v: 1, updatedAt: 4, ref: { agentTargetKey: crewTarget, providerConnectionId: null, modelId: 'crew-model' } },
@@ -287,7 +291,7 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(starts[0]).toMatchObject({
         sessionId: source,
         request: { intent: 'delegate', backendTarget: { kind: 'agent',
-          identity: customSetup ? { pluginId: 'happier.agent.claude', localId: 'claude' }
+          identity: setup ? { pluginId: 'happier.agent.claude', localId: 'claude' }
             : { pluginId: 'happier.agent.codex', localId: 'codex' } } },
         options: { startedCrewRow: { rowId: 'review', title: 'Reviewer', job: 'Read the diff',
           instructions: 'Verify the changed behavior' } },
@@ -302,8 +306,12 @@ describe('Machine reach through existing Session Action targets', () => {
         const cleared = await executor.execute(actionId, { ...input, crewRowId: 'review', connectedServices: null }, context);
         expect(cleared, JSON.stringify(cleared)).toMatchObject({ ok: true });
         expect(starts[1]).toHaveProperty('request.connectedServices', null);
-      } else {
+      } else if (setupKind === 'agent') {
         expect(starts[0]).toHaveProperty('request.childSelection', 'agentDefault');
+      } else {
+        // Nobody chose an Agent: the row runs as the Session does, on its model and accounts.
+        expect(starts[0]).not.toHaveProperty('request.childSelection');
+        expect(starts[0]).not.toHaveProperty('request.modelSelection');
       }
       expect(starts[0]).not.toHaveProperty('request.crewRowId');
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');

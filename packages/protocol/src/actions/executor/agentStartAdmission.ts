@@ -355,7 +355,9 @@ export async function openCrewRunStartV1(
     const hasAuthoredModel = input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined;
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
     const credentials = chosen.connected.bindings;
-    const independentDefault = model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
+    // A row that takes the Session's Agent runs like it, on its model and accounts; a chosen Agent runs on its own default.
+    const independentDefault = chosen.provenance.target !== 'parent'
+        && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
     return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId,
