@@ -15,6 +15,7 @@ import { describeApprovalActionFields, describeApprovalRequestFields } from './a
 import { builtInSettingUiDeclaration } from '@/components/settings/catalog/settingDeclarations';
 import { t } from '@/text';
 import { HappierApprovalPromptChrome } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getActionSpec } from '@happier-dev/protocol/actions';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
@@ -1040,7 +1041,9 @@ it('leaves a folded card without a permission at its head and its buttons, howev
         await screen.layout(part, 0, 600);
     }
     await screen.content(700);
-    expect(heights.at(-1)?.minimum).toBe(40 + 36 + 12);
+    // The long first fact is not held in view: only the head, the buttons and one interactive target's height of
+    // scrollable facts, which 653f6875bc7 reserves so a short tray's facts stay reachable.
+    expect(heights.at(-1)?.minimum).toBe(40 + 36 + 12 + HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
     await screen.unmount();
 });
 
