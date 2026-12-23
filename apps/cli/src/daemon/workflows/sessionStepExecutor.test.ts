@@ -1330,6 +1330,10 @@ describe('workflow Session step executor', () => {
       return originalRead(url);
     });
     readiness.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      // An approved step reads its accepted Run back from Home.
+      if (url.endsWith('/workflow-storage') && executeRunStorage) {
+        return { status: 200, data: await executeRunStorage(body as never) };
+      }
       if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(body, id => artifacts.get(id) ?? null);
       if (url.endsWith('/v1/artifacts')) {
         const id = String(body.id);
@@ -1454,6 +1458,7 @@ describe('workflow Session step executor', () => {
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId,
       workDepth: 0, originRunId: 'run-profile', machineAdmissionTransport: vi.fn(), action, sessionStartup: startup });
     const originOffers: unknown[] = [];
+    let executeRunStorage: ReturnType<typeof createWorkflowRunStorageTestkit>['execute'] | undefined;
     let readWebhookProgress: (() => unknown) | undefined;
     let replayWebhookRun: (() => Promise<void>) | undefined;
     const pending = 'fromWebhook' in testCase ? (async () => {
@@ -1479,6 +1484,7 @@ describe('workflow Session step executor', () => {
         evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
       const storage = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId, machineId,
         origin: { kind: 'automation', automationId, cause: automationCause } });
+      executeRunStorage = operation => storage.execute(operation);
       readWebhookProgress = () => storage.rows().map(({ index, contentEnvelope }) => {
         const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
           v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId, recordId: index.id,
