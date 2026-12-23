@@ -5,6 +5,7 @@ import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals'
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { isSameAuthBearerSignIn } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
@@ -871,6 +872,7 @@ async function requestAtEndpoint<T>(
                 }
             }
         }
+        let signInReportScope: ReturnType<typeof peekServerReachabilityScope> = null;
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
                 // One applied Account keeps its readiness scope across bearer renewal.
@@ -915,6 +917,7 @@ async function requestAtEndpoint<T>(
                 const probeReportScope = isSupervisedOrigin
                     ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint)
                     : null;
+                signInReportScope = usedToken && !isCrossOrigin ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint) : null;
                 const request = { ...init, headers, signal: requestController.signal };
                 try {
                     const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined,
@@ -988,7 +991,13 @@ async function requestAtEndpoint<T>(
                         ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
-                } catch {
+                } catch (error) {
+                    // A request on a captured target doesn't report its 401 by itself. Once the Home refuses the renewal
+                    // too, the connection has to know, so an open page can ask the person to sign in again.
+                    if (signInReportScope && isSignInRenewalRefusal(error)) {
+                        reportServerReachabilityProbeResult(context.endpointUrl, { status: 'auth_failed', statusCode: 401 }, signInReportScope,
+                            followsCredentialBinding && context.credentials ? context.credentials.token : usedToken, context.certificateEndpoint);
+                    }
                     // A reachable Home can still have a temporary refresh
                     // failure. Keep the separate credential for the next try.
                     break;

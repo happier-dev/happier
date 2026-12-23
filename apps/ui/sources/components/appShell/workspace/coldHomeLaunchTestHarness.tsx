@@ -68,10 +68,11 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
 ) {
+    const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
     if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || connection === 'second-tab-key' || connection === 'refused-paired' || connection === 'refused-0.2'
-        || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
+        || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -149,14 +150,14 @@ export async function expectColdHomeLaunch(
             token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
             encryption: { publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7)).publicKey).toString('base64'),
                 machineKey: Buffer.alloc(32, 7).toString('base64') }, custody: 'historical' as const }
-        : { token: connection === 'refused-key-login-off' || connection === 'refused-no-address'
+        : { token: isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address'
                 ? createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'recovery-key-device' }) : token,
             secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
     // This Home offers no sign-in with a recovery key, so a refused one can't be renewed.
     const keySignInUnavailable = connection === 'refused-key-login-off' || connection === 'refused-no-address';
-    const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2' || keySignInUnavailable;
+    const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2' || isRefusedKey || keySignInUnavailable;
     let identityReadStarted = false;
     const carrierAcquisitionStarted = createDeferred<void>();
     const carrierVerification = createDeferred<void>();
@@ -292,8 +293,9 @@ export async function expectColdHomeLaunch(
     // What the Home answers after opt-in, the same as the change it announces.
     let encryptedCurrentness: Record<string, unknown> | null = null;
     let socketDials = 0;
-    let liveAnswer: ((path: string) => Response) | null = null;
+    let liveAnswer: ((path: string) => Response | Promise<Response>) | null = null;
     let publicFeatures: unknown = null;
+    let socketRefused = false;
     if (firstKey) {
         const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
         encryptedCurrentness = { ...createAccountEncryptionCurrentnessFixtureForCredentials(firstKey.proposedCredentials),
@@ -305,7 +307,7 @@ export async function expectColdHomeLaunch(
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
-        ...(keySignInUnavailable ? { serverIdentityId: `srv_cold_${connection}` } : {}),
+        ...(keySignInUnavailable || isRefusedKey ? { serverIdentityId: `srv_cold_${connection}` } : {}),
         ...(firstKey ? { prepareHome: async (home: Readonly<{ serverUrl: string; id: string }>) => {
             const { TokenStorage, ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS } = await import('@/auth/storage/tokenStorage');
             const { createAccountEncryptionMigrateRequestBindingDigestV1 } = await import('@happier-dev/protocol/account/encryptionMigrate');
@@ -332,11 +334,22 @@ export async function expectColdHomeLaunch(
         } } : {}),
         configureSocket: connection === 'blocked' || (typeof connection === 'object' && !connection.tokenOnly)
             ? socket => { socket.connect = vi.fn<typeof socket.connect>(() => { socketDials += 1; return socket; }); }
-            : socket => { configureConnectedServerSocketBoundary(socket); activeSocket = socket; },
+            : socket => {
+                configureConnectedServerSocketBoundary(socket);
+                activeSocket = socket;
+                if (!socketRefused) return;
+                // How a Home refuses the connection of a revoked sign-in.
+                socket.connect = vi.fn<typeof socket.connect>(() => {
+                    queueMicrotask(() => { for (const listener of socket.listeners('connect_error')) {
+                        listener(Object.assign(new Error('invalid-token'), { data: { statusCode: 401, error: 'invalid-token' } }));
+                    } });
+                    return socket;
+                });
+            },
         request: async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
-            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential')) return liveAnswer(path);
+            if (liveAnswer && (new Headers(init?.headers).has('Authorization') || path === '/v1/auth/refresh-credential' || path === '/v1/auth/challenge')) return liveAnswer(path);
             if (publicFeatures && path === '/v1/features') return Response.json(publicFeatures);
             const identityRead = path === '/v1/account/encryption/currentness' || path === '/v1/account/encryption';
             if (typeof connection === 'object' && connection.keepsSignIn && path === '/v1/auth/challenge') {
@@ -781,7 +794,49 @@ export async function expectColdHomeLaunch(
                     publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-address');
                 }
                 // Another device revoked this one: the bearer and its renewal are both refused.
-                await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+                if (isRefusedKey) {
+                    // Signing in again with the key is refused as well, because the revoked sign-in can't be replaced.
+                    const serverIdentityId = `srv_cold_${connection}`;
+                    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+                    publicFeatures = { ...features, capabilities: { ...features.capabilities, auth: { ...features.capabilities.auth, keyChallenge: { v2: true } } } };
+                    await recheck(() => Response.json({ ok: true }));
+                    await vi.waitFor(() => expect(phase()).toBe('online'), { timeout: 8000 });
+                    await staysOpen('a Home that is back');
+                    let keyExchanges = 0;
+                    let failsExchange = connection === 'refused-key-request';
+                    liveAnswer = path => {
+                        if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'cmrevokedsignin00000000001', nonce: Buffer.alloc(32, 1).toString('base64'),
+                            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                            audience: { origin: serverUrl, serverIdentityId } });
+                        if (path === '/v1/auth') { keyExchanges += 1; return failsExchange ? new Response(null, { status: 503 }) : Response.json({ error: 'Invalid token' }, { status: 401 }); }
+                        // While the person is idle the live connection alone tells: no other request gets an answer.
+                        return connection === 'refused-key' ? new Promise<Response>(() => {}) : Response.json({ error: 'invalid_token' }, { status: 401 });
+                    };
+                    if (connection === 'refused-key') {
+                        // Idle: the Home closes the socket and refuses the next one, and nothing else is sent.
+                        socketRefused = true;
+                        const closed = activeSocket!;
+                        await act(async () => {
+                            closed.connected = false;
+                            for (const listener of closed.listeners('disconnect')) listener('io server disconnect');
+                        });
+                    } else {
+                        // The live connection didn't tell: the person's next click is what the Home refuses.
+                        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+                        const click = () => act(async () => {
+                            const account = await captureLazyActionAccountContext(restore.serverId);
+                            expect((await account.request('/v1/projects/sources')).status).toBe(401);
+                        });
+                        await click();
+                        expect(keyExchanges).toBeGreaterThan(0);
+                        await staysOpen('a renewal the Home could not answer');
+                        failsExchange = false;
+                        await click();
+                    }
+                    await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
+                    expect(keyExchanges).toBeGreaterThan(0);
+                    liveAnswer = () => Response.json({ error: 'invalid_token' }, { status: 401 });
+                } else await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
                 await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
                 expect(admit()).toBe(0);
                 expect(dialogs.size, 'an open dialog leaves with the workspace').toBe(0);

@@ -23,10 +23,9 @@ import {
     subscribeHomeCredentialChange,
     type HomeCredentialChange,
 } from './homeAccountChange';
-import { HappyError } from '@/utils/errors/errors';
 import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
-import { KEY_SIGN_IN_UNAVAILABLE_CODE } from '@/auth/flows/authenticationFailure';
+import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { Modal } from '@/modal/ModalManager';
 import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -292,7 +291,7 @@ async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveSer
         });
         return renewed?.token === credentials.token;
     } catch (error) {
-        return error instanceof HappyError && (error.status === 401 || error.code === KEY_SIGN_IN_UNAVAILABLE_CODE);
+        return isSignInRenewalRefusal(error);
     }
 }
 

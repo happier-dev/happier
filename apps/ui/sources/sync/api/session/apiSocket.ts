@@ -88,7 +88,9 @@ import {
 } from '@happier-dev/connection-supervisor';
 import {
     invalidateServerReachabilitySupervisor,
+    peekServerReachabilityScope,
     peekServerReachabilityState,
+    reportServerReachabilityProbeResult,
     reportServerRestarting,
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
@@ -1931,7 +1933,15 @@ class ApiSocket {
                         if (!isRetryOfKnownFailure(socketState, this.currentStatus === 'disconnected')) this.updateStatus('connecting');
                     }
                     else if (socketState.phase === 'online') this.updateStatus('connected');
-                    else this.updateStatus(socketState.phase === 'auth_failed' ? 'error' : 'disconnected');
+                    else if (socketState.phase === 'auth_failed') {
+                        this.updateStatus('error');
+                        // The Home refused this sign-in, as it does right after revoking it. An idle page sends no
+                        // request that would tell the connection.
+                        reportServerReachabilityProbeResult(config.endpoint, { status: 'auth_failed', statusCode: 401 },
+                            peekServerReachabilityScope(config.endpoint, config.token, config.certificateEndpoint) ?? undefined,
+                            config.token, config.certificateEndpoint);
+                    }
+                    else this.updateStatus('disconnected');
                 },
             });
             this.activeConnectionSupervisor = supervisor;
