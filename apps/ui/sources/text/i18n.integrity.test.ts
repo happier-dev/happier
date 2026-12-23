@@ -1068,7 +1068,7 @@ describe('i18n integrity', () => {
     it('preserves provider and connection placeholders in every locale', () => {
         const locales = [en, ru, pl, es, itLocale, pt, ca, zhHans, zhHant, ja];
         const samples = [
-            { key: 'settingsProviders.models.experimentalConfirmBody', args: { provider: 'PROVIDER_MARKER', model: 'MODEL_MARKER' }, markers: ['PROVIDER_MARKER', 'MODEL_MARKER'] },
+            { key: 'settingsProviders.models.experimentalConfirmChoices', args: { use: 'USE_MARKER' }, markers: ['USE_MARKER'] },
             { key: 'settingsProviders.local.startManaged', args: { provider: 'PROVIDER_MARKER' }, markers: ['PROVIDER_MARKER'] },
             { key: 'settingsProviders.models.invalidModelIds', args: { ids: 'MODEL_IDS_MARKER' }, markers: ['MODEL_IDS_MARKER'] },
             { key: 'session.providerBinding.launchDefaultLabel', args: { provider: 'PROVIDER_MARKER' }, markers: ['PROVIDER_MARKER'] },

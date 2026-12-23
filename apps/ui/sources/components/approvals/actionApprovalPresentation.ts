@@ -207,6 +207,7 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === 'scm.diffSummary.result.clear') return t('walkthroughSettings.clear');
     if (parsed.data === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) return t('capabilities.registries.detail.remove');
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
+    if (parsed.data === 'providers.models.experimental.confirm') return t('settingsProviders.models.experimentalConfirmAction');
     // The same verb as the Devices row and the review's title ("Sign out of …").
     if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.signOut');
     if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
@@ -338,6 +339,21 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             summary: t('settingsProviders.detail.deleteDescription'),
             confirmLabel,
             destructive: true,
+        };
+    }
+    // Trying a model nobody checked with this Agent: the person reads what may fail and what accepting or cancelling
+    // their own dialog does. An Inbox request keeps its Action title and only the warning: its buttons differ.
+    if (spec.id === 'providers.models.experimental.confirm') {
+        const risk = t('settingsProviders.models.experimentalConfirmBody');
+        return input.kind === 'confirmation' ? {
+            title: t('settingsProviders.models.experimentalConfirmTitle'),
+            summary: [risk, t('settingsProviders.models.experimentalConfirmChoices',
+                { use: t('settingsProviders.models.experimentalConfirmAction') })].join('\n\n'),
+            confirmLabel,
+        } : {
+            title: t('actionPresentation.title', { actionId: spec.id, source: resolveActionTitle(spec.id, spec), subject }),
+            summary: risk,
+            confirmLabel,
         };
     }
     // Removing someone from a Group asks about that person and says what they lose; Details name the Group.

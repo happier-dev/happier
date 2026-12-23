@@ -37,6 +37,22 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
 
+    it('asks about an experimental model in the reader’s language and says what accepting does', async () => {
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        const input = { actionId: 'providers.models.experimental.confirm', actionArgs: { action: 'confirmExperimental', connectionId: 'pc_local',
+            expectedConnectionRevision: 1, agentTargetKey: 'agent:happier.agent.opencode/opencode', modelId: 'qwen3-local',
+            compatibilityFingerprint: 'compatibility:v1:internal' } };
+        const use = t('settingsProviders.models.experimentalConfirmAction');
+        const asked = presentActionApproval({ ...input, preview: null, subject: 'qwen3-local', kind: 'confirmation' });
+        expect(asked).toMatchObject({ title: t('settingsProviders.models.experimentalConfirmTitle'), confirmLabel: use });
+        expect(asked.summary).toContain(`« ${use} »`);
+        // An Inbox request has its own Approve and Reject; it reads the same warning without naming other buttons.
+        const requested = presentActionApproval(input);
+        expect(requested.summary).toBeTruthy();
+        expect(asked.summary).toContain(requested.summary);
+        expect(requested.summary).not.toContain(use);
+    });
 
     it.each(['install', 'update'] as const)('names the Agent and says %s for an Agent install approval (round 18 d)', intent => {
         const agent = resolveAgentCatalogTitle('muse');

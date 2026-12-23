@@ -4,7 +4,6 @@ import {
   type FavoriteModelRef,
 } from '@happier-dev/protocol/providers/modelFavoritesV1';
 
-import { t } from '@/text';
 import {
   favoriteModelSelectionMatchesBackend,
   getFavoriteModelRef,
@@ -80,7 +79,7 @@ export function projectFavoriteModelEntries(
         ref,
         label,
         description:
-          presentation?.backendLabel || favorite.backendLabel || t('agentInput.model.configureInCli'),
+          presentation?.backendLabel || favorite.backendLabel || '',
         accessibilityLabel:
           [provider?.providerName, provider?.connectionName, label]
             .filter(Boolean)

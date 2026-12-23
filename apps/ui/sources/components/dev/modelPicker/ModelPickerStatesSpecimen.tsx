@@ -12,7 +12,7 @@ import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protoco
 
 const noop = () => {};
 const MODELS = [
-    { value: 'default', label: 'Use CLI settings', description: 'Configure models in CLI settings' },
+    { value: 'default', label: 'Agent’s own default', description: 'Uses the model set in the agent’s settings' },
     { value: 'opus-5-5', label: 'Opus 5.5', description: 'Latest Opus model for long-running agentic and knowledge work.' },
     { value: 'sonnet-5', label: 'Sonnet 5', description: 'Latest balanced Claude model for coding, agentic work, editing, and analysis.' },
 ];

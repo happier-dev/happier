@@ -7802,17 +7802,11 @@ const enSettingsProviders = {
   },
   models: {
     available: 'Available',
-    builtIn: 'Built-in',
+    builtIn: 'Agent’s own setup',
     experimental: 'Experimental',
     experimentalConfirmTitle: 'Use an experimental model?',
-    experimentalConfirmBody: ({
-      provider,
-      model,
-    }: {
-      provider: string;
-      model: string;
-    }) =>
-      `${model} from ${provider} has not been fully verified with this agent. You may need to restart or choose another model if it does not work as expected.`,
+    experimentalConfirmBody: 'Happier hasn’t checked this model with this agent yet. Replies may fail, or the agent may not be able to use its tools, such as editing files.',
+    experimentalConfirmChoices: ({ use }: { use: string }) => `“${use}” selects it and remembers your choice. If you cancel, your current model stays.`,
     experimentalConfirmAction: 'Use model',
     stale: 'May be unavailable',
     hidden: 'Hidden',
@@ -13161,14 +13155,14 @@ const enAgentInput = {
   model: {
     title: 'Model',
     sectionTitle: 'Model',
-    useCliSettings: 'Use CLI settings',
+    useCliSettings: 'Agent’s own default',
     running: ({ model }: { model: string }) => `Running: ${model}`,
     lastUsed: ({ model }: { model: string }) => `Last used: ${model}`,
     lastReported: ({ model }: { model: string }) => `Last reported: ${model}`,
     applyTimingNextMessage: 'Applies from your next message',
     applyTimingNewSession: 'Applies when you start a new session',
     selectedForResume: 'Applies when this session resumes',
-    configureInCli: 'Configure models in CLI settings',
+    configureInCli: 'Uses the model set in the agent’s settings',
     viaSource: ({ source }: { source: string }) => `· via ${source}`,
     nextMessage: ({ model }: { model: string }) => `Next message: ${model}`,
     favoriteUsesEffort: ({ slot, effort }: { slot: number; effort: string }) => `Favorite ${slot} uses ${effort}`,

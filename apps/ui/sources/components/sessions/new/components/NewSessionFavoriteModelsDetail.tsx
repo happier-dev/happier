@@ -887,7 +887,7 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
                     ) : undefined}
                     options={options}
                     selectedValue={selectedValue}
-                    emptyText={t('agentInput.model.configureInCli')}
+                    emptyText={t('agentInput.model.unavailable')}
                     canEnterCustomValue={false}
                     optionTestIDPrefix="new-session-favorite-model-option"
                     refreshTestID="new-session-favorite-model-refresh"

@@ -64,4 +64,9 @@ describe('projectFavoriteModelEntries', () => {
       },
     ]);
   });
+
+  it('never describes a chosen favourite as the agent’s own default model', () => {
+    const [entry] = projectFavoriteModelEntries([favorite(CODEX, 'gpt-6')], { backendTargetKey: CODEX });
+    expect(entry?.description).toBe('');
+  });
 });
