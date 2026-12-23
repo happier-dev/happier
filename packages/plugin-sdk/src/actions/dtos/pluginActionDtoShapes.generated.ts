@@ -20760,9 +20760,6 @@ export type ActionDtoShape_53feaffcef362ac4 = [
         groupGeneration?: number | undefined;
     }
 ][0];
-export type ActionDtoShape_540431a774b6325e = [
-    undefined | ActionDtoShape_78e5b3110f1b1b4c
-][0];
 export type ActionDtoShape_54057aff120c99be = [
     {
         status: 'locked';
@@ -28219,6 +28216,21 @@ export type ActionDtoShape_7385d8969df8d3d4 = [
         default?: PluginJsonValueV2 | undefined;
     }
 ][0];
+export type ActionDtoShape_7386b884e688aae1 = [
+    {
+        v: 1;
+        caller: ActionDtoShape_0669209b501cc6c0;
+        sourceTurnId: string;
+        callerPermissionMode: "default" | "plan" | "read-only" | "safe-yolo" | "yolo" | null;
+        requestId: string;
+        sourceInputId?: string | undefined;
+        causalPermissionAuthority?: ActionDtoShape_fa091788ac6192d5;
+        actionRequestAttributionV1?: ActionDtoShape_509d626abe672e02;
+        workspaceWrites?: "allow" | "deny" | undefined;
+        agentStartAdmission?: ActionDtoShape_2c102060859a8210;
+        approvalArtifactId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_738d1177ad25b6e3 = [
     (ActionDtoShape_264a0c0327fcd6e7)[] | undefined
 ][0];
@@ -29570,20 +29582,6 @@ export type ActionDtoShape_78d22a47bbe88339 = [
         visits: number;
         bounces: number;
         at: number;
-    }
-][0];
-export type ActionDtoShape_78e5b3110f1b1b4c = [
-    {
-        v: 1;
-        caller: ActionDtoShape_0669209b501cc6c0;
-        sourceTurnId: string;
-        callerPermissionMode: "default" | "plan" | "read-only" | "safe-yolo" | "yolo" | null;
-        requestId: string;
-        sourceInputId?: string | undefined;
-        causalPermissionAuthority?: ActionDtoShape_fa091788ac6192d5;
-        actionRequestAttributionV1?: ActionDtoShape_509d626abe672e02;
-        workspaceWrites?: "allow" | "deny" | undefined;
-        agentStartAdmission?: ActionDtoShape_2c102060859a8210;
     }
 ][0];
 export type ActionDtoShape_78f14ecd45adc1d4 = [
@@ -52649,6 +52647,9 @@ export type ActionDtoShape_d8987fc45f413c3e = [
         relation: 'manager';
         attachedAt: number;
     }
+][0];
+export type ActionDtoShape_d89a8253ceba3037 = [
+    undefined | ActionDtoShape_7386b884e688aae1
 ][0];
 export type ActionDtoShape_d89e9a50f9e7f9fd = [
     {
