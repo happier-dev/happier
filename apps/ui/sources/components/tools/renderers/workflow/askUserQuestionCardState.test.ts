@@ -125,14 +125,14 @@ describe('resolveAskUserQuestionFooterHint', () => {
         answered: 0,
       }),
     ).toEqual({ kind: 'next_step' });
-    // A native question carries no mode: the provider's own tool always waits.
+    // A native question carries no mode: the provider's own tool holds the turn open and goes on with the answer.
     expect(
       resolveAskUserQuestionFooterHint({
         mode: undefined,
         total: 1,
         answered: 0,
       }),
-    ).toEqual({ kind: 'starts_next_turn' });
+    ).toEqual({ kind: 'next_step' });
   });
 });
 

@@ -126,9 +126,10 @@ export function resolveAskUserQuestionFooterHint(
   if (input.total > 1 && input.answered < input.total) {
     return { kind: 'progress', answered: input.answered, total: input.total };
   }
-  return input.mode === 'continue'
-    ? { kind: 'next_step' }
-    : { kind: 'starts_next_turn' };
+  // Only a waiting Happier ask ends the turn it was raised in; an Agent's own question keeps its turn open.
+  return input.mode === 'wait'
+    ? { kind: 'starts_next_turn' }
+    : { kind: 'next_step' };
 }
 
 /**
