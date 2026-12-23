@@ -520,7 +520,8 @@ export const DaemonPluginTargetedSourceDeclarationV1Schema: z.ZodMiniType<Daemon
 
 export type DaemonPluginUiTargetedContributionsReadResponse =
   | { status: 'sourceDeclarationsUnchanged'; pluginId: string; sourceRevision: string }
-  | { status: 'sourceDeclarations'; pluginId: string; sourceRevision?: string; sourceDeclarations: DaemonPluginTargetedSourceDeclarationV1[] }
+  | { status: 'sourceDeclarations'; pluginId: string; sourceRevision?: string; sourceDeclarations: DaemonPluginTargetedSourceDeclarationV1[];
+      unavailablePlugins?: readonly PluginUnavailableSourceDiagnostic[] }
   | { status: 'current'; targetedContributions: PluginUiTargetedContributionsV1; targetedSurfaceMounts: DaemonPluginUiTargetedSurfaceMountV1[];
       resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1 }
   | { status: 'unavailable'; code: string };
@@ -538,6 +539,10 @@ export const DaemonPluginUiTargetedContributionsReadResponseSchema: z.ZodMiniTyp
     pluginId: PluginIdSchema,
     sourceRevision: z.optional(z.string().check(z.minLength(1))),
     sourceDeclarations: z.array(DaemonPluginTargetedSourceDeclarationV1Schema),
+    unavailablePlugins: z.optional(z.readonly(z.array(z.strictObject({
+      pluginId: PluginIdSchema,
+      code: z.string().check(z.minLength(1)),
+    })))),
   }).check(z.superRefine((response, context) => {
     const plugins = new Set<string>();
     response.sourceDeclarations.forEach((row, index) => {
@@ -3578,3 +3583,4 @@ export { DaemonContributionRegistryProjectionSectionsResponseSchema,
   type DaemonProjectionSectionSha256, type DaemonProjectionSectionSha256Async,
   type DaemonContributionRegistryProjectionSectionsResponse,
 } from './contributionRegistryProjectionSections.js';
+import type { PluginUnavailableSourceDiagnostic } from '../plugins/manifest/ingest.js';
