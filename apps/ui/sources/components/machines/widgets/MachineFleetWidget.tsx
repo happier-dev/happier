@@ -100,6 +100,7 @@ import {
   MachineWidgetState,
   MACHINE_WIDGET_COLUMN_GAP,
   MACHINE_WIDGET_COLUMN_MIN_WIDTH,
+  fitsMachineWidgetTwoColumns,
   useMachineWidgetSize,
   type MachineWidgetBodyProps,
 } from './machineWidgetKit';
@@ -355,7 +356,7 @@ function FleetContent(props: FleetViewProps) {
   const fit = React.useMemo(() => {
     if (allowance === undefined || size === 'large') return { rows, offlineRows, omitted: 0, compact: false };
     const columnLayout = size === 'full' || size === 'wide';
-    const columns = columnLayout && width !== undefined && width >= 2 * MACHINE_WIDGET_COLUMN_MIN_WIDTH + MACHINE_WIDGET_COLUMN_GAP ? 2 : 1;
+    const columns = columnLayout && width !== undefined && fitsMachineWidgetTwoColumns(width) ? 2 : 1;
     const onlineBands = Math.ceil(rows.length / columns);
     const baseRow = Math.max(ITEM_COMPACT_MIN_HEIGHT_PX, size === 'small' ? ITEM_COMPACT_MIN_HEIGHT_PX : quietLineHeight * 2);
     const attentionHeight = quietLineHeight * 3 + theme.space.s8 + theme.space.s2 * 2

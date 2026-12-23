@@ -245,13 +245,14 @@ function MetaHost(props: Readonly<{ children: React.ReactNode }>) {
   );
 }
 
-async function renderVitals(size: WidgetSizeV1) {
+async function renderVitals(size: WidgetSizeV1, geometry?: { width: number; height: number }) {
   return renderScreen(
     <MetaHost>
       <WidgetPresentationProvider
         value={{
           size,
           footprint: getWidgetSizeFootprintV1('home', size)!,
+          ...(geometry ? { geometry } : {}),
         }}
       >
         <MachineVitalsWidget
@@ -459,6 +460,11 @@ describe('Vitals widget (lab rw V, VS)', () => {
     expect(screen.findByTestId('vitals.strip')).toBeTruthy();
     expect(screen.findByTestId('vitals.strip')?.props.accessibilityLabel).toContain('machineVitals.memory.source.estimated');
     expect(screen.findByTestId('vitals.offline')).toBeNull();
+    expect(screen.findByTestId('vitals.phrase')).toBeTruthy();
+    // One compact row has no room for the phrase above the rings: too narrow to stand beside them, it gives way.
+    const narrow = await renderVitals('small', { width: 374, height: 116 });
+    await vi.waitFor(() => expect(narrow.findByTestId('vitals.strip')).toBeTruthy());
+    expect(narrow.findByTestId('vitals.phrase')).toBeNull();
   });
 
   it('says an offline machine with nothing read is offline, and asks it nothing', async () => {

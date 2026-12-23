@@ -6,6 +6,7 @@ import type {
   MachineResourceSummaryV1,
 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { MachineSummaryStrip } from '@/components/machines/summary/MachineSummaryStrip';
@@ -48,6 +49,7 @@ import { t } from '@/text';
 import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 
 import {
+  fitsMachineWidgetTwoColumns,
   isWideWidgetSize,
   MachineWidgetColumn,
   MachineWidgetState,
@@ -197,6 +199,7 @@ function VitalsContent(
   }>,
 ) {
   const { size, summary, availability, facts, target, open, testID } = props;
+  const sideBySide = fitsMachineWidgetTwoColumns(useWidgetPresentation()?.geometry?.width);
   const daemonState: unknown = facts.machine?.daemonState;
   const published = React.useMemo(
     () => readMachinePublishedResources(daemonState),
@@ -236,11 +239,12 @@ function VitalsContent(
       testID={testID}
     />
   );
-  // Small and Wide set the summary beside the instruments (Home widgets r5 Studio Mac).
+  // Small and Wide set the summary beside the instruments (Home widgets r5 Studio Mac). They are one row high,
+  // so a body too narrow for both keeps the rings, whose tone already names what needs a look.
   if (size === 'small' || size === 'wide')
     return (
       <MachineWidgetColumn testID={testID}>
-        <MachineWidgetTwoColumns lead={phrase} rest={rings} />
+        {sideBySide ? <MachineWidgetTwoColumns lead={phrase} rest={rings} /> : rings}
       </MachineWidgetColumn>
     );
   const rows = (

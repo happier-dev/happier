@@ -340,6 +340,11 @@ export function MachineWidgetColumn(
 export const MACHINE_WIDGET_COLUMN_MIN_WIDTH = 240;
 export const MACHINE_WIDGET_COLUMN_GAP = 28;
 
+/** Whether a body this wide sets its two halves side by side; an unmeasured body is taken as wide. */
+export function fitsMachineWidgetTwoColumns(width: number | undefined): boolean {
+  return width === undefined || width >= 2 * MACHINE_WIDGET_COLUMN_MIN_WIDTH + MACHINE_WIDGET_COLUMN_GAP;
+}
+
 /** Wide sizes: a lead and a second column side by side (lab `two(…, 'lead')`). */
 export function MachineWidgetTwoColumns(
   props: Readonly<{ lead: React.ReactNode; rest: React.ReactNode }>,
