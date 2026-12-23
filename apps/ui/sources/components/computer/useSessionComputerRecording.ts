@@ -129,7 +129,9 @@ export function useSessionComputerRecording(input: Readonly<{
     const applyRecording = React.useCallback((sourceId: string, recording: ComputerRecordingSessionV1) => setOwned(current => {
         const previous = current?.sourceId === sourceId ? current : null;
         const { recordingId } = recording;
-        const finishedCapture = isFinishedComputerCapture(recording) ? recording :
+        // An older clip can be told again when the call that recorded it ends; the newest one stays on offer.
+        const isNewest = !previous?.finishedCapture || previous.finishedCapture.startedAtMs <= recording.startedAtMs;
+        const finishedCapture = isFinishedComputerCapture(recording) && isNewest ? recording :
             previous?.finishedCapture?.recordingId === recordingId ? undefined : previous?.finishedCapture;
         return { sourceId, recording: isRunning(recording) ? recording :
             previous?.recording?.recordingId === recordingId ? null : previous?.recording ?? null,

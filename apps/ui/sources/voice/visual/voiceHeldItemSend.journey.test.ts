@@ -6,10 +6,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds, type ComputerRecordingActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
 import { DaemonComputerActionExecuteRequestV1Schema } from '@happier-dev/protocol/computer/v1';
@@ -21,6 +24,7 @@ import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture 
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
@@ -44,6 +48,9 @@ const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domai
 const { writeExistingSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
 const { t } = await import('@/text');
 const { Platform } = await import('react-native');
@@ -53,7 +60,7 @@ const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(
 const OPEN = 'open-session', DRAFTED = 'drafted-session', TARGET = 'target-session';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
-async function startCall() {
+async function startCall({ recordingAsks = false } = {}) {
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
     const { createMachineLiveStreamCaptureRegistry } = await import('../../../../cli/src/daemon/peer/mediation/stream/captureRegistry');
@@ -133,13 +140,54 @@ async function startCall() {
 
     const machine = { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
     const shared = { machine, tokenEpoch: 0, requesterInvocation: 'optional' as const };
+    const selected = { selectedTarget: source.target, sourceId: source.sourceId, consentGranted: true,
+        approvalDisplay: { machineDisplayName: 'Laptop', requiresTargetSelection: false } };
+    let beforeStart = Promise.resolve();
+    const startRecording = async (input: unknown) => {
+        await beforeStart;
+        return recorder.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.start].parse(input), source, undefined, accountId);
+    };
+    // The Machine runs the real Action executor, which owns the Ask of a recording start and replays it once decided.
+    const account = await captureLazyActionAccountContext(serverId);
+    const read = (artifactId: string) => account.fetchArtifact(artifactId);
+    const changed = (artifactId: string) => publishHomeAccountChange(serverId, [artifactId]);
+    const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+        approvalsGet: async ({ artifactId }) => {
+            const artifact = await read(artifactId);
+            const matched = artifact?.header && typeof artifact.body === 'string'
+                ? approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body) : null;
+            return matched?.family === 'built_in' ? matched.request : null;
+        },
+        approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
+            (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
+        approvalsUpdate: async ({ artifactId, request }) => {
+            const written = await writeApprovalRequestArtifact({ artifactId, request, read,
+                write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis) });
+            changed(artifactId);
+            return written;
+        },
+        isApprovalExecutionOriginCurrent: async () => true,
+        // A start reads what the person selected before it asks.
+        runtimeActionExecute: ({ actionId, input }) => actionId === recordingIds.start ? startRecording(input) : Promise.resolve(selected),
+    }));
+    const onDaemon = async (actionId: 'approval.request.decide' | typeof recordingIds.start, input: unknown, requestId?: string) => {
+        const execution = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_held', runtimeAccountId: accountId,
+            machineId: SOURCE_MACHINE, actionCaller: { kind: 'host' }, ...(requestId ? { actionRequestId: requestId } : {}),
+            // What the Machine restores from the App's signed Voice call.
+            ...(actionId === recordingIds.start ? { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
+                externalActionTarget: { kind: 'machine', machineId: SOURCE_MACHINE } } as const : { surface: 'ui', authority: 'present_user' } as const),
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [recordingIds.start]: { approvalRequiredSurfaces: ['voice'] } } }) });
+        return execution.ok ? execution.result : execution;
+    };
     await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
         additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: recordingIds.start,
-        execute: input => recorder.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.start].parse(input), source, undefined, accountId) });
+        execute: (input, { requestId }) => recordingAsks ? onDaemon(recordingIds.start, input, requestId) : startRecording(input) });
+    await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
+        additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: 'approval.request.decide',
+        execute: (input, { requestId }) => onDaemon('approval.request.decide', input, requestId) });
     await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
         additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: 'computer.target.get',
-        execute: () => ({ selectedTarget: source.target, sourceId: source.sourceId, consentGranted: true,
-            approvalDisplay: { machineDisplayName: 'Laptop', requiresTargetSelection: false } }) });
+        execute: () => selected });
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
         await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: TARGET_MACHINE,
@@ -167,7 +215,7 @@ async function startCall() {
     if (!('marks' in share)) throw new Error('Expected a Computer share');
 
     // Recording asks by default; this person allowed it, so only the send is reviewed here.
-    await home.setActionPolicy(serverId, recordingIds.start, 'voice', 'allowed');
+    if (!recordingAsks) await home.setActionPolicy(serverId, recordingIds.start, 'voice', 'allowed');
     writeExistingSessionDraft({ scope, sessionId: DRAFTED, patch: { text: 'Unsent words' } });
     const ledger = createVoiceSpokenDecisionLedger();
     const unregister = registerActiveVoiceDecisionLedger(ledger);
@@ -185,25 +233,35 @@ async function startCall() {
     };
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
     await personSpeaks();
+    const startsRecording = (input: Record<string, unknown> = {}) => call('action_execute', { actionId: recordingIds.start, input });
+    const presses = (actionId: typeof recordingIds.stop | typeof recordingIds.list, recordingId?: string) => recorder.dispatch(actionId,
+        { machineId: SOURCE_MACHINE, sourceId: source.sourceId, ...(recordingId ? { recordingId } : {}) } as Parameters<typeof recorder.dispatch>[1],
+        source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user' }, accountId);
+    const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
+        startsRecording, hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
+        /** What the Machine holds: the clip, and whether it still records. */
+        recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
+        stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
+        /** Holds the Machine's start until released, as a slow capture does. */
+        holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
         scope, serverId, share, received, spoken, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
         async record(): Promise<string> {
-            const started = await call('action_execute', { actionId: recordingIds.start, input: {} });
+            const started = await startsRecording();
             const recordingId = (started.recording ?? started.result?.recording)?.recordingId;
             if (!recordingId) throw new Error(`Expected a started recording: ${JSON.stringify(started)}`);
             expect(feature.readComputerRecording()?.recording.recordingId).toBe(recordingId);
-            const stopped = await recorder.dispatch(recordingIds.stop, { machineId: SOURCE_MACHINE, sourceId: source.sourceId, recordingId },
-                source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user' }, accountId);
-            expect(stopped).toMatchObject({ status: 'finalized' });
+            expect(await presses(recordingIds.stop, recordingId)).toMatchObject({ status: 'finalized' });
             return recordingId;
         },
         send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
         drafts: () => ({ text: getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document.composer.text.value,
             files: [OPEN, DRAFTED, TARGET].flatMap(sessionId => readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope, sessionId }))) }),
         async end() {
-            setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
+            hangUp();
             unregister();
             viewer.abort();
+            account.dispose();
             carrier.mockRestore();
             await recorder.service.dispose();
             await transfers.stop();
@@ -293,5 +351,103 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(answer).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
         expect(upload).not.toHaveBeenCalled();
         expect(held.received).toEqual([]);
+    });
+});
+
+describe.runIf(visualPackage)('A recording Voice starts', () => {
+    let held: Awaited<ReturnType<typeof startCall>>;
+    const begin = async (options?: Parameters<typeof startCall>[0]) => { held = await startCall(options); };
+    const idOf = (answer: Record<string, any>): string | undefined => (answer.recording ?? answer.result?.recording)?.recordingId;
+    const askOf = () => {
+        const artifacts = home.artifacts(held.serverId);
+        const [artifact] = artifacts.list();
+        return artifact ? { artifactId: artifact.id, request: ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(artifact.id)!)) } : null;
+    };
+    const tap = (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', serverId: held.serverId });
+    const waitForAsk = () => vi.waitFor(() => {
+        const ask = askOf();
+        expect(ask?.request).toMatchObject({ status: 'open', actionId: recordingIds.start, approval: { flow: 'deferred' } });
+        return ask!.artifactId;
+    });
+    const expectFinishedAndShown = () => vi.waitFor(() => {
+        expect(held.recorded()).toEqual([expect.objectContaining({ status: 'finalized' })]);
+        // An open Computer viewer reads this state, so it shows the clip without asking the Machine again.
+        expect(held.shown()).toEqual(held.recorded()[0]);
+    });
+    beforeEach(async () => {
+        await home.reset();
+        vi.spyOn(Platform, 'OS', 'get').mockReturnValue('web');
+        upload.mockReset();
+        upload.mockImplementation(async (request: { sessionId: string; file: { bytes: Uint8Array } }) => ({ success: true,
+            path: `.happier/uploads/${request.sessionId}/file`, sizeBytes: request.file.bytes.length, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: request.sessionId, id: 'uploaded-1' } }));
+    });
+    afterEach(async () => {
+        await held.end();
+        resetVoiceSessionStoreForTests();
+        storage.setState(initial, true);
+        vi.unstubAllGlobals();
+        await home.reset();
+    });
+
+    it.each(['hangUp', 'stopSharing'] as const)('stops and becomes a clip on %s', async ending => {
+        await begin();
+        expect(idOf(await held.startsRecording())).toBeTruthy();
+        expect(held.recorded()).toEqual([expect.objectContaining({ status: 'recording' })]);
+        held[ending]();
+        await expectFinishedAndShown();
+    });
+
+    it('stops when the Machine only answers the start after the call ended', async () => {
+        await begin();
+        const release = held.holdStart();
+        const starting = held.startsRecording();
+        await new Promise(resolve => setTimeout(resolve, 200)); // The start is on its way to the Machine.
+        held.hangUp();
+        release();
+        expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+        await expectFinishedAndShown();
+    });
+
+    it('answers with its id once the person approved it, so Voice can send it', async () => {
+        await begin({ recordingAsks: true });
+        const starting = held.startsRecording();
+        const artifactId = await waitForAsk();
+        await vi.waitFor(() => expect(held.spoken).toEqual([t('voiceSurface.approvalTapRequired')]));
+        expect(held.recorded()).toEqual([]);
+        expect(await tap(artifactId)).toMatchObject({ ok: true, result: { status: 'executed' } });
+        const started = await starting;
+        const recordingId = idOf(started);
+        expect(recordingId, JSON.stringify(started)).toBe(held.recorded()[0]?.recordingId);
+        expect(held.shown()).toMatchObject({ recordingId, status: 'recording' });
+        await held.stop(recordingId!);
+        expect(await held.send({ kind: 'recording', recordingId })).toMatchObject({ ok: true, status: 'replied' });
+        expect(held.received).toHaveLength(1);
+        held.hangUp();
+        await expectFinishedAndShown();
+    });
+
+    it('withdraws the request when the call ends first, so a later tap records nothing', async () => {
+        await begin({ recordingAsks: true });
+        const starting = held.startsRecording();
+        const artifactId = await waitForAsk();
+        held.hangUp();
+        expect(await starting).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+        expect(askOf()?.request.status).toBe('canceled');
+        await tap(artifactId);
+        expect(held.recorded()).toEqual([]);
+    });
+
+    it('stops when the call ends while the approved start is still under way', async () => {
+        await begin({ recordingAsks: true });
+        const release = held.holdStart();
+        const starting = held.startsRecording();
+        const tapped = tap(await waitForAsk());
+        await vi.waitFor(() => expect(askOf()?.request.status).toBe('executing'));
+        held.hangUp();
+        release();
+        await Promise.all([tapped, starting]);
+        await expectFinishedAndShown();
     });
 });

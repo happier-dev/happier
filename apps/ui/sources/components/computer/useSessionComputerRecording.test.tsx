@@ -147,6 +147,25 @@ describe('useSessionComputerRecording', () => {
         expect(hook.getCurrent()?.finishedCapture).toEqual(completed);
     });
 
+    it.each([
+        { newer: false, shows: 'recording-1' }, { newer: true, shows: 'recording-2' },
+    ])('shows the clip when the call that started it ends, unless the person has a newer one: $newer', async ({ newer, shows }) => {
+        const { mediaTarget: _mediaTarget, ...source } = recording;
+        const running = ComputerRecordingSessionV1Schema.parse({ ...source,
+            sourceIdentity: { kind: 'machine-person', personId: 'requester' }, destination: { kind: 'capture' } });
+        const finished = (fields: object) => ComputerRecordingSessionV1Schema.parse({ ...running, status: 'finalized',
+            outcomeReason: 'user_stopped', stoppedAtMs: 90_000, ...fields });
+        const machine = createMachine({ [ids.list]: newer ? [finished({ recordingId: 'recording-2', startedAtMs: 60_000 })] : [running] });
+        const hook = await renderHook((props: { published: PublishedComputerRecording | null }) => useSessionComputerRecording({
+            capture: true, machineId: 'machine-1', serverId: 'server-1', sourceId: 'computer:1', enabled: true,
+            execute: machine.execute, published: props.published,
+        }), { initialProps: { published: { recording: running } as PublishedComputerRecording | null } });
+        await flushHookEffects();
+        await hook.rerender({ published: { recording: finished({}) } });
+        expect(hook.getCurrent()?.recording).toBeNull();
+        expect(hook.getCurrent()?.finishedCapture?.recordingId).toBe(shows);
+    });
+
     it('applies a start that was in flight when the executor identity changed (approval lifecycle)', async () => {
         const started = createDeferred<unknown>();
         const list = createMachine({ [ids.list]: [] });

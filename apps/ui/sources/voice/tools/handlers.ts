@@ -479,16 +479,23 @@ export function createVoiceToolHandlers(
       }
       const requestId = resolveVoiceActionRequestId(ctx);
       const decisionTurn = { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq };
+      const share = held.computer;
       const runComputer = (id: ComputerVoiceShareActionId, operands: Readonly<Record<string, unknown>>, refresh = false) => {
         const actionRequestId = requestId && refresh ? deriveActionChildRequestIdV1({
           parentActionId: actionId, childActionId: id, parentRequestId: requestId, position: 0,
-        }) : requestId ?? undefined;
-        return feature.executeComputerAction(id, operands, scope, (boundOperands, { account, machineId, signal }) =>
-          executeSpokenAction(invocationExecute, id, boundOperands, {
+        }) : requestId ?? (id === COMPUTER_RECORDING_ACTION_IDS_V1.start ? randomUUID() : undefined);
+        return feature.executeComputerAction(id, operands, scope, async (boundOperands, { account, machineId, signal }) => {
+          const run = (runSignal?: AbortSignal) => executeSpokenAction(invocationExecute, id, boundOperands, {
             surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
             defaultSessionId: null, serverId: account.serverId, expectedAccountId: account.accountId,
-            externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal,
-          }, ctx?.turnOrigin, deps.playHostText, decisionTurn), ctx?.signal, held.computer, refresh);
+            externalActionTarget: { kind: 'machine', machineId }, actionRequestId, signal: runSignal,
+          }, ctx?.turnOrigin, deps.playHostText, decisionTurn);
+          if (id !== COMPUTER_RECORDING_ACTION_IDS_V1.start || !share || !actionRequestId) return run(signal);
+          const { startVoiceRecording } = await import('@/voice/visual/voiceRecordingStart');
+          return startVoiceRecording({ scope: account, requestId: actionRequestId, signal, start: () => run(),
+            onApprovalPending: () => announceVoiceApprovalTap('tap_required', deps.playHostText, signal),
+            onStarted: answer => feature.followComputerRecording(share, answer, operands.durationMs) });
+        }, ctx?.signal, share, refresh);
       };
       const result = await runComputer(actionId, input ?? {});
       const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
@@ -497,9 +504,6 @@ export function createVoiceToolHandlers(
         else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
       }
       if (!result.ok || !held.computer) return format(result);
-      if (actionId === COMPUTER_RECORDING_ACTION_IDS_V1.start) {
-        feature.publishComputerRecording(held.computer, result.result, input?.durationMs);
-      }
       const capture = actionId === COMPUTER_CAPTURE_ACTION_ID;
       const sentInput = settlement?.success && (settlement.data.status === 'dispatched' || settlement.data.status === 'verified');
       const value = asPlainObject(result.result);
