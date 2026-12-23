@@ -49,6 +49,7 @@ import {
     ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
     PrivateLabelRecipientCensusResponseV1Schema,
 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
 import { parseToken } from '@/utils/auth/parseToken';
 import type { ServerFetch } from '@/sync/http/client';
@@ -158,8 +159,7 @@ export function createAccountDirectoryClient(
         headers.set('Accept', 'application/json');
         const fetchAtEndpoint = createServerFetchAtEndpoint({
             endpointUrl: baseUrl,
-            ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-            ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+            ...homeTransportFields(transport),
             serverId: serverIdentityId,
             credentials,
         });

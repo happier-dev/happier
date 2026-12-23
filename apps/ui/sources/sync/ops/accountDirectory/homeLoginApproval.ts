@@ -1,3 +1,4 @@
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import {
     AccountDirectoryRequestError,
     AccountDirectoryResponseError,
@@ -289,8 +290,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                 observeHomeBeforeRedemption: async ({ transport }) => {
                     const observation = await probeServerFeaturesAtUrl({
                         endpointUrl: transport.endpointUrl,
-                        ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
-                        ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                        ...homeTransportFields(transport),
                         serverId: targetIdentity,
                         force: true,
                         // Enrollment is not a latency-sensitive diagnostic. Wait for the shared

@@ -1,7 +1,7 @@
 import { getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as React from 'react';
 
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { acquireHomeAuthenticationTransport, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { authQRStart, type HomeQrEnrollmentTarget, type QRAuthKeyPair } from '@/auth/flows/qrStart';
 import { authQRWait, runVisibleQrPoll, waitForQrPollOrVisibilityChange } from '@/auth/flows/qrWait';
 import { buildRenderableHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
@@ -18,6 +18,8 @@ import {
     isHomeProfileAdoptionPartialCommitFailure,
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
+import { homeTransportFields } from '@/sync/runtime/homeCarrier';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -170,12 +172,20 @@ export function useReversePairingSession(params: Readonly<{
             let admission = resolveReversePairingHome(profile);
             let publicDiscovery: ServerFeaturesSnapshot | undefined;
             if (!admission) {
-                publicDiscovery = await probeServerFeaturesAtUrl({
-                    endpointUrl: profile.serverUrl,
-                    serverId: profile.id,
-                    force: true,
-                    signal: attempt.controller.signal,
+                const discovery = await acquireHomeAuthenticationTransport({
+                    runtimeOrigin: resolveHomeConnectionAddress(profile), certificateScope: 'home', signal: attempt.controller.signal,
                 });
+                try {
+                    publicDiscovery = await probeServerFeaturesAtUrl({
+                        endpointUrl: profile.serverUrl,
+                        ...discovery.transport,
+                        serverId: profile.id,
+                        force: true,
+                        signal: attempt.controller.signal,
+                    });
+                } finally {
+                    await discovery.close();
+                }
                 if (!isCurrent(attempt)) return;
                 const failure = readTargetProbeFailure(publicDiscovery);
                 if (failure) {
@@ -217,8 +227,7 @@ export function useReversePairingSession(params: Readonly<{
             attempt.target = target;
             const featureSnapshot = publicDiscovery ?? await probeServerFeaturesAtUrl({
                 endpointUrl: target.endpointUrl,
-                ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
-                ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+                ...homeTransportFields(target),
                 serverId: profile.id,
                 force: true,
                 signal: attempt.controller.signal,

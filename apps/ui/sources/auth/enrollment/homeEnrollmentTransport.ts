@@ -214,10 +214,11 @@ export async function resolveHomeEnrollmentTransport(
     }
 
     let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
-    if (options.certificate && authenticatedCredentialDestination?.kind === 'https') {
+    // Every HTTPS route carries this device's certificate for the Home, whether or not the caller expects one.
+    if (authenticatedCredentialDestination?.kind === 'https') {
         const address = authenticatedCredentialDestination.applicationUrl;
         try {
-            certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, options.certificate.attempt, options.certificate.signal, options.certificateScope);
+            certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, options.certificate?.attempt, options.certificate?.signal, options.certificateScope);
         } catch (error) {
             const failure = readHomeClientCertificateFailure(error);
             if (!failure) throw error;
