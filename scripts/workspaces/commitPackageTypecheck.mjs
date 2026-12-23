@@ -85,6 +85,10 @@ const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
 export const ROLLING_APP_SCOPES = Object.freeze(['apps/server', 'apps/cli', 'apps/ui']);
 const BROAD_SCOPE = 'broad';
 const TYPES_SCOPE = 'types';
+// One grant holds these compiler processes. The largest projects are the App, the CLI, the Server and the shared tests.
+const ROLLING_TYPES_PARTS = 4;
+// Highest reading of one process over 12,502 roots, nl2, 2026-12-23. A part needs at most that much.
+const COHERENCE_PROCESS_MEMORY_KIB = 48 * 1024 * 1024;
 const RUNTIME_ENTRY_LANE = 'entryloads';
 const LINUX_GIT_WORKERS = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3', 'nl2', 'nl4', 'linux1'];
 const LINUX_EXACT_GIT_WORKERS = [...LINUX_GIT_WORKERS, 'windows1-linux'];
@@ -2957,7 +2961,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
   workers, transport, log = console.error, measureFullCoherenceMemory = false }) {
   const git = gitAt(repo);
   return async ({ base, tree, rootPaths, bundledPluginSources, projects = [], scope = bundledPluginSources ? 'full' : 'scoped',
-    toolingTree, signal, queueFirst, followHead = false }) => {
+    toolingTree, signal, queueFirst, followHead = false, parts = 1 }) => {
     const { resolveCoherenceCompilerClass } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     const compilerClass = resolveCoherenceCompilerClass(projects, { repoRoot: repo, scope: measureFullCoherenceMemory ? 'full' : scope });
     const dispatch = gitTreeWorker({ repo, state, env, log, workers: measureFullCoherenceMemory ? ['nl3'] : workers, transport,
@@ -2986,6 +2990,7 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
         unavailable: (code, worker) => ({ failure: { code }, worker }),
         args: ['--worker-coherence', `--base=${baseTree}`, `--tree=${tree}`, `--projects=${admissionProjects}`, `--compiler-admission-class=${compilerClass}`,
           ...(queueFirst ? ['--queue-first'] : []),
+          ...(parts > 1 ? [`--parts=${parts}`] : []),
           ...(measure ? ['--measure-full-coherence-memory'] : []),
           ...(rootPaths === undefined ? [] : [`--diagnostic-roots=${JSON.stringify(rootPaths)}`]),
           ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])],
@@ -3609,10 +3614,32 @@ async function workerCoherence(argv, entry) {
     // The disposable runner supplies trusted tools and the leased checkout
     // supplies the exact source and its dependency generation.
     symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
-    const child = spawn(process.execPath, [join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
+    const compare = (part, stdio) => spawn(process.execPath, [join(runner, COHERENCE_CHECKER), '--compiler-admitted', '--worker-coherence-result',
       `--compiler-admission-class=${compilerClass}`,
       `--base=${base}`, `--tree=${tree}`, ...(roots === undefined ? [] : [`--diagnostic-roots=${roots}`]),
-      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: worktree, stdio: 'inherit' });
+      ...(part ? [`--part=${part}`] : []),
+      ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: worktree, stdio });
+    // The grant reserves one process. Add others only from memory that is free now.
+    const { readLinuxHostAvailableMemoryKiB } = await import('../../apps/stack/scripts/utils/proc/admission_memory.mjs');
+    const parts = Math.max(1, Math.min(Number(option('parts')) || 1, Math.floor(readLinuxHostAvailableMemoryKiB() / COHERENCE_PROCESS_MEMORY_KIB)));
+    if (option('parts')) console.error(`[commit-coherence] comparing with ${parts} compiler process(es)`);
+    if (parts > 1) {
+      // Every part must finish. A missing one leaves the whole comparison incomplete.
+      const results = await Promise.all(Array.from({ length: parts }, async (_, index) => {
+        const child = compare(`${index + 1}/${parts}`, ['ignore', 'pipe', 'inherit']);
+        let output = '';
+        child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+        const [status] = await once(child, 'close');
+        const line = output.split('\n').find(row => row.startsWith(COMMIT_COHERENCE_RESULT));
+        return status === 0 && line ? JSON.parse(line.slice(COMMIT_COHERENCE_RESULT.length)) : undefined;
+      }));
+      if (results.includes(undefined)) return 75;
+      console.log(COMMIT_COHERENCE_RESULT + JSON.stringify({ ...results[0], fresh: results.flatMap(({ fresh }) => fresh),
+        resolved: results.flatMap(({ resolved }) => resolved), roots: results.reduce((sum, { roots }) => sum + roots, 0),
+        ms: Math.max(...results.map(({ ms }) => ms)) }));
+      return 0;
+    }
+    const child = compare(undefined, 'inherit');
     const [status] = await once(child, 'close');
     return status ?? 75;
   }
@@ -4717,11 +4744,11 @@ async function rollingAttribution(repo) {
 }
 
 /** Run the comparison in its own process. Importing the checker here would deadlock: it imports this entry. */
-export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources = false, queueFirst = false }) {
+export async function commitTypeCoherenceDiagnostics({ repo, base, tree, env, bundledPluginSources = false, queueFirst = false, parts = 1 }) {
   const checker = fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url));
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(process.execPath, [checker, `--base=${base}`, `--tree=${tree}`,
-      '--diagnostics', '--follow-head', ...(queueFirst ? ['--queue-first'] : []), ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
+      '--diagnostics', '--follow-head', ...(queueFirst ? ['--queue-first'] : []), ...(parts > 1 ? [`--parts=${parts}`] : []), ...(bundledPluginSources ? ['--bundled-plugin-sources'] : [])], { cwd: repo, env,
       stdio: ['ignore', 'pipe', 'inherit'], ownedProcessGroup: true });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -4767,7 +4794,7 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
     // Each comparison arrives now. An inherited packet arrival would age across every later pass.
     // A tooling-only comparison compiles on this host, where priority admission does not apply.
     const tooling = nulList(git(['diff', '--name-only', '--no-renames', '-z', base, head])).every(path => path.startsWith('scripts/'));
-    result = await compare({ repo, base, tree: head, queueFirst: !tooling,
+    result = await compare({ repo, base, tree: head, queueFirst: !tooling, parts: ROLLING_TYPES_PARTS,
       env: { ...env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(started), HSTACK_EXEC_ROLLING_TYPES: '1' } });
   } catch (error) {
     return incomplete(error.message);

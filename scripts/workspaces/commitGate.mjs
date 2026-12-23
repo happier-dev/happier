@@ -34,7 +34,6 @@ const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy 
 const pass = { verdict: 'pass', check: null, findings: [], notes: [] };
 const refusal = (check, findings) => ({ verdict: 'refused', check, findings, notes: [] });
 const stale = detail => ({ gate: refusal('stale_base', [detail]) });
-const typeScriptPath = /\.(?:[cm]?ts|tsx)$/u;
 const compilerConfig = /(?:^|\/)tsconfig[^/]*\.json$/u;
 const changesProtocolSourceShape = paths => paths.some(({ path, status }) =>
   path.startsWith('packages/protocol/src/') && (status === 'A' || status === 'D'));
@@ -113,11 +112,6 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
         if (!touchesBundledPluginCompilerInputs(paths)) return [];
         const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
         return await commitTypeCoherenceFindings({ repo, base, tree, env, bundledPluginSources: true });
-      }],
-      ['type coherence', async () => {
-        if (!paths.some(row => typeScriptPath.test(row.path))) return [];
-        const { commitTypeCoherenceFindings } = await import('./checkCommitTypeCoherence.mjs');
-        return await commitTypeCoherenceFindings({ repo, base, tree, env });
       }],
     ]) ?? pass;
   } finally {

@@ -1473,7 +1473,7 @@ test('the checker CLI refuses a script packet that imports an export its tree la
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
 });
 
-test('a packet with a new TypeScript diagnostic can land and is reported by post-commit type coherence', async t => {
+test('a packet with a new TypeScript diagnostic can land and is reported by the rolling types pass', async t => {
   const { repo, write, commitOnly, git } = await checkout(t);
   await write('value.ts', 'export const value: number = 1;\n');
   const base = commitOnly('value.ts');
@@ -1483,10 +1483,51 @@ test('a packet with a new TypeScript diagnostic can land and is reported by post
   const result = await coherence.finalizeCommitTypeCoherence({ repo, checked: { base, tree }, message: 'fix: fixture\n' });
   assert.equal(result.commit, git('rev-parse', 'HEAD').trim());
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const { runCommitGate } = await import('./commitGate.mjs');
-  const verdict = await runCommitGate({ repo, base, tree: result.commit, phase: 'post-commit', env: native.env });
-  assert.equal(verdict.check, 'type coherence');
-  assert.match(verdict.findings.join('\n'), /value\.ts:.*TS2322/u);
+  const { commitTypeCoherenceDiagnostics, rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
+  const state = join(repo, '.git/rolling-types-state');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-types'), base);
+  const posts = [];
+  assert.equal(await rollingTypesPass({ repo, head: result.commit, post: entry => posts.push(entry), log: () => {},
+    env: { ...native.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
+    // The fixture has no worker, so its comparison takes ordinary local admission.
+    compare: request => commitTypeCoherenceDiagnostics({ ...request, queueFirst: false }) }), 10);
+  assert.match(posts.join('\n'), /value\.ts:.*TS2322/u);
+
+  // Publication checks each packet against its own parent. This pass owns a pair that only conflicts together.
+  await write('producer.ts', 'export const kept = 1; export const removed = 2;\n');
+  await writeFile(join(state, 'rolling-head-types'), commitOnly('producer.ts'));
+  await write('producer.ts', 'export const kept = 1;\n');
+  commitOnly('producer.ts');
+  await write('importer.ts', "export { removed } from './producer';\n");
+  const importer = commitOnly('importer.ts');
+  posts.length = 0;
+  assert.equal(await rollingTypesPass({ repo, head: importer, post: entry => posts.push(entry), log: () => {},
+    env: { ...native.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
+    compare: request => commitTypeCoherenceDiagnostics({ ...request, queueFirst: false }) }), 10);
+  assert.match(posts.join('\n'), /importer\.ts:.*TS2305/u);
+
+  // Only the project with diagnostics needs its base program. Its inherited error stays inherited.
+  for (const dir of ['failing', 'clean']) await mkdir(join(repo, dir));
+  for (const dir of ['failing', 'clean']) await write(`${dir}/tsconfig.json`, '{"compilerOptions":{"strict":true,"noEmit":true},"include":["*.ts"]}');
+  await write('failing/value.ts', 'export const inherited: number = "old";\n');
+  await write('clean/value.ts', 'export const value = 1;\n');
+  const before = commitOnly('failing/tsconfig.json', 'clean/tsconfig.json', 'failing/value.ts', 'clean/value.ts');
+  await write('failing/value.ts', '// moved\nexport const inherited: number = "old";\nexport const added: number = "new";\n');
+  await write('clean/value.ts', 'export const value = 2;\n');
+  const after = commitOnly('failing/value.ts', 'clean/value.ts');
+  const { fresh, roots } = await commitTypeCoherenceDiagnostics({ repo, base: before, tree: after, env: native.env });
+  assert.equal(roots, 2);
+  assert.deepEqual(fresh.map(row => [row.file, row.line, row.code]), [['failing/value.ts', 3, 2322]]);
+  // Two compiler processes cover every project once between them.
+  const parts = ['1/2', '2/2'].map(part => {
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url)),
+      `--base=${before}`, `--tree=${after}`, '--diagnostics', `--part=${part}`], { cwd: repo, env: native.env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout.trim().split('\n').at(-1));
+  });
+  assert.deepEqual(parts.map(part => part.roots), [1, 1]);
+  assert.deepEqual(parts.flatMap(part => part.fresh), fresh);
 });
 
 test('replay is refused when another commit drops an export it reads', async (t) => {

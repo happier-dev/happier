@@ -608,7 +608,21 @@ function openCompiler(API, repo, compilerClass) {
   }
 }
 
-function compileCoherence({ git, result, started, slice, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, compilerClass, captureDependencies = false }) {
+/** Projects for one of several compiler processes. The compiler API answers one project at a time. */
+function groupsOfPart(groups, part) {
+  const [index, count] = part.split('/').map(Number);
+  if (!(Number.isSafeInteger(index) && Number.isSafeInteger(count) && index >= 1 && index <= count)) throw new Error(`Invalid comparison part ${part}`);
+  const loads = Array(count).fill(0);
+  const selected = new Map();
+  for (const [dir, files] of [...groups].sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1))) {
+    const least = loads.indexOf(Math.min(...loads));
+    loads[least] += files.length;
+    if (least === index - 1) selected.set(dir, files);
+  }
+  return selected;
+}
+
+function compileCoherence({ git, result, started, slice, treeIndex, present, discovery, scope, bundledPluginSources, bundledRoots }, { repo, onlyGroups, rootPaths, compilerClass, captureDependencies = false, part }) {
   if (!git) return { ...result, ms: Date.now() - started };
   const { base, tree } = result;
   ts ??= require('typescript');
@@ -617,11 +631,13 @@ function compileCoherence({ git, result, started, slice, treeIndex, present, dis
     ? scopedBundledPluginRoots({ repo, git, base, tree, slice, treeIndex, roots: bundledRoots }) : [];
   let roots = bundledPluginSources ? [...new Set([...(rootPaths ?? []), ...bundledSources])]
     : rootPaths ? present : [...new Set([...present, ...git.importersOf(tree, discovery)])];
-  const { groups, unowned } = git.groupRoots(roots, treeIndex);
+  const { groups: ownedGroups, unowned } = git.groupRoots(roots, treeIndex);
+  const groups = part ? groupsOfPart(ownedGroups, part) : ownedGroups;
+  if (part) roots = [...groups.values()].flat();
   result.candidates = [...groups].map(([id, files]) => ({ id, roots: files }));
   if (onlyGroups) for (const dir of groups.keys()) if (!onlyGroups.has(dir)) groups.delete(dir);
   Object.assign(result, { roots: roots.length, unowned });
-  if (!groups.size && (scope === 'tooling' || bundledPluginSources)) return { ...result, ms: Date.now() - started };
+  if (!groups.size && (scope === 'tooling' || bundledPluginSources || part)) return { ...result, ms: Date.now() - started };
   // An admitted API inherits the selected project grant. Standalone callers
   // have no such grant and still request their own tooling or full reservation.
   const api = openCompiler(API, repo, compilerClass ?? (scope === 'tooling' ? 'compilation' : COMMIT_TYPE_COHERENCE_ADMISSION_CLASS));
@@ -711,9 +727,13 @@ function compileCoherence({ git, result, started, slice, treeIndex, present, dis
         const previous = removedByIdentity.get(`${posix.dirname(path)}\0${treeIndex.get(path).oid}`);
         return previous ? [[path, previous]] : [];
       }));
+    // Only a project with diagnostics can inherit any, so the others need no baseline program.
+    const failing = new Set(headRows.map(row => row.file));
+    const compared = rootPaths || failing.has('<global>') ? roots
+      : [...groups.values()].filter(files => files.some(file => failing.has(file))).flat();
     // Query the same roots in the same order: type display depends on the diagnostic query.
     // Newly added source content has no baseline diagnostics.
-    const baseRoots = [...new Set(roots.map(file => renamedFrom.get(file) ?? file))]
+    const baseRoots = [...new Set(compared.map(file => renamedFrom.get(file) ?? file))]
       .filter((file) => baseIndex.has(file));
     const baseRows = [];
     if (baseRoots.length) {
@@ -940,7 +960,7 @@ async function main(argv) {
       const measuredScope = !queueFirst && controller && request.scope === 'scoped' && hasScopedCoherenceFloor(launcher, request.projects, checker);
       if (controller && request.scope !== 'tooling' && !measuredScope) {
         const compare = workerCommitTypeCoherence({ repo, state: commitPackageTypecheckStateDir(repo), measureFullCoherenceMemory });
-        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, scope, queueFirst,
+        result = await compare({ base: request.result.base, tree: request.result.tree, rootPaths, bundledPluginSources, projects: request.projects, scope, queueFirst, parts: Number(option('parts')) || 1,
           followHead: argv.includes('--follow-head') });
       } else {
         if (queueFirst && !onWorker) throw new Error('--queue-first requires a Linux worker');
@@ -956,7 +976,7 @@ async function main(argv) {
           ...process.execArgv, checker, '--compiler-admitted', `--compiler-admission-class=${compilerClass}`, ...argv], process.env);
       }
     }
-    result ??= compileCoherence(request, { repo, rootPaths,
+    result ??= compileCoherence(request, { repo, rootPaths, part: option('part'),
       compilerClass: compilerAdmitted ? option('compiler-admission-class') : undefined });
     if (remoteResult) {
       if (!onWorker || !compilerAdmitted) throw new Error('Remote coherence verdict requires worker admission');
