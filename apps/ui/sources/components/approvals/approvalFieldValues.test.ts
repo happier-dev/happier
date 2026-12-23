@@ -15,15 +15,21 @@ import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 
 it('names the Action, who uses it and the answer when a rule change asks for approval', () => {
     const rows = (actionArgs: Record<string, unknown>) => describeApprovalActionFields({ actionId: 'actions.policy.set', actionArgs }).rows
-        .map(row => row.kind === 'value' ? [row.path, row.title, row.value] : [row.path]);
+        .map(row => row.kind === 'value' ? [row.path, row.title, row.value, ...(row.technical ? ['technical'] : [])] : [row.path]);
     expect(rows({ actionId: 'review.start', audience: 'cli', mode: 'ask_first' })).toEqual([
         ['actionId', t('actionPicker.actionId'), t(resolveActionTitleKey('review.start')!)],
+        ['actionId.exact', t('actionPicker.actionId'), 'review.start', 'technical'],
         ['audience', 'Used by', t('settingsActions.targets.cli.title')],
         ['mode', 'Rule', t('settingsActions.modes.askFirst')],
     ]);
     // An installed plugin's Action has no host title: its exact id stays.
     expect(rows({ actionId: 'acme.tools/deploy', audience: 'agent', mode: 'allowed' })[0]).toEqual(
         ['actionId', t('actionPicker.actionId'), 'acme.tools/deploy']);
+    // Two Actions share a name: the card still tells them apart.
+    const [view, workspace] = ['browser.view.open', 'browser.workspace.open'].map(actionId => rows({ actionId, audience: 'agent', mode: 'allowed' }));
+    expect(view![0]).toEqual(workspace![0]);
+    expect(view![1]![2]).toBe('browser.view.open');
+    expect(workspace![1]![2]).toBe('browser.workspace.open');
 });
 
 it('names the plugin Event and its check in approval details and the generated Inbox title', () => {

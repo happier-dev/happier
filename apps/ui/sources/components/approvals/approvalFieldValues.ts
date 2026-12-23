@@ -143,12 +143,14 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const fields = findActionSpec(actionId)?.inputHints?.fields;
     if (!fields?.length) return presentation;
     const byPath = new Map(fields.map(field => [field.path, field.title]));
-    const rows = presentation.rows.map(row => {
-        if (byPath.get(row.path) !== row.title) return row;
+    const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
+        if (byPath.get(row.path) !== row.title) return [row];
         const title = localizeBuiltinInputFieldTitle(row.title);
         const value = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
-        if (value !== null && row.kind === 'value' && value !== row.value) return { ...row, title, value };
-        return title === row.title ? row : { ...row, title };
+        if (value !== null && row.kind === 'value' && value !== row.value) return [{ ...row, title, value },
+            // Two Actions can share a name: the exact one stays readable.
+            ...(row.path === 'actionId' ? [{ ...row, path: 'actionId.exact', title, technical: true as const }] : [])];
+        return [title === row.title ? row : { ...row, title }];
     });
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
