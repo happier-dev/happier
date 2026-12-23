@@ -46,27 +46,30 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
 
 describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemini', withGeminiEngine], ['Kilo', withKiloEngine]] as const)('%s', (agent, withEngine) => {
   describe.each([['Session', openSession], ['background Run', startRun]] as const)('as a %s', (surface, start) => {
-    const check = (name: string, act: (engine: SimulatedEngine) => Promise<void>) => {
+    /** `notApplicable` reports a scenario as skipped with its reason, never as passed. */
+    const check = (name: string, act: (engine: SimulatedEngine, notApplicable: (why: string) => never) => Promise<void>) => {
       const fault = Object.entries(OPEN_FAULTS).find(([scenarioStart]) => `${agent}, ${surface}: ${name}`.startsWith(scenarioStart))?.[1];
-      return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name, () => withEngine(act));
+      return (fault ? it.fails : it)(fault ? `${name} [open fault ${fault}]` : name,
+        context => withEngine(engine => act(engine, why => context.skip(`doesn't apply: ${why}`))));
     };
     /** Starts the conversation with one message and waits until the vendor runs it. */
-    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation) => Promise<void>) => check(name, async engine => {
+    const scenario = (name: string, act: (engine: SimulatedEngine, conversation: EngineConversation, notApplicable: (why: string) => never) => Promise<void>) => check(name, async (engine, notApplicable) => {
       const conversation = await start(engine, 'First message');
       try {
         await vi.waitFor(async () => {
           if (!engine.vendor.prompts.length) throw new Error('The vendor got no message');
         }, { timeout: 5_000 });
-        await act(engine, conversation);
+        await act(engine, conversation, notApplicable);
       } finally {
         await conversation.dispose();
       }
     });
 
     scenario('sends the first message with the chosen model and effort and shows the answer', async ({ vendor, model, effort }, conversation) => {
-      await vendor.say('Hello');
+      await vendor.say('Hello from the vendor');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('Hello from the vendor');
       expect(vendor.prompts).toEqual([{ text: expect.stringContaining('First message'), model, effort, conversation: expect.any(String), resumed: null }]);
     });
 
@@ -81,8 +84,8 @@ describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemin
       expect(await conversation.outcome()).toEqual(refusalEndsTurn ? { ...COMPLETED, status: 'cancelled' } : COMPLETED);
     });
 
-    scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool = TOOL }, conversation) => {
-      if (!grantableTool) return;
+    scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool = TOOL }, conversation, notApplicable) => {
+      if (!grantableTool) return notApplicable('this Agent offers no lasting answer');
       const [first] = await Promise.all([vendor.askForTool(grantableTool), conversation.answer('approved_for_session')]);
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
@@ -103,14 +106,13 @@ describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemin
     scenario('adds a message to the running turn, or lets it wait for the end, and never stops the work for it', async (engine, conversation) => {
       const { vendor } = engine;
       const steers = canSteer(engine);
-      // A Session's queue holds the message back for an Agent that cannot steer, before the engine is reached.
-      if (!steers && start === openSession) return;
       const sent = conversation.sendWhileBusy('Also this');
       void sent.catch(() => undefined);
       if (steers) await vi.waitFor(() => expect(vendor.steers).toEqual([expect.stringContaining('Also this')]));
+      else expect(vendor.prompts).toHaveLength(1);
       await vendor.finishTurn();
       if (!steers) {
-        await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['First message', expect.stringContaining('Also this')]));
+        await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['First message', 'Also this'].map(text => expect.stringContaining(text))));
         await vendor.finishTurn();
       }
       await sent;
@@ -138,9 +140,9 @@ describe.each([['Claude', withClaudeEngine], ['Codex', withCodexEngine], ['Gemin
       expect(await conversation.outcome()).toEqual(COMPLETED);
     });
 
-    scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation) => {
-      // Only a Run holds the message itself; a Session has its queue for it.
-      if (start === openSession || canSteer(engine)) return;
+    scenario('tells the sender of a waiting message why the turn before it failed', async (engine, conversation, notApplicable) => {
+      if (start === openSession) return notApplicable('a Session keeps the message in its queue');
+      if (canSteer(engine)) return notApplicable('the message joins the running turn');
       const sent = conversation.sendWhileBusy('Also this');
       void sent.catch(() => undefined);
       await engine.vendor.hitUsageLimit();

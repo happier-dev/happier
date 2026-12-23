@@ -1,21 +1,34 @@
-import { accountSettingsParse, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { vi } from 'vitest';
 
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
-import { createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
+import { createLease, createNativeAgentRuntimeSessionPlanFixture,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
 import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/currentSessionUiTypes';
-import type { AgentState } from '@/api/types';
+import type { AgentState, UserMessage } from '@/api/types';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
+import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
+import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -37,6 +50,8 @@ export interface EngineConversation {
   stop(): Promise<void>;
   /** Closes this conversation and opens it again with a further message. */
   reopen(text: string): Promise<EngineConversation>;
+  /** Everything the host has written for the person to read: the Session's transcript, or the Run's own output. */
+  shown(): string;
   /** Waits until the running turn has ended and says how, as a person would see it. */
   outcome(): Promise<Readonly<{ status: 'completed' | 'cancelled' | 'failed'; reason: string }>>;
   dispose(): Promise<void>;
@@ -79,21 +94,39 @@ const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(
 
 const countAsked = (state: AgentState) => Object.keys(state.requests ?? {}).length + Object.keys(state.completedRequests ?? {}).length;
 
-/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner. */
+/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. */
 export async function openSession(engine: SimulatedEngine, text: string, resume?: string): Promise<EngineConversation> {
   const { agent, pluginId, backend } = readAgent(engine);
-  const committed = async () => ({ persisted: true, delivered: true });
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
-  const session = createNativeSessionClientTestPort('engine-session', { rpcHandlerManager: rpc,
-    enqueueAgentMessageCommitted: committed, enqueueUserTextMessageCommitted: committed,
-  });
-  const permissionHandler = createProviderEnforcedPermissionHandler({ session: session as never, logPrefix: '[engine test]' });
+  const written: unknown[] = [];
+  let receive: ((message: UserMessage) => void) | undefined;
+  const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
+  let lastMessage = '';
+  const writeAgentRow = async (provider: unknown, body: { type?: unknown; message?: unknown }, ...rest: unknown[]) => {
+    if (body.type === 'message') lastMessage = String(body.message);
+    return await write(provider, body, ...rest);
+  };
+  const write = async (...row: unknown[]) => ({ persisted: true, delivered: true, committedSequence: written.push(row) });
+  // Home's boundary: how a turn ended is read from the turn record and message the Session writes for the person.
+  const writeTurn = async (mutation: SessionTurnMutationV1) => {
+    written.push(mutation);
+    const status = mutation.action === 'complete' ? 'completed' : mutation.action === 'cancel' ? 'cancelled' : mutation.action === 'fail' ? 'failed' : null;
+    if (status) outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
+  };
+  const session = createMutableApiSessionClientFixture({ sessionId: 'engine-session',
+    metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: { rpcHandlerManager: rpc as never,
+      enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+  const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]' });
   const readState = () => session.getAgentStateSnapshot() as AgentState;
+  // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.
+  const resolveFreshSessionSystemPrompt = (async () => '') as unknown as SessionPromptPlanResolver;
   const plan = await createNativeAgentRuntimeSessionPlanFixture({
     runtime: engine.runtime, agent, backend, lease: { ...createLease(agent.id), pluginId },
     createInvocationServices: services(engine), createSessionHostServiceOwners: () => ({ ...createSessionHostServiceOwners(), ...engine.sessionOwners }),
     sessionInput: buildPluginSessionBindingInput({
-      credentials: { token: 'fixture-token', encryption: null }, directory: engine.cwd,
+      credentials, directory: engine.cwd,
       backendTarget: { kind: 'backend', backendId: agent.id }, modelId: engine.model, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
       ...(resume ? { resume } : {}),
       environmentVariables: { ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
@@ -101,30 +134,49 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
   });
   const { operations } = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: {}, machineId: 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
-    permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+    permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
+  const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
+    isTurnInFlight: () => operations.isTurnInFlight(), supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
+    canSteerPrompt: () => operations.canSteerPrompt?.() ?? operations.isTurnInFlight(),
+    steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: () => undefined,
+    readStructuredInputDispatchServices: () => ({ sessionId: session.sessionId,
+      reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input) }),
+  } });
+  // A message of which nobody knows whether it arrived starts no turn; the person sees it on the message itself.
+  operations.setOnPromptDeliveryOutcome?.(outcome => {
+    if (outcome.type === 'input-custody-unknown') outcomes.push({ status: 'failed', reason: 'It is unknown whether the message arrived' });
+  });
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const registry = await pluginReloadController.acquireRuntimeRegistry({
+    resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
+  });
+  const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+  const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
+    resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
+    config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
+    deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
+      termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
+  });
+  void running.catch(() => undefined);
   let inputs = 0;
-  let turn: ReturnType<EngineConversation['outcome']> = Promise.reject(new Error('No turn has started'));
-  void turn.catch(() => undefined);
-  const nextInput = () => ({ localId: `input-${++inputs}`, userMessageSeq: inputs,
-    causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } });
-  const conversation: EngineConversation = {
-    async send(text) {
-      operations.beginTurnLifecycle?.();
-      let cancelled = false;
-      const unsubscribe = operations.subscribeRuntimeEvents(event => { cancelled ||= event.kind === 'turn-cancelled'; });
-      try {
-        await operations.sendTurnPrompt(text, nextInput());
-      } catch (error) {
-        turn = Promise.resolve({ status: 'failed', reason: error instanceof Error ? error.message : String(error) });
-        throw error;
-      }
-      turn = operations.waitForTurnCompletion().then(
-        () => ({ status: cancelled ? 'cancelled' as const : 'completed' as const, reason: '' }),
-        (error: unknown) => ({ status: cancelled ? 'cancelled' as const : 'failed' as const, reason: error instanceof Error ? error.message : String(error) }),
-      ).finally(unsubscribe);
-    },
-    sendWhileBusy: text => operations.steerInFlightTurn!(text, nextInput()),
+  let read = 0;
+  const send = async (message: string) => {
+    const seq = ++inputs;
+    receive!({ role: 'user', content: { type: 'text', text: message }, localId: `input-${seq}`, seq, meta: {
+      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'default' } } } } as UserMessage);
+  };
+  const close = async () => {
+    await vi.waitFor(() => { if (!termination) throw new Error('The Session has not started'); });
+    termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+    await running.catch(() => undefined);
+    await registry.release();
+    restoreHttp();
+  };
+  await send(text);
+  return {
+    send, sendWhileBusy: send,
     async answer(answer) {
       const { requestId: id, nativeChoice } = await readAnswer(readState, answer);
       const result = await rpc.handlers.get('permission')!(nativeChoice ? { id, nativeChoice }
@@ -133,21 +185,24 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
     },
     get asked() { return countAsked(readState()); },
     stop: () => operations.cancelTurn('user'),
-    async reopen(text) {
+    async reopen(message) {
       const providerSessionId = operations.readSessionIdentity().sessionId;
-      await operations.resetOrDisposeRuntime();
+      await close();
       if (!providerSessionId) throw new Error('The Session does not know its vendor conversation');
-      return await openSession(engine, text, providerSessionId);
+      return await openSession(engine, message, providerSessionId);
     },
-    outcome: () => turn,
-    dispose: async () => { await operations.resetOrDisposeRuntime(); },
+    shown: () => JSON.stringify(written),
+    outcome: () => vi.waitFor(() => {
+      if (outcomes.length <= read || operations.isTurnInFlight() || queue.messageQueue.size()) throw new Error('The turn is still running');
+      read = outcomes.length;
+      return outcomes.at(-1)!;
+    }, { timeout: 5_000 }),
+    dispose: close,
   };
-  await conversation.send(text);
-  return conversation;
 }
 
-/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
-export async function startRun(engine: SimulatedEngine, text: string): Promise<EngineConversation> {
+/** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
+export async function resolveRunEngine(engine: SimulatedEngine) {
   const { agent, pluginId, backend } = readAgent(engine);
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
@@ -161,16 +216,22 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
   const resolution: EngineAdapterResolution = { backendId: backend.id, agentId: agent.id, provenance: 'first_party', runtimeOwner,
     backend, agent, engineAdapter, executionSurfaces, diagnostics: [] };
   const profileCatalog = buildExecutionRunProfileCatalog();
-  // Plugin discovery on disk is the one step a simulated engine skips.
   const engineRegistry = { contributions: readAgentCatalogSnapshot(), resolveExecutionRunProfileCatalog: async () => profileCatalog,
     resolveForBackendId: async () => resolution, resolveForAgentTarget: async () => resolution,
     resolveExecutionSurfaces: async () => executionSurfaces } as unknown as ResolvedCliEngineRegistry;
+  return { agent, profileCatalog, engineRegistry };
+}
+
+/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
+export async function startRun(engine: SimulatedEngine, text: string): Promise<EngineConversation> {
+  const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine);
   const asks = createAskStore();
   const launchSecret = engine.launchSecret;
   const secretId = 'vendor-key';
   const displayName = 'Vendor key';
   const revision = 1;
-  const host = new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, sendAcp: async () => {},
+  const written: unknown[] = [];
+  const host = new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, sendAcp: async (...row) => { written.push(row); },
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
@@ -232,6 +293,7 @@ export async function startRun(engine: SimulatedEngine, text: string): Promise<E
       await send(text, { resume: true, localInputId: nextInput() });
       return conversation;
     },
+    shown: () => JSON.stringify([written, host.getPublic(runId)]),
     outcome: () => vi.waitFor(() => {
       const { run, turn } = readTurn();
       if (!run) throw new Error('The Run is gone');
