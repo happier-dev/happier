@@ -3,6 +3,7 @@ import * as React from 'react';
 import { PluginUiNewSessionSeedOriginV1Schema, SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { act } from 'react-test-renderer';
@@ -12,7 +13,7 @@ import { ProjectDefinitionInspectInputSchema, ProjectDefinitionInspectOutputSche
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ProjectWorkerStatusResultV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
-import { MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolPrivateViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -31,13 +32,6 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router: navigation }).module;
 });
-// Real Action admission/DTOs remain above this Machine network boundary.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (request: { method: string }) => {
-        if (request.method === 'daemon.projects.inspect.v1') throw new Error('Inspection requires original Account HTTP');
-        return machineTransport(request);
-    },
-}));
 installDisconnectedServerSocketBoundary();
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -139,6 +133,15 @@ afterEach(async () => {
     if (connection) { await connection.dispose(); connection = null; installHomeGovernanceBoundaries(homes); }
 });
 
+/** Worker status travels as the Account's own Action over its Home; the daemon behind it is `machineTransport`. */
+async function answerWorkerStatus(): Promise<void> {
+    await answerExternalActionAccountForHome(homes, homeId, {
+        actionId: 'projects.worker.status', machineId: 'worker-b', tokenEpoch: 0,
+        additionalMachines: [{ machineId: 'machine-a' }],
+        execute: (payload, { target }) => machineTransport({ method: 'projects.worker.status', payload,
+            machineId: target.machineId, accountId: 'account-a' }),
+    });
+}
 async function currentGuidance(workspace: Parameters<typeof readProjectSetupAgentGuidance>[0]['workspace']) {
     const observed = await readProjectSetupAgentGuidance({ workspace });
     if (observed.kind !== 'ready') throw new Error(`Guidance refused: ${observed.kind}`);
@@ -675,11 +678,12 @@ describe('Project setup through ordinary authoring', () => {
                 enabled: true, destination, unavailable: 'ask', allowAdHoc: true, scriptOverrides: {}, services: {},
             } },
         } });
-        homes.answer(homeId, machinePoolActionEndpointPathV1('machines.pools.get'), { body: MachinePoolViewV1Schema.parse({
-            pool: { id: poolId, name: 'Workers', description: null, revision: 2, createdAt: 1, updatedAt: 2,
+        homes.answer(homeId, machinePoolActionEndpointPathV1('machines.pools.get'), { body: MachinePoolPrivateViewV1Schema.parse({
+            pool: { id: poolId, name: { kind: 'available', label: { content: { t: 'plain', v: 'Workers' }, recipientEnvelope: null } }, description: null, revision: 2, createdAt: 1, updatedAt: 2,
                 members: [{ machineId: 'worker-b', priorityTier: 0, enabled: true, state: 'connected' }] },
             availability: { state: 'known', connectedCount: 1, enabledCount: 1 },
         }) });
+        await answerWorkerStatus();
         machineTransport.mockImplementation(async ({ method, machineId, payload, accountId }) => {
             expect(accountId).toBe(scope.accountId);
             if (method === 'daemon.projects.inspect.v1') {
@@ -690,9 +694,9 @@ describe('Project setup through ordinary authoring', () => {
             }
             if (method === 'projects.worker.status') {
                 expect(machineId).toBe('worker-b');
-                expect(payload).toEqual({ workspace: { serverId, refId: workspace.workspaceId },
+                expect(payload).toEqual({ workspace: { serverId: 'srv_project_authoring', refId: workspace.workspaceId },
                     destination: { kind: 'machine', machineId: 'worker-b' }, purpose: 'finite' });
-                return ProjectWorkerStatusResultV1Schema.parse({ eligible: true, candidate: { serverId, machineId },
+                return ProjectWorkerStatusResultV1Schema.parse({ eligible: true, candidate: { serverId: 'srv_project_authoring', machineId },
                     load: { kind: 'unknown' }, explanation: 'load_unknown' });
             }
             throw new Error(`Guidance must not dispatch an effect: ${method}`);
@@ -744,6 +748,7 @@ describe('Project setup through ordinary authoring', () => {
             load: { kind: 'unknown' }, explanation: 'not_accepting' });
         const observation = statusMode === 'invalid_output'
             ? { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' } : status;
+        await answerWorkerStatus();
         machineTransport.mockImplementation(async ({ method, machineId, payload, accountId }) => {
             expect(accountId).toBe(scope.accountId);
             if (method === 'daemon.projects.inspect.v1') {
@@ -753,7 +758,7 @@ describe('Project setup through ordinary authoring', () => {
             }
             if (method === 'projects.worker.status') {
                 expect(machineId).toBe(preference.destination.machineId);
-                expect(payload).toEqual({ workspace: { serverId, refId: workspace.workspaceId },
+                expect(payload).toEqual({ workspace: { serverId: 'srv_project_authoring', refId: workspace.workspaceId },
                     destination: preference.destination, purpose: 'finite' });
                 // Malformed wire output must remain a failed read, not become an absent/default destination.
                 return statusMode === 'invalid_output' ? { eligible: 'invalid' } : status;
@@ -903,7 +908,8 @@ describe('Project setup through ordinary authoring', () => {
         expect(new URL(destination.href, 'https://happier.test').pathname).toBe('/projects/checkout-a/scripts');
         expect(storage.getState().sessions).toBe(sessionsBefore);
         expect(navigation.push).toHaveBeenCalledTimes(1);
-        expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: { draftId: acknowledgement.draftId } });
+        expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: { draftId: acknowledgement.draftId,
+            draftServerId: 'srv_project_authoring', draftAccountId: scope.accountId } });
     });
     it('refuses a replaced checkout without writing another draft or navigating', async () => {
         const scope = { serverId, accountId: 'account-a' };

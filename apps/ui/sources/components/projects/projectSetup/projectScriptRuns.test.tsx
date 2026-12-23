@@ -14,7 +14,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -54,17 +55,6 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
-// The encrypted daemon RPC transport is external. Admission/Actions/client/parsers remain real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: async (request: Readonly<{ method: string; accountId?: string | null }>) => {
-        if (request.method === 'projects.worker.status' && inspectionTransport.workerAnswer) return inspectionTransport.workerAnswer;
-        if (request.method !== 'daemon.projects.inspect.v1') throw new Error(`Unexpected Script RPC: ${request.method}`);
-        inspectionTransport.accounts.push(request.accountId ?? '');
-        const answer = inspectionTransport.answer;
-        await inspectionTransport.hold;
-        return answer;
-    },
-}));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 // Genuine platform/text boundaries; authenticated scope, operation store and selectors stay real.
@@ -292,18 +282,28 @@ describe('Scripts canonical operation subscriptions', () => {
         }, ...(policy === 'direct' ? { approvalWaivedSurfaces: { 'projects.script.run': ['ui'] } } : {}) } };
         const refusalCode = reason === 'worker_copy_missing' ? reason : 'choice_required';
         const targetMachineId = reason === 'worker_copy_missing' ? 'worker-machine' : 'source-machine';
+        const serverUrl = policy === 'direct' ? 'https://script-worker-refusal.test' : 'https://script-worker-refusal-ask-first.test';
+        // Worker status is the Account's own Action over its Home; the worker's daemon answers it.
+        const workerStatus = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account',
+            machineId: targetMachineId, installationId: 'test-installation', actionId: 'projects.worker.status', tokenEpoch: 0,
+            execute: () => inspectionTransport.workerAnswer });
+        const installed = { installationId: 'test-installation', installationPublicKey: workerStatus.machine.installationPublicKey };
         const connection = await restoreServerAccountForTest({
-            serverUrl: policy === 'direct' ? 'https://script-worker-refusal.test' : 'https://script-worker-refusal-ask-first.test',
+            serverUrl,
             serverIdentityId, accountId: 'account',
             credentials: { token: createAccountTokenForTests('account', { currentAccount: true }) },
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 const inspection = await inspectActionResponse(path, init);
                 if (inspection) return inspection;
-                const machineRead = createPlainMachineReadHttpResponseFixture(path, init, 'account');
+                if (path.startsWith('/v1/actions/projects.worker.status')) {
+                    const status = await workerStatus.handle(new URL(String(url)), init);
+                    if (status) return status;
+                }
+                const machineRead = createPlainMachineReadHttpResponseFixture(path, init, 'account', installed);
                 if (machineRead) return machineRead;
                 if (path === '/v1/machines') return Response.json([...new Set(['source-machine', targetMachineId])]
-                    .map(id => createPlainMachineRowFixture({ id, accountId: 'account' })));
+                    .map(id => createPlainMachineRowFixture({ id, accountId: 'account', machine: createMachineFixture({ ...installed, id }) })));
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: actionSettings }, version: 1 });
