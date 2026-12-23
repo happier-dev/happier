@@ -512,7 +512,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     }
   }, 480_000);
 
-  it.fails('applies the allowed-Role policy to the referenced Crew lead before launch (Presets and Crews U3, F13)', async () => {
+  it('applies the allowed-Role policy to the referenced Crew lead before launch (Presets and Crews U3, F13)', async () => {
     const nested = await createCrew({ name: 'Orchestrated release branch', lead, members: [check] });
     const inline = { ...builder, roleId: 'builder' };
     const reference = { ...inline, rowId: 'other-lead', setup: { kind: 'crew', crewId: nested, crewName: 'Orchestrated release branch' } };
