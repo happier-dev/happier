@@ -4,7 +4,7 @@ import {
   defineProtocolLiteral,
   defineProtocolUnion,
 } from '../plugins/actions/protocolComposableSchema.js';
-import { parseSessionPermissionModeAlias } from '../sessions/metadata/sessionPermissionModes.js';
+import { SESSION_PERMISSION_MODES, parseSessionPermissionModeAlias } from '../sessions/metadata/sessionPermissionModes.js';
 
 /**
  * Leaf owner for permission-intent vocabulary shared by runtime configuration
@@ -77,3 +77,7 @@ export function parseAgentPermissionIntentV1Alias(raw: string): AgentPermissionI
   const intent = AgentPermissionIntentV1Schema.safeParse(parsed);
   return intent.success ? intent.data : null;
 }
+
+/** The modes someone who may send but not approve may choose for their own message. */
+export const NON_BYPASSING_SESSION_PERMISSION_MODES = SESSION_PERMISSION_MODES
+  .filter((mode) => parseAgentPermissionIntentV1Alias(mode) !== 'yolo');

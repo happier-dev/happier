@@ -8574,6 +8574,30 @@ describe('SessionView (direct sessions)', () => {
     await clearCanonicalSessionDraft();
   });
 
+  it.each([
+    { caller: 'a guest who may not approve', approves: false, staged: true },
+    { caller: 'a guest who may approve', approves: true, staged: false },
+  ])('keeps a permission mode chosen by $caller for their next message: $staged', async ({ approves, staged }) => {
+    installRunnerActiveDirectSubmitStatus();
+    useCanonicalDraftScope();
+    storageState.sessions.s1 = { ...storageState.sessions.s1,
+      access: createSessionAccessFixture('edit', { approveRuntimePermissions: approves }) };
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    const offered = findAgentInput(screen).props.allowedPermissionModes;
+    if (approves) expect(offered).toBeNull();
+    else {
+      expect(offered).toEqual(expect.arrayContaining(['default', 'read-only', 'safe-yolo']));
+      expect(offered).not.toContain('yolo');
+      expect(offered).not.toContain('bypassPermissions');
+    }
+    await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
+    await settleDirectSessionView();
+    expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value)
+      .toBe(staged ? 'read-only' : undefined);
+    if (!approves) expect(modalAlertSpy).not.toHaveBeenCalled();
+    await clearCanonicalSessionDraft();
+  });
+
   it('shows permission-mode policy refusal without changing the current mode', async () => {
     installRunnerActiveDirectSubmitStatus();
     const screen = await renderSessionViewAndSettle();

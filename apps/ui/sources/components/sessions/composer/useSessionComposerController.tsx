@@ -338,6 +338,7 @@ import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubsc
 import { readSessionWorkStatePrimaryItemV1 } from "@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary";
 import { ConnectedServiceIdSchema, type ConnectedAccountServiceKey } from "@happier-dev/protocol/connect/connected-service-bindings";
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from "@happier-dev/protocol/plugins/contribution-identity";
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { RawIngressStructuredInputV1Schema, hasRawStructuredInputSemanticContentV1 } from "@happier-dev/protocol/runtime/input/structuredInputV1";
 import { SessionUpdatePostOutputV1Schema } from "@happier-dev/protocol/sessions/relations/workerUpdateV1";
 import { captureSessionComposerMessageAttachments, readSessionComposerMessageIntent, readSessionComposerMessagingOutcome, submitSessionComposerMessagingAction } from "@/components/sessions/composer/sessionComposerMessaging";
@@ -4156,16 +4157,19 @@ export function useSessionComposerController({
         composerAttachmentAvailabilityEntriesById,
     ]);
 
+    // Without the approval right a mode goes with this person's next message, not onto the Session.
+    const mayChangeSessionPermissionMode = isSessionAccessOwner(session.access, session.accessLevel)
+        || session.access?.capabilities.approveRuntimePermissions === true;
     // Function to update permission mode
     const updatePermissionMode = React.useCallback((mode: PermissionMode) => {
         fireAndForget(applyPermissionModeSelection({
             sessionId,
             serverId: sessionRouteServerId,
             mode,
-            applyTiming: settings.sessionPermissionModeApplyTiming === 'next_prompt' ? 'next_prompt' : 'immediate',
+            applyTiming: !mayChangeSessionPermissionMode || settings.sessionPermissionModeApplyTiming === 'next_prompt' ? 'next_prompt' : 'immediate',
             executeAction: actionExecutor.execute,
         }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updatePermissionMode' });
-    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
+    }, [actionExecutor, mayChangeSessionPermissionMode, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
     const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
         fireAndForget(actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
@@ -7278,7 +7282,7 @@ export function useSessionComposerController({
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
                 permissionMode={permissionMode}
-                allowedPermissionModes={embedded?.permissionModePicker ?? null}
+                allowedPermissionModes={embedded?.permissionModePicker ?? (mayChangeSessionPermissionMode ? null : NON_BYPASSING_SESSION_PERMISSION_MODES)}
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.
                 onPermissionModeChange={!walkthroughRecipient && !embeddedComposerControlsOnly && (!embedded || (embedded.permissionModePicker?.length ?? 0) > 1) ? updatePermissionMode : undefined}

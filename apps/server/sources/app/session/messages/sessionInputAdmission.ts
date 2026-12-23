@@ -5,8 +5,7 @@ import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceipt
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
-import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 import { projectSessionMachineAccessWithdrawal } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -370,8 +369,6 @@ export async function isSessionInputTargetCurrentForPublisherInTx(tx: Tx, value:
         && target.machineId === publisher.machineId && await isCurrentSessionInputMachineTargetInTx(tx, target, { admittedWork: true });
 }
 
-const NON_BYPASSING_PERMISSION_MODES = SESSION_PERMISSION_MODES.filter(mode => parseAgentPermissionIntentV1Alias(mode) !== 'yolo');
-
 export class SessionInputPermissionModesDisjointError extends Error {
     readonly code = 'permission_mode_not_granted' as const;
 }
@@ -387,8 +384,8 @@ export function buildSessionInputAdmissionReceipt(input: (
     if (input.issuer === "authenticatedAccount" && input.access.level !== "owner"
         && !input.access.capabilities.approveRuntimePermissions) {
         permissionModes = permissionModes === null
-            ? NON_BYPASSING_PERMISSION_MODES
-            : permissionModes.filter(mode => NON_BYPASSING_PERMISSION_MODES.includes(mode));
+            ? NON_BYPASSING_SESSION_PERMISSION_MODES
+            : permissionModes.filter(mode => NON_BYPASSING_SESSION_PERMISSION_MODES.includes(mode));
         if (permissionModes.length === 0) throw new SessionInputPermissionModesDisjointError('permission_mode_not_granted');
     }
     const constraints = models !== null || permissionModes !== null
