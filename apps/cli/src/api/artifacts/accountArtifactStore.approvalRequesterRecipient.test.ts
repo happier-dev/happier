@@ -193,7 +193,7 @@ describe('approval requester Artifact recipient', () => {
       getAccountEncryptionMode: async () => 'plain' });
     const preview = await bob.read(created.artifactId, { includeSharedAudience: false });
     expect(preview).toMatchObject({ ownerAccountId: 'alice', access: 'view' });
-    expect(preview?.body && JSON.parse(preview.body)).toEqual(f.request);
+    expect(preview?.body && JSON.parse(preview.body as string)).toEqual(f.request);
   });
 
   it.each(['plain', 'e2ee'] as const)('opens Alice’s exact %s approval read-only for Bob and refuses Carol', async mode => {

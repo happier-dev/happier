@@ -1,6 +1,7 @@
 import { StoredApprovalRequestSchema, type ApprovalRequest } from './approvalRequestV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, approvalArtifactSubjectIndexedKindV1 } from './approvalArtifactKindV1.js';
 import { ActionIdSchema, type ActionId } from '../actions/actionIds.js';
+import type { ArtifactBodyV1 } from '../artifacts/artifactBinaryV1.js';
 import type { ApprovalQueueListItemV1, ApprovalQueueListResultV1 } from '../actions/executor/types.js';
 import type { ApprovalRequestPublicRead } from './approvalRequestPublicRead.js';
 import type { ArtifactListSelectionOptionsV1 } from '../artifacts/artifactListSelectionV1.js';
@@ -426,7 +427,8 @@ export function targetActionApprovalArtifactHeaderMatches(
  */
 export function approvalArtifactBodyMatchesHeaderV1(
   header: ApprovalArtifactHeaderCandidateV1,
-  body: string | null | undefined,
+  /** A stored file is never an approval request, so it doesn't match. */
+  body: ArtifactBodyV1 | null | undefined,
 ): ParsedApprovalArtifactBodyV1 | null {
   if (typeof body !== 'string') return null;
   let value: unknown;

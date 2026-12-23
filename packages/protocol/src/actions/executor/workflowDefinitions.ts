@@ -28,6 +28,7 @@ import type { z } from '../../zodRuntimePolicy.js';
 import type { ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
@@ -57,14 +58,16 @@ import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable } f
 
 export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
-  ownerAccountId: string; access: ArtifactCallerAccessV1;
+  /** A Team-owned row names its Team and has no owner Account. */
+  ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   sharedTeamIds?: readonly string[];
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
 export type WorkflowDefinitionArtifactReadResult = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
-  ownerAccountId: string; access: ArtifactCallerAccessV1;
+  /** A Team-owned row names its Team and has no owner Account. */
+  ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   sharedTeamIds?: readonly string[];
   shared?: boolean;
   othersCanWrite?: boolean;

@@ -113,7 +113,7 @@ describe('generic plugin publication', () => {
     expect(result).toMatchObject({ status: 'published', version: publication.version });
     expect(host.boundary.rows.get(host.draft.releaseArtifactId)).toEqual(retainedRelease);
     expect(host.boundary.reads.filter(id => id === botTemplate.draftArtifactId)).toHaveLength(readsBeforeUpload + 2);
-    expect(JSON.parse(host.boundary.rows.get(host.draft.releaseArtifactId)!.body!)).toMatchObject({ state: 'released',
+    expect(JSON.parse(host.boundary.rows.get(host.draft.releaseArtifactId)!.body as string)).toMatchObject({ state: 'released',
       release: { version: publication.version, changelog: publication.changelog, releasedAtMs: 100 } });
     const document = JSON.parse(bodies.at(-1)!);
     const archive = join(fixtureInput.projectRoot, 'uploaded.tgz');
