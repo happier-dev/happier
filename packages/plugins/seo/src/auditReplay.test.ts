@@ -54,6 +54,33 @@ it('replays a selected Cloud crawl with its observed graph and current check pol
     expect(listSiteRows.mock.calls.filter(([, kind]) => kind === 'crawlPage')).toHaveLength(1);
 });
 
+it('does not judge a linked file as a web page', async () => {
+    const root = 'http://93.184.216.34/';
+    const file = new URL('/guide.pdf', root).href;
+    const signal = new AbortController().signal;
+    const output = await crawlSite({ baseUrl: root, noSitemapPageLimit: 5, sitemapPageLimit: 5 }, {
+        async request({ url }) {
+            if (url === file) return { status: 200, finalUrl: url,
+                headers: { 'content-type': 'application/pdf', 'x-robots-tag': 'noindex' }, body: Buffer.from('%PDF-1.7') };
+            return url === root
+                ? { status: 200, finalUrl: url, headers: { 'content-type': 'text/html' }, body: Buffer.from('<html><a href="/guide.pdf">Guide</a></html>') }
+                : { status: 404, finalUrl: url, headers: {}, body: Buffer.from('') };
+        },
+    }, signal, undefined, { minHostDelayMs: 0 });
+    const rows = cloudCrawlRows(createCrawlRecord('files', {
+        servingUrl: root, trigger: 'manual', startedAt: 0, finishedAt: 1,
+        deploymentId: null, environmentId: null, receiptRevision: null, deploymentObservedAt: null, commitSha: null,
+    }, output));
+    const snapshot = await readCloudAuditSnapshot({ listSiteRows: async (_siteId, kind, page) => rows.filter(row => row.kind === kind
+        && ('ids' in page ? page.ids.includes(row.id) : page.idPrefix === undefined || row.id.startsWith(page.idPrefix))) }, 'site', signal, 'files');
+    if (!snapshot) throw new Error('Stored crawl is unavailable');
+
+    const { findings, graphCoverage } = auditCrawl(snapshot);
+    expect(findings).toContainEqual(expect.objectContaining({ code: 'missing_title', urls: [root] }));
+    expect(findings.filter(finding => finding.urls.includes(file))).toEqual([]);
+    expect(graphCoverage).toEqual({ status: 'observed', unobservedTargets: 0 });
+});
+
 it.each(['native', 'imported'] as const)('pages selected %s Cloud crawl URLs without draining headers or future pages', async source => {
     const root = 'https://example.com/';
     const crawlId = 'selected';

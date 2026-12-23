@@ -99,6 +99,9 @@ function useCrawlNetworkFixture(request?: HttpService['request']) {
     if (request) vi.spyOn(https, 'request').mockImplementation(serve);
 }
 
+// The crawler stores an analysis with every HTML page.
+const htmlAnalysis = { canonicals: [], hreflang: [], edges: [], schemaIssues: [], emptyShell: false, contentDigest: null, fingerprint: null };
+
 async function siteFixture({ interceptSitemap = false } = {}) {
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
     let regressed = false;
@@ -1789,7 +1792,7 @@ describe('SEO backend with SQLite and HTTP', () => {
             },
         }, { kind: 'crawlPage', id: JSON.stringify([crawlId, baseUrl]), value: { crawlId, page: {
             url: baseUrl, statusCode: 200, robotsMeta: 'noindex', title: 'Docs',
-            inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2,
+            inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2, analysis: htmlAnalysis,
         } } }];
         const { site, host, sqlite, auditContributors, auditCalls } = await hostFixture(baseUrl, { cloudPlacement: true, cloudRows: rows });
         const contributor = 'happier.test-seo-working';
@@ -2633,9 +2636,9 @@ describe('SEO daemon Actions', () => {
         await sqlite.db.execute('UPDATE crawls SET started_at = ? WHERE id = ?', [firstStart, first.crawlId]);
         for (const id of [first.crawlId, second.crawlId]) {
             await sqlite.db.execute(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<497)
-                INSERT INTO crawl_pages (crawl_id,url,status_code,title,in_sitemap,schema_types,json_ld,fetched_at)
-                SELECT ?, ? || printf('/page-%03d',i), 200, ?, 1, '[]', 'absent', ? FROM n`,
-            [id, web.baseUrl, (id === first.crawlId ? 'a' : 'b').repeat(200), firstStart]);
+                INSERT INTO crawl_pages (crawl_id,url,status_code,title,in_sitemap,schema_types,json_ld,fetched_at,analysis)
+                SELECT ?, ? || printf('/page-%03d',i), 200, ?, 1, '[]', 'absent', ?, ? FROM n`,
+            [id, web.baseUrl, (id === first.crawlId ? 'a' : 'b').repeat(200), firstStart, JSON.stringify(htmlAnalysis)]);
             await sqlite.db.execute('UPDATE crawls SET pages_total=500 WHERE id=?', [id]);
         }
         for (const [id, key, field] of [[second.crawlId, 'items', 'pages/list'], [second.crawlId, 'changes', 'crawls/diff']] as const) {

@@ -24,6 +24,8 @@ export function auditCrawl(snapshot: Snapshot, rules: readonly SeoCheckPolicy[] 
             report('sitemap_mismatch', 'The sitemap lists a page that redirects, fails, or excludes indexing.', [url]);
         }
         if (statusCode === null || statusCode < 200 || statusCode >= 300) continue;
+        // Only HTML is analyzed. A linked file, such as a PDF, has no title or description to judge.
+        if (!page.analysis) continue;
         if (noindex(page.robotsMeta)) report('noindex', 'The page excludes indexing.', [url]);
         if (page.canonicalUrl && (page.canonicalStatus !== null && page.canonicalStatus >= 400
             && ![429, 503].includes(page.canonicalStatus) || !/^https?:\/\//i.test(page.canonicalUrl))) {
