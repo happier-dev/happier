@@ -195,9 +195,20 @@ export type QualifiedConnectedAccountConfigurationConsequence = Readonly<{
   runtimeConfigurationRevision: string;
 }>;
 
+type QualifiedConnectedAccountStatusProbeFailure =
+  | 'deferred' | 'unavailable' | 'project_requester_home_unavailable'
+  | QualifiedConnectedAccountCredentialConflictError['diagnosticCode'];
+
+function readQualifiedStatusFailureCause(error: unknown) {
+  if (error instanceof QualifiedConnectedAccountCredentialConflictError) return error.diagnosticCode;
+  if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error.code;
+  return undefined;
+}
+
 type QualifiedConnectedAccountStatusProbeOutcome =
   | Readonly<{ status: 'not_configured' | 'not_eligible' }>
-  | Readonly<{ status: 'deferred' | 'unavailable' }>
+  | Readonly<{ status: 'deferred' }>
+  | Readonly<{ status: 'unavailable'; cause?: QualifiedConnectedAccountStatusProbeFailure }>
   | Readonly<{ status: 'settled'; reconnectRequired: boolean; settleDeferredHealth?: () => Promise<void> }>;
 
 type RuntimeAuthRefreshSelection<TServiceId extends ConnectedServiceId> = Readonly<
@@ -258,6 +269,7 @@ export type ConnectedServiceCredentialRefreshDiagnostic = Readonly<{
   category?: ConnectedServiceRefreshFailureCategory;
   providerStatus?: number | null;
   providerErrorCode?: string | null;
+  statusProbeFailure?: QualifiedConnectedAccountStatusProbeFailure;
   expiresAt: number | null;
   expiryAgeMs: number | null;
   refreshWindowMs: number;
@@ -481,6 +493,7 @@ function buildRefreshDiagnostic(params: Readonly<{
   category?: ConnectedServiceRefreshFailureCategory;
   providerStatus?: number | null;
   providerErrorCode?: string | null;
+  statusProbeFailure?: QualifiedConnectedAccountStatusProbeFailure;
   expiresAt?: number | null;
   now: number;
   refreshWindowMs: number;
@@ -494,6 +507,7 @@ function buildRefreshDiagnostic(params: Readonly<{
     ...(params.category ? { category: params.category } : {}),
     ...(params.providerStatus !== undefined ? { providerStatus: params.providerStatus } : {}),
     ...(params.providerErrorCode !== undefined ? { providerErrorCode: params.providerErrorCode } : {}),
+    ...(params.statusProbeFailure ? { statusProbeFailure: params.statusProbeFailure } : {}),
     expiresAt,
     expiryAgeMs: typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? params.now - expiresAt : null,
     refreshWindowMs: params.refreshWindowMs,
@@ -1784,12 +1798,8 @@ export class ConnectedServiceRefreshCoordinator {
           service: profile.ref.service,
           error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [profile.ref.accountId] }),
         });
-        return { status: 'refresh_failed',
-          ...(error instanceof QualifiedConnectedAccountCredentialConflictError
-            ? { reason: error.diagnosticCode }
-            : isPluginError(error) && error.code === 'project_requester_home_unavailable'
-              ? { reason: error.code } : {}),
-        };
+        const reason = readQualifiedStatusFailureCause(error);
+        return { status: 'refresh_failed', ...(reason ? { reason } : {}) };
       }
     }
     if (!refreshNeeded) {
@@ -2642,7 +2652,8 @@ export class ConnectedServiceRefreshCoordinator {
           }),
         },
       );
-      return { status: 'unavailable' };
+      const cause = readQualifiedStatusFailureCause(error);
+      return { status: 'unavailable', ...(cause ? { cause } : {}) };
     }
   }
 
@@ -2711,38 +2722,23 @@ export class ConnectedServiceRefreshCoordinator {
   ): Promise<ConnectedServiceCredentialRefreshResult | null> {
     signal?.throwIfAborted();
     const runtime = this.params.qualifiedConnectedAccountRuntime;
-    if (!runtime) {
-      return {
-        status: 'blocked_by_credential_health',
-        credential: null,
-        diagnostic: buildRefreshDiagnostic({
-          binding,
-          reason: options.reason,
-          status: 'blocked_by_credential_health',
-          expiresAt: source.expiresAt,
-          now,
-          refreshWindowMs: this.params.refreshWindowMs,
-        }),
-      };
-    }
+    const statusProbeFailure = (cause: QualifiedConnectedAccountStatusProbeFailure): ConnectedServiceCredentialRefreshResult => ({
+      status: 'refresh_failed',
+      credential: null,
+      diagnostic: buildRefreshDiagnostic({
+        binding,
+        reason: options.reason,
+        status: 'refresh_failed',
+        category: 'unknown',
+        statusProbeFailure: cause,
+        expiresAt: source.expiresAt,
+        now,
+        refreshWindowMs: this.params.refreshWindowMs,
+      }),
+    });
+    if (!runtime) return statusProbeFailure('unavailable');
     const peerClass = runtime.resolvePeerClass();
-    if (
-      peerClass === 'indeterminate'
-      || peerClass === 'exact_v0_2_1'
-    ) {
-      return {
-        status: 'blocked_by_credential_health',
-        credential: null,
-        diagnostic: buildRefreshDiagnostic({
-          binding,
-          reason: options.reason,
-          status: 'blocked_by_credential_health',
-          expiresAt: source.expiresAt,
-          now,
-          refreshWindowMs: this.params.refreshWindowMs,
-        }),
-      };
-    }
+    if (peerClass === 'indeterminate' || peerClass === 'exact_v0_2_1') return statusProbeFailure('unavailable');
     const refreshNeeded = options.force === true || (
       typeof source.expiresAt === 'number' && Number.isFinite(source.expiresAt)
       && source.expiresAt - now <= this.params.refreshWindowMs
@@ -2752,10 +2748,10 @@ export class ConnectedServiceRefreshCoordinator {
       now,
       { ...options, refreshPending: refreshNeeded }, signal,
     );
-    if (
-      (qualifiedStatus.status !== 'settled' && qualifiedStatus.status !== 'not_eligible')
-      || (qualifiedStatus.status === 'settled' && qualifiedStatus.reconnectRequired)
-    ) {
+    if (qualifiedStatus.status === 'unavailable') return statusProbeFailure(qualifiedStatus.cause ?? 'unavailable');
+    if (qualifiedStatus.status === 'deferred') return statusProbeFailure('deferred');
+    if (qualifiedStatus.status === 'not_configured') return statusProbeFailure('unavailable');
+    if (qualifiedStatus.status === 'settled' && qualifiedStatus.reconnectRequired) {
       return {
         status: 'blocked_by_credential_health',
         credential: null,
@@ -3193,6 +3189,7 @@ export class ConnectedServiceRefreshCoordinator {
   ): Promise<boolean> {
     signal?.throwIfAborted();
     if (result.status !== 'refreshed' && result.status !== 'refresh_failed') return false;
+    if (result.diagnostic.statusProbeFailure) return false;
     const runtime = this.params.qualifiedConnectedAccountRuntime;
     if (!runtime) return false;
     if (!this.isOperationAvailable({

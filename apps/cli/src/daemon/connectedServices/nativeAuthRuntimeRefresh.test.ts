@@ -96,6 +96,23 @@ describe('registered Session native auth refresh through the canonical coordinat
         }
     });
 
+    it('reports a transient Home status failure without requiring a new sign-in', async () => {
+        const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController });
+        try {
+            const previousHealth = (await h.readCredential()).health;
+            h.getAccountEncryptionMode.mockRejectedValueOnce(new PluginError({
+                code: 'project_requester_home_unavailable', retryable: true, message: 'Temporary Home outage',
+            }));
+            await expect(h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+                serviceId: 'openai-codex', profileId: h.account.accountId,
+            })).resolves.toMatchObject({ status: 'refresh_failed', diagnostic: { statusProbeFailure: 'project_requester_home_unavailable' } });
+            expect((await h.readCredential()).health).toEqual(previousHealth);
+            expect(h.mutateCredentialHealth).not.toHaveBeenCalled();
+        } finally {
+            await h.dispose();
+        }
+    });
+
     it.each([
         ['provider', 200, null, 'profile'],
         ['resume', 200, null, 'profile'],
