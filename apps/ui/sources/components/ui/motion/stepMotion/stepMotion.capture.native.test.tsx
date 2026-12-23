@@ -172,7 +172,7 @@ it('paints a returning step through the one opacity its view already holds', asy
         </StepMotionStage>);
         const opacity = () => {
             const style: unknown = screen.findHostByTestId('step')?.props.style;
-            return [style].flat(3).findLast((entry): entry is { opacity: unknown } => !!entry && typeof entry === 'object' && 'opacity' in entry)?.opacity;
+            return [style].flat(3).reverse().find((entry: unknown): entry is { opacity: unknown } => !!entry && typeof entry === 'object' && 'opacity' in entry)?.opacity;
         };
         const standing = opacity();
         const [layer] = handles;

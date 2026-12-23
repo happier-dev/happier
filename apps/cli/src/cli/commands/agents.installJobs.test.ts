@@ -51,7 +51,7 @@ describe('Agent CLI compiled install jobs', () => {
     envScope.restore(); reloadConfiguration(); await removeTempDir(home);
   });
 
-  function fixture(requireApproval = false, fail = false, interrupted = false, installOwner?: Pick<AgentInstallJobOwner, 'start' | 'read' | 'cancel'>) {
+  function fixture(requireApproval = false, fail = false, interrupted = false, installOwner?: AgentInstallJobOwner, events: readonly unknown[] = []) {
     const controller = new AbortController(); controllers.add(controller);
     const requests: unknown[] = [];
     let readCount = 0;
@@ -75,7 +75,7 @@ describe('Agent CLI compiled install jobs', () => {
             return DaemonAgentInstallReadResponseSchema.parse({ ok: true, events: [], steps: [], progress: [], nextCursor: 1,
               done: false, outcome: null });
           }
-          return DaemonAgentInstallReadResponseSchema.parse({ ok: true, events: [], steps: [], progress: [], nextCursor: 0,
+          return DaemonAgentInstallReadResponseSchema.parse({ ok: true, events, steps: [], progress: [], nextCursor: 0,
             done: true, outcome: fail ? { kind: 'failed', code: 'consent_required', stepId: 'cli.claude', message: 'Vendor consent required' }
               : { kind: 'succeeded', version: '1.2.3' } });
         }
@@ -180,13 +180,8 @@ describe('Agent CLI compiled install jobs', () => {
 
   it('shows where a download is instead of a line for every received piece', async () => {
     const total = 34_979_808;
-    const pieces = Array.from({ length: 50 }, (_, index) => ({ t: 'progress' as const, stepId: 'cli.gemini', bytesDone: Math.round(total * (index + 1) / 100), bytesTotal: total }));
-    const owner = fixture(false, false, false, {
-      start: async () => ({ ok: true, jobId: 'job-gemini' }),
-      cancel: async () => ({ ok: true }),
-      read: async () => ({ ok: true, events: [...pieces, { t: 'log', line: 'Unpacking' }], steps: [], progress: [], nextCursor: 1,
-        done: true, outcome: { kind: 'succeeded', version: '1.2.3' } }),
-    });
+    const pieces = Array.from({ length: 50 }, (_, index) => ({ t: 'progress', stepId: 'cli.gemini', bytesDone: Math.round(total * (index + 1) / 100), bytesTotal: total }));
+    const owner = fixture(false, false, false, undefined, [...pieces, { t: 'log', line: 'Unpacking' }]);
     const output = captureConsoleLogAndMuteStdout();
     const written: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation(chunk => { written.push(String(chunk)); return true; });
