@@ -1,7 +1,8 @@
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { z } from 'zod/mini';
 import { run as runRipgrep } from '@/integrations/ripgrep/index';
-import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
+import { resolveBackgroundSearchThreadCount } from '@/processes/backgroundProcessPriority';
+import { filesystemPathComparisonKey, type FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import type { FilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
 import { authorizeFilesystemPath } from './fileSystem/accessPolicy/filesystemPathAuthorization';
 import { isSafeRelativeWorkspacePath, workspaceFileExclusionArguments } from './workspaceFilePaths';
@@ -26,6 +27,42 @@ function textValue(value: z.infer<typeof TextField>): string | null {
 }
 
 function responseBytes(value: unknown): number { return Buffer.byteLength(JSON.stringify(value), 'utf8'); }
+
+const MAX_NATIVE_TIMER_DELAY_MS = 2_147_483_647;
+const activeSearchesByCallerAndRoot = new Map<string, AbortController>();
+
+function createSearchAbortError(message: string, code: string): Error {
+    return Object.assign(new Error(message), { name: 'AbortError', code });
+}
+
+function resolveWorkspaceSearchCallerKey(context: RpcHandlerContext | undefined): string {
+    const actorAccountId = context?.machineAdmission?.actorAccountId
+        ?? context?.callerInputAuthorization?.binding.accountId;
+    if (typeof actorAccountId === 'string' && actorAccountId.trim().length > 0) {
+        return `account:${actorAccountId.trim()}`;
+    }
+    if (context?.directWorkspaceRequester?.kind === 'member') {
+        return `member:${context.directWorkspaceRequester.accountId}`;
+    }
+    return 'installed';
+}
+
+function armSearchDeadline(controller: AbortController, deadlineAtMs: number | undefined): () => void {
+    if (deadlineAtMs === undefined) return () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+        if (controller.signal.aborted) return;
+        const remainingMs = deadlineAtMs - Date.now();
+        if (remainingMs <= 0) {
+            controller.abort(createSearchAbortError('Workspace file search RPC deadline expired', 'WORKSPACE_SEARCH_DEADLINE_EXPIRED'));
+            return;
+        }
+        timer = setTimeout(schedule, Math.min(MAX_NATIVE_TIMER_DELAY_MS, remainingMs));
+        timer.unref?.();
+    };
+    schedule();
+    return () => { if (timer !== undefined) clearTimeout(timer); };
+}
 
 export function registerWorkspaceFileSearchHandler(
     registrar: RpcHandlerRegistrar,
@@ -140,17 +177,46 @@ export function registerWorkspaceFileSearchHandler(
                 return true;
             };
 
+            const searchController = new AbortController();
+            const onCallerAbort = () => {
+                searchController.abort(context?.signal?.reason ?? createSearchAbortError('Workspace file search aborted', 'WORKSPACE_SEARCH_ABORTED'));
+            };
+            if (context?.signal?.aborted) onCallerAbort();
+            else context?.signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+            const clearDeadline = armSearchDeadline(searchController, context?.deadlineAtMs);
+            const searchKey = JSON.stringify([
+                resolveWorkspaceSearchCallerKey(context),
+                filesystemPathComparisonKey(authorization.resolvedPath),
+            ]);
+            if (!searchController.signal.aborted) {
+                // Two searches for the same person and root: the newer one ends the older one.
+                const previous = activeSearchesByCallerAndRoot.get(searchKey);
+                if (previous && previous !== searchController && !previous.signal.aborted) {
+                    previous.abort(createSearchAbortError('Superseded by a newer workspace file search', 'WORKSPACE_SEARCH_SUPERSEDED'));
+                }
+                activeSearchesByCallerAndRoot.set(searchKey, searchController);
+            }
+
             try {
+                searchController.signal.throwIfAborted();
                 // Native binary mode emits the file's binary offset rather than
                 // silently skipping a recursive binary hit as an empty search.
-                const result = await runRipgrep(['--no-config', '--json', '--binary', '--crlf', `-C${contextLines}`,
+                const result = await runRipgrep([
+                    '--no-config', '--json', '--binary', '--crlf',
+                    '--threads', String(resolveBackgroundSearchThreadCount()),
+                    `-C${contextLines}`,
                     ...(request.includeHidden ? ['--hidden'] : []), ...workspaceFileExclusionArguments(),
-                    ...(!request.regex ? ['--fixed-strings'] : []), ...(!request.matchCase ? ['--ignore-case'] : []), '--', request.query, '.'], {
-                    cwd: authorization.resolvedPath, signal: context?.signal,
-                    collectStdout: false, maxStderrBytes: WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES,
+                    ...(!request.regex ? ['--fixed-strings'] : []), ...(!request.matchCase ? ['--ignore-case'] : []), '--', request.query, '.',
+                ], {
+                    cwd: authorization.resolvedPath,
+                    signal: searchController.signal,
+                    scheduling: 'background',
+                    collectStdout: false,
+                    maxStderrBytes: WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES,
                     onStdoutLine: (line) => { try { return consume(line); } catch (error) { parseFailed = true; throw error; } },
                 });
-                context?.signal.throwIfAborted();
+                searchController.signal.throwIfAborted();
                 if (result.exitCode === 127) return { ok: false, code: 'ripgrep_unavailable' };
                 if (result.exitCode !== 0 && result.exitCode !== 1 && !result.stoppedEarly) {
                     if (request.regex && /regex parse error|error parsing regex/iu.test(result.stderr)) {
@@ -164,11 +230,23 @@ export function registerWorkspaceFileSearchHandler(
                 if (!result.stoppedEarly && (!sawSummary || active)) return { ok: false, code: 'ripgrep_failed' };
                 return { ok: true, files, hasMore, coverage };
             } catch (error) {
-                if (context?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+                if (searchController.signal.aborted || context?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+                    if (error instanceof Error && error.name === 'AbortError') throw error;
+                    const reason = searchController.signal.reason;
+                    throw reason instanceof Error && reason.name === 'AbortError'
+                        ? reason
+                        : createSearchAbortError('Workspace file search aborted', 'WORKSPACE_SEARCH_ABORTED');
+                }
                 if (error instanceof Error && 'code' in error && error.code === 'WORKSPACE_ROOT_NOT_FOUND') {
                     return { ok: false, code: 'root_not_found' };
                 }
                 return { ok: false, code: parseFailed ? 'ripgrep_failed' : 'ripgrep_unavailable' };
+            } finally {
+                clearDeadline();
+                context?.signal?.removeEventListener('abort', onCallerAbort);
+                if (activeSearchesByCallerAndRoot.get(searchKey) === searchController) {
+                    activeSearchesByCallerAndRoot.delete(searchKey);
+                }
             }
         });
 }

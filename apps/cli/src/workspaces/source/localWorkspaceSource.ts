@@ -12,6 +12,7 @@ import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliR
 import { projectPath } from '@/projectPath';
 import { requireJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/requireJavaScriptRuntimeExecutable';
 import { commitGuardedFileReplace } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
+import { applyBackgroundChildPriority, prepareBackgroundSpawn } from '@/processes/backgroundProcessPriority';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { isBun } from '@/utils/runtime';
 
@@ -215,13 +216,31 @@ export const localWorkspaceSource: WorkspaceSource = Object.freeze<WorkspaceSour
   },
   replaceFile: commitGuardedFileReplace as WorkspaceSource['replaceFile'],
   resolveExecutable: (command: string, env: NodeJS.ProcessEnv) => resolveLocalExecutableOnPath(command, env),
-  spawn: (request) => withTreeTermination(spawn(request.command, [...request.args], {
-    ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
-    // Node accepts sparse child environments even when an app augments ProcessEnv.
-    ...(request.env ? { env: request.env as NodeJS.ProcessEnv } : {}),
-    stdio: ['pipe', request.stdoutFd ?? 'pipe', 'pipe'],
-    windowsHide: true,
-  })),
+  spawn: (request) => {
+    const env = (request.env ?? process.env) as NodeJS.ProcessEnv;
+    const prepared = request.scheduling === 'background'
+      ? prepareBackgroundSpawn({
+        command: request.command,
+        args: request.args,
+        env,
+        resolveExecutable: resolveLocalExecutableOnPath,
+      })
+      : { command: request.command, args: request.args };
+    const child = spawn(prepared.command, [...prepared.args], {
+      ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+      // Node accepts sparse child environments even when an app augments ProcessEnv.
+      ...(request.env ? { env: request.env as NodeJS.ProcessEnv } : {}),
+      stdio: ['pipe', request.stdoutFd ?? 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    if (request.scheduling === 'background') {
+      applyBackgroundChildPriority(child.pid, {
+        env,
+        resolveExecutable: resolveLocalExecutableOnPath,
+      });
+    }
+    return withTreeTermination(child);
+  },
   toolLaunch: async (request) => {
     if (request.tool === 'difftastic') {
       // Loaded on use: the difftastic integration graph must not load with every workspace consumer.

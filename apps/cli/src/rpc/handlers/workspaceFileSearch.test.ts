@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -247,4 +250,150 @@ describe('workspace file content search through the registered daemon owner', ()
         // Workspace operations are Machine-owned, not Session transcript authority.
         expect(resolveSocketRpcSessionAuthorization(RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH)).toBeNull();
     });
+
+    it('runs ripgrep with bounded threads and background scheduling priority', async () => {
+        await writeFile(join(root, 'sample.txt'), 'needle\n');
+        const spy = vi.spyOn(ripgrep, 'run');
+        const response = await handler({ rootPath: root, query: 'needle' });
+        expect(response).toMatchObject({ ok: true, files: [{ path: 'sample.txt' }] });
+        expect(spy).toHaveBeenCalledTimes(1);
+        const [args, options] = spy.mock.calls[0]!;
+        const threadsIdx = args.indexOf('--threads');
+        expect(threadsIdx).toBeGreaterThanOrEqual(0);
+        const threadCount = Number(args[threadsIdx + 1]);
+        expect(threadCount).toBeGreaterThanOrEqual(1);
+        expect(threadCount).toBeLessThanOrEqual(2);
+        expect(options).toMatchObject({ scheduling: 'background' });
+    });
+
+    it.skipIf(process.platform === 'win32')('supersedes an in-flight real rg child for the same person and root without cancelling another person or root', async () => {
+        const rootA = join(root, 'root-a');
+        const rootB = join(root, 'root-b');
+        await mkdir(rootA, { recursive: true });
+        await mkdir(rootB, { recursive: true });
+        await writeFile(join(rootA, 'fast.txt'), 'fresh-needle\n');
+        await writeFile(join(rootB, 'other.txt'), 'other-needle\n');
+        const fifo = join(rootA, 'stall.fifo');
+        execFileSync('mkfifo', [fifo]);
+
+        const spawnedPids: number[] = [];
+        let stallNextLaunch = true;
+        const observedSource = {
+            ...localWorkspaceSource,
+            toolLaunch: async (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+                if (request.tool === 'ripgrep' && stallNextLaunch) {
+                    const replaced = request.args.slice(0, -1).concat(fifo);
+                    return localWorkspaceSource.toolLaunch({ ...request, args: replaced });
+                }
+                return localWorkspaceSource.toolLaunch(request);
+            },
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                const child = localWorkspaceSource.spawn(request);
+                if (typeof child.pid === 'number') spawnedPids.push(child.pid);
+                return child;
+            },
+        };
+
+        const isPidAlive = (pid: number): boolean => {
+            try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+        const admission = (actorAccountId: string, signal = new AbortController().signal) => ({
+            signal,
+            machineAdmission: {
+                actorAccountId,
+                custodianAccountId: 'owner',
+                machineId: 'machine-1',
+                installationId: 'install-1',
+                role: 'use' as const,
+                encryptionMode: 'plain' as const,
+            },
+        });
+
+        const personBController = new AbortController();
+        let firstOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+        let otherPersonOutcome: Promise<{ value?: unknown; error?: unknown }> | undefined;
+        try {
+            const first = runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: rootA, query: 'never-matches' }, admission('person-a')));
+            firstOutcome = first.then(value => ({ value }), error => ({ error }));
+            await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(1); }, { timeout: 5_000 });
+            const firstPid = spawnedPids[0]!;
+            expect(isPidAlive(firstPid)).toBe(true);
+
+            const otherPerson = runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: rootA, query: 'never-matches' }, admission('person-b', personBController.signal)));
+            otherPersonOutcome = otherPerson.then(value => ({ value }), error => ({ error }));
+            await vi.waitFor(() => { expect(spawnedPids.length).toBeGreaterThanOrEqual(2); }, { timeout: 5_000 });
+            const otherPersonPid = spawnedPids[1]!;
+
+            // Different root for person-a runs normally without superseding rootA.
+            stallNextLaunch = false;
+            const otherRoot = await runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: rootB, query: 'other-needle' }, admission('person-a')));
+            expect(otherRoot).toMatchObject({ ok: true, files: [{ path: 'other.txt' }] });
+            expect(isPidAlive(firstPid)).toBe(true);
+            expect(isPidAlive(otherPersonPid)).toBe(true);
+
+            // Newer search for same person-a + rootA ends first real rg child and completes cleanly.
+            const second = await runWithWorkspaceSource(observedSource, () =>
+                handler({ rootPath: rootA, query: 'fresh-needle' }, admission('person-a')));
+            expect(second).toMatchObject({ ok: true, files: [{ path: 'fast.txt' }] });
+            expect(await firstOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            await vi.waitFor(() => { expect(isPidAlive(firstPid)).toBe(false); }, { timeout: 2_000 });
+            // person-b's search on rootA was NOT superseded by person-a.
+            expect(isPidAlive(otherPersonPid)).toBe(true);
+
+            personBController.abort();
+            expect(await otherPersonOutcome).toMatchObject({ error: { name: 'AbortError' } });
+            await vi.waitFor(() => { expect(isPidAlive(otherPersonPid)).toBe(false); }, { timeout: 2_000 });
+        } finally {
+            personBController.abort();
+            await firstOutcome;
+            await otherPersonOutcome;
+            for (const pid of spawnedPids) {
+                try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+            }
+        }
+    }, 20_000);
+
+    it.skipIf(process.platform === 'win32')('terminates a real rg child process within 2 seconds when context.deadlineAtMs expires', async () => {
+        const stalled = join(root, 'stalled-deadline');
+        await mkdir(stalled, { recursive: true });
+        const fifo = join(stalled, 'stall.fifo');
+        execFileSync('mkfifo', [fifo]);
+
+        let childPid: number | undefined;
+        const observedSource = {
+            ...localWorkspaceSource,
+            toolLaunch: (request: Parameters<typeof localWorkspaceSource.toolLaunch>[0]) => {
+                if (request.tool === 'ripgrep') {
+                    return localWorkspaceSource.toolLaunch({ ...request, args: request.args.slice(0, -1).concat(fifo) });
+                }
+                return localWorkspaceSource.toolLaunch(request);
+            },
+            spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
+                const child = localWorkspaceSource.spawn(request);
+                childPid = child.pid;
+                return child;
+            },
+        };
+        const isPidAlive = (pid: number): boolean => {
+            try { process.kill(pid, 0); return true; } catch { return false; }
+        };
+
+        const startedAt = Date.now();
+        try {
+            await expect(runWithWorkspaceSource(observedSource, () => handler(
+                { rootPath: stalled, query: 'never-matches' },
+                { signal: new AbortController().signal, deadlineAtMs: Date.now() + 250 },
+            ))).rejects.toMatchObject({ name: 'AbortError' });
+            expect(Date.now() - startedAt).toBeLessThan(2_000);
+            expect(childPid).toBeTypeOf('number');
+            await vi.waitFor(() => { expect(isPidAlive(childPid!)).toBe(false); }, { timeout: 2_000 });
+        } finally {
+            if (childPid !== undefined) {
+                try { process.kill(childPid, 'SIGKILL'); } catch { /* already exited */ }
+            }
+        }
+    }, 15_000);
 });
