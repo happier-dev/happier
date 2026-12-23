@@ -3,6 +3,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
@@ -19,6 +20,18 @@ it('carries the API token refusal from the Home to the terminal', () => {
     errorMessage: refusal.error,
   });
 });
+
+it.each(['session.pending.retry', 'session.pending.edit', 'session.pending.sendNow', 'session.draft.delete'] as const)(
+  'tells the person which app to open when %s has no open app to answer it', actionId => {
+    const refusal = clientActionUnavailable(actionId);
+    if (refusal.ok) throw new Error('expected a refusal');
+    const failure = normalizeActionExecuteResult(refusal);
+    if (failure.ok) throw new Error('expected a refusal');
+    const text = formatCliActionFailureText(undefined, failure, { actionId });
+    expect(text).toMatch(/^Open .*Happier/);
+    expect(text).not.toMatch(/noClient|client_not_connected/);
+    expect(projectCliActionFailure(failure)).toMatchObject({ code: failure.errorCode, details: { reason: 'client_unavailable' } });
+  });
 
 it('names the refused Crew row Preset and suggests choosing another setup', () => {
   const failure = { errorCode: 'target_unavailable', errorMessage: 'target_unavailable',

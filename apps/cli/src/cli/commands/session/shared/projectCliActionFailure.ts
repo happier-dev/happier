@@ -82,6 +82,11 @@ export function resolveActionFailureMessage(
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
     return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';
   }
+  // Only an open app can do this Action; its owner says which one the person has to open.
+  if (isRecord(details) && details.reason === 'client_unavailable' && isRecord(details.recovery)
+    && details.recovery.kind === 'connect_client' && typeof details.recovery.instruction === 'string') {
+    return details.recovery.instruction;
+  }
   const provider = describeProviderRefusal(message, errorCode, details, options?.modelId);
   if (provider) return provider;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;
