@@ -148,6 +148,9 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       requesterRecoveryStage = 'bootstrap';
       const bootstrap = await resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: f.directory, serverId,
         serverHttpBaseUrl: serverUrl, sessionId: id, legacyOwnerCredentials: f.bootstrap.credentials,
+        // The stored sign-in is the requester's. On another person's Machine the daemon holds its custodian's.
+        ...((requesterOptions?.machineAccess?.custodianAccountId ?? 'requester') === 'requester' ? {}
+          : { readInstalledAccountCredentials: async () => daemonCredentials }),
         ...(attribution ? { expectedAttribution: attribution } : {}), machineAdmissionBoundary: {
           machineId: 'machine', daemonToken: daemonCredentials.token, isHomeCurrent: f.isHomeCurrent, readInstallation: () => f.installation } });
       if (!bootstrap) requesterRecoveryStage = 'bootstrap_refused';

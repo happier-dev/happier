@@ -5,6 +5,7 @@ import type { Socket } from 'socket.io';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema,
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -55,6 +56,11 @@ it('publishes installed Session cancellation through the incumbent operand mappe
   const homeRead = vi.mocked(axios.get).getMockImplementation();
   const homeWrite = vi.mocked(axios.post).getMockImplementation();
   if (!homeRead || !homeWrite) throw new Error('Missing canonical Home network fixture');
+  const homeRequest = axios.request.bind(axios);
+  // Home lists the automatic checks of the requester, who has none.
+  vi.spyOn(axios, 'request').mockImplementation(async config =>
+    new URL(String(config.url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1
+      ? { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) } : homeRequest(config));
   let minted: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
   let mintRequests = 0;
   vi.mocked(axios.get).mockImplementation(async (...args) => {
