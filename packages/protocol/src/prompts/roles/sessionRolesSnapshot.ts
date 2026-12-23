@@ -271,7 +271,8 @@ export function acknowledgeSessionCrewUpdateV1<TMetadata extends Record<string, 
   const crew = {
     ...roster,
     editedRowIds: unsaved,
-    source: { ...source, crew: { ...source.crew, revision } },
+    // With every edit saved the list is that Crew's again, no longer one edited here.
+    source: unsaved.length === 0 ? { ...source.crew, revision } : { ...source, crew: { ...source.crew, revision } },
   };
   const work = migrateRetainedSessionWorkContextV1(metadata.work);
   return { ...metadata, work: { ...work, sessionRolesV1: { ...snapshot, crew } } };

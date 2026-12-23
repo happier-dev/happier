@@ -225,7 +225,7 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
             sharedMetadata: JSON.parse(saved.metadata ?? 'null'), ownerMetadata: owner.v,
         }));
         expect(savedRoles?.crew).toMatchObject({
-            rows: [builder, scout], editedRowIds: [], source: { crew: { revision: { bodyVersion: 2 } } },
+            rows: [builder, scout], editedRowIds: [], source: { kind: 'crew', crewId: 'release', revision: { bodyVersion: 2 } },
         });
         expect(creations()).toEqual([]);
     });
