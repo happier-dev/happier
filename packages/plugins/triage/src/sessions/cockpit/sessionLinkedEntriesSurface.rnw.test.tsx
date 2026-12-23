@@ -261,6 +261,7 @@ function createCockpitAdapter(
 }
 
 const mounted: PluginUiTestkit[] = [];
+const mountedContexts = new WeakMap<PluginUiTestkit, Parameters<PluginUiTestkit['updateSurface']>[0]>();
 type ActionCall = Readonly<{ action: string; input: unknown }>;
 const actionCalls: ActionCall[] = [];
 type SurfaceOpen = Readonly<{ view: unknown; input?: unknown; subPath?: string }>;
@@ -418,6 +419,7 @@ async function mountCockpit(
         });
     });
     mounted.push(fixture);
+    mountedContexts.set(fixture, surfaceContext);
     // Let the query open and the first hydration wave settle.
     await act(async () => { await Promise.resolve(); });
     await act(async () => { await Promise.resolve(); });
@@ -1141,6 +1143,30 @@ describe('the mounted Session cockpit', () => {
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
         await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined();
         await expect(fixture.queryByText(link.displayPathAtLink)).resolves.toBeUndefined();
+    });
+
+    it('reads a linked row again once its Machine is back when the Machine gave no answer', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const link = linkRow();
+        const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
+            kind: 'present', locator: { v: 1, displayPath: link.displayPathAtLink },
+            snapshot: testkitSnapshot({ title: 'Keep the cart' }), viewer: { involvement: [] },
+        } });
+        const links = [{ entryRef: link.entryRef, sourceInstanceId: observation.sourceInstanceId, sessionId: SESSION_ID,
+            linkedAtMs: link.linkedAtMs, displayPath: link.displayPathAtLink }];
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        let machineOff = true;
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null,
+            undefined, true, undefined, async () => ({ kind: 'partial', links }), () => scope, 'off', true, renderSessionLinkedEntriesSurface, undefined, async () => {
+                if (machineOff) throw new Error('The Machine is off.');
+                const { entryRef, ...value } = observation;
+                return { kind: 'observed', entryRef, observation: value };
+            });
+        await vi.waitFor(() => expect(actionCalls.some(call => call.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1)).toBe(true));
+        await expect(fixture.getByText(link.displayPathAtLink)).resolves.toBeDefined();
+        machineOff = false;
+        await act(async () => { await fixture.updateSurface({ ...mountedContexts.get(fixture)!, machineExecutionReady: true }); });
+        await vi.waitFor(async () => { await expect(fixture.getByText('Keep the cart')).resolves.toBeDefined(); });
     });
 
     it('renews a stale off-window linked entry exact read on explicit cockpit Refresh', async () => {

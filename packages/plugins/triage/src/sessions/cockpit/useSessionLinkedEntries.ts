@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useLivePluginResourceProjection, usePluginHostApi, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, useSurfaceContext, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui';
+import { useLivePluginResourceProjection, usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiEphemeralSharedScope, useSurfaceContext, type PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui';
 
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
 import { useTriageListWindow } from '../../ui/window/useTriageListWindow.js';
@@ -33,6 +33,7 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
     const owner = usePluginUiEphemeralSharedScope();
     const host = usePluginHostApi();
     const { active } = usePluginSurfaceActivity();
+    const { revision: machineRevision } = usePluginHostReadiness();
     const summaryScope = React.useRef<{
         owner: typeof owner;
         sessionId: string;
@@ -63,7 +64,8 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
     // These leases belong to rendered links. Keep them through a detail open
     // and drop them when the link, pane, or host scope leaves.
     // What a read already said stays until a later read says otherwise: a Machine that goes off answers nothing.
-    type OpeningRead = { controller: AbortController; row?: TriageListRowV1 | null; renew?: true };
+    // A read its Machine left unanswered is asked again once that Machine is back.
+    type OpeningRead = { controller: AbortController; machineRevision: number; row?: TriageListRowV1 | null; answered?: true; renew?: true };
     const openingReads = React.useMemo(() => new Map<string, OpeningRead>(), [host, owner, sessionId]);
     const [refreshRevision, refreshRequested] = React.useReducer(revision => revision + 1, 0);
     const refresh = React.useCallback(() => {
@@ -89,9 +91,11 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
                 const key = deriveTriageDetailMountInstanceKey(entryRef, sourceInstanceId);
                 needed.add(key);
                 const known = openingReads.get(key);
-                if (known !== undefined && known.renew !== true) continue;
+                if (known !== undefined && known.renew !== true
+                    && (known.answered === true || known.machineRevision === machineRevision)) continue;
+                known?.controller.abort();
                 const controller = new AbortController();
-                const read: OpeningRead = { controller, ...(known?.row == null ? {} : { row: known.row }) };
+                const read: OpeningRead = { controller, machineRevision, ...(known?.row == null ? {} : { row: known.row }) };
                 openingReads.set(key, read);
                 const kind = resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)
                     ?.kinds.find(candidate => candidate.id === entryRef.kindId);
@@ -102,7 +106,9 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
                 }).then(row => {
                     if (controller.signal.aborted) return;
                     read.row = row ?? read.row ?? null;
-                    if (row !== null) exactChanged();
+                    if (row === null) return;
+                    read.answered = true;
+                    exactChanged();
                 });
             }
         }
@@ -112,7 +118,7 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
             openingReads.delete(key);
         }
     });
-    React.useEffect(() => { readMissingEntries(); }, [resolveEntries, active, openingReads, links, readOwner, rowRevision, refreshRevision]);
+    React.useEffect(() => { readMissingEntries(); }, [resolveEntries, active, openingReads, links, readOwner, rowRevision, refreshRevision, machineRevision]);
     const view = React.useMemo(() => {
         // The Session relation names the entries. The list lens only names which ones it is displaying.
         const entries = links?.flatMap(link => {
