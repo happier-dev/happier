@@ -229,6 +229,20 @@ test('readiness observes existing target data so fresh placement cannot fall bac
   assert.deepEqual(await ensureRemoteServerDataReady(options, dependencies), { retainedRemoteData: false });
 });
 
+test('a placed Postgres Home restarts on its retained signing material and never without it', async t => {
+  const { options, dependencies, sourceDir, paths } = await setup(t);
+  await rm(sourceDir, { recursive: true });
+  options.config.runtimePlacement.server = { mode: 'prefer-target', target: options.target.name };
+  await mkdir(join(paths.serverLightDataDir, 'files'), { recursive: true });
+  const secret = join(paths.serverLightDataDir, 'handy-master-secret.txt');
+  await writeFile(secret, 'retained-signing-material', { mode: 0o600 });
+  const postgres = { ...options, env: { HAPPIER_DB_PROVIDER: 'postgres' } };
+  assert.deepEqual(await ensureRemoteServerDataReady(postgres, dependencies), { retainedRemoteData: true });
+  await assert.rejects(ensureRemoteServerDataReady(options, dependencies), /retained server data operation failed/);
+  await rm(secret);
+  await assert.rejects(ensureRemoteServerDataReady(postgres, dependencies), /retained server data operation failed/);
+});
+
 test('retained tree checksums distinguish file membership from metadata-shaped file contents', async t => {
   const fixture = await createTempFixture(t, { prefix: 'retained-tree-framing-' });
   const original = fixture.path('original');
