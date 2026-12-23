@@ -5888,7 +5888,8 @@ describe('native Agent session host adapter', () => {
                     expect(fixture.requests.filter((request) => request.method === 'thread/revert' || request.method === 'thread/rollback')).toHaveLength(1);
                 }
                 const rollbackRanges = readSessionRollbackRangesV1(hostSession.getMetadataSnapshot());
-                expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: 25 }]);
+                expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: 25,
+                    target: { type: 'before_user_message', userMessageSeq: 10 }, rolledBackAt: expect.any(Number) }]);
                 for (const seq of [10, 11, 21, 22]) expect(isMessageRolledBack({ message: { seq } as Message, rollbackRanges })).toBe(true);
             } finally {
                 await created.operations.resetOrDisposeRuntime();
