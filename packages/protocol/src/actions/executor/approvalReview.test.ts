@@ -67,6 +67,61 @@ describe('Account consent mismatch diagnostics', () => {
   });
 });
 
+describe('a confirmed Crew update delivered to its Session', () => {
+  const target = { kind: 'session', sessionId: 'lead-session' } as const;
+  const update = { crewId: '0571a7c7-b278-4bd5-9f3d-4173d5e706cd', expectedRevision: { headerVersion: 1, bodyVersion: 3 },
+    crew: { name: 'Release crew', members: [] }, sessionId: target.sessionId, editedRowIds: ['builder'] };
+
+  function deliveredContext(bindingFields: Record<string, unknown> = {}): ActionExecutorContext {
+    const confirmed = bindPresentUserActionConfirmationV1('crews.update', update, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'alice',
+      serverId: 'home', serverIdentityId: 'home', actionRequestId: 'request', externalActionTarget: target,
+    });
+    expect(confirmed.presentUserConfirmation).toBeDefined();
+    return { ...confirmed,
+      rpcSessionAuthorization: { kind: 'session.write', sessionId: target.sessionId, authority: 'sessionOwner' },
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-proof', binding: {
+        serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice',
+        authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation', machineId: 'machine-local',
+        actionId: 'crews.update', requestId: 'request', requestEnvelopeDigest: 'A'.repeat(43), target, ...bindingFields,
+      } }) };
+  }
+
+  it('consumes the confirmation once', () => {
+    const context = deliveredContext();
+    expect(admitPresentUserConfirmationV1('crews.update', update, context)).toMatchObject({ actionId: 'crews.update', requestId: 'request' });
+    expect(admitPresentUserConfirmationV1('crews.update', update, context)).toBeNull();
+  });
+
+  it.each([
+    ['another Crew', { ...update, crewId: 'ef5cb78f-d835-4b09-a581-d0111d22b1cb' }],
+    ['another revision', { ...update, expectedRevision: { headerVersion: 1, bodyVersion: 4 } }],
+    ['other edited rows', { ...update, editedRowIds: ['builder', 'reviewer'] }],
+  ])('asks again for %s', (_name, input) => {
+    expect(admitPresentUserConfirmationV1('crews.update', input, deliveredContext())).toBeNull();
+  });
+
+  it.each([
+    ['no Home authorization', () => ({ ...deliveredContext(), externalActionExecutionAuthorization: undefined })],
+    ['another requester', () => deliveredContext({ accountId: 'bob' })],
+    ['another request', () => deliveredContext({ requestId: 'other-request' })],
+    ['another Action', () => deliveredContext({ actionId: 'crews.delete' })],
+    ['another Session', () => deliveredContext({ target: { kind: 'session', sessionId: 'other-session' } })],
+    ['a terminal sign-in', () => deliveredContext({ authentication: { kind: 'terminal', tokenEpoch: 0 } })],
+    ['a write by someone who does not own the Session', () => ({ ...deliveredContext(),
+      rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: target.sessionId } })],
+    ['a confirmation attached to a request Home admitted from an Agent’s Session', () => deliveredContext({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } })],
+    ['a confirmation the Agent supplied', () => ({ ...deliveredContext(), surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      actionCaller: { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 } })],
+  ] as const)('asks again with %s', (_name, context) => {
+    expect(admitPresentUserConfirmationV1('crews.update', update, context())).toBeNull();
+  });
+});
+
 describe('terminal CLI confirmation binding', () => {
   function terminalContext(origin?: Readonly<{ runId: string; requestId: string }>): ActionExecutorContext {
     const target = { kind: 'machine', machineId: 'machine-local' } as const;

@@ -97,9 +97,18 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
     ? null : { field: 'fingerprint_source' };
 }
 
+/** Home delivered the person's own App action to the Session it names; its carrier is not a Session caller. */
+function readHomeDeliveredContext(actionId: ActionId, context: ActionExecutorContext): ActionExecutorContext {
+  const { rpcSessionAuthorization: delivery, ...delivered } = context;
+  const target = context.externalActionExecutionAuthorization?.binding.target;
+  return delivery?.authority === 'sessionOwner' && target?.kind === 'session' && target.sessionId === delivery.sessionId
+    && isHomeAdmittedPresentUserHostInvocation(delivered, actionId) ? delivered : context;
+}
+
 /** Consume the host's completed confirmation for this exact normalized invocation. */
 export function admitPresentUserConfirmationV1(actionId: ActionId, input: unknown,
-  context: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
+  invocation: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
+  const context = readHomeDeliveredContext(actionId, invocation);
   if ((!isPresentUserHostInvocation({ ...context, externalActionExecutionAuthorization: undefined })
       && !isStandaloneTerminalCliConfirmation(context))
     || context.actionCaller?.kind !== 'host' || confirmationMismatch(actionId, input, context)) return null;
