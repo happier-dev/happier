@@ -44,14 +44,27 @@ export function isPresentUserHostInvocation(
 }
 
 /**
+ * Home delivered this Action to the Session its signed authorization names. The Session's receipt for that
+ * delivery is a carrier, not a Session caller, so who asked is read without it. Any other receipt stays.
+ */
+export function readHomeDeliveredContextV1(ctx: ActionExecutorContext): ActionExecutorContext {
+  const { rpcSessionAuthorization: delivery, ...delivered } = ctx;
+  const target = ctx.externalActionExecutionAuthorization?.binding.target;
+  return delivery?.authority === 'sessionOwner' && target?.kind === 'session' && target.sessionId === delivery.sessionId
+    ? delivered : ctx;
+}
+
+/**
  * The present person's own Account app press for exactly this Action, admitted
- * once by Home and relayed to its executor. Session, Workflow, terminal and
- * public-API origins never qualify; the binding is read, not re-decided.
+ * once by Home and relayed to its executor, which can be the Session it names.
+ * Session, Workflow, terminal and public-API origins never qualify; the binding
+ * is read, not re-decided.
  */
 export function isHomeAdmittedPresentUserHostInvocation(
-  ctx: ActionExecutorContext,
+  invocation: ActionExecutorContext,
   actionId: ActionId,
 ): boolean {
+  const ctx = readHomeDeliveredContextV1(invocation);
   const binding = ctx.externalActionExecutionAuthorization?.binding;
   return (
     !!binding &&

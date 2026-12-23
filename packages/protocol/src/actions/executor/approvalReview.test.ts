@@ -3,6 +3,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionA
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import type { ActionExecutorContext } from './types.js';
+import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { getActionSpec } from '../actionSpecs.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { admitAccountActionInvokeConfirmationV1, admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './approvalReview.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
@@ -120,6 +122,36 @@ describe('a confirmed Crew update delivered to its Session', () => {
       actionCaller: { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 } })],
   ] as const)('asks again with %s', (_name, context) => {
     expect(admitPresentUserConfirmationV1('crews.update', update, context())).toBeNull();
+  });
+
+  // Update crew has no extra dialog, so the press arrives without a confirmation.
+  const press = (bindingFields: Record<string, unknown> = {}): ActionExecutorContext => ({
+    ...deliveredContext(bindingFields), presentUserConfirmation: undefined });
+  const asks = (context: ActionExecutorContext) => resolveActionApprovalRouting({ actionId: 'crews.update',
+    spec: getActionSpec('crews.update'), input: update, settings: { v: 1, actions: {} }, context }).required;
+
+  it('runs the person’s own press without a second Ask', () => {
+    expect(asks(press())).toBe(false);
+  });
+
+  it.each([
+    ['an Agent', () => ({ ...press({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } }), surface: 'agent' as const, authority: 'account_automation' as const,
+      actionCaller: { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 } })],
+    ['an Agent’s request that claims to be a press', () => press({
+      sessionActionSource: { machineId: 'machine-local', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: target.sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn',
+        callerPermissionMode: 'default', requestId: 'request' } })],
+    ['no Home authorization', () => ({ ...press(), externalActionExecutionAuthorization: undefined })],
+    ['an authorization for another Action', () => press({ actionId: 'crews.delete' })],
+    ['an authorization for another Session', () => press({ target: { kind: 'session', sessionId: 'other-session' } })],
+    ['a terminal sign-in', () => press({ authentication: { kind: 'terminal', tokenEpoch: 0 } })],
+    ['a write by someone who does not own the Session', () => ({ ...press(),
+      rpcSessionAuthorization: { kind: 'session.write' as const, sessionId: target.sessionId } })],
+  ] as const)('still asks for %s', (_name, context) => {
+    expect(asks(context())).toBe(true);
   });
 });
 
