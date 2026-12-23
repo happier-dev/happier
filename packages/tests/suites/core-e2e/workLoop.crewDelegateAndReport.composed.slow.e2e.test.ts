@@ -337,7 +337,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toMatchObject({ ok: false });
   }, 480_000);
 
-  it.fails('refuses a deleted Role at the member or lead admission that needs it (Presets and Crews U3, F4)', async () => {
+  it('refuses a deleted Role at the member or lead admission that needs it (Presets and Crews U3, F4)', async () => {
     const authoredRole = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
       role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release notes reader' },
     }), 'roles.create'));
