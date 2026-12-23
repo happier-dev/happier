@@ -215,6 +215,7 @@ export type {
 export {
   createExecutionRunHostBackendFromConversationRuntime,
   createFiniteExecutionRunHostRuntime,
+  readAgentConversationOpener,
   readAgentExecutionRunConversationFactory,
 } from './executionRun.js';
 export type {

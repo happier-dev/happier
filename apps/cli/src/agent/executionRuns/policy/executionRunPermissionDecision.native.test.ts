@@ -7,6 +7,7 @@ import { createPluginInteractionsService } from '@/plugins/runtime/invocation/se
 import { requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
 import { createDeferred } from '@/testkit/async/deferred';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import { createRunScopedExecutionPermissionHandler, buildRunScopedExecutionPermissionRequestId } from './runScopedExecutionPermissionHandler';
 import { createExecutionRunPermissionHandler } from './executionRunPermissionDecision';
 
 const nativeChoices: NativePermissionChoicesV1 = { source: 'native-fixture', requirementId: 'requirement-current', choices: [
@@ -32,7 +33,7 @@ function fixture(permissionMode = 'default', allowedTools?: string[]) {
   } });
   const handler = createExecutionRunPermissionHandler({ backendId: 'fixture-agent', permissionMode, allowedTools,
     getPermissionRequestStore: () => store,
-    publishPendingRequest: async request => { await store.publishRequestAndWait({ ...request, createdAt: 1 }); },
+    publishPendingRequest: async request => { await store.publishRequestAndWait(request); },
   });
   return { handler, store, state: () => state };
 }
@@ -92,6 +93,32 @@ it('publishes the exact offered native requirement through the existing Run pend
   } finally { await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
 });
 
+it('delivers one native approval to both waiters for the same Run request occurrence', async () => {
+  const f = fixture();
+  const requestId = 'rejoined-native-request';
+  const context = { nativeChoices, source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE };
+  const input = { command: 'echo harmless' };
+  const scope = { runId: 'native-permission-run', controllerOccurrenceId: 'current' };
+  const run = createRunScopedExecutionPermissionHandler({ ...scope, handler: f.handler });
+  const durableId = buildRunScopedExecutionPermissionRequestId({ ...scope, providerRequestId: requestId });
+  const answers: unknown[] = [];
+  const first = run.handler.handleToolCall(requestId, 'Bash', input, context).then(answer => answers.push(answer));
+  const second = run.handler.handleToolCall(requestId, 'Bash', input, context).then(answer => answers.push(answer));
+  const withdrawn = new AbortController();
+  const third = run.handler.handleToolCall(requestId, 'Bash', input, { ...context, signal: withdrawn.signal });
+  const answer = { decision: 'approved' as const,
+    nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id } };
+  try {
+    await vi.waitFor(() => expect(f.state().requests?.[durableId]).toBeDefined());
+    withdrawn.abort();
+    await expect(third).resolves.toEqual({ decision: 'denied' });
+    expect(await run.respondToPermissionRequest(requestId, answer)).toEqual(answer);
+    await second;
+    await vi.waitFor(() => expect(answers).toEqual([answer, answer]), { timeout: 250 });
+    await first;
+  } finally { await run.dispose('test cleanup'); }
+});
+
 it('preserves the actual offered choice when a matching native observation precedes application acknowledgement', async () => {
   const f = fixture();
   const native = createDeferred<void>();
@@ -119,6 +146,53 @@ it('preserves the actual offered choice when a matching native observation prece
     await expect(observed.promise).resolves.toBe(true);
   } finally { native.resolve(); await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
 });
+
+it.each(['before native dispatch', 'during acknowledgement', 'after the person answered', 'without a person'] as const)(
+  'settles a Claude Run approval with the native report %s', async order => {
+    const f = fixture();
+    const requestId = 'claude-native-observation';
+    const owner = { kind: 'plugin' as const, pluginId: 'happier.agent.claude' };
+    const source = NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE;
+    const nativeChoice = { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id };
+    const actor = { kind: 'accountUser' as const, accountId: 'alice', relationship: 'owner' as const };
+    const report = () => f.handler.settleObservedDecision({ requestId, source, owner, decision: 'approved' });
+    let observation: Promise<boolean> | undefined;
+    const pending = requestNativePermissionDecision({ permissionHandler: f.handler, owner,
+      request: { requestId, toolName: 'Bash', input: { command: 'pwd' }, nativeChoices, source },
+      acknowledgeDecisionApplication: async () => {
+        if (order === 'during acknowledgement') observation = report();
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(f.state().requests?.[requestId]).toBeDefined());
+      if (order === 'without a person') {
+        await expect(report()).resolves.toBe(true);
+        await expect(pending).resolves.toEqual({ decision: 'approved' });
+        const card = f.state().completedRequests?.[requestId];
+        expect(card).toMatchObject({ decision: 'approved' });
+        expect(card).not.toHaveProperty('permissionDecisionActorV1');
+        expect(card).not.toHaveProperty('nativeChoice');
+        return;
+      }
+
+      await expect(f.store.acquirePermissionResponseClaim({ requestId, claim: {
+        version: 1, origin: 'presentUser', actor, decision: 'approved', scope: 'request', nativeChoice,
+      } })).resolves.toMatchObject({ status: 'acquired' });
+      if (order === 'before native dispatch') await report();
+      const application = f.store.captureRequestApplication(requestId);
+      expect(application).not.toBeNull();
+      const answer = { decision: 'approved' as const, nativeChoice };
+      await expect(f.handler.respondToPermissionRequest(requestId, answer)).resolves.toEqual(answer);
+      await expect(f.store.completeRequest({ requestId, status: 'approved', decision: 'approved',
+        applicationAcknowledged: application!, extraCompletedFields: { permissionDecisionActorV1: actor, nativeChoice },
+      })).resolves.toBe(true);
+      if (order === 'after the person answered') await report();
+      await observation;
+      await expect(pending).resolves.toEqual(answer);
+      expect(f.state().completedRequests?.[requestId]).toMatchObject({ decision: 'approved', permissionDecisionActorV1: actor, nativeChoice });
+    } finally { await f.handler.abortPendingRequestsAndFlush?.('test cleanup'); await pending; }
+  },
+);
 
 it('retains structured question answers and notes instead of collapsing them into a boolean approval', async () => {
   const f = fixture();

@@ -179,16 +179,20 @@ export interface AgentConversationOpener {
     AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
 }
 
-function acceptsExecutionRunContext(open: AgentSessionRuntimeFactory['open']): open is AgentConversationOpener {
-  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true;
+export function readAgentConversationOpener(
+  factory: AgentSessionRuntimeFactory | undefined,
+): AgentConversationOpener | undefined {
+  const open = factory?.open;
+  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true
+    ? open : undefined;
 }
 
 export function readAgentExecutionRunConversationFactory(
   factory: AgentSessionRuntimeFactory | undefined,
 ): AgentSessionExecutionRunRuntimeFactoryV1 | undefined {
   if (!factory) return undefined;
-  const { open } = factory;
-  if (acceptsExecutionRunContext(open)) {
+  const open = readAgentConversationOpener(factory);
+  if (open) {
     return { openConversation: (request, host) => open.call(factory, request, host) };
   }
   const separate = factory.executionRunContextV1;

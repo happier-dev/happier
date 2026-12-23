@@ -271,6 +271,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     initialConfiguration?: AgentSessionConfigurationSnapshot;
     abortSessionScope?: () => void;
     directFacets?: NativeAgentSessionDirectFacets;
+    conversation?: Readonly<{
+        signal: AbortSignal;
+        delivery: AgentSessionCapabilities['delivery'];
+        cancellation: NativeAgentSessionCancellation;
+    }>;
     publications?: NativeAgentSessionPublications;
     initialRollbackTurns?: readonly Readonly<{
         turnId: string;
@@ -292,11 +297,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
 }>): Readonly<{ operations: NativeSessionOperations; activeControlUnavailable: () => boolean }> {
     const {
         host, session, expectedSessionId, disposeRuntimeScope, expectedProviderSessionId, usagePublisher,
-        initialConfiguration, abortSessionScope, directFacets, publications, initialRollbackTurns = [],
+        initialConfiguration, abortSessionScope, directFacets, conversation, publications, initialRollbackTurns = [],
         interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnAdmissionWitnessReader,
         toolExecutionLifecycle, runtimeIncarnationId = randomUUID(),
     } = params;
-    if (!directFacets) {
+    const controls = directFacets ? {
+        signal: directFacets.context.signal,
+        delivery: directFacets.capabilities.delivery,
+        cancellation: directFacets.cancellation,
+    } : conversation;
+    if (!controls) {
         throw new PluginError({
             code: 'agent_session_capabilities_missing',
             message: 'Native Agent session operations require declared session capabilities',
@@ -325,10 +335,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             },
         } : {}),
     });
-    const declaredSteer = directFacets.capabilities.delivery.includes('steer');
-    const rollbackControl = directFacets.rollback ?? resolveAgentSessionRollbackControl(
+    const declaredSteer = controls.delivery.includes('steer');
+    const rollbackControl = directFacets && (directFacets.rollback ?? resolveAgentSessionRollbackControl(
         session.conversationRollback, directFacets.capabilities.conversationRollback,
-    );
+    ));
     const runtimeSteerSupport = declaredSteer ? session.inFlightSteerSupported : undefined;
     const readRuntimeSteerSupport = () => runtimeSteerSupport === true && !activeControlUnavailable();
     const isRuntimeSteerAvailable = () => readRuntimeSteerSupport() && invariant.read().activeTurnId !== null;
@@ -363,9 +373,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let nativeTurnOrdinal = 0;
     let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
     let configuration = initialConfiguration;
-    let providerBinding = directFacets.providerBinding;
+    let providerBinding = directFacets?.providerBinding;
     const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
-        const projected = directFacets.projectModelId
+        const projected = directFacets?.projectModelId
             ? { ...snapshot, currentModelId: directFacets.projectModelId(snapshot.currentModelId) }
             : snapshot;
         const model = providerBinding?.model;
@@ -888,7 +898,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             });
             firstAssistantTextTiming = null;
         }
-        if (event.kind === 'config-options' && interactionLifecycle?.publishControlsMetadata) {
+        if (event.kind === 'config-options' && directFacets && interactionLifecycle?.publishControlsMetadata) {
             void interactionLifecycle.publishControlsMetadata({
                 sessionConfigOptionsState: {
                     v: 1, agentId: directFacets.context.agent.id, updatedAt: event.emittedAtMs,
@@ -1145,7 +1155,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     };
     const activeControlUnavailable = (): boolean => disposeStarted
         || invariant.read().runtimeEnded
-        || directFacets?.context.signal.aborted === true;
+        || controls.signal.aborted;
     publishRuntimeSteerStatus('open');
     const runGoalMutation = (effect: (context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>): Promise<AgentSessionGoalMutationResult> => inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
         // Join the incumbent host turn's completion, including its ordered
@@ -1161,9 +1171,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return { status: 'unavailable', diagnostic: { code: 'native_goal_control_unavailable', severity: 'error' }, retryable: true,
                 goalControlFailure: { phase: 'native_effect' } };
         }
+        if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
         const context = createControlContext('active');
         try {
-            await directFacets?.prepareNativeGoalOwner?.(context.signal);
+            await directFacets.prepareNativeGoalOwner?.(context.signal);
         } catch (error) {
             return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
         }
@@ -1565,8 +1576,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 : {}),
         })
         : Object.freeze({});
-    const compaction = directFacets.compaction;
-    const compact: AgentSessionRuntime['compact'] = compaction.compact
+    const compaction = directFacets?.compaction;
+    const compact: AgentSessionRuntime['compact'] = compaction?.compact
         ? async (request, options) => {
             if (disposeStarted || invariant.read().runtimeEnded) {
                 throw new Error('Native Agent runtime is ended, disposing, or disposed');
@@ -1583,8 +1594,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ? async (request, options) => {
             if (activeControlUnavailable()) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
             const signal = options?.signal
-                ? AbortSignal.any([options.signal, directFacets.context.signal])
-                : directFacets.context.signal;
+                ? AbortSignal.any([options.signal, controls.signal])
+                : controls.signal;
             return await manageHooks(request, { signal });
         }
         : undefined;
@@ -1598,7 +1609,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         !directFacets?.createCloudTranscriptProjection ? undefined
             : session.readCloudTranscript ? createCloudTranscriptObservation({
                 ...directFacets.createCloudTranscriptProjection(),
-                lifetime: directFacets.context.signal,
+                lifetime: controls.signal,
                 readCloudTranscript: session.readCloudTranscript.bind(session),
                 observeTerminalTurn: (event) => {
                     if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
@@ -1618,7 +1629,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 || !('realtimeConversation' in session) || session.realtimeConversation !== input.conversation
                 || !caller.success || caller.data.sessionId !== expectedSessionId || caller.data.turnDepth !== 0) return null;
             const controller = new AbortController();
-            const signal = AbortSignal.any([input.signal, controller.signal, directFacets.context.signal]);
+            const signal = AbortSignal.any([input.signal, controller.signal, controls.signal]);
             const admission = Object.freeze({ ...input.admission });
             const dispose = () => {
                 if (nativeRealtimeInput?.admission === admission) {
@@ -2241,9 +2252,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }),
         canStartNewTurn() {
             const state = invariant.read();
-            return directFacets.capabilities.delivery.includes('newTurn')
+            return controls.delivery.includes('newTurn')
                 && !disposeStarted
-                && !directFacets.context.signal.aborted
+                && !controls.signal.aborted
                 && !state.runtimeEnded
                 && state.activeTurnId === null
                 && ![...inputCorrelations.values()].some(isPendingNewTurn);
@@ -2275,13 +2286,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     reason: NATIVE_AGENT_RUNTIME_ENDED_CODE,
                 }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
             }
-            if (directFacets.configuration.declared === false || !configuration) {
+            if (!directFacets?.configuration.declared || !configuration) {
                 const { permissionMode, ...otherUpdates } = update;
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
                 // The successful native open already received this permission intent.
                 if (configuration && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
-                    && Object.keys(otherUpdates).length === 0 && !directFacets.resolveMcpToolPolicy
-                    && (!directFacets.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
+                    && Object.keys(otherUpdates).length === 0 && !directFacets?.resolveMcpToolPolicy
+                    && (!directFacets?.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
                     return reportOutcome({ status: 'applied', timing: 'current_window' });
                 }
                 return reportOutcome({
@@ -2309,7 +2320,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             return reportOutcome(toHostConfigurationOutcome(result), 'diagnostic' in result ? result.diagnostic.code : undefined, result.status);
         },
-        ...(directFacets.cancellation.declared === false && directFacets.cancellation.explicitCancellationUnsupported
+        ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
         async cancelTurn(reason = 'user') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
@@ -2332,8 +2343,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 settleUnstartedTurn();
                 return;
             }
-            if (directFacets.cancellation.declared === false) return;
-            const result = await directFacets.cancellation.cancel({
+            if (controls.cancellation.declared === false) return;
+            const result = await controls.cancellation.cancel({
                 turnId,
                 reason,
             });
@@ -2347,9 +2358,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             throw new Error(`Native Agent runtime cancel is ${result.status}`);
         },
-        readSessionCompactionCapability: () => compaction.capability,
+        readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
-        ...(compaction.capability?.manual === true && compact
+        ...(compaction?.capability?.manual === true && compact
             ? {
                 async compactContext(command: string) {
                     const normalized = command.trim();
@@ -2470,6 +2481,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
         },
     });
-    if (directFacets.observeProviderSessionIdOnStartup) ensureSubscription();
+    if (directFacets?.observeProviderSessionIdOnStartup) ensureSubscription();
     return { operations, activeControlUnavailable };
 }

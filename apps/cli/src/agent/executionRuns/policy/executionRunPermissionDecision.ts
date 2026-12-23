@@ -12,11 +12,15 @@ import { prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/
 import { SessionInputCausalPermissionAuthorityV1Schema, type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ProviderEnforcedPermissionHandler, PermissionResult } from '@/agent/permissions/providerEnforced/handler';
 import type { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
-import { applyNativePermissionImmediateDecision, observedPermissionResultMatches, resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
+import { applyNativePermissionImmediateDecision, resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { isHostOccurrenceQuestion, resolveStructuredQuestionRequestMetadata } from '@/agent/permissions/requestKind';
 import { normalizePermissionRequestOwner, permissionRequestOwnersEqual } from '@/agent/permissions/permissionRequestOwner';
 import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolvePendingRunToolPermission,
   type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
+import {
+  PermissionRequestAbortError, PermissionRequestCoordinator,
+  type PermissionRequestCoordinatorCompletedRequest, type PermissionRequestCoordinatorRequest,
+} from '@/agent/permissions/permissionRequestCoordinator';
 import type { ExecutionRunPermissionRequestStoreProvider } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 
 export type ExecutionRunPermissionCallContext = Parameters<ProviderEnforcedPermissionHandler['handleToolCall']>[3];
@@ -69,111 +73,41 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   reviewVerification?: Parameters<typeof prepareRunToolPolicy>[0]['reviewVerification'];
   getMcpToolContext?: () => McpToolPolicyContext | null;
   getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
-  publishPendingRequest?: (request: Omit<Parameters<AgentStateRequestStore['publishRequest']>[0], 'createdAt'>) => Promise<void> | void;
-  }>): ExecutionRunPermissionHandler {
-  const pending = new Map<string, { resolve: (value: PermissionResult) => void;
-    readCurrentDecision: () => PermissionResult | null;
-    context?: ExecutionRunPermissionCallContext; toolName?: string; cleanup?: () => void; preparing?: boolean;
-    application?: Promise<boolean | PermissionResult | null>;
-    observed?: { result: ObservedPermissionResult; persistence?: Promise<boolean> } }>();
+  decoratePendingRequest?: (request: PermissionRequestCoordinatorRequest) => PermissionRequestCoordinatorRequest;
+  publishPendingRequest?: (request: Parameters<AgentStateRequestStore['publishRequest']>[0]) => Promise<void> | void;
+}>): ExecutionRunPermissionHandler {
+  const readStore = () => args.getPermissionRequestStore?.();
+  const coordinator = new PermissionRequestCoordinator<PermissionResult>({ store: {
+    publishRequest: request => args.publishPendingRequest?.(request),
+    readOutstandingRequest: id => readStore()?.readOutstandingRequest?.(id) ?? null,
+    hasOutstandingRequest: id => readStore()?.readOutstandingRequest?.(id) != null,
+    hasPermissionResponseClaim: id => readStore()?.hasPermissionResponseClaim?.(id) === true,
+    listOutstandingRequests: () => readStore()?.listOutstandingRequests?.() ?? [],
+    captureRequestApplication: (id, expected) => readStore()?.captureRequestApplication?.(id, expected) ?? null,
+    readAppliedCompletion: completion => readStore()?.readAppliedCompletion?.(completion) ?? null,
+    completeRequest: completion => readStore()?.completeRequest?.(completion) ?? false,
+  } });
+  // Catalog hydration is shared with other callers. A Run can withdraw its
+  // own preparation without cancelling the underlying catalog work.
+  const preparing = new Map<string, () => void>();
 
-  type Pending = NonNullable<ReturnType<typeof pending.get>>;
-  const settle = (requestId: string, request: Pending, result: PermissionResult): void => {
-    if (pending.get(requestId) !== request) return;
-    pending.delete(requestId);
-    request.cleanup?.();
-    request.resolve(result);
-  };
-  const persistObserved = async (requestId: string, request: Pending, result: ObservedPermissionResult): Promise<boolean> => {
-    const store = args.getPermissionRequestStore?.();
-    const application = store?.captureRequestApplication?.(requestId);
-    if (!application || !store?.completeRequest || pending.get(requestId) !== request) return false;
-    const completion = { requestId, status: result.decision === 'abort' ? 'canceled' : result.decision,
-      decision: result.decision,
-      ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
-      ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
-      extraCompletedFields: { responseTarget: undefined }, applicationAcknowledged: application };
-    const persistence = Promise.resolve(store.completeRequest(completion)).then(saved => saved !== false);
-    request.observed = { result, persistence };
-    const retained = store.readAppliedCompletion?.(completion);
-    if (retained?.matches) void retained.acknowledgement.then(saved => { if (saved) settle(requestId, request, result); });
-    const saved = await persistence;
-    if (saved) settle(requestId, request, result);
-    return saved;
-  };
-
+  const toCompletion = (result: ObservedPermissionResult): PermissionRequestCoordinatorCompletedRequest => ({
+    status: result.decision === 'abort' ? 'canceled' : result.decision,
+    decision: result.decision,
+    ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
+    ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
+    extraCompletedFields: { responseTarget: undefined },
+  });
   const settleObservedDecision: ProviderEnforcedPermissionHandler['settleObservedDecision'] = async observed => {
-    const request = pending.get(observed.requestId);
-    const context = request?.context;
-    if (!request || !context || request.observed
-      || (!context.nativeChoices && !isHostOccurrenceQuestion(request.toolName ?? '', context))
-      || !observed.source.trim() || observed.source.trim() !== context.source?.trim()
-      || !permissionRequestOwnersEqual(normalizePermissionRequestOwner(context.owner), normalizePermissionRequestOwner(observed.owner))) return false;
     const result: ObservedPermissionResult = { decision: observed.decision,
       ...(observed.answers === undefined ? {} : { answers: observed.answers }),
       ...(observed.answerDetails === undefined ? {} : { answerDetails: observed.answerDetails }) };
-    if (request.application) {
-      request.observed = { result };
-      try { const applied = await request.application; if (applied !== false && applied !== null) return true; } catch { /* Native observation remains authoritative after refusal. */ }
-      return await (request.observed.persistence ?? Promise.resolve(false));
-    }
-    return await persistObserved(observed.requestId, request, result);
+    return coordinator.observePublishedResponse({ ...observed, completion: { result, completedRequest: toCompletion(result) } });
   };
-
-  const respondToPermissionRequest: ExecutionRunPermissionResponder = (toolCallId, response) => {
-    const request = pending.get(toolCallId) ?? null;
-    const legacy = typeof response === 'boolean';
-    if (!request || request.preparing) return legacy ? false : null;
-    let accepted: PermissionResult;
-    if (request.context?.nativeChoices) {
-      const native = !legacy && resolveNativePermissionChoice(request.context.nativeChoices, response.nativeChoice);
-      if (!native) return legacy ? false : null;
-      accepted = native.result;
-      if (request.readCurrentDecision()?.decision === 'denied'
-        && accepted.decision !== 'denied' && accepted.decision !== 'abort') return null;
-    } else {
-      accepted = legacy ? { decision: response ? 'approved' : 'denied' } : response;
-      if (request.readCurrentDecision()?.decision === 'denied') accepted = { decision: 'denied' };
-    }
-    if (legacy && !request.context?.acknowledgeDecisionApplication) {
-      pending.delete(toolCallId);
-      request.cleanup?.();
-      request.resolve(accepted);
-      return true;
-    }
-    request.preparing = true;
-    const application = Promise.resolve().then(async () => {
-      try {
-        try {
-          await request.context?.acknowledgeDecisionApplication?.(accepted);
-        } catch (error) {
-          if (request.observed && !request.observed.persistence) await persistObserved(toolCallId, request, request.observed.result);
-          throw error;
-        }
-        if (request.observed) {
-          if (request.observed.persistence) {
-            return await request.observed.persistence && observedPermissionResultMatches(accepted, request.observed.result)
-              ? legacy ? true : accepted : legacy ? false : null;
-          }
-          if (!observedPermissionResultMatches(accepted, request.observed.result)) {
-            await persistObserved(toolCallId, request, request.observed.result);
-            return legacy ? false : null;
-          }
-        }
-        if (pending.get(toolCallId) !== request) return legacy ? false : null;
-        pending.delete(toolCallId);
-        request.cleanup?.();
-        request.resolve(accepted);
-        return legacy ? true : accepted;
-      } finally {
-        if (pending.get(toolCallId) === request) {
-          request.preparing = false;
-          if (request.application === application) delete request.application;
-        }
-      }
-    });
-    request.application = application;
-    return application;
+  const respondToPermissionRequest: ExecutionRunPermissionResponder = (requestId, response) => {
+    const applied = coordinator.applyPublishedResponse(requestId, response, toCompletion);
+    if (typeof response !== 'boolean') return applied;
+    return applied instanceof Promise ? applied.then(result => result !== null) : applied !== null;
   };
 
   const policy = prepareRunToolPolicy(args);
@@ -194,16 +128,14 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
       const catalogPreparation = prepareMcpToolCatalog({ toolName, context: context?.mcpToolPolicy
         ? context.mcpToolPolicy.readContext() : args.getMcpToolContext?.() });
       if (catalogPreparation) {
-        let cancelled = false;
-        const cancellation = new Promise<void>(resolve => {
-          pending.set(toolCallId, { preparing: true, readCurrentDecision: () => null,
-            resolve: () => { cancelled = true; resolve(); } });
-        });
-        const request = pending.get(toolCallId);
-        // Cancellation owns this waiter, never the shared catalog hydration.
-        await Promise.race([catalogPreparation, cancellation]);
-        if (cancelled || pending.get(toolCallId) !== request) return { decision: 'denied' };
-        pending.delete(toolCallId);
+        const previous = preparing.get(toolCallId);
+        let cancel!: () => void;
+        const cancellation = new Promise<false>(resolve => { cancel = () => resolve(false); });
+        const withdraw = () => { previous?.(); cancel(); };
+        preparing.set(toolCallId, withdraw);
+        const hydrated = await Promise.race([catalogPreparation.then(() => true), cancellation]);
+        if (preparing.get(toolCallId) === withdraw) preparing.delete(toolCallId);
+        if (!hydrated || context?.signal?.aborted) return { decision: 'denied' };
       }
       const facts = readFacts(toolName, context);
       const immediate = readImmediate(toolName, input, context, facts);
@@ -219,51 +151,53 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
         );
         throw error;
       }
-      const pendingDecision = new Promise<PermissionResult>((resolve) => {
-        const onAbort = () => {
-          const request = pending.get(toolCallId);
-          if (!request) return;
-          pending.delete(toolCallId);
-          request.cleanup?.();
-          resolve({ decision: 'denied' });
-        };
-        pending.set(toolCallId, { resolve, context, toolName,
-          readCurrentDecision: () => readImmediate(toolName, input, context),
-          cleanup: () => context?.signal?.removeEventListener('abort', onAbort) });
-        context?.signal?.addEventListener('abort', onAbort, { once: true });
-      });
+      const request: PermissionRequestCoordinatorRequest = {
+        requestId: toolCallId,
+        toolName,
+        toolInput: input,
+        ...resolveStructuredQuestionRequestMetadata({ toolName, source: context?.source,
+          nativeChoices: context?.nativeChoices }),
+        ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
+        ...(context?.source ? { source: context.source } : {}),
+        ...(context?.owner ? { owner: context.owner } : {}),
+        ...(context?.lifetime ? { lifetime: context.lifetime } : {}),
+        ...(facts.mcpTool ? { mcpTool: facts.mcpTool } : {}),
+        ...(context?.turnId ? { turnId: context.turnId } : {}),
+      };
       try {
-        await args.publishPendingRequest({
-          requestId: toolCallId,
-          toolName,
-          toolInput: input,
-          ...resolveStructuredQuestionRequestMetadata({ toolName, source: context?.source,
-            nativeChoices: context?.nativeChoices }),
-          ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
-          ...(context?.source ? { source: context.source } : {}),
-          ...(context?.owner ? { owner: context.owner } : {}),
-          ...(context?.lifetime ? { lifetime: context.lifetime } : {}),
-          ...(facts.mcpTool ? { mcpTool: facts.mcpTool } : {}),
-          ...(context?.turnId ? { turnId: context.turnId } : {}),
+        return await coordinator.requestDecision(args.decoratePendingRequest?.(request) ?? request, {
+          signal: context?.signal,
+          publishedResponse: {
+            acknowledge: context?.acknowledgeDecisionApplication,
+            canObserve: (source, owner) => !!(context?.nativeChoices || isHostOccurrenceQuestion(toolName, context))
+              && !!source.trim() && source.trim() === context?.source?.trim()
+              && permissionRequestOwnersEqual(normalizePermissionRequestOwner(context?.owner), normalizePermissionRequestOwner(owner)),
+            resolve: (response, nativeChoices) => {
+              const denied = readImmediate(toolName, input, context)?.decision === 'denied';
+              if (!nativeChoices) {
+                return denied ? { decision: 'denied' } : typeof response === 'boolean'
+                  ? { decision: response ? 'approved' : 'denied' } : response;
+              }
+              const selected = typeof response !== 'boolean' && resolveNativePermissionChoice(nativeChoices, response.nativeChoice);
+              if (!selected || (denied && selected.result.decision !== 'denied' && selected.result.decision !== 'abort')) return null;
+              return selected.result;
+            },
+          },
         });
       } catch (error) {
-        pending.get(toolCallId)?.cleanup?.();
-        pending.delete(toolCallId);
+        if (error instanceof PermissionRequestAbortError) return { decision: 'denied' };
         throw error;
       }
-      return await pendingDecision;
     },
-    async abortPendingRequestAndFlush(toolCallId) {
-      const request = pending.get(toolCallId);
-      if (!request) return;
-      pending.delete(toolCallId);
-      request.cleanup?.();
-      request.resolve({ decision: 'denied' });
+    async abortPendingRequestAndFlush(toolCallId, reason) {
+      preparing.get(toolCallId)?.();
+      preparing.delete(toolCallId);
+      coordinator.cancelRequest(toolCallId, reason);
     },
-    async abortPendingRequestsAndFlush() {
-      const requests = [...pending.values()];
-      pending.clear();
-      for (const request of requests) { request.cleanup?.(); request.resolve({ decision: 'denied' }); }
+    async abortPendingRequestsAndFlush(reason) {
+      for (const cancel of preparing.values()) cancel();
+      preparing.clear();
+      coordinator.cancelPendingWaiters(reason);
     },
   };
 }

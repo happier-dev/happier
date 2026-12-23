@@ -22,7 +22,7 @@ import type {
   AgentRuntimeFactory,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { AgentSessionRuntimeEventSchema, createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentSessionRuntimeEventSchema, createExecutionRunHostBackendFromConversationRuntime, readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createAgentLaunchObserver, type AgentLaunchObserverBoundaries } from '@happier-dev/plugin-sdk/testing';
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -2686,7 +2686,8 @@ describe('createPublicAcpSession', () => {
         : agent === 'gemini' ? await createGeminiAgentRuntime({} as Parameters<typeof createGeminiAgentRuntime>[0])
         : await createHostDeclarativeAcpAgentRuntimeFactory({ ...fixture.options, definition: { mcp: { policy: 'pass_through' } } },
           { executionRunContextV1: true })({} as Parameters<typeof createCodexAgentRuntime>[0]);
-      const factory = runtime.sessions!.executionRunContextV1!;
+      const factory = readAgentExecutionRunConversationFactory(runtime.sessions);
+      if (!factory) throw new Error(`Missing Run conversation opener for ${pluginId}`);
       const unavailableServices = createUnavailablePluginServices();
       const runHelp: ExecService['run'] = async () => ({
         termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
@@ -2845,8 +2846,8 @@ describe('createPublicAcpSession', () => {
           } satisfies typeof unavailable.settings,
         };
         const runtime = await factory({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: localId }, signal });
-        const open = runtime.sessions?.executionRunContextV1;
-        if (!open) throw new Error(`Missing detached conversation for ${pluginId}`);
+        const open = readAgentExecutionRunConversationFactory(runtime.sessions);
+        if (!open) throw new Error(`Missing Run conversation opener for ${pluginId}`);
         const runContexts: Array<ReturnType<typeof createAcpExecutionRunRuntimeContextFixture>> = [];
         try {
           const observations = new Map<string, { turn: number; input: string }>();
@@ -4965,9 +4966,8 @@ describe('createPublicAcpSession', () => {
       } };
       const unavailableServices = createUnavailablePluginServices();
       const services = { ...unavailableServices, exec: { ...unavailableServices.exec, run: runHelp, readEnvironment: () => ({}) } };
-      if (!factory.sessions?.executionRunContextV1) throw new Error('Expected Gemini native Session and Run');
       const sessions = factory.sessions;
-      const runs = factory.sessions.executionRunContextV1;
+      if (!sessions) throw new Error('Expected Gemini native Session');
       const opened = await (async () => {
         if (scope === 'session') {
           const agent = PluginAgentContributionV2Schema.parse(GEMINI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'gemini'));
@@ -4979,6 +4979,8 @@ describe('createPublicAcpSession', () => {
             return { native: session, session, disposeContext: () => contextFixture.dispose() };
           } catch (error) { await contextFixture.dispose(); throw error; }
         }
+        const runs = readAgentExecutionRunConversationFactory(sessions);
+        if (!runs) throw new Error('Expected Gemini native Run');
         const contextFixture = createAcpExecutionRunRuntimeContextFixture({ pluginId: 'happier.agent.gemini', agentId: 'gemini',
           executionRunId: 'gemini-failure', directory: dir, signal, services, protocols });
         try {

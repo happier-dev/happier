@@ -1,0 +1,128 @@
+import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type {
+    AgentExecutionRunConversationEventV1,
+    AgentExecutionRunConversationRuntimeV1,
+    AgentExecutionRunConversationSendOptionsV1,
+    AgentSessionInput,
+    AgentSessionRuntime,
+    AgentSessionSendResult,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { logger } from '@/ui/logger';
+
+export function createNativeAgentRunConversation(params: Readonly<{
+    runId: string;
+    providerConversationId?: string;
+    signal: AbortSignal;
+    runtime: AgentExecutionRunConversationRuntimeV1;
+    publish(event: AgentExecutionRunConversationEventV1, runtimeEndedDuringTurn?: boolean): void;
+}>) {
+    const { runId, runtime, signal } = params;
+    let sequence = 0;
+    let runtimeEndedDuringTurn = false;
+    type InputDispatch = {
+        options: AgentExecutionRunConversationSendOptionsV1;
+        result?: AgentSessionSendResult;
+    };
+    let dispatch: InputDispatch | null = null;
+    const session: AgentSessionRuntime = {
+        watch(listener) {
+            return runtime.watch(event => {
+                if (event.kind === 'runtime-ended') {
+                    runtimeEndedDuringTurn = operations.readActiveTurnAdmissionWitness?.() != null;
+                }
+                // The old SDK wire format calls its event routing key sessionId.
+                // This stream has only a conversation identity scoped to this port.
+                const { emittedAtMs = Date.now(), ...evidence } = event;
+                if (evidence.kind === 'turn-complete') {
+                    const { lengthStop: _lengthStop, ...completion } = evidence;
+                    listener({ ...completion, emittedAtMs, sessionId: runId, sequence: sequence++ });
+                } else {
+                    listener({ ...evidence, emittedAtMs, sessionId: runId, sequence: sequence++ });
+                }
+            });
+        },
+        async send(request) {
+            const attempt = dispatch;
+            if (!attempt) throw new Error('Native Run input has no admitted dispatch');
+            const result = await runtime.send(request, { ...attempt.options, localInputId: request.inputIds[0] });
+            const outcome: AgentSessionSendResult = result.status === 'admitted' ? { status: result.status } : {
+                status: result.status,
+                diagnostic: result.diagnostic ?? { code: 'agent_execution_run_input_rejected', severity: 'error' },
+                retryable: false,
+            };
+            attempt.result = outcome;
+            return outcome;
+        },
+        dispose: () => runtime.dispose(),
+    };
+    const cancel = runtime.cancel?.bind(runtime);
+    const { operations } = createNativeAgentSessionOperations({
+        host: {
+            logger,
+            classifyRuntimeIssue: event => classifyPrimarySessionRuntimeIssue({
+                cause: 'session_error', error: event.diagnostic, occurredAt: event.emittedAtMs,
+            }),
+        },
+        session,
+        expectedSessionId: runId,
+        expectedProviderSessionId: params.providerConversationId,
+        conversation: {
+            signal,
+            delivery: ['newTurn'],
+            cancellation: cancel ? {
+                declared: true,
+                async cancel(request) {
+                    const result = await cancel(request, { signal });
+                    return result.status === 'requested'
+                        ? { status: result.status, turnId: result.turnId ?? request.turnId }
+                        : { status: result.status, ...(result.diagnostic ? { diagnostic: result.diagnostic } : {}) };
+                },
+            } : { declared: false },
+        },
+        interactionLifecycle: {
+            onTurnTerminal(event) {
+                // Recovery consumes the classified provider evidence before public
+                // session transcript projection removes host-private facts.
+                params.publish(event);
+            },
+        },
+    });
+    operations.subscribeRuntimeEvents(event => {
+        if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') return;
+        params.publish(event, event.kind === 'runtime-ended' && runtimeEndedDuringTurn);
+    });
+
+    return {
+        readActiveTurnAdmissionWitness: operations.readActiveTurnAdmissionWitness,
+        async send(input: AgentSessionInput, meta: RuntimeTurnPromptMeta, options: AgentExecutionRunConversationSendOptionsV1): Promise<AgentSessionSendResult> {
+            if (dispatch || !operations.canStartNewTurn?.()) return {
+                status: 'unavailable', diagnostic: { code: 'agent_runtime_turn_already_active', severity: 'warning' }, retryable: true,
+            };
+            const attempt: InputDispatch = { options };
+            dispatch = attempt;
+            try {
+                await operations.sendTurnPrompt(input.text, {
+                    ...meta,
+                    ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
+                    ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                });
+                return { status: 'admitted' };
+            } catch (error) {
+                if (attempt.result && attempt.result.status !== 'admitted') return attempt.result;
+                throw error;
+            } finally {
+                dispatch = null;
+            }
+        },
+        async cancel(inputIds?: readonly string[]): Promise<boolean> {
+            const witness = operations.readActiveTurnAdmissionWitness?.();
+            if (!witness || (inputIds && (inputIds.length !== 1 || inputIds[0] !== witness.inputId))) return false;
+            await operations.cancelTurn();
+            return true;
+        },
+        dispose: () => operations.resetOrDisposeRuntime('runtime_recovery'),
+    };
+}

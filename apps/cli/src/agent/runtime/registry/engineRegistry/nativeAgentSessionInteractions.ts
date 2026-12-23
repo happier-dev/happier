@@ -334,8 +334,8 @@ async function presentBoundPermissionRequest(
     });
 }
 
-function createNativeCurrentSessionInteractionOwner(
-    params: NativeAgentSessionInteractionParams,
+function createNativeCurrentInteractionOwner(
+    params: NativeAgentSessionInteractionParams | NativeAgentExecutionRunInteractionParams,
 ): CurrentSessionInteractionOwner {
     const deadline = readInteractionDeadlineMs(params);
     const signal = params.signal;
@@ -344,94 +344,34 @@ function createNativeCurrentSessionInteractionOwner(
     if (!deadline.ok || !signal || !isCurrent || !permissionHandler) {
         return createUnavailableCurrentSessionInteractionOwner();
     }
-    return createCurrentSessionInteractionOwner({
-        sessionId: params.sessionId,
-        sessionSignal: signal,
+    const binding = {
         isOccurrenceCurrent: isCurrent,
         deadlineMs: deadline.deadlineMs,
         propagatePresentationError: isWorkflowInteractionCapacityError,
-        present: async (request, options) => await presentBoundPermissionRequest({
+        present: ((request, options) => presentBoundPermissionRequest({
             permissionHandler,
             request,
             signal: options.signal,
             applyPermissionModeIntent: params.applyPermissionModeIntent,
-            ...(options.presentationContext === undefined
-                ? {}
-                : {
-                    ...options.presentationContext as NativePermissionPresentationContext,
-                }),
-        }),
-    });
+            ...options.presentationContext as NativePermissionPresentationContext | undefined,
+        })) satisfies Parameters<typeof createCurrentSessionInteractionOwner>[0]['present'],
+    };
+    return 'executionRunId' in params
+        ? createCurrentExecutionRunInteractionOwner({
+            ...binding, executionRunId: params.executionRunId, executionRunSignal: signal,
+        })
+        : createCurrentSessionInteractionOwner({
+            ...binding, sessionId: params.sessionId, sessionSignal: signal,
+        });
 }
 
-function createNativeCurrentExecutionRunInteractionOwner(
-    params: NativeAgentExecutionRunInteractionParams,
-): CurrentSessionInteractionOwner {
-    const deadline = readInteractionDeadlineMs(params);
-    const signal = params.signal;
-    const isCurrent = params.isCurrent;
-    const permissionHandler = readPermissionHandler(params);
-    if (!deadline.ok || !signal || !isCurrent || !permissionHandler) {
-        return createUnavailableCurrentSessionInteractionOwner();
-    }
-    return createCurrentExecutionRunInteractionOwner({
-        executionRunId: params.executionRunId,
-        executionRunSignal: signal,
-        isOccurrenceCurrent: isCurrent,
-        deadlineMs: deadline.deadlineMs,
-        propagatePresentationError: isWorkflowInteractionCapacityError,
-        present: async (request, options) => await presentBoundPermissionRequest({
-            permissionHandler,
-            request,
-            signal: options.signal,
-            applyPermissionModeIntent: params.applyPermissionModeIntent,
-            ...(options.presentationContext === undefined
-                ? {}
-                : {
-                    ...options.presentationContext as NativePermissionPresentationContext,
-                }),
-        }),
-    });
-}
-
-/** Thin adapter only: canonical normalization, currentness, timing, and settlement stay above it. */
-class NativeAgentCurrentSessionInteractionAdapter implements PluginCurrentSessionInteractionsService {
+/** The interaction owner binds the response target and owns settlement. */
+class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionInteractionsService {
     private readonly owner: CurrentSessionInteractionOwner;
     private readonly requester: InteractionTransientRequesterV1;
 
-    constructor(private readonly params: NativeAgentSessionInteractionParams) {
-        this.owner = createNativeCurrentSessionInteractionOwner(params);
-        this.requester = defaultRequester(params);
-    }
-
-    request(request: PluginSessionApprovalRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionApprovalResult>;
-    request(request: PluginSessionQuestionsRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionQuestionsResult>;
-    request(request: PluginSessionConfirmationRequest, options?: HostSessionInteractionOptions): Promise<PluginSessionConfirmationResult>;
-    async request(
-        request: PluginSessionApprovalRequest | PluginSessionQuestionsRequest | PluginSessionConfirmationRequest,
-        options?: HostSessionInteractionOptions,
-    ): Promise<InteractionResult> {
-        const result = await this.owner.request(request, {
-            requester: options?.requester ?? this.requester,
-            ...(options?.signal ? { signal: options.signal } : {}),
-            ...(options?.permissionContext === undefined && options?.buildNativeChoices === undefined
-                ? {}
-                : { presentationContext: Object.freeze({
-                    ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
-                    ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
-                }) }),
-        }) as InteractionResult;
-        if (result.status === 'unavailable') this.params.onUnavailable?.();
-        return result;
-    }
-}
-
-class NativeAgentCurrentExecutionRunInteractionAdapter implements PluginCurrentSessionInteractionsService {
-    private readonly owner: CurrentSessionInteractionOwner;
-    private readonly requester: InteractionTransientRequesterV1;
-
-    constructor(private readonly params: NativeAgentExecutionRunInteractionParams) {
-        this.owner = createNativeCurrentExecutionRunInteractionOwner(params);
+    constructor(private readonly params: NativeAgentSessionInteractionParams | NativeAgentExecutionRunInteractionParams) {
+        this.owner = createNativeCurrentInteractionOwner(params);
         this.requester = defaultRequester(params);
     }
 
@@ -461,7 +401,7 @@ export function createNativeAgentCurrentSessionUiServices(
     params: NativeAgentSessionInteractionParams,
 ): HostCurrentSessionUiServices {
     return Object.freeze({
-        interactions: Object.freeze(new NativeAgentCurrentSessionInteractionAdapter(params)),
+        interactions: Object.freeze(new NativeAgentCurrentInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
     });
 }
@@ -471,7 +411,7 @@ export function createNativeAgentCurrentExecutionRunUiServices(
     params: NativeAgentExecutionRunInteractionParams,
 ): HostCurrentSessionUiServices {
     return Object.freeze({
-        interactions: Object.freeze(new NativeAgentCurrentExecutionRunInteractionAdapter(params)),
+        interactions: Object.freeze(new NativeAgentCurrentInteractionAdapter(params)),
         ...(params.presentation ? { presentation: params.presentation } : {}),
     });
 }

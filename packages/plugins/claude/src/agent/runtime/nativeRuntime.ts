@@ -453,6 +453,33 @@ function sendFailure(
   };
 }
 
+function finishClaudeProviderInput(
+  request: Parameters<AgentSessionRuntime['send']>[0],
+  outcome: ClaudeRuntimePromptSubmissionOutcome,
+  emit: (event: NativeSessionEventInput) => void,
+  replay: () => void,
+): Awaited<ReturnType<AgentSessionRuntime['send']>> {
+  if (outcome.kind === 'accepted') {
+    publishAgentSessionInputCustody(request, { kind: 'accepted' }, emit, replay);
+    return { status: 'admitted' };
+  }
+  if (outcome.kind === 'custody_observed') {
+    replay();
+    return { status: 'admitted' };
+  }
+  if (outcome.kind === 'rejected_before_effect') {
+    const failure = sendFailure(
+      outcome.code === 'claude_image_input_unsupported' ? 'unsupported' : 'rejected',
+      outcome.reason, outcome.retryable ?? true, outcome.code, outcome,
+    );
+    publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit, replay);
+    return failure;
+  }
+  const failure = sendFailure('unavailable', outcome.reason, undefined, undefined, outcome);
+  publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
+  return failure;
+}
+
 function acceptsClaudeImageInput(
   operations: ClaudeNativeSessionOperations,
   inputFiles: AgentSessionRuntimeContext['session']['services']['inputFiles'],
@@ -971,24 +998,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ? { status: 'admitted' }
           : terminalPromptDelivery.decision.failure;
       }
-      if (submissionOutcome.kind === 'accepted') {
-        if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
-        publishAgentSessionInputCustody(nativeRequest, { kind: 'accepted' }, emit, replay);
-        return { status: 'admitted' };
-      } else if (submissionOutcome.kind === 'rejected_before_effect') {
-        if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
-        const retryable = submissionOutcome.retryable ?? true;
-        const failure = sendFailure(submissionOutcome.code === 'claude_image_input_unsupported' ? 'unsupported' : 'rejected', submissionOutcome.reason, retryable, submissionOutcome.code, submissionOutcome);
-        publishAgentSessionInputCustody(nativeRequest, { kind: 'rejected', ...failure }, emit, replay);
-        return failure;
-      } else if (submissionOutcome.kind === 'effect_may_have_occurred') {
-        if (terminalPromptDelivery) clearTerminalPromptDelivery(terminalPromptDelivery);
-        const failure = sendFailure('unavailable', submissionOutcome.reason, undefined, undefined, submissionOutcome);
-        publishAgentSessionInputCustody(nativeRequest, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
-        return failure;
-      }
-      replay();
-      return { status: 'admitted' };
+      if (terminalPromptDelivery && submissionOutcome.kind !== 'custody_observed') clearTerminalPromptDelivery(terminalPromptDelivery);
+      return finishClaudeProviderInput(nativeRequest, submissionOutcome, emit, replay);
     },
     async cancel(cancelRequest) {
       try {
@@ -1241,12 +1252,19 @@ function createClaudeExecutionRunConversationFromOperations(
 ): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0]>();
   let disposed = false;
+  let bufferedEvents: AgentSessionPreAdmissionBuffer<AgentExecutionRunConversationEventV1> | null = null;
+  const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
+    const observed = Object.freeze({ ...event, emittedAtMs });
+    for (const listener of listeners) listener(observed);
+  });
   const unsubscribe = operations.subscribeProviderEvents((providerEvent) => {
     if (disposed) return;
-    const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
+    const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed'
+      ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId)
+      : undefined);
     if (!mapped) return;
-    const event = Object.freeze({ ...mapped, emittedAtMs: providerEvent.emittedAtMs });
-    for (const listener of listeners) listener(event);
+    if (bufferedEvents) bufferedEvents.admit({ ...mapped, emittedAtMs: providerEvent.emittedAtMs });
+    else emit(mapped, providerEvent.emittedAtMs);
   });
   return {
     async send(request, options) {
@@ -1264,25 +1282,28 @@ function createClaudeExecutionRunConversationFromOperations(
             'execution_run_permission_intent_rejected', error);
         }
       }
+      bufferedEvents = createAgentSessionPreAdmissionBuffer({
+        turnId: request.delivery.turnId,
+        readEvent: event => event,
+      });
+      const releaseBufferedEvents = () => {
+        const replay = prepareReplay(bufferedEvents, event => emit(event, event.emittedAtMs));
+        bufferedEvents = null;
+        return replay;
+      };
+      let outcome: ClaudeRuntimePromptSubmissionOutcome;
       try {
-        const outcome = await submitClaudeProviderInput(operations, request);
-        if (outcome.kind === 'accepted' || outcome.kind === 'custody_observed') {
-          return { status: 'admitted' };
-        }
-        return sendFailure(
-          outcome.kind === 'rejected_before_effect' ? 'rejected' : 'unavailable',
-          outcome.reason,
-          outcome.kind === 'rejected_before_effect' ? outcome.retryable ?? true : false,
-          outcome.kind === 'rejected_before_effect' ? outcome.code : undefined,
-          outcome,
-        );
+        outcome = await submitClaudeProviderInput(operations, request);
       } catch (error) {
-        return sendFailure(
-          'unavailable',
-          error instanceof Error ? error.message : String(error),
+        const replay = releaseBufferedEvents();
+        const failure = sendFailure(
+          'unavailable', error instanceof Error ? error.message : String(error),
           undefined, undefined, error,
         );
+        publishAgentSessionInputCustody(request, { kind: 'unknown', diagnostic: failure.diagnostic }, emit, replay);
+        return failure;
       }
+      return finishClaudeProviderInput(request, outcome, emit, releaseBufferedEvents());
     },
     async cancel(request) {
       try {
@@ -1307,6 +1328,8 @@ function createClaudeExecutionRunConversationFromOperations(
     async dispose() {
       if (disposed) return;
       disposed = true;
+      bufferedEvents?.dispose();
+      bufferedEvents = null;
       unsubscribe();
       listeners.clear();
       await operations.disposeProviderSession('runtime_recovery');

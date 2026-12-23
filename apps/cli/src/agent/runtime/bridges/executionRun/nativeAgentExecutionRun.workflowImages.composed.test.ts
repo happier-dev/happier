@@ -1,5 +1,5 @@
 import { createServer, type Socket } from 'node:net';
-import { createAcpAgentRuntime, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpAgentRuntime, readAgentExecutionRunConversationFactory, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { expect, it, vi } from 'vitest';
 import { createClaudeAgentRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
@@ -105,7 +105,7 @@ async function deliverCapturedImage(agent: AgentUnderTest, settled: (turn: Reado
         controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
         directory: agent.cwd, machineId: 'machine', accountSettings: null });
     const host = createNativeAgentExecutionRunHostRuntime({
-        runtime: agent.runtime, executionRunContextV1: agent.runtime.sessions!.executionRunContextV1!, lease, supportsResume: false,
+        runtime: agent.runtime, executionRunContextV1: readAgentExecutionRunConversationFactory(agent.runtime.sessions), lease, supportsResume: false,
         services: Promise.resolve(Object.assign({}, createUnavailablePluginServices(), agent.services)),
         options: { cwd: agent.cwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'read-only', start,
             ...(agent.env ? { isolation: { env: { ...agent.env } } } : {}) },

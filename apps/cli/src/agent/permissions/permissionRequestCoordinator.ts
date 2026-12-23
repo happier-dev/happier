@@ -120,7 +120,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
         sidechainId?: string | null;
         permissionSuggestions?: readonly unknown[] | null;
         owner?: PermissionRequestOwner | null;
-    }>): void;
+    }>): void | Promise<void>;
     captureRequestApplication?(requestId: string, expected?: AgentStateOutstandingRequest): AgentStateRequestApplication | null;
     readAppliedCompletion?(params: AgentStateRequestCompletion): AppliedRequestCompletion | null;
     recoverAppliedCompletions?(): Promise<void>;
@@ -180,32 +180,45 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     readOutstandingRequest(requestId: string): AgentStateOutstandingRequest | null;
     readCompletedResponseTarget?(requestId: string): AgentStateResponseTargetDispatch | null;
     listOutstandingRequests(): readonly AgentStateOutstandingRequest[];
-    acquirePermissionResponseClaim(params: Readonly<{
+    acquirePermissionResponseClaim?(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<PermissionResponseClaimAcquisition> | PermissionResponseClaimAcquisition;
-    rejoinPermissionResponseClaim(params: Readonly<{
+    rejoinPermissionResponseClaim?(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<PermissionResponseClaimRejoin> | PermissionResponseClaimRejoin;
-    releasePermissionResponseClaim(params: Readonly<{
+    releasePermissionResponseClaim?(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<void> | void;
-    readCompletedPermissionResponseClaim(params: Readonly<{
+    readCompletedPermissionResponseClaim?(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement;
 }>;
 
-export type PermissionRequestCoordinatorOptions = Readonly<{
+type PublishedResponseApplication<TResult> = Readonly<{
+    resolve: (response: TResult | boolean, nativeChoices?: NativePermissionChoicesV1 | null) => TResult | null;
+    acknowledge?: (result: TResult) => Promise<void>;
+    canObserve?: (source: string, owner: PermissionRequestOwner) => boolean;
+}>;
+
+export type PermissionRequestCoordinatorOptions<TResult = never> = Readonly<{
     signal?: AbortSignal;
+    publishedResponse?: PublishedResponseApplication<TResult>;
+}>;
+
+type PermissionRequestCompletionParams<TResult> = Readonly<{
+    context: PermissionRequestCoordinatorContext;
+    completion: PermissionRequestCoordinatorCompletion<TResult>;
+    acknowledgeDecisionApplication?: (result: TResult) => Promise<void>;
 }>;
 
 type PendingPermissionWaiter<TResult> = {
     id: string;
     resolve: (result: TResult) => void;
-    reject: (error: Error) => void;
+    reject: (error: unknown) => void;
     signal?: AbortSignal;
     abortHandler?: () => void;
     aborted: boolean;
@@ -240,6 +253,7 @@ type PendingPermissionRequest<TResult> = {
      */
     withAdmittingSession: <R>(run: () => R) => R;
     waiters: Map<string, PendingPermissionWaiter<TResult>>;
+    publishedResponse?: PublishedResponseApplication<TResult>;
     cancelReason: string | null;
     completionPersistence: Promise<boolean> | null;
     observedCompletion?: Readonly<{
@@ -283,7 +297,7 @@ export class PermissionRequestCoordinator<TResult> {
 
     requestDecision(
         request: PermissionRequestCoordinatorRequest,
-        options?: PermissionRequestCoordinatorOptions,
+        options?: PermissionRequestCoordinatorOptions<TResult>,
     ): Promise<TResult> {
         this.pruneDetachedRecords();
 
@@ -317,6 +331,7 @@ export class PermissionRequestCoordinator<TResult> {
                 return Promise.reject(createPermissionRequestAbortError());
             }
             this.updateNativeChoices(entry, request);
+            entry.publishedResponse = options?.publishedResponse ?? entry.publishedResponse;
             entry.status = 'live';
             return this.attachWaiter(entry, options?.signal);
         }
@@ -340,6 +355,7 @@ export class PermissionRequestCoordinator<TResult> {
                 );
             }
             entry = createPendingRequestFromOutstanding<TResult>(outstanding, request.lifetime);
+            entry.publishedResponse = options?.publishedResponse;
             this.updateNativeChoices(entry, request);
             this.pendingRequests.set(request.requestId, entry);
             return this.attachWaiter(entry, options?.signal);
@@ -372,13 +388,14 @@ export class PermissionRequestCoordinator<TResult> {
             status: 'live',
             withAdmittingSession: bindToTranscriptSecretScope(runInPlace),
             waiters: new Map(),
+            publishedResponse: options?.publishedResponse,
             cancelReason: null,
             completionPersistence: null,
         };
 
         this.pendingRequests.set(request.requestId, entry);
         try {
-            this.store.publishRequest({
+            this.observePublication(entry, this.store.publishRequest({
                 requestId: entry.requestId,
                 toolName: entry.toolName,
                 ...(typeof entry.nativeChoices !== 'undefined' ? { nativeChoices: entry.nativeChoices } : {}),
@@ -398,7 +415,7 @@ export class PermissionRequestCoordinator<TResult> {
                 ...(typeof entry.sidechainId === 'string' ? { sidechainId: entry.sidechainId } : {}),
                 ...(typeof entry.permissionSuggestions !== 'undefined' ? { permissionSuggestions: entry.permissionSuggestions } : {}),
                 ...(entry.owner ? { owner: entry.owner } : {}),
-            });
+            }));
         } catch (error) {
             if (this.pendingRequests.get(request.requestId) === entry) this.pendingRequests.delete(request.requestId);
             throw error;
@@ -407,10 +424,19 @@ export class PermissionRequestCoordinator<TResult> {
         return this.attachWaiter(entry, options?.signal);
     }
 
+    private observePublication(entry: PendingPermissionRequest<TResult>, publication: void | Promise<void>): void {
+        void publication?.catch(error => {
+            if (this.pendingRequests.get(entry.requestId) !== entry) return;
+            this.pendingRequests.delete(entry.requestId);
+            for (const waiter of entry.waiters.values()) rejectWaiter(waiter, error);
+            entry.waiters.clear();
+        });
+    }
+
     private updateNativeChoices(entry: PendingPermissionRequest<TResult>, request: PermissionRequestCoordinatorRequest): void {
         if (request.nativeChoices === undefined || (deepEqual(entry.nativeChoices, request.nativeChoices)
             && deepEqual(entry.nativeChoiceAvailability, request.nativeChoiceAvailability))) return;
-        this.store.publishRequest({ ...request, createdAt: entry.createdAt });
+        this.observePublication(entry, this.store.publishRequest({ ...request, createdAt: entry.createdAt }));
         entry.nativeChoices = request.nativeChoices;
         entry.nativeChoiceAvailability = request.nativeChoiceAvailability;
     }
@@ -562,28 +588,29 @@ export class PermissionRequestCoordinator<TResult> {
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<PermissionResponseClaimAcquisition> {
-        return await this.store.acquirePermissionResponseClaim(params);
+        return await (this.store.acquirePermissionResponseClaim?.(params) ?? missingResponseClaimOwner());
     }
 
     async rejoinResponseClaim(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<PermissionResponseClaimRejoin> {
-        return await this.store.rejoinPermissionResponseClaim(params);
+        return await (this.store.rejoinPermissionResponseClaim?.(params) ?? missingResponseClaimOwner());
     }
 
     async releaseResponseClaim(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): Promise<void> {
-        await this.store.releasePermissionResponseClaim(params);
+        const release = this.store.releasePermissionResponseClaim ?? missingResponseClaimOwner();
+        await release.call(this.store, params);
     }
 
     readCompletedResponseClaim(params: Readonly<{
         requestId: string;
         claim: PermissionResponseClaim;
     }>): PermissionResponseClaimSettlement {
-        return this.store.readCompletedPermissionResponseClaim(params);
+        return (this.store.readCompletedPermissionResponseClaim?.(params) ?? missingResponseClaimOwner());
     }
 
     async handleResponse(params: Readonly<{
@@ -597,6 +624,18 @@ export class PermissionRequestCoordinator<TResult> {
             context,
             completion: params.buildCompletion(context),
         });
+    }
+
+    async observePublishedResponse(params: Readonly<{
+        requestId: string;
+        source: string;
+        owner: PermissionRequestOwner;
+        completion: PermissionRequestCoordinatorCompletion<TResult>;
+    }>): Promise<boolean> {
+        const entry = this.pendingRequests.get(params.requestId);
+        if (!entry?.publishedResponse?.canObserve?.(params.source, params.owner)) return false;
+        const context = this.getResponseContext(params.requestId);
+        return context !== null && this.completeObservedResponse({ context, completion: params.completion });
     }
 
     /** Native application is already observed, including while an app ACK awaits that fact. */
@@ -619,6 +658,9 @@ export class PermissionRequestCoordinator<TResult> {
             }
             return await (entry.observedCompletion?.persistence ?? Promise.resolve(false));
         }
+        // The Session may already hold the person's answer while the Run is
+        // still waiting for its dispatch. Only that answer can settle the card.
+        if (this.store.hasPermissionResponseClaim?.(context.requestId)) return false;
         return await this.persistObservedResponse(entry, context, completion);
     }
 
@@ -644,11 +686,35 @@ export class PermissionRequestCoordinator<TResult> {
         return saved;
     }
 
-    async completeResponse(params: Readonly<{
-        context: PermissionRequestCoordinatorContext;
-        completion: PermissionRequestCoordinatorCompletion<TResult>;
-        acknowledgeDecisionApplication?: (result: TResult) => Promise<void>;
-    }>): Promise<boolean> {
+    completeResponse(params: PermissionRequestCompletionParams<TResult>): Promise<boolean> {
+        return this.finishResponse(params);
+    }
+
+    /**
+     * The request store admitted an exact response target. Apply its answer to
+     * the provider and release the live waiters. The store writes the terminal
+     * row after this acknowledgement.
+     */
+    applyPublishedResponse(requestId: string, response: TResult | boolean,
+        toCompletion: (result: TResult) => PermissionRequestCoordinatorCompletedRequest): TResult | null | Promise<TResult | null> {
+        const entry = this.pendingRequests.get(requestId);
+        if (!entry?.publishedResponse || entry.waiters.size === 0 || entry.completionPersistence || entry.observedCompletion) return null;
+        const context = this.getResponseContext(requestId);
+        if (!context || this.pendingRequests.get(requestId) !== entry) return null;
+        const result = entry.publishedResponse.resolve(response, entry.nativeChoices);
+        if (result === null) return null;
+        const acknowledgeDecisionApplication = entry.publishedResponse.acknowledge;
+        if (!acknowledgeDecisionApplication) {
+            this.settleCompletedEntry(entry, result);
+            return result;
+        }
+        return this.finishResponse({
+            context, completion: { result, completedRequest: toCompletion(result) },
+            acknowledgeDecisionApplication,
+        }, false).then(applied => applied ? result : null);
+    }
+
+    private async finishResponse(params: PermissionRequestCompletionParams<TResult>, writeCompletion = true): Promise<boolean> {
         const { context, completion } = params;
         const entry = this.pendingRequests.get(context.requestId);
         if (entry) {
@@ -659,18 +725,18 @@ export class PermissionRequestCoordinator<TResult> {
             const completionPersistence = precedingPersistence.then(async () => {
                 // Application belongs to the same settlement admission as persistence.
                 // A stale app row must not apply a decision after cancellation has begun.
-                const retained = this.store.readAppliedCompletion?.({ requestId: entry.requestId,
-                    ...completion.completedRequest });
+                const retained = writeCompletion ? this.store.readAppliedCompletion?.({ requestId: entry.requestId,
+                    ...completion.completedRequest }) : null;
                 if (retained) {
                     if (!retained.matches) return false;
                     await this.store.recoverAppliedCompletions?.();
                     return await retained.acknowledgement;
                 }
                 if (entry.cancelReason || (completion.completedRequest.isCurrent && !completion.completedRequest.isCurrent())) return false;
-                const application = params.acknowledgeDecisionApplication
+                const application = writeCompletion && params.acknowledgeDecisionApplication
                     ? entry.withAdmittingSession(() => this.store.captureRequestApplication?.(entry.requestId,
                         completion.completedRequest.expectedQuestionOccurrence)) : null;
-                if (params.acknowledgeDecisionApplication && this.store.captureRequestApplication && !application) return false;
+                if (writeCompletion && params.acknowledgeDecisionApplication && this.store.captureRequestApplication && !application) return false;
                 if (params.acknowledgeDecisionApplication) {
                     try {
                         await params.acknowledgeDecisionApplication(completion.result);
@@ -691,6 +757,7 @@ export class PermissionRequestCoordinator<TResult> {
                         return false;
                     }
                 }
+                if (!writeCompletion) return this.pendingRequests.get(entry.requestId) === entry;
                 const persistence = entry.withAdmittingSession(() => this.store.completeRequest({
                     requestId: entry.requestId,
                     ...completion.completedRequest,
@@ -760,7 +827,7 @@ export class PermissionRequestCoordinator<TResult> {
             return true;
         }
 
-        if (!this.store.hasOutstandingRequest(context.requestId)) return false;
+        if (!writeCompletion || !this.store.hasOutstandingRequest(context.requestId)) return false;
 
         const retained = this.store.readAppliedCompletion?.({ requestId: context.requestId,
             ...completion.completedRequest });
@@ -834,6 +901,10 @@ export class PermissionRequestCoordinator<TResult> {
 
     }
 
+
+    cancelPendingWaiters(reason: string): void {
+        for (const requestId of this.pendingRequests.keys()) this.cancelRequest(requestId, reason);
+    }
 
     cancelRequest(requestId: string, reason: string): void {
         this.cachedDecisions.delete(requestId);
@@ -1120,6 +1191,7 @@ export class PermissionRequestCoordinator<TResult> {
             observedRetirement: true,
             decision: 'abort',
             reason: error.message,
+            ...(entry.publishedResponse ? { extraCompletedFields: { responseTarget: undefined } } : {}),
             fallback: {
                 toolName: entry.toolName,
                 ...(entry.mcpTool ? { mcpTool: entry.mcpTool } : {}),
@@ -1315,13 +1387,19 @@ function detachWaiter<TResult>(waiter: PendingPermissionWaiter<TResult>): void {
     waiter.signal.removeEventListener('abort', waiter.abortHandler);
 }
 
-function rejectWaiter<TResult>(waiter: PendingPermissionWaiter<TResult>, error: Error): void {
+function rejectWaiter<TResult>(waiter: PendingPermissionWaiter<TResult>, error: unknown): void {
     if (waiter.aborted) return;
     waiter.aborted = true;
     detachWaiter(waiter);
     waiter.reject(error);
 }
 
+function missingResponseClaimOwner(): never {
+    throw new Error('Permission response claim owner is unavailable');
+}
+
+export class PermissionRequestAbortError extends Error {}
+
 function createPermissionRequestAbortError(reason = 'Permission request aborted'): Error {
-    return new Error(reason);
+    return new PermissionRequestAbortError(reason);
 }

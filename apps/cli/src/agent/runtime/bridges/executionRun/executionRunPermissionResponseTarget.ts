@@ -19,7 +19,8 @@ export type ExecutionRunPermissionRequestStore = Readonly<
   & Partial<Pick<AgentStateRequestStore,
     'rebindPersistenceTargetFrom' | 'listOutstandingRequests' | 'readOutstandingRequest'
     | 'publishRequestAndWait' | 'completeRequest' | 'retireCompletedRequestsForTurn' | 'cancelRunQuestions'
-    | 'captureRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'>>
+    | 'captureRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'
+    | 'hasPermissionResponseClaim'>>
 >;
 
 /** Standalone detached requests belong to the live Run, with an exact response binding for each turn. */
@@ -41,6 +42,7 @@ export function observeExecutionRunPermissionStore(
   changed: () => void,
 ): ExecutionRunPermissionRequestStore {
   return {
+    ...(store.hasPermissionResponseClaim ? { hasPermissionResponseClaim: (id) => store.hasPermissionResponseClaim!(id) } : {}),
     ...(store.captureRequestApplication ? { captureRequestApplication: (id) => store.captureRequestApplication!(id) } : {}),
     ...(store.readAppliedCompletion ? { readAppliedCompletion: (params) => store.readAppliedCompletion!(params) } : {}),
     ...(store.recoverAppliedCompletions ? { recoverAppliedCompletions: () => store.recoverAppliedCompletions!() } : {}),
