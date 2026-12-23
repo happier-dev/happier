@@ -12,7 +12,7 @@ import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 import { designFramePlacements } from '../ui/editor/designWorkProjection.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 
-it.each(['image', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
+it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
     const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
     const unused = createDesignPackageAssetV1('image/png', Uint8Array.of(1, 2, 3));
@@ -26,8 +26,8 @@ it.each(['image', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neith
         sha256: computeSha256HexDigest(content), sizeBytes: content.length });
     const revision = { headerVersion: 1, bodyVersion: 2 };
     const ref = { serverId: 'home', artifactId: 'seed' };
-    const frameId = kind === 'image' ? 'checkout' : Object.keys(seed.frames)[0]!;
-    const wantsImage = kind === 'image' || kind === 'both' || kind === 'missing';
+    const frameId = kind === 'image' || kind === 'image-src' ? 'checkout' : Object.keys(seed.frames)[0]!;
+    const wantsImage = kind === 'image' || kind === 'image-src' || kind === 'both' || kind === 'missing';
     const wantsFont = kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
     const expectedIds = [...(wantsImage ? [image.assetId] : []), ...(wantsFont ? [font.assetId] : [])];
     const reads: unknown[] = [];
@@ -55,7 +55,7 @@ it.each(['image', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neith
     const family = kind === 'font-token' || kind === 'font-token-mixed-style'
         ? 'var(--sc-panel-font)' : '&quot;Brand Face&quot;';
     const extraStyle = kind === 'font-token-mixed-style' ? '; -webkit-font-smoothing: antialiased' : '';
-    const html = `<section${wantsFont ? ` style="font-family: ${family}${extraStyle}"` : ''}>Hello${wantsImage ? `<img data-design-asset-id="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
+    const html = `<section${wantsFont ? ` style="font-family: ${family}${extraStyle}"` : ''}>Hello${wantsImage ? `<img ${kind === 'image-src' ? 'src' : 'data-design-asset-id'}="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
     const seedResult = await designActions[DESIGN_ACTION_IDS.read].run({ ref, revision }, context);
     expect(seedResult).toMatchObject({ breakpoints: [1024, 390],
         breakpointProjection: { breakpoints: [1024], personalBreakpoints: [390] } });

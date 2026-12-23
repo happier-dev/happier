@@ -288,6 +288,7 @@ const repoFrameAttribute = 'data-design-repo-frame';
 const repoTextPrefix = 'design-text:';
 const layerIdAttribute = 'data-node-id';
 const assetBindingAttribute = 'data-design-asset-id';
+const packagedAssetId = /^asset-[0-9a-f]{64}$/u;
 const layerMetadataAttribute = 'data-design-repo-node';
 const repoLayerMetadata = z.strictObject({
     namespace: z.enum(['html', 'svg']).optional(),
@@ -456,7 +457,9 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                     if (name === 'style' || (repo && name === layerIdAttribute)) continue;
                     if (svgIssue && tag === 'svg' && (name === 'xmlns' || name === 'xmlns:xlink')) continue;
                     if (repoDocument && name === layerMetadataAttribute) continue;
-                    if (repo && name === assetBindingAttribute) {
+                    // Models often write a supplied asset id as the image's src, where it could never load.
+                    const boundSource = childNamespace === 'html' && tag === 'img' && name === 'src' && packagedAssetId.test(value);
+                    if (repo && (name === assetBindingAttribute || boundSource)) {
                         if (childNamespace === 'html' && tag === 'img' && z.safeParse(designId, value).success) assetId = value;
                         else report(node, 'Invalid image asset binding.');
                         continue;
