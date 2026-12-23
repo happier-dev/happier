@@ -5,6 +5,7 @@ import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import type { BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
+import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
@@ -20,25 +21,33 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import type { VoiceBrowserStep, VoiceBrowserWork, VoiceBrowserWorkState } from '@/voice/visual/voiceBrowserWork';
 
+import { VoiceBrowserStepApproval } from './VoiceBrowserStepApproval';
 import { useVoiceBrowserWork } from './useVoiceBrowserWork';
 
 /** The latest steps that fit beside the call; the page itself shows everything that was filled. */
 const SHOWN_STEPS = 4;
 const TESTID = 'voice-browser-work';
 
+const isOpen = (step: VoiceBrowserStep): boolean => step.status === 'running' || step.status === 'asked';
+const findAsked = (state: VoiceBrowserWorkState) => state.phase === 'working' ? state.steps.find(step => step.status === 'asked') : undefined;
+
 export function describeVoiceBrowserStep(step: VoiceBrowserStep): string {
+    // Asked: the shared approval title, which also says what it would enter.
+    const asked = step.status === 'asked' ? presentActionApproval({ actionId: step.actionId, actionArgs: step.input }).title : null;
+    if (asked) return asked;
     const reference = resolveTranscriptBrowserActionReference({
-        toolName: step.actionId, state: step.status === 'running' ? 'running' : step.status === 'done' ? 'completed' : 'error',
+        toolName: step.actionId, state: isOpen(step) ? 'running' : step.status === 'done' ? 'completed' : 'error',
         input: step.input, result: null,
     });
     return reference
-        ? describeBrowserAction(reference, step.status === 'running' ? 'pending' : step.status === 'done' ? 'completed' : 'failed')
+        ? describeBrowserAction(reference, isOpen(step) ? 'pending' : step.status === 'done' ? 'completed' : 'failed')
         : t('voicePresence.browserWork.working');
 }
 
 /** The state in words, for the card's title and for the one Voice live region. */
 export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): string {
     if (state.hold === 'taken') return t('browserPresence.youHaveControl');
+    if (findAsked(state)) return t('voicePresence.captions.needsYou');
     if (state.hold === 'paused') return t('voicePresence.browserWork.paused');
     switch (state.phase) {
         case 'working': return t('voicePresence.browserWork.working');
@@ -55,7 +64,8 @@ export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): stri
 export function resolveVoiceBrowserWorkAnnouncement(state: VoiceBrowserWorkState | null): string | null {
     if (!state) return null;
     const { review } = state;
-    const lines = review ? [...(review.changed ? [t('voicePresence.browserWork.changed')] : []),
+    const asked = findAsked(state);
+    const lines = asked ? [describeVoiceBrowserStep(asked)] : review ? [...(review.changed ? [t('voicePresence.browserWork.changed')] : []),
         ...reviewFacts(review.form).map(({ label, value }) => `${label}: ${value}`)] : state.messages;
     return [resolveVoiceBrowserWorkTitle(state), ...lines].join('. ');
 }
@@ -99,6 +109,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
     const run = (operation: Promise<unknown>) => fireAndForget(operation, { tag: 'VoiceBrowserWork.press' });
     const takeOver = () => run(work.takeOver());
     const { review, phase, hold } = state;
+    const asked = findAsked(state);
     const steps = (phase === 'working' || phase === 'cancelled') && hold !== 'taken' ? state.steps.slice(-SHOWN_STEPS) : [];
     const lines = [
         ...(phase === 'review' && review?.changed ? [t('voicePresence.browserWork.changed')] : []),
@@ -113,12 +124,15 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
         </View>
         {lines.map((line, index) => <Text key={index} variant="meta" style={styles.quiet} selectable>{line}</Text>)}
         {steps.length > 0 ? <View style={styles.steps}>
-            {steps.map(step => <View key={step.id} style={styles.head} testID={`${TESTID}-step-${step.status}`}>
-                <Icon name={step.status === 'done' ? 'check' : step.status === 'failed' ? 'x-circle' : 'circle'} size={ICON_SIZE.sm}
-                    color={step.status === 'running' ? theme.colors.text.primary : theme.colors.text.secondary} />
-                <Text variant="meta" style={step.status === 'running' ? styles.title : styles.stepText}>{describeVoiceBrowserStep(step)}</Text>
-            </View>)}
-            {phase === 'working' ? <View style={styles.head} testID={`${TESTID}-step-next`}>
+            {steps.map(step => <React.Fragment key={step.id}>
+                <View style={styles.head} testID={`${TESTID}-step-${step.status}`}>
+                    <Icon name={step.status === 'done' ? 'check' : step.status === 'failed' ? 'x-circle' : 'circle'} size={ICON_SIZE.sm}
+                        color={isOpen(step) ? theme.colors.text.primary : theme.colors.text.secondary} />
+                    <Text variant="meta" style={isOpen(step) ? styles.title : styles.stepText}>{describeVoiceBrowserStep(step)}</Text>
+                </View>
+                {step.approval ? <VoiceBrowserStepApproval approval={step.approval} /> : null}
+            </React.Fragment>)}
+            {phase === 'working' && !asked ? <View style={styles.head} testID={`${TESTID}-step-next`}>
                 <Icon name="circle" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
                 <Text variant="meta" style={styles.next}>{t('voicePresence.browserWork.next')}</Text>
             </View> : null}
@@ -143,7 +157,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
                 <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
             {phase === 'working' && !hold ? <>
-                <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} />
+                {asked ? null : <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={work.pause} />}
                 <RoundButton size="small" display="inverted" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
             {phase === 'working' || phase === 'sending'

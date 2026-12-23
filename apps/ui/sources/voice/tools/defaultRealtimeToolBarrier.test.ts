@@ -67,8 +67,7 @@ describe('default realtime tool barrier integration', () => {
         expect(result.results[0]).toMatchObject({ status: 'error', errorCode: 'invalid_tool_call',
           errorDetails: { issues: expect.arrayContaining([expect.objectContaining(transport === 'generic_envelope'
             ? { code: 'unrecognized_keys', path: [] }
-            : { code: 'invalid_type', path: shareFilePaths ? ['query', 'maxResults']
-              : ['<path_redacted>', '<path_redacted>'], expected: 'number' })]) } });
+            : { code: 'invalid_type', path: ['query', 'maxResults'], expected: 'number' })]) } });
         expect(submitted).toEqual([result.results]);
         expect(handler).not.toHaveBeenCalled();
         for (const canary of ['PRIVATE_INPUT_CANARY', 'UNKNOWN_KEY_CANARY', 'UNKNOWN_ENVELOPE_KEY_CANARY']) {

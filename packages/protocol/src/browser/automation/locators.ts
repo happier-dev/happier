@@ -70,11 +70,32 @@ type BrowserLocatorElement = Readonly<{
   getAttribute(name: string): string | null;
   children?: ArrayLike<BrowserLocatorElement>;
 }>;
+type BrowserNameNode = Readonly<{ tagName?: string; textContent: string | null; childNodes?: ArrayLike<BrowserNameNode> }>;
+
+/**
+ * The name a page read reports and a role locator matches: what a person reads beside the control.
+ * Self-contained, because it is also serialized into the page.
+ */
+export function readBrowserElementName(element: BrowserLocatorElement): string {
+  const { labels, placeholder } = element as Readonly<{ labels?: ArrayLike<BrowserNameNode> | null; placeholder?: unknown }>;
+  // A label may wrap its control; the control's own options or value are not part of its name.
+  let label = '';
+  const pending = Array.from(labels ?? []);
+  while (pending.length > 0) {
+    const node = pending.shift()!;
+    if (/^(?:button|input|select|textarea)$/iu.test(node.tagName ?? '')) continue;
+    if (node.childNodes && node.childNodes.length > 0) pending.unshift(...Array.from(node.childNodes));
+    else label += node.textContent ?? '';
+  }
+  return [element.getAttribute('aria-label'), label, element.textContent, placeholder]
+    .map(text => typeof text === 'string' ? text.replace(/\s+/gu, ' ').trim() : '')
+    .find(text => text.length > 0) ?? '';
+}
 
 /** Browser-safe, self-contained resolution shared by CDP expressions and the installed collector. */
 export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(locator: ParsedLocator, page: Readonly<{
   querySelectorAll(selector: string): ArrayLike<E>;
-}>): E[] {
+}>, readName: (element: BrowserLocatorElement) => string = readBrowserElementName): E[] {
   // Methods keep this function serializable even when a source runner preserves function names.
   const names = { read(element: BrowserLocatorElement) { return (element.getAttribute('aria-label') || element.textContent || '').replace(/\s+/gu, ' ').trim(); } };
   try {
@@ -103,7 +124,7 @@ export function resolveBrowserLocatorElements<E extends BrowserLocatorElement>(l
     return elements.filter(element => {
       const tag = element.tagName.toLowerCase();
       return (element.getAttribute('role') || implicit[tag] || tag).toLowerCase() === locator.role
-        && (locator.name === undefined || names.read(element) === locator.name);
+        && (locator.name === undefined || readName(element) === locator.name);
     });
   } catch {
     return [];

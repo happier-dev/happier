@@ -3,7 +3,6 @@ import {
     BrowserAutomationActionResultV1Schema, type BrowserInteractionResultV1, type BrowserReviewedFormV1,
 } from '@happier-dev/protocol/browser/automation/v1';
 import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
-import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
@@ -14,6 +13,8 @@ export type VoiceBrowserStep = Readonly<{
     id: string; actionId: string; input: unknown;
     /** `asked`: the ordinary approval still has to answer it, so nothing happened on the page. */
     status: 'running' | 'asked' | 'done' | 'failed';
+    /** The request that answers an `asked` step, for the shared approval presentation on the card. */
+    approval?: Readonly<{ artifactId: string; selection: VoiceVisualSelection }>;
 }>;
 
 export type VoiceBrowserWorkState = Readonly<{
@@ -91,6 +92,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     let submit: Submit | null = null;
     let gateWaiting = false;
     let stopped = false;
+    /** Takes back the request of each step that still waits for the person's own approval. */
+    const asked = new Set<() => void>();
     let gate: Readonly<{ opened: Promise<boolean>; open(proceed: boolean): void }> | null = null;
 
     const publish = (next: VoiceBrowserWorkState | null) => {
@@ -101,6 +104,12 @@ export function createVoiceBrowserWork(host: Readonly<{
     const openGate = (proceed: boolean) => {
         gate?.open(proceed);
         gate = null;
+    };
+    const withdrawAsked = (): boolean => {
+        const waiting = [...asked];
+        asked.clear();
+        for (const withdraw of waiting) withdraw();
+        return waiting.length > 0;
     };
     const holdNextStep = () => {
         if (gate) return;
@@ -154,7 +163,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         submit = next;
         patch({ phase: 'review', review: { id, form, changed, spoken: false }, messages: [] });
         host.present();
-        return spoken ? handReviewToVoice({ id, form, changed }) : { ok: true };
+        return spoken ? handReviewToVoice({ id, form, changed }) : { ok: true, result: null };
     }
 
     /** Voice reads this review out; the ledger admits a yes only in a later turn, once that read-out completed. */
@@ -237,7 +246,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             }
             submit = null;
             // Voice may be between two steps; its next call learns that the person stopped the work.
-            stopped = state.phase === 'working' && !gateWaiting;
+            stopped = !withdrawAsked() && state.phase === 'working' && !gateWaiting;
             openGate(false);
             patch({ phase: 'cancelled', hold: null, review: null, messages: [] });
         },
@@ -245,6 +254,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             const held = current;
             if (!state || !held || state.phase === 'sending' || state.hold === 'taken') return;
             holdNextStep();
+            withdrawAsked();
             patch({ phase: 'working', hold: 'paused', review: null, messages: [] });
             const result = await host.control('takeControl', held.selection);
             if (current !== held || !gate) return;
@@ -290,20 +300,26 @@ export function createVoiceBrowserWork(host: Readonly<{
         work,
         async step(input: Readonly<{
             id: string; actionId: string; input: unknown; selection: VoiceVisualSelection; call: BrowserCall; signal?: AbortSignal;
-        }>, run: () => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+        }>, run: (onAsked: (request: Readonly<{ artifactId: string; withdraw(): void }>) => () => void) => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
             if (!await mayProceed(input.signal)) return cancelled;
             enter(input.selection, input.call);
-            const step = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' } as const;
-            patch({ steps: [...state!.steps, step] });
-            const result = await run().catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
-            const steps = state?.steps;
-            const status = !result.ok ? 'failed' : readRecord(result.result).kind === 'approval_request_created' ? 'asked' : 'done';
-            if (steps?.includes(step)) {
-                patch({
-                    steps: steps.map(entry => entry === step ? { ...step, status } : entry),
-                    ...(!result.ok ? { messages: describeFailure(result) } : {}),
-                });
-            }
+            const running: VoiceBrowserStep = { id: input.id, actionId: input.actionId, input: input.input, status: 'running' };
+            let shown = running;
+            const update = (next: VoiceBrowserStep, change: Partial<VoiceBrowserWorkState> = {}) => {
+                const replaced = shown;
+                shown = next;
+                if (state?.steps.includes(replaced)) patch({ steps: state.steps.map(entry => entry === replaced ? next : entry), ...change });
+            };
+            patch({ steps: [...state!.steps, running] });
+            let withdrawn = false;
+            const result = await run(({ artifactId, withdraw }) => {
+                const takeBack = () => { withdrawn = true; withdraw(); };
+                asked.add(takeBack);
+                update({ ...running, status: 'asked', approval: { artifactId, selection: input.selection } });
+                host.present();
+                return () => { asked.delete(takeBack); };
+            }).catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as const));
+            update({ ...running, status: result.ok ? 'done' : 'failed' }, !result.ok && !withdrawn ? { messages: describeFailure(result) } : {});
             return result;
         },
         async reviewSubmit(input: Readonly<{ selection: VoiceVisualSelection; signal?: AbortSignal }> & Submit): Promise<VoiceBrowserActionResult> {
@@ -315,6 +331,8 @@ export function createVoiceBrowserWork(host: Readonly<{
 }
 
 function describeFailure(result: Extract<ActionExecuteResult, { ok: false }>): readonly string[] {
+    if (result.errorCode === 'selector_not_found' || result.errorCode === 'stale_navigation') return [t('voicePresence.browserWork.changed')];
+    if (result.errorCode === 'timed_out') return [t('browserDiagnostics.host.devtools.eval.timedOut')];
     const message = resolveActionExecutionFailureMessage(result, t('common.requestFailed'), {
         outcomeUnknownMessage: t('computerUse.presentation.inputUnknown'),
     });

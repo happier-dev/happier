@@ -7,7 +7,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
 import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../actionSpecs.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
-import { BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
+import { voiceBrowserAutomationOperandsV1Schema } from '../../browser/automation/v1.js';
 import { ComputerRecordingVoiceStartOperandsV1Schema } from '../../computer/recording.js';
 import { BrowserHttpUrlV1Schema } from '../../browser/url.js';
 import { RUNTIME_DANGER_ACTION_IDS } from '../danger.js';
@@ -21,7 +21,7 @@ import {
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
 import type { RuntimeActionSpecFamily } from './common.js';
-import { isBrowserVoiceActionIdV1, isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
+import { isBrowserVoiceActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
@@ -156,6 +156,14 @@ const BROWSER_BRIDGE_CLI_VERBS: Readonly<Record<BrowserBridgeActionIdV1, string>
   'browser.bridge.captureToTarget': 'capture',
 };
 
+function readBrowserVoiceInputSchema(actionId: string): z.ZodMiniType | null {
+  const kind = readBrowserVoiceActionBindingV1(actionId)?.kind;
+  if (!kind) return null;
+  if (kind === 'openView') return z.strictObject({ url: BrowserHttpUrlV1Schema });
+  if (kind === 'listViews' || kind === 'focusView') return z.strictObject({});
+  return voiceBrowserAutomationOperandsV1Schema(kind);
+}
+
 function createRuntimeActionSpecFor<
   const TActionId extends RuntimeActionIdV1,
   const TInputSchema extends z.ZodMiniType,
@@ -179,6 +187,7 @@ function createRuntimeActionSpecFor<
     || actionId === 'localServices.launcher.openPreview' || actionId === 'localServices.publicPreview.copyUrl';
   const domainRpc = resolveLocalServiceDomainActionRpcBinding(actionId);
   const serviceCli = createLocalServiceActionCliProjection(actionId);
+  const browserVoiceInputSchema = readBrowserVoiceInputSchema(actionId);
   return {
     id: actionId, approvalPolicy: { ...RUNTIME_ACTION_APPROVAL_POLICIES[actionId] }, approval: actionId === 'computer.secret.fill' || actionId === 'browser.automation.secret.fill' ? { result: 'required', flow: 'deferred' } : { result: 'required' },
     executionPlacement: actionId === 'browser.workspace.open' || actionId === 'devices.simulator.input.orientation'
@@ -202,14 +211,9 @@ function createRuntimeActionSpecFor<
     inputSchema: params.inputSchema,
     ...(isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId)
       ? { bindings: { voiceActionById: 'mounted_client' as const } } : {}),
-    ...(isBrowserVoiceActionIdV1(actionId) ? { surfaceBindings: { voice: {
-      inputSchema: isBrowserVoiceViewActionIdV1(actionId)
-        ? readBrowserVoiceActionBindingV1(actionId)?.kind === 'openView'
-          ? z.strictObject({ url: BrowserHttpUrlV1Schema }) : z.strictObject({})
-        : actionId === 'browser.automation.click'
-        ? z.extend(VoiceBrowserAutomationOperandsV1Schema, { payload: BrowserReviewedClickPayloadV1Schema })
-        : VoiceBrowserAutomationOperandsV1Schema,
-      inputHints: { fields: [] },
+    ...(browserVoiceInputSchema ? { surfaceBindings: { voice: {
+      inputSchema: browserVoiceInputSchema,
+      inputHints: { fields: lazyActionSpecArray(() => readBrowserActionInputHintFields(browserVoiceInputSchema, [])) },
     } } } : {}),
     ...(isComputerVoiceShareActionId(actionId) ? { surfaceBindings: { voice: {
       inputSchema: actionId === 'computer.input'

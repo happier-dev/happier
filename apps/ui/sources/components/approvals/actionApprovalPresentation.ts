@@ -25,6 +25,8 @@ import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, r
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
+import { describeBrowserAction } from '@/components/sessions/transcript/references/browserActionPhrase';
+import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
@@ -243,6 +245,18 @@ function readUsageRecapTitle(input: ActionApprovalPresentationInput): string | n
     return titles ? t(titles[fact('costs') === 'approvals.usageReview.recapCostsShown' ? 1 : 0]) : null;
 }
 
+/** A page step names the field, button or page it is for ("Fill in Name") and what it enters, in the transcript's own words. */
+function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<{ source: string; entered: string | null }> | null {
+    if (!input.actionId.startsWith('browser.automation.')) return null;
+    const reference = resolveTranscriptBrowserActionReference({ toolName: input.actionId, state: 'running', input: input.actionArgs, result: null });
+    if (!reference) return null;
+    const payload = readRecord(readRecord(input.actionArgs).payload);
+    const value = reference.verb === 'type' ? payload.text : reference.verb === 'fill' || reference.verb === 'select' ? payload.value : null;
+    const entered = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() || null : null;
+    return reference.targetLabel ?? reference.keyLabel ?? reference.pageLabel ?? entered
+        ? { source: describeBrowserAction(reference, 'pending'), entered } : null;
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -286,7 +300,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const command = spec.id === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && input.execution?.ok
         ? CurrentUiContextCommandInvokeOutputSchema.safeParse(input.execution.result) : null;
     const commandTitle = command?.success ? command.data.commandTitle : undefined;
+    const browserStep = readBrowserStepTitle(input);
     const subject = spec.id === HOME_HUB_LAYOUT_UPDATE_ACTION_ID ? null
+        : browserStep ? browserStep.entered
         : teamMember ? `${teamMember.accountName} · ${teamMember.teamName}`
         : createdMachineName?.kind === 'value' ? createdMachineName.value : commandTitle ?? input.subject;
     const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
@@ -387,7 +403,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
         : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
-    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

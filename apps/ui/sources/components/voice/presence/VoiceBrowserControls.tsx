@@ -80,7 +80,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
             )
             : controlResult.value.status === 'interrupted'
                 ? (controlResult.value.completion === 'unknown' ? t('computerUse.presentation.inputUnknown')
-                    : t('computerUse.strip.pausedDetail', { target: controlResult.value.targetLabel }))
+                    : t('computerUse.strip.pausedDetail', { target: controlResult.value.targetLabel ?? t('computerUse.presentation.tabFallback') }))
                 : controlResult.value.status === 'failed'
                     ? resolveActionExecutionFailureMessage({ ok: false, errorCode: controlResult.value.code }, t('common.requestFailed'))
                     : controlResult.value.status === 'target_selection_required' ? t('computerUse.request.choose') : null;

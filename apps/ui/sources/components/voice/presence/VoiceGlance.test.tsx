@@ -161,6 +161,12 @@ describe('VoiceGlance', () => {
             await act(async () => { await review.share(); });
             expect(screen.getTextContent()).toContain(t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') }));
             expect(browserPickerIsVisible()).toBe(false);
+            // A Machine may report an interruption without naming what it was working in.
+            const share = feature.readComputerShare()!;
+            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
+                status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
+            } }));
+            expect(screen.getTextContent()).toContain(t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') }));
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
             expect(feature.readComputerShare()).toBeNull();
             expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();

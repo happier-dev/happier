@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { parseLocator, resolveBrowserLocatorElements } from './locators.js';
+import { parseLocator, readBrowserElementName, resolveBrowserLocatorElements, type ParsedLocator } from './locators.js';
 
 describe('browser locator grammar', () => {
   it('parses semantic locators and preserves CSS fallbacks', () => {
@@ -32,6 +32,20 @@ describe('browser locator resolution', () => {
       expect(resolveBrowserLocatorElements(locator, page)).toEqual([button]);
       const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page);`);
       expect(serialized(locator, page)).toEqual([button]);
+    }
+  });
+
+  it('finds a field by the label a person reads, without the text of the controls inside that label', () => {
+    const node = (tagName: string, textContent: string, childNodes: unknown[] = [], labels?: unknown[]) =>
+      ({ tagName, textContent, childNodes, children: [], labels, getAttribute: () => null });
+    const outside = node('INPUT', '', [], [node('LABEL', 'Name', [{ textContent: 'Name' }])]);
+    const options = node('SELECT', 'MondayTuesday');
+    const wrapped = { ...options, labels: [node('LABEL', 'Day MondayTuesday', [{ textContent: 'Day ' }, options])] };
+    const page = { querySelectorAll: (_selector: string) => [outside, wrapped] };
+    const serialized = Function('locator', 'page', `return (${resolveBrowserLocatorElements.toString()})(locator, page, ${readBrowserElementName.toString()});`);
+    for (const find of [(locator: ParsedLocator) => resolveBrowserLocatorElements(locator, page), (locator: ParsedLocator) => serialized(locator, page)]) {
+      expect(find(parseLocator('role=textbox[name="Name"]'))).toEqual([outside]);
+      expect(find(parseLocator('role=combobox[name="Day"]'))).toEqual([wrapped]);
     }
   });
 

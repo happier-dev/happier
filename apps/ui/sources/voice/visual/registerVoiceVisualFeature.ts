@@ -52,6 +52,7 @@ import { setVoiceGlanceOpen } from '@/components/voice/presence/voiceCompanionSe
 import type { ComputerWatchStream } from '@/components/computer/ComputerScreenStreamScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { settleAfterVoiceApprovalTap } from './voiceApprovalTap';
 import { createVoiceBrowserWork, type VoiceBrowserActionResult, type VoiceBrowserWork } from './voiceBrowserWork';
 
 export type {
@@ -65,10 +66,15 @@ export type {
 
 const executeSharedComputerAction = createFrontDoorActionExecute();
 
+/** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
+type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
+
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     'showDesktopGuidance'
 > & Readonly<{
-    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
+    bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>,
+        /** A step waits for the person's own tap on the card while its tool call stays open. */
+        onApprovalPending?: (signal: AbortSignal | undefined) => void):
         (id: string, input: unknown, requestId: string, signal?: AbortSignal) => Promise<VoiceBrowserActionResult>;
     /** What Voice is doing in the shared tab: steps, a hold, the reviewed draft and what the page showed after Send. */
     browserWork: VoiceBrowserWork;
@@ -274,12 +280,13 @@ export async function registerVoiceVisualFeature(
 
     const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
-        BrowserReviewedClickPayloadV1Schema, VoiceBrowserAutomationOperandsV1Schema,
-    }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }] = await Promise.all([
+        BrowserReviewedClickPayloadV1Schema,
+    }, { actionInputValidationFailure }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
         import('@happier-dev/protocol/browser/automation/v1'),
+        import('@happier-dev/protocol/actions/executor/actionInputValidation'),
         import('@/voice/context/voiceHooks'),
         import('./resolveVoiceRunWatchMessage'),
         import('./resolveComputerRegionWatchMessage'),
@@ -333,33 +340,41 @@ export async function registerVoiceVisualFeature(
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>
         executeBrowserControl.confirmed(id, request, { ...context, surface: 'ui', authority: 'present_user' });
-    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute) => {
-        const run = bindBrowserActions(selection, execute);
+    const bindMountedBrowserTools: RegisteredVoiceVisualFeature['bindMountedBrowserTools'] = (selection, execute, onApprovalPending) => {
         return async (actionId, input, actionRequestId, signal) => {
             const binding = readBrowserVoiceActionBindingV1(actionId);
-            const operands = VoiceBrowserAutomationOperandsV1Schema.safeParse(input);
+            // One check against the schema Voice was given, before anything asks the person or touches the page.
+            const parsed = findVoiceExecutionActionSpec(actionId, 'mounted_client')?.surfaceBindings?.voice?.inputSchema?.safeParse(input ?? {});
+            if (!binding || !parsed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            if (!parsed.success) return actionInputValidationFailure(parsed.error);
+            const operands = parsed.data as VoiceBrowserOperands;
             // Reads, refused access and the emergency stop never wait and are not steps.
-            if (!selection || binding?.access !== 'use' || selection.access !== 'use' || binding.kind === 'cancelActive') {
-                return run(actionId, input, actionRequestId, signal);
+            if (!selection || binding.access !== 'use' || selection.access !== 'use' || binding.kind === 'cancelActive') {
+                return bindBrowserActions(selection, execute)(actionId, operands, actionRequestId, signal);
             }
-            const timeoutMs = operands.data?.timeoutMs;
+            const { timeoutMs } = operands;
             const call = (id: string, payload: Readonly<Record<string, unknown>>) => runAutomation(id, randomUUID(),
                 { ...payload, ...(timeoutMs ? { timeoutMs } : {}) }, selection, id === actionId && binding.kind === 'click' ? send : execute);
             if (binding.kind !== 'click') {
-                return browserWork.step({ id: actionRequestId, actionId, input, selection, call, signal },
-                    () => run(actionId, input, actionRequestId, signal));
+                return browserWork.step({ id: actionRequestId, actionId, input: operands, selection, call, signal }, onAsked =>
+                    bindBrowserActions(selection, async (id, request, context) => settleAfterVoiceApprovalTap({
+                        result: await execute(id, request, context), actionId: id, requestId: actionRequestId,
+                        scope: selection.accountScope, signal: context.signal,
+                        onPending(pending) {
+                            const answered = onAsked(pending);
+                            onApprovalPending?.(context.signal);
+                            return answered;
+                        },
+                    }))(actionId, operands, actionRequestId, signal));
             }
-            const proposed = BrowserReviewedClickPayloadV1Schema.safeParse(operands.data?.payload);
-            if (!proposed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-            return browserWork.reviewSubmit({ selection, proposal: proposed.data.reviewedClick, call, signal });
+            const { reviewedClick } = BrowserReviewedClickPayloadV1Schema.parse(operands.payload);
+            return browserWork.reviewSubmit({ selection, proposal: reviewedClick, call, signal });
         };
     };
     const bindBrowserActions = (selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>) =>
-        async (actionId: string, input: unknown, actionRequestId: string, signal?: AbortSignal): Promise<ActionExecuteResult> => {
+        async (actionId: string, operands: VoiceBrowserOperands, actionRequestId: string, signal?: AbortSignal): Promise<ActionExecuteResult> => {
             if (isBrowserVoiceViewActionIdV1(actionId)) {
-                const parsed = findVoiceExecutionActionSpec(actionId, 'mounted_client')?.surfaceBindings?.voice?.inputSchema?.safeParse(input ?? {});
-                if (!parsed?.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-                return registered.executeBrowserAction({ actionId, actionRequestId, operands: parsed.data as Record<string, unknown>, selection, signal },
+                return registered.executeBrowserAction({ actionId, actionRequestId, operands, selection, signal },
                     async (id, request, context) => {
                         const result = await execute(id, request, context);
                         if (!result.ok || readBrowserVoiceActionBindingV1(id)?.kind !== 'listViews' || !selection) return result;
@@ -372,9 +387,7 @@ export async function registerVoiceVisualFeature(
                         return { ...result, result: { views } };
                     });
             }
-            const parsed = VoiceBrowserAutomationOperandsV1Schema.safeParse(input);
-            if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-            const { payload, timeoutMs } = parsed.data;
+            const { payload, timeoutMs } = operands;
             return runAutomation(actionId, actionRequestId, { ...payload, timeoutMs }, selection, execute, signal);
         };
     const runWatchListeners = new Set<() => void>();
@@ -535,9 +548,9 @@ export async function registerVoiceVisualFeature(
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return null;
                 const fill = browser.access === 'use'
-                    ? ' Fill each field with browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.'
+                    ? ' Fill each field with its own browser.automation.setValue. To send, call browser.automation.click with reviewedClick; the person reviews the draft before it is sent. Say a field is filled only after its call succeeded.'
                     : '';
-                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot or browser.automation.queryElements.${fill} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
+                return `A Browser tab is shared in ${browser.access} mode. Read the page through action_execute with browser.automation.semanticSnapshot; it returns the name and selector of every field and button. getActionSpec gives each Action's payload.${fill} Handle requests about this tab here with those Actions, without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = 'Call action_execute with computer.capture for an image or computer.query for accessibility.';

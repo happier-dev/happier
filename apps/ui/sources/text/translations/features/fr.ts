@@ -21606,7 +21606,7 @@ const voicePresenceTranslations = { fr: {
         runWatch: { start: "Suivre le Run avec Voice", stop: "Arrêter le suivi du Run", finished: "Le Run est terminé.", failed: "Le Run a échoué.", unavailable: "Impossible de suivre ce Run." },
         heldPicture: { marked: "Image avec tes repères", modes: "Pointeur", interact: "Interagir", point: "Pointer", draw: "Dessiner", watchRegion: "Surveiller la zone", watch: "Surveiller", stopWatch: "Arrêter de surveiller la zone", changed: "La zone a changé.", unavailable: "Impossible de surveiller la zone." },
         browser: {
-            chooseTab: "Partager un onglet", noTabs: "Ouvre un onglet du navigateur géré pour le partager.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
+            chooseTab: "Partager un onglet", noTabs: "Ouvre d’abord un onglet dans le navigateur d’une session ou d’un projet. Il apparaîtra ensuite ici.", shareUnavailable: "Cet onglet a changé. Sélectionne-le à nouveau pour le partager.",
             shareDetails: ({ processor }) => `Voice peut envoyer le texte, la structure et des captures d’écran de cette page à ${processor}. Le mode Utiliser permet de modifier les champs. L’envoi d’un formulaire requiert ta confirmation.`,
             selector: "Sélecteur CSS de l’élément", waitSeconds: "Temps d’attente en secondes", watch: "Attendre l’élément",
             stopWatch: "Arrêter la surveillance", watchUnavailable: "Impossible de surveiller cet onglet.", matched: "L’élément est apparu.",

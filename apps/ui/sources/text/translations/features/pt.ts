@@ -21518,7 +21518,7 @@ const voicePresenceTranslations = { pt: {
         runWatch: { start: "Acompanhar a execução com Voice", stop: "Parar de acompanhar a execução", finished: "A execução terminou.", failed: "A execução falhou.", unavailable: "Não foi possível acompanhar essa execução." },
         heldPicture: { marked: "Imagem com as tuas marcas", modes: "Ponteiro", interact: "Interagir", point: "Apontar", draw: "Desenhar", watchRegion: "Vigiar área", watch: "Vigiar", stopWatch: "Parar de vigiar área", changed: "A área mudou.", unavailable: "Não foi possível vigiar a área." },
         browser: {
-            chooseTab: "Compartilhar aba do navegador", noTabs: "Abra uma aba do navegador gerenciado para compartilhá-la.", shareUnavailable: "A aba mudou. Selecione-a novamente para compartilhar.",
+            chooseTab: "Compartilhar aba do navegador", noTabs: "Primeiro, abra uma aba no navegador de uma sessão ou de um projeto. Depois ela aparece aqui.", shareUnavailable: "A aba mudou. Selecione-a novamente para compartilhar.",
             shareDetails: ({ processor }) => `A Voz pode enviar o texto, a estrutura e capturas de tela da página para ${processor}. O acesso de uso permite editar campos. O envio de um formulário exige sua confirmação.`,
             selector: "Seletor CSS do elemento", waitSeconds: "Tempo de espera em segundos", watch: "Aguardar elemento",
             stopWatch: "Parar de monitorar", watchUnavailable: "Não foi possível monitorar esta aba.", matched: "O elemento apareceu.",

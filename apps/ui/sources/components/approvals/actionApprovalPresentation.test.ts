@@ -748,6 +748,14 @@ describe('the shared Action approval presentation owner', () => {
             .toBe('My own explanation');
     });
 
+    it('names the field and the value of a Browser step, and never a raw selector', () => {
+        const title = (kind: string, payload: Record<string, unknown>) =>
+            presentActionApproval({ actionId: `browser.automation.${kind}`, actionArgs: { browserSessionId: 'browser', viewId: 'view', payload } }).title;
+        expect(title('setValue', { locator: 'role=textbox[name="Name"]', value: 'Nora' })).toBe(`${t('browserTool.present.filledIn', { target: 'Name' })} · Nora`);
+        expect(title('setValue', { locator: '#name', value: 'Nora' })).toBe(`${t('browserTool.present.filled')} · Nora`);
+        expect(title('tap', { locator: 'role=button[name="Next"]' })).toBe(t('browserTool.present.clicked', { target: 'Next' }));
+    });
+
     it('asks about a waiting message in the words of its own button', () => {
         const actionArgs = { sessionId: 'session', serverId: 'home', localId: 'automation:run:1' };
         expect(presentActionApproval({ actionId: 'session.pending.markHandled', kind: 'confirmation', actionArgs })).toMatchObject({

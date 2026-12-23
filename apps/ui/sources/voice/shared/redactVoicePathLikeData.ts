@@ -130,7 +130,9 @@ export function redactVoicePathLikeData(input: unknown, options?: Readonly<{
         const isSchemaSectionParent = parentKey === 'schemaSections' || parentKey === 'schemaSection';
         for (const key in record) {
             if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-            output[key] = walk(record[key], depth + 1, key, isSchemaSectionParent, catalogValue);
+            // A refused input names its field here (`['payload', 'locator']`), so Voice can correct the call.
+            const isInputFieldPath = parentKey === 'issues' && key === 'path' && Array.isArray(record[key]);
+            output[key] = walk(record[key], depth + 1, isInputFieldPath ? null : key, isSchemaSectionParent, catalogValue);
         }
         return output;
     };

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
+import { readHostActionDiscoveryDefinition } from '../actionCatalog.js';
 import { normalizeActionsSettingsV1 } from '../actionSettings.js';
+import { projectActionInputIssues } from '../executor/actionInputValidation.js';
 import { resolveActionSurfaceAvailability } from '../actionSurfaceAvailability.js';
 import { findVoiceExecutionActionSpec, getActionSpec } from '../actionSpecs.js';
 
@@ -29,6 +31,38 @@ describe('Standalone Browser Actions on Voice', () => {
     expect(open?.surfaceBindings?.voice?.inputSchema?.safeParse({ url: 'https://example.test/', engineOverride: 'userBrowser' }).success).toBe(false);
     expect(focus?.surfaceBindings?.voice?.inputSchema?.safeParse({ viewId: 'unshared' }).success).toBe(false);
     expect(focus?.surfaceBindings?.voice?.inputSchema?.safeParse({}).success).toBe(true);
+  });
+
+  it('tells Voice the operands of each page Action and names the field a wrong call got wrong', () => {
+    const spec = (actionId: string) => {
+      const found = findVoiceExecutionActionSpec(actionId);
+      if (!found) throw new Error(`Missing Voice Action ${actionId}`);
+      return readHostActionDiscoveryDefinition(found, { surface: 'voice', includeOutputSchema: false }) as { inputSchema?: any; inputHints?: any }; // JSON Schema document.
+    };
+    const parse = (actionId: string, input: unknown) => {
+      const parsed = findVoiceExecutionActionSpec(actionId)!.surfaceBindings!.voice!.inputSchema!.safeParse(input);
+      return parsed.success ? { ok: true, data: parsed.data } : { ok: false, paths: projectActionInputIssues(parsed.error).map(issue => issue.path.join('.')) };
+    };
+
+    const fill = spec('browser.automation.setValue');
+    expect(fill.inputSchema.required).toEqual(['payload']);
+    expect(fill.inputSchema.properties.payload).toMatchObject({ required: ['locator', 'value'], additionalProperties: false });
+    expect(fill.inputHints.fields.map((field: { path: string }) => field.path)).toContain('payload');
+    expect(spec('browser.automation.semanticSnapshot').inputSchema.required ?? []).toEqual([]);
+    // The model reads this schema as it is, so nothing in it may point elsewhere.
+    for (const kind of ['setValue', 'click', 'tap', 'hover', 'type', 'press', 'scroll', 'select', 'drag', 'navigate', 'waitFor', 'queryElements', 'focus']) {
+      expect(JSON.stringify(spec(`browser.automation.${kind}`).inputSchema), kind).not.toContain('$ref');
+    }
+
+    expect(parse('browser.automation.semanticSnapshot', {})).toMatchObject({ ok: true, data: { payload: {}, timeoutMs: expect.any(Number) } });
+    expect(parse('browser.automation.setValue', { payload: { locator: 'role=textbox[name="Name"]', value: '7' } })).toMatchObject({ ok: true });
+    expect(parse('browser.automation.setValue', { payload: { fields: [{ label: 'Name', value: 'Nora' }] } }))
+      .toMatchObject({ ok: false, paths: expect.arrayContaining(['payload.locator', 'payload.value']) });
+    expect(parse('browser.automation.setValue', { payload: { locator: '#name' } })).toEqual({ ok: false, paths: ['payload.value'] });
+    expect(parse('browser.automation.scroll', { payload: { deltaY: 400 } })).toMatchObject({ ok: true });
+    expect(parse('browser.automation.tap', { payload: { x: 4, y: 8 } })).toMatchObject({ ok: true });
+    expect(parse('browser.automation.tap', { payload: {} })).toMatchObject({ ok: false });
+    expect(parse('browser.automation.drag', { payload: { from: '#a', to: { x: 1, y: 2 } } })).toMatchObject({ ok: true });
   });
 
   it.each(['browser.automation.setValue', 'browser.automation.click', 'browser.automation.press'] as const)(

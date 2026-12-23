@@ -3,7 +3,7 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, resolveBrowserLocatorElements } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, resolveBrowserLocatorElements } from '@happier-dev/protocol/browser/automation/locators';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
   function selectorPathFor(node) {
@@ -307,11 +307,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   var parseLocator = ${parseLocator.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
+  var readBrowserElementName = ${readBrowserElementName.toString()};
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
 
   function queryAutomationElements(payload) {
     var locator = normalizeBrowserAutomationLocator(payload || {});
-    return locator ? resolveBrowserLocatorElements(locator, document) : [];
+    return locator ? resolveBrowserLocatorElements(locator, document, readBrowserElementName) : [];
   }
 
   function firstAutomationElement(payload) {

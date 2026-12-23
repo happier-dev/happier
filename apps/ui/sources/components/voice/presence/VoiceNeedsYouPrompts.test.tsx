@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, createSessionMessagesFixture, renderScreen, type RenderScreenResult } from '@/dev/testkit';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
@@ -44,7 +45,11 @@ beforeEach(async () => {
     const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
     home = await serveSessionActionHome({
         homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true }],
-        route: request => sessionHttp.handle(request.url) ?? undefined,
+        // The Session's Machine belongs to this Home: an answer is only sent once the Home names it.
+        route: request => request.method === 'POST' && request.path === '/v1/machines/read-batch'
+            ? createMachineReadBatchResponseFixture(request.body, id => id === 'machine-1'
+                ? createPlainMachineRowFixture({ id, accountId: 'session-account' }) : null)
+            : sessionHttp.handle(request.url) ?? undefined,
     });
 });
 afterEach(async () => {

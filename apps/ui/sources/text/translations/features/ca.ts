@@ -21546,7 +21546,7 @@ const voicePresenceTranslations = { ca: {
         runWatch: { start: "Segueix l’execució amb Voice", stop: "Deixa de seguir l’execució", finished: "L’execució ha acabat.", failed: "L’execució ha fallat.", unavailable: "No s’ha pogut seguir l’execució." },
         heldPicture: { marked: "Imatge amb les teves marques", modes: "Punter", interact: "Interactua", point: "Assenyala", draw: "Dibuixa", watchRegion: "Vigila la zona", watch: "Vigila", stopWatch: "Deixa de vigilar la zona", changed: "La zona ha canviat.", unavailable: "No s’ha pogut vigilar la zona." },
         browser: {
-            chooseTab: "Comparteix una pestanya", noTabs: "Obre una pestanya del navegador gestionat per compartir-la.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
+            chooseTab: "Comparteix una pestanya", noTabs: "Obre primer una pestanya al navegador d’una sessió o d’un projecte. Després apareixerà aquí.", shareUnavailable: "La pestanya ha canviat. Torna-la a triar per compartir-la.",
             shareDetails: ({ processor }) => `Veu pot enviar el text, l’estructura i captures de pantalla de la pàgina a ${processor}. Amb l’accés d’ús pot editar camps. Enviar un formulari requereix la teva confirmació.`,
             selector: "Selector CSS de l’element", waitSeconds: "Temps d’espera en segons", watch: "Espera l’element",
             stopWatch: "Deixa de vigilar", watchUnavailable: "No s’ha pogut vigilar la pestanya.", matched: "L’element ha aparegut.",

@@ -113,7 +113,8 @@ export function isBrowserActionId(actionId: string): actionId is string {
 /** Identity only: discovery does not need labels, locators, screenshots or result traversal. */
 export function readTranscriptBrowserActionIdentity(input: Readonly<{ toolName: string; input: unknown }>):
     Readonly<{ actionId: string; generic: boolean }> | null {
-    const directActionId = readHappierActionId(input.toolName, readBrowserActionToolNameIndex());
+    // A caller that ran the Action itself (the Voice card, an approval) names it by its own id.
+    const directActionId = isBrowserActionId(input.toolName) ? input.toolName : readHappierActionId(input.toolName, readBrowserActionToolNameIndex());
     if (directActionId) return { actionId: directActionId, generic: false };
     const actionId = readHappierActionExecuteActionId(input.toolName, input.input, isBrowserActionId);
     return actionId ? { actionId, generic: true } : null;

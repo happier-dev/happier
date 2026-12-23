@@ -1,4 +1,4 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BrowserActiveTargetV1Schema } from '../events/activeTarget.js';
 import { SecretFillScopeV1Schema } from '../../computer/v1.js';
@@ -31,6 +31,7 @@ export {
   type BrowserAutomationMutatingActionKindV1,
   type BrowserAutomationReadOnlyActionKindV1,
 } from './kinds.js';
+import { BrowserHttpUrlV1Schema } from '../url.js';
 import { rejectUnsafeBrowserEgressKeys } from '../diagnostics/egress/keyRejection.js';
 import {
   redactBrowserAutomationActionResultDetails,
@@ -230,16 +231,63 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
   })));
 export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationActionRequestV1Schema>;
 
-/** Voice supplies operands and a deadline. The mounted share supplies the address and requester. */
-export const VoiceBrowserAutomationOperandsV1Schema = lazyZodSchema(() => z.strictObject({
-  payload: BrowserAutomationActionRequestV1Schema.shape.payload,
-  timeoutMs: PositiveTimeoutMsSchema,
-}));
-export type VoiceBrowserAutomationOperandsV1 = z.input<typeof VoiceBrowserAutomationOperandsV1Schema>;
-
 export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictObject({
-  reviewedClick: z.strictObject({ locator: IdSchema, field: z.strictObject({ locator: IdSchema, value: z.string() }) }),
+  reviewedClick: z.strictObject({
+    locator: z.string().check(z.trim(), z.minLength(1), z.describe('The button that sends the form, as a locator.')),
+    field: z.strictObject({
+      locator: z.string().check(z.trim(), z.minLength(1), z.describe('One field you filled in that form, as a locator.')),
+      value: z.string().check(z.describe('The value that field has now.')),
+    }),
+  }),
 }));
+
+const voicePayloadSchemas = lazyDefinition(() => {
+  // Built per field: a shared instance would reach the model as an unresolved reference.
+  const locator = () => z.string().check(z.trim(), z.minLength(1),
+    z.describe('One element on the page: role=textbox[name="Name"] or role=button[name="Send"] with the name a page read returned, text=Send, or the `selector` from that read.'));
+  const point = () => ({ x: z.number(), y: z.number() });
+  const modifiers = () => z.optional(z.array(z.enum(['alt', 'control', 'meta', 'shift'])));
+  const press = () => ({ button: z.optional(z.enum(['left', 'right', 'middle'])),
+    clickCount: z.optional(z.union([z.literal(1), z.literal(2)])), modifiers: modifiers() });
+  const empty = () => z.strictObject({});
+  return {
+    getStatus: empty(),
+    snapshot: empty(),
+    semanticSnapshot: empty(),
+    getInteractionState: empty(),
+    cancelActive: empty(),
+    queryElements: z.strictObject({ locator: locator() }),
+    waitFor: z.strictObject({ locator: locator() }),
+    focus: z.strictObject({ locator: locator() }),
+    navigate: z.strictObject({ url: BrowserHttpUrlV1Schema }),
+    click: BrowserReviewedClickPayloadV1Schema,
+    tap: z.union([z.strictObject({ locator: locator(), ...press() }), z.strictObject({ ...point(), ...press() })]),
+    hover: z.union([z.strictObject({ locator: locator() }), z.strictObject(point())]),
+    type: z.strictObject({ text: z.string(), locator: z.optional(locator()) }),
+    press: z.strictObject({ key: z.string().check(z.minLength(1), z.describe('A key name such as Enter, Tab, Escape or a.')),
+      modifiers: modifiers(), locator: z.optional(locator()) }),
+    scroll: z.strictObject({ deltaY: z.number().check(z.describe('Pixels; positive scrolls down.')),
+      deltaX: z.optional(z.number()), locator: z.optional(locator()), x: z.optional(z.number()), y: z.optional(z.number()) }),
+    select: z.strictObject({ locator: locator(), value: z.string() }),
+    setValue: z.strictObject({ locator: locator(), value: z.string() }),
+    drag: z.strictObject({ from: z.union([locator(), z.strictObject(point())]), to: z.union([locator(), z.strictObject(point())]) }),
+  } satisfies Partial<Record<BrowserAutomationActionKindV1 | 'cancelActive', z.ZodMiniType>>;
+});
+
+/**
+ * What Voice supplies for one page Action, in the fields the page driver reads. The mounted share supplies the
+ * address and requester. A call may leave out the deadline: it bounds only waiting for a page element, and ten
+ * seconds is about as long as a person on a call sits through silence.
+ */
+export type VoiceBrowserAutomationOperandsV1 = Readonly<{ payload: Readonly<Record<string, unknown>>; timeoutMs: number }>;
+export function voiceBrowserAutomationOperandsV1Schema(kind: keyof typeof voicePayloadSchemas) {
+  const payload: z.ZodMiniType = voicePayloadSchemas[kind];
+  return z.strictObject({
+    payload: z.safeParse(payload, {}).success ? z._default(z.optional(payload), {}) : payload,
+    timeoutMs: z._default(z.optional(z.number().check(z.int(), z.positive(),
+      z.describe('How long to wait for the page, in milliseconds.'))), 10_000),
+  });
+}
 
 export const BrowserAutomationActionStatusV1Schema = lazyZodSchema(() => z.enum([
   'succeeded',

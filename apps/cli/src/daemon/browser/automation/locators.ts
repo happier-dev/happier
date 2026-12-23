@@ -18,7 +18,7 @@
  * unit-tested resolver is a faithful model of the in-page behavior.
  */
 
-import { resolveBrowserLocatorElements, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { readBrowserElementName, resolveBrowserLocatorElements, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 /** Minimal DOM element model: enough to resolve every locator strategy deterministically. */
 export type LocatorElement = Readonly<{
@@ -144,7 +144,7 @@ export function synthesizeLocatorExpression(locator: ParsedLocator): string {
 
 /** Shared page-realm label extraction; response owners apply their wire projection afterwards. */
 export function synthesizeLocatorNameExpression(element: string): string {
-  return `(${element}.getAttribute('aria-label') || ${element}.textContent || '').replace(/\\s+/g, ' ').trim()`;
+  return `(${readBrowserElementName.toString()})(${element})`;
 }
 
 export function synthesizeLocatorElementExpression(locator: ParsedLocator): string {
@@ -152,7 +152,7 @@ export function synthesizeLocatorElementExpression(locator: ParsedLocator): stri
 }
 
 export function synthesizeLocatorElementsExpression(locator: ParsedLocator): string {
-  return `(${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document)`;
+  return `(${resolveBrowserLocatorElements.toString()})(${JSON.stringify(locator)}, document, ${readBrowserElementName.toString()})`;
 }
 
 function resolveExpression(elementExpression: string): string {

@@ -3,6 +3,7 @@ import type { LoopbackWebSocketJsonClientV1 } from '../../../../plugins/runtime/
 
 import { createBrowserSidecarCdpControlAdapter } from '../../sidecar/controlAdapter';
 import { createBrowserSidecarCdpTransport } from '../../sidecar/cdpTransport';
+import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../../context/cdp/snapshotMasking.testkit';
 import { executeBrowserAutomationAction } from '../actions';
 import { createBrowserAutomationCdpAdapter } from './cdp';
 import { createControlAdapterAutomationTransport } from './controlBridge';
@@ -30,7 +31,9 @@ export async function createReviewedFormPage() {
         : method === 'Target.attachToTarget' ? { sessionId: 'cdp' }
         : method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
         : method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
-        : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } } : {};
+        : method === 'Page.getNavigationHistory' ? { currentIndex: 0, entries: [{ url: 'https://mail.example.test/', title: 'Mail' }] }
+        : method === 'Runtime.evaluate' ? { result: { value: (0, eval)(String(params?.expression)) as unknown } }
+        : snapshotReadBoundaryFixture({ method }) ?? {};
       await emit({ id, result });
     },
   };
@@ -38,10 +41,10 @@ export async function createReviewedFormPage() {
   const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar', transport });
   await control.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
     target: { kind: 'externalUrl', targetId: 'external', url: 'https://mail.example.test/' } });
+  const contextCapture = { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
+    subscribeCdpEvents: transport.subscribeCdpEvents };
   const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
-    adapter: control,
-    contextCapture: { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
-      subscribeCdpEvents: transport.subscribeCdpEvents },
+    adapter: control, contextCapture, browserContext: createSnapshotCaptureTestRoutes(contextCapture),
   }) });
   const readGeneration = () => control.getNavigationState(view)?.navigationGeneration ?? 0;
   const timeline: unknown[] = [];

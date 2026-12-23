@@ -117,7 +117,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", unavailable: 'Could not watch this Run.' },
         heldPicture: { marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", changed: "The region changed.", unavailable: "Could not watch this region." },
         browser: {
-            chooseTab: 'Share Browser tab', noTabs: 'Open a managed Browser tab to share.', shareUnavailable: 'This tab changed. Choose it again to share it.',
+            chooseTab: 'Share Browser tab', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
             shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Use allows field edits. Submitting a form requires your confirmation.`,
             selector: 'CSS selector to wait for', waitSeconds: 'Wait time in seconds', watch: 'Watch for element',
             stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'The element appeared.',

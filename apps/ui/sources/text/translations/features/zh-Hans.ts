@@ -21409,7 +21409,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         runWatch: { start: "用语音关注运行", stop: "停止关注运行", finished: "运行已结束。", failed: "运行失败了。", unavailable: "无法关注此运行。" },
         heldPicture: { marked: "带有你的标记的图片", modes: "指针", interact: "操作", point: "指向", draw: "绘制", watchRegion: "监视区域", watch: "监视", stopWatch: "停止监视区域", changed: "区域已变化。", unavailable: "无法监视此区域。" },
         browser: {
-            chooseTab: "共享浏览器标签页", noTabs: "打开受管浏览器标签页即可共享。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
+            chooseTab: "共享浏览器标签页", noTabs: "先在会话或项目的浏览器中打开一个标签页，它就会显示在这里。", shareUnavailable: "标签页已更改。请重新选择要共享的标签页。",
             shareDetails: ({ processor }) => `语音功能可以将此标签页的页面文字、结构和截图发送给 ${processor}。使用权限允许编辑字段。提交表单需要你确认。`,
             selector: "要等待的元素的 CSS 选择器", waitSeconds: "等待时间（秒）", watch: "等待元素",
             stopWatch: "停止监视", watchUnavailable: "无法监视此标签页。", matched: "元素已出现。",

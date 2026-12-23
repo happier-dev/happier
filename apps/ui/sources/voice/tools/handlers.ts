@@ -453,7 +453,8 @@ export function createVoiceToolHandlers(
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       const held = await readTurnVisualTools(ctx);
-      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute);
+      const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute,
+        signal => announceVoiceApprovalTap('tap_required', deps.playHostText, signal));
       const requestId = resolveVoiceActionRequestId(ctx);
       const result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
