@@ -1869,12 +1869,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         const operationLifetime = { ...lifetime, signal };
         let snapshot = await observeProviderOperationPhase(operationLifetime, 'catalog', () =>
           awaitWithinProviderOperation(readAdmittedSnapshot(accountContext, signal), operationLifetime));
-        if (!snapshot) {
-          return {
-            status: 'connection_missing',
-            error: createProviderErrorV1('provider_connection_not_found', errorContext),
-          };
-        }
+        // Unread is not missing: only a readable catalog can say that the connection is gone.
+        if (!snapshot) return { status: 'incompatible', error: createProviderErrorV1('provider_catalog_unavailable', errorContext) };
         const target = parseBackendTargetKeyV2(request.agentTargetKey);
         const pendingLease = input.acquireRuntimeLease
           ? input.acquireRuntimeLease()
@@ -1945,8 +1941,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             }
             if (scope.savedSecretOperationContext || presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
               const current = await readAdmittedSnapshot(accountContext, signal, false);
-              if (!current) return { status: 'connection_missing',
-                error: createProviderErrorV1('provider_connection_not_found', errorContext) };
+              if (!current) return { status: 'incompatible', error: createProviderErrorV1('provider_catalog_unavailable', errorContext) };
               snapshot = current;
             }
           }

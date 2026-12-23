@@ -274,6 +274,23 @@ it('reconciles an admitted binding for a credentialless external connection on t
   } finally { await fixture.cleanup(); }
 });
 
+it('says a saved catalog this Machine cannot read yet may be tried again, not that the connection is gone', async () => {
+  const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
+  const services = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: 'worker', happyHomeDir: fixture.happyHomeDir,
+    featureGate: { isEnabled: () => true }, registry: fixture.contributes,
+    // The Home did not answer while the Machine was coming back.
+    getAccountSettingsSnapshot: () => ({ ...fixture.snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }),
+    acquireRuntimeLease: async () => fixture.lease,
+    modelSettingsMutation: async () => { throw new Error('No model mutation'); },
+  });
+  try {
+    await expect(services.resolveBindingStatus({ machineId: 'worker', agentTargetKey: fixture.agentTargetKey,
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
+        providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), modelId: 'model-a' } },
+    })).resolves.toMatchObject({ status: 'incompatible', error: { code: 'provider_catalog_unavailable', action: 'retry' } });
+  } finally { await fixture.cleanup(); }
+});
+
 it('retains a remote model projection transport cause during binding reconciliation', async () => {
   const fixture = await createManagedRunLaunchFixture({ remote: true, probeCatalog: true });
   const failureCause = { phase: 'provider.model_projection', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
