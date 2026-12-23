@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -332,9 +333,11 @@ describe('CLI grant source attribution', () => {
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken, encryption: null }) });
-    const executor = createCliActionExecutor({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+    // The requester has no Action Automations; their own admission is not under test, and the Home's hosted index is not served here.
+    const executor = createActionExecutor({ ...createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: 'bound-session', mode: 'plain', ctx: null, serverIdentityId: 'home', admittedAccountEncryptionMode: 'plain',
-      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' });
+      externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }),
+      actionAutomations: createActionAutomationPortV1({ accountId: 'requester', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }) });
     const childResult = await invokeHostReviewedChildV1({ parent: { actionId, input: envelope.input },
       context: projectCliAccountCallerContext(context, 'custodian'),
       child: { action: 'prompt_doc.create', role: 'create_instructions', input: { title: 'Bot instructions', markdown: 'Content' } },

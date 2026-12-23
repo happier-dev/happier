@@ -2197,7 +2197,7 @@ describe('requester Session lifecycle custody', () => {
     if (!deps.sessionOpen) throw new Error('Missing canonical Session open owner');
     // The caller names another person, so it must carry that person's own admitted custody; without it the shared transport
     // refuses before any Machine call (56ed2b52213). Missing custody has none to carry.
-    const callerCustody = custodyKind === 'missing' ? null : await resolve(sessionId);
+    const callerCustody = custodyKind === 'missing' ? null : (await resolve(sessionId))?.bootstrap ?? null;
     const resumeContext = { ...resumeAdmission, ...(callerCustody ? { requesterSessionBootstrap: callerCustody } : {}),
       surface: 'cli' as const, authority: options.rpcContext.callerAuthority };
     const resume = () => runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
@@ -2206,6 +2206,10 @@ describe('requester Session lifecycle custody', () => {
     if (custodyKind === 'missing') {
       // The caller-side guard refuses first, with the typed target_unavailable and before any Machine call.
       expect(resumed).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      // A caller that skips the guard still meets the receiving Machine's own refusal.
+      await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, input, options)).resolves.toMatchObject({
+        type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+        errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable' } });
       expect(launched).toHaveLength(0);
       return;
     }
