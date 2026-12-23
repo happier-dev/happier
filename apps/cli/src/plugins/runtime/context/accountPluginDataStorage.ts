@@ -445,10 +445,8 @@ function collectionContractMatchesRef(
 }
 
 /** What a person reads when a plugin version can't take over its stored data, on its page and on a refused operation. */
-function writerClaimLayoutRefusalMessage(refusal: Readonly<{ error: 'database_transaction_timeout' }>
-    | Readonly<{ error: 'collection_quota_incompatible'; dimension: string; effectiveMaximum: number }>): string {
-    if (refusal.error === 'database_transaction_timeout') return 'The plugin data update timed out. Try saving again.';
-    const limit = `${refusal.effectiveMaximum} ${refusal.dimension.endsWith('Rows') ? 'items' : 'bytes'}`;
+function writerClaimQuotaRefusalMessage(dimension: string, effectiveMaximum: number): string {
+    const limit = `${effectiveMaximum} ${dimension.endsWith('Rows') ? 'items' : 'bytes'}`;
     return `This plugin version can't take over your saved data: it goes over a limit of ${limit}. Nothing was deleted. `
         + 'Go back to the earlier plugin version, or delete data you no longer need and save again.';
 }
@@ -464,8 +462,8 @@ function parseCandidatePreparationError(value: unknown): PluginError | null {
         : undefined;
     return dataError(
         parsed.data.error,
-        parsed.data.error === 'collection_quota_incompatible' || parsed.data.error === 'database_transaction_timeout'
-            ? writerClaimLayoutRefusalMessage(parsed.data)
+        parsed.data.error === 'collection_quota_incompatible'
+            ? writerClaimQuotaRefusalMessage(parsed.data.dimension, parsed.data.effectiveMaximum)
             : `Account Collection candidate preparation was rejected: ${parsed.data.error}`,
         false,
         details,
@@ -1152,7 +1150,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (response.status >= 200 && response.status < 300) return response.data;
                 const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
                 if (rollback) {
-                    throw dataError(rollback.code, 'Account Collection transaction rolled back', true, rollback.details);
+                    throw dataError(rollback.code, 'The plugin data update timed out and nothing was changed. Try saving again.', true, rollback.details);
                 }
                 throw input.parseError(response.data, response.status)
                     ?? (input.kind === 'mutation' ? dataError(

@@ -935,6 +935,8 @@ describe('Account Data Collection candidate preparation', () => {
 
             // The stalled layout change explains a row the new version can't read.
             const stalled = host.readWriterClaimDiagnostics([pluginId], () => true)[pluginId]![0]!;
+            // Both causes tell the person what to do next.
+            expect(stalled.message).toMatch(/sav(e|ing) again/);
             const cause = { code: refusal.data.error, message: stalled.message };
             await expect(collection.get('task-old-layout')).rejects.toMatchObject(cause);
 
