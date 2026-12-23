@@ -2275,6 +2275,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         input: { localId: 'armed-local-id', meta: { reasoningEffort: 'high' } },
                     },
                 });
+                expect(uploadSpy.mock.calls[0]?.[0]?.messageLocalId).toBe(transitionInput?.request?.input?.localId);
                 expect(String((transitionInput as any)?.request?.input?.text ?? '')).toContain('a.txt');
             } finally {
                 act(() => {

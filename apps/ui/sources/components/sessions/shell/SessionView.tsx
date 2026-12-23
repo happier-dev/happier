@@ -5835,6 +5835,9 @@ function SessionViewLoaded({
                         const { uploaded, messageLocalId } = await uploadAttachmentDraftsToSession({
                             sessionId,
                             drafts: attachmentDrafts,
+                            ...(attachmentSendDestination.kind === 'armedAgentContinuation'
+                                ? { messageLocalId: attachmentSendDestination.localId }
+                                : {}),
                             config: attachmentsUploadConfig,
                             applyDraftPatch: applySessionAttachmentDraftPatch,
                         });
