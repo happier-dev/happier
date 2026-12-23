@@ -238,3 +238,56 @@ it('opens and edits the saved Composer Workflow after a real Home create conflic
         }
     });
 }, 90_000);
+
+it('keeps the real Home SQL scheduling refusal through the Workflow save Action', async () => {
+    sqlite.resetEnv({ HAPPIER_HOSTED_SQL_CONCURRENCY: '' });
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const view = await db.dataView.create({ data: {
+        accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'database_query',
+        sourceRef: { kind: 'saved_database_query' }, revision: 2,
+        hostedSourceCiphertext: Buffer.from('server-sealed-view'), rowLimit: 1000, outputBytesLimit: 65536,
+    } });
+    const homeIdentity = await getOrCreateServerIdentityId();
+    const serverUrl = 'https://composer-sql-capacity-home.test';
+    const serverId = await home.addHome({ name: 'SQL schedules Home', serverUrl, accountId: owner.id,
+        serverIdentityId: homeIdentity, currentAccount: true });
+    const token = home.findByServerUrl(serverUrl)?.token;
+    if (!token) throw new Error('Expected the Home credential');
+    const { createRootLayoutFeaturesResponse } = await import('../../../../ui/sources/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('../../../../ui/sources/sync/api/capabilities/serverFeaturesClient');
+    const { captureActiveServerAccountScopeLifetime } = await import('../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+    const { addWorkflowTrigger } = await import('../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true }, automations: { enabled: true } } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    await home.setActionPolicy(serverId, ['workflow.trigger.add'], 'ui', 'allowed');
+
+    await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+        const creates: { status: number; body: unknown }[] = [];
+        home.answer(serverId, 'POST /v3/automations', { select: async (input, request) => {
+            const url = new URL(request.url);
+            const reply = await app.inject({ method: 'POST', url: url.pathname + url.search,
+                headers: { ...Object.fromEntries(new Headers(request.init?.headers).entries()), 'x-test-user-id': owner.id },
+                payload: JSON.stringify(input) });
+            const response = { status: reply.statusCode, body: reply.json() as unknown };
+            creates.push(response);
+            return response;
+        } });
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeIdentity, accountId: owner.id,
+            credentials: { token }, request: home.request });
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the installed Account scope');
+            const result = await addWorkflowTrigger({ observationOnly: { kind: 'observationOnly' },
+                cloudDataView: { dataViewId: view.id, revision: view.revision },
+                trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '15 8 * * *', everyMs: null, timezone: 'UTC' } },
+            }, { accountLifetime, context: { actionRequestId: randomUUID() } }).catch(error => error);
+            expect(creates, `${result instanceof Error ? result.stack : ''} ${JSON.stringify(result)}`).toEqual([{ status: 400, body: { error: 'hosted_sql_concurrency_unavailable' } }]);
+            expect(await db.automation.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(result).toMatchObject({ rawCode: 'hosted_sql_concurrency_unavailable' });
+        } finally {
+            await connection.dispose();
+        }
+    });
+});

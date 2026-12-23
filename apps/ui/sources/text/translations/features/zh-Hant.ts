@@ -24317,6 +24317,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         hostedResultRenewed: "已為後續執行續期 Cloud 存取",
         hostedResultNeedsConsent: "此檢視已變更。請檢查並重新授予 Cloud 存取權限。",
         hostedResultNeedsRearm: "請檢查並續期此排程檢視的 Cloud 存取。",
+        hostedSqlUnavailable: "此 Home 還不能執行資料庫排程。請讓管理它的人設定可同時執行的資料庫查詢數量，然後重新儲存。",
         hostedScheduleStartPast: "Home 傳回的排程開始時間已過。請檢查此裝置和 Home 的日期與時間，然後再試一次。",
         hostedAlertRearmReview: "保留現有的排程警示。週期比較方式：{{seasonality}}。",
         hostedDigestRearmReview: "保留現有的排程摘要。",

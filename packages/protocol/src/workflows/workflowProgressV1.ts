@@ -1124,6 +1124,8 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
   'automation_hosted_escrow_not_supported',
+  // This Home has no capacity set for scheduled database queries.
+  'hosted_sql_concurrency_unavailable',
   'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'requester_account_material_unavailable',
   'access_denied',
   'source_unavailable',
@@ -1215,6 +1217,7 @@ const workflowProblemCopy = {
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
   hostedEscrowUnavailable: { key: 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', text: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again." },
   hostedEscrowNotSupported: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', text: "This Home can’t hold encrypted workflows, so this one can’t run here while you’re away. Nothing was kept. Choose a preset that’s managed from one of your computers." },
+  hostedSqlUnavailable: { key: 'workflows.bi.hostedSqlUnavailable', text: "This Home can’t run database schedules yet. Ask the person who runs it to set how many database queries may run at once, then save again." },
 } as const;
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
@@ -1285,6 +1288,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_hosted_escrow_not_enabled: workflowProblemCopy.hostedEscrowNotEnabled,
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,
   automation_hosted_escrow_not_supported: workflowProblemCopy.hostedEscrowNotSupported,
+  hosted_sql_concurrency_unavailable: workflowProblemCopy.hostedSqlUnavailable,
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorCodeV1 | typeof PQ_ACCOUNT_FOREIGN_MACHINE, details?: unknown) {

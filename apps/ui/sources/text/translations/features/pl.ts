@@ -24449,6 +24449,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         hostedResultRenewed: "Odnowiono dostęp do chmury dla przyszłych uruchomień",
         hostedResultNeedsConsent: "Ten widok się zmienił. Sprawdź go i ponownie przyznaj dostęp do chmury.",
         hostedResultNeedsRearm: "Sprawdź i odnów dostęp do chmury dla tego zaplanowanego widoku.",
+        hostedSqlUnavailable: "Ten Home nie może jeszcze uruchamiać harmonogramów bazy danych. Poproś osobę, która nim zarządza, o ustawienie, ile zapytań do bazy danych może działać jednocześnie, a potem zapisz ponownie.",
         hostedScheduleStartPast: "Home zwrócił początek harmonogramu w przeszłości. Sprawdź datę i godzinę na tym urządzeniu i w Home, a potem spróbuj ponownie.",
         hostedAlertRearmReview: "Zachowaj istniejący zaplanowany alert. Porównuj okresy według: {{seasonality}}.",
         hostedDigestRearmReview: "Zachowaj istniejące zaplanowane podsumowanie.",

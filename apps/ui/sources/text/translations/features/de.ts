@@ -23918,6 +23918,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         hostedResultRenewed: "Cloud-Zugriff für künftige Läufe erneuert",
         hostedResultNeedsConsent: "Diese Ansicht hat sich geändert. Prüfe sie und erlaube den Cloud-Zugriff erneut.",
         hostedResultNeedsRearm: "Prüfe und erneuere den Cloud-Zugriff für diese geplante Ansicht.",
+        hostedSqlUnavailable: "Dieses Home kann noch keine geplanten Datenbankabfragen ausführen. Bitte die Person, die es betreibt, festzulegen, wie viele Datenbankabfragen gleichzeitig laufen dürfen, und speichere dann erneut.",
         hostedScheduleStartPast: "Das Home hat einen Startzeitpunkt in der Vergangenheit geliefert. Prüfe Datum und Uhrzeit auf diesem Gerät und auf dem Home und versuche es dann erneut.",
         hostedAlertRearmReview: "Den bestehenden geplanten Alarm behalten. Zeiträume vergleichen nach: {{seasonality}}.",
         hostedDigestRearmReview: "Den bestehenden geplanten Überblick behalten.",
