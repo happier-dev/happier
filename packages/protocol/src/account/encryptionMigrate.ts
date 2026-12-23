@@ -84,7 +84,7 @@ import {
   SESSION_METADATA_LAYOUT_VERSION_V1,
   SessionOwnerMetadataEnvelopeV1Schema,
 } from '../sessions/metadata/sessionMetadataSchemasV1.js';
-import { SESSION_ORGANIZATION_MAX_FOLDERS, SESSION_ORGANIZATION_MAX_ID_LENGTH, SESSION_ORGANIZATION_MAX_KEY_LENGTH, SESSION_ORGANIZATION_MAX_LABELS, SESSION_ORGANIZATION_MAX_TAGS } from '../sessions/organization/constants.js';
+import { SESSION_ORGANIZATION_MAX_ID_LENGTH, SESSION_ORGANIZATION_MAX_KEY_LENGTH } from '../sessions/organization/constants.js';
 import { SessionOrganizationContentEnvelopeSchema } from '../sessions/organization/contentSchemas.js';
 import { SessionOrganizationLabelKindSchema } from '../sessions/organization/ordering.js';
 import {
@@ -587,7 +587,7 @@ export type AccountEncryptionMigrateArtifactsDirective = z.infer<
   typeof AccountEncryptionMigrateArtifactsDirectiveSchema
 >;
 
-/** Items 0.2 stored under the Account key of a Plain Account, opened by the owner's App. The Account mode stays Plain. */
+/** Items 0.2 left stored under the Account key of a Plain Account, opened by the owner's App. The Account mode stays Plain. */
 export const AccountReleasedContentConversionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   artifacts: z.array(z.strictObject({
     artifactId: z.string().check(z.uuid()),
@@ -598,6 +598,8 @@ export const AccountReleasedContentConversionRequestV1Schema = lazyZodSchema(() 
     body: z.string().check(z.minLength(1)),
   })),
   todos: z.array(AccountEncryptionMigrateJsonKvItemSchema),
+  /** Folder, tag, label and Session display values written before the Account became Plain. */
+  sessionOrganization: z.optional(z.strictObject(sessionOrganizationMigrationRowsShape())),
 }));
 export type AccountReleasedContentConversionRequestV1 = z.infer<typeof AccountReleasedContentConversionRequestV1Schema>;
 export const AccountReleasedContentConversionResponseV1Schema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
@@ -668,33 +670,39 @@ const AccountEncryptionMigrateSessionOrganizationDisplayItemShape = {
   display: SessionOrganizationContentEnvelopeSchema,
 } as const;
 
+function sessionOrganizationMigrationRowsShape() {
+  return {
+    // Retained rows, archived ones included, share the aggregate request-byte boundary, not the visible write quota.
+    sessionAppearances: z.optional(z.array(z.strictObject({
+      sessionId: z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
+      ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
+    }))),
+    folders: z.array(z.strictObject({
+      folderId:
+        z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
+      ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
+    })),
+    tags: z.array(z.strictObject({
+      tagId:
+        z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
+      ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
+    })),
+    labels: z.array(z.strictObject({
+      labelKind: SessionOrganizationLabelKindSchema,
+      scopeKey:
+        z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_KEY_LENGTH)),
+      ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
+    })),
+  };
+}
+
 export const AccountEncryptionMigrateSessionOrganizationDirectiveSchema =
   lazyZodSchema(() => z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('assert_empty') }),
     z.strictObject({
         action: z.literal('migrate'),
         expectedVersion: NonNegativeSafeIntegerSchema,
-        // Retained appearances share the aggregate request-byte boundary, not the visible write quota.
-        sessionAppearances: z.optional(z.array(z.strictObject({
-          sessionId: z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
-          ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
-        }))),
-        folders: z.array(z.strictObject({
-          folderId:
-            z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
-          ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
-        })).check(z.maxLength(SESSION_ORGANIZATION_MAX_FOLDERS)),
-        tags: z.array(z.strictObject({
-          tagId:
-            z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)),
-          ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
-        })).check(z.maxLength(SESSION_ORGANIZATION_MAX_TAGS)),
-        labels: z.array(z.strictObject({
-          labelKind: SessionOrganizationLabelKindSchema,
-          scopeKey:
-            z.string().check(z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_KEY_LENGTH)),
-          ...AccountEncryptionMigrateSessionOrganizationDisplayItemShape,
-        })).check(z.maxLength(SESSION_ORGANIZATION_MAX_LABELS)),
+        ...sessionOrganizationMigrationRowsShape(),
       }),
   ]));
 export type AccountEncryptionMigrateSessionOrganizationDirective = z.infer<

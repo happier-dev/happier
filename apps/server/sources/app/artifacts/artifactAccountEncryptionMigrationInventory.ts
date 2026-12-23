@@ -15,11 +15,20 @@ const releasedEncryptedArtifactWhere = {
     ...artifactVisibleWhere, dataEncryptionKey: { not: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) },
 };
 
-/** What 0.2 stored under the Account key whatever the Account mode: Artifacts, and the To-dos written with their index. */
+const releasedEncryptedDisplay = { some: { displayDbValue: { startsWith: '{"t":"encrypted"' } } };
+
+/**
+ * What 0.2 left under the Account key of a Plain Account: Artifacts, the To-dos written with their index,
+ * and the folder, tag, label and Session display values written before the person turned encryption off.
+ */
 export async function hasReleasedEncryptedContentInTx(tx: Tx, accountId: string): Promise<boolean> {
     const index = await tx.userKVStore.findUnique({ where: { accountId_key: { accountId, key: 'todo.index' } }, select: { key: true, value: true } });
     return isReleasedEncryptedAccountJsonKv(index)
-        || await tx.artifact.findFirst({ where: { accountId, ...releasedEncryptedArtifactWhere }, select: { id: true } }) !== null;
+        || await tx.artifact.findFirst({ where: { accountId, ...releasedEncryptedArtifactWhere }, select: { id: true } }) !== null
+        || await tx.account.findFirst({ where: { id: accountId, OR: [
+            { SessionOrganizationFolder: releasedEncryptedDisplay }, { SessionOrganizationTag: releasedEncryptedDisplay },
+            { SessionOrganizationLabel: releasedEncryptedDisplay }, { SessionAppearance: releasedEncryptedDisplay },
+        ] }, select: { id: true } }) !== null;
 }
 
 /** The transition census also owns pagination; ordinary Artifact readers remain unchanged. */

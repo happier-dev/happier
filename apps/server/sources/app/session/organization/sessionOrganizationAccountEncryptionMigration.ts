@@ -1,4 +1,5 @@
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
+import type { AccountReleasedContentConversionRequestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { SessionOrganizationContentEnvelope } from '@happier-dev/protocol/sessions/organization/content';
 import type { SessionOrganizationLabel } from '@happier-dev/protocol/sessions/organization/ordering';
 import { SessionOrganizationAccountEncryptionMigrationInventorySchema } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -9,8 +10,10 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
-import { markSessionOrganizationDisplayMigrationChanged } from "./changes";
+import { acquireSessionOrganizationMutationAdmissionInTx, bumpSessionOrganizationCheckpoint,
+    markSessionOrganizationDisplayMigrationChanged } from "./changes";
 import {
+    areSessionOrganizationDisplayEnvelopesAllowedForAccount,
     parseSessionOrganizationDisplayEnvelope,
     readSessionOrganizationDisplayCiphertextWrites,
     serializeSessionOrganizationDisplayEnvelope,
@@ -533,6 +536,52 @@ export async function migrateSessionOrganizationAccountEncryptionInTx(
         sessionIds: (params.directive.sessionAppearances ?? []).map(item => item.sessionId),
     });
     return { status: "applied" };
+}
+
+/**
+ * Store the owner's opened copies of display values an Account kept encrypted when 0.2 made it Plain.
+ * A row that has moved on since the owner read it stays as it is.
+ */
+export async function convertReleasedSessionOrganizationToPlainInTx(tx: Tx, accountId: string,
+    items: NonNullable<AccountReleasedContentConversionRequestV1["sessionOrganization"]>): Promise<"applied" | "account_not_plain"> {
+    await acquireSessionOrganizationMutationAdmissionInTx(tx, accountId);
+    const appearances = items.sessionAppearances ?? [];
+    const displays = [...items.folders, ...items.tags, ...items.labels, ...appearances].map(item => item.display);
+    if (displays.length === 0) return "applied";
+    if (!await areSessionOrganizationDisplayEnvelopesAllowedForAccount({ tx, accountId, displays })) return "account_not_plain";
+    const inventory = await loadDisplayInventory(tx, accountId);
+    const pending = <Row extends DisplayRow, Item extends SessionOrganizationAccountEncryptionMigrationDisplayItem>(
+        rows: readonly Row[], values: readonly Item[], rowKey: (row: Row) => string, itemKey: (item: Item) => string,
+    ) => {
+        const rowByKey = new Map(rows.map(row => [rowKey(row), row]));
+        return values.flatMap(item => {
+            const row = rowByKey.get(itemKey(item));
+            const stored = row && parseSessionOrganizationDisplayEnvelope(row.displayDbValue);
+            return stored?.status === "ready" && stored.display?.t === "encrypted"
+                && serializeDirectiveDisplay(stored.display) === serializeDirectiveDisplay(item.expectedDisplay)
+                ? [{ row, display: item.display }] : [];
+        });
+    };
+    const folders = pending(inventory.folders, items.folders, row => row.id, item => item.folderId);
+    const tags = pending(inventory.tags, items.tags, row => row.id, item => item.tagId);
+    const labels = pending(inventory.labels, items.labels, row => labelIdentity(row.labelKind, row.scopeKey),
+        item => labelIdentity(item.labelKind, item.scopeKey));
+    const sessionAppearances = pending(inventory.sessionAppearances, appearances, row => row.sessionId, item => item.sessionId);
+    if (folders.length + tags.length + labels.length + sessionAppearances.length === 0) return "applied";
+    for (const [tableName, values] of [
+        ["SessionOrganizationFolder", folders], ["SessionOrganizationTag", tags],
+        ["SessionOrganizationLabel", labels], ["SessionAppearance", sessionAppearances],
+    ] as const) {
+        await batchUpdateDisplayDbValuesInTx(tx, { tableName, keyColumn: "id", accountId, updates: values.map(({ row, display }) => ({
+            key: row.id, expectedDisplayDbValue: row.displayDbValue,
+            nextDisplayDbValue: serializeDirectiveDisplay(display)!, updatedAt: row.updatedAt,
+        })) });
+    }
+    await bumpSessionOrganizationCheckpoint(tx, accountId);
+    await markSessionOrganizationDisplayMigrationChanged(tx, { accountId,
+        folderIds: folders.map(({ row }) => row.id), tagIds: tags.map(({ row }) => row.id),
+        scopeKeys: labels.map(({ row }) => row.scopeKey), sessionIds: sessionAppearances.map(({ row }) => row.sessionId) });
+    return "applied";
 }
 
 export async function matchSessionOrganizationAccountEncryptionMigrationPostStateInTx(

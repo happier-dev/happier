@@ -123,6 +123,7 @@ import {
 } from "@/app/reviews/comments/accountEncryptionMigrationPersistence";
 import {
     matchSessionOrganizationAccountEncryptionMigrationPostStateInTx,
+    convertReleasedSessionOrganizationToPlainInTx,
     migrateSessionOrganizationAccountEncryptionInTx,
     readSessionOrganizationAccountEncryptionMigrationInventoryInTx,
     SessionOrganizationAccountEncryptionMigrationConflictError,
@@ -592,10 +593,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
             403: PresentUserRequiredResponseSchema,
             409: z.strictObject({ error: z.literal('account_not_plain') }) } },
     }, async (request, reply) => {
-        const { artifacts, todos } = request.body;
+        const { artifacts, todos, sessionOrganization } = request.body;
         for (const convert of [
             (tx: Tx) => convertReleasedArtifactsToPlainInTx(tx, request.userId, artifacts),
             (tx: Tx) => convertReleasedAccountJsonKvToPlainInTx(tx, request.userId, todos),
+            ...(sessionOrganization ? [(tx: Tx) => convertReleasedSessionOrganizationToPlainInTx(tx, request.userId, sessionOrganization)] : []),
         ]) {
             const outcome = await inTx(convert);
             if (outcome !== 'applied') return reply.code(409).send({ error: outcome });

@@ -3,6 +3,8 @@ import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AccountReleasedContentConversionRequestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SESSION_ORGANIZATION_MAX_TAGS } from '@happier-dev/protocol/sessions/organization/constants';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { withAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import type { Fastify as AccountApi } from '../../../../../server/sources/app/api/types';
@@ -19,6 +21,10 @@ import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 
 const bytes = (value: string) => new Uint8Array(Buffer.from(value, 'base64'));
 const writtenAt = new Date('2026-05-04T03:02:01.000Z');
+const sealReleasedDisplay = (encryption: Encryption, payload: Readonly<Record<string, string>>) => JSON.stringify({ t: 'encrypted',
+    c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        kind: 'session_organization_display', material: { type: 'dataKey', machineKey: encryption.getContentPrivateKey() },
+        payload, randomBytes: tweetnacl.randomBytes }) });
 
 describe('content 0.2 encrypted in a Plain Account (App and Home, real SQLite)', () => {
     let harness: LightSqliteHarness;
@@ -49,7 +55,19 @@ describe('content 0.2 encrypted in a Plain Account (App and Home, real SQLite)',
             value: bytes(await encryption.encryptRaw({ id, title: `Task ${id}`, done: false, createdAt: 1, updatedAt: 1 })) } });
         await db.userKVStore.create({ data: { accountId: account.id, key: 'todo.index', version: 3,
             value: bytes(await encryption.encryptRaw({ undoneOrder: ids, completedOrder: [] })) } });
-        return { account, artifacts, ids, credentials: { token: 'token', secret: Buffer.from(secret).toString('base64url') } };
+        // Names from before the person turned encryption off: 0.2 sealed them with the Account's content key.
+        const sealed = (value: Readonly<Record<string, string>>) => sealReleasedDisplay(encryption, value);
+        const organized = { accountId: account.id, createdAt: writtenAt, updatedAt: writtenAt };
+        for (let index = 0; index < count; index += 1) {
+            await db.sessionOrganizationFolder.create({ data: { ...organized, folderKey: `folder-${index}`, folderHash: `folder-${index}`,
+                sortKey: `a${index}`, displayDbValue: sealed({ name: `Folder ${index}` }) } });
+            await db.sessionOrganizationTag.create({ data: { ...organized, tagKey: `tag-${index}`, tagHash: `tag-${index}`,
+                displayDbValue: sealed({ label: `Tag ${index}` }) } });
+        }
+        await db.sessionOrganizationLabel.create({ data: { ...organized, labelKind: 'workspace', scopeKey: 'home:/work', scopeHash: 'work',
+            displayDbValue: sealed({ label: 'Work' }) } });
+        await db.sessionOrganizationCheckpoint.create({ data: { accountId: account.id, version: 7 } });
+        return { account, artifacts, ids, encryption, credentials: { token: 'token', secret: Buffer.from(secret).toString('base64url') } };
     }
 
     async function withHome<T>(accountId: string, run: (home: Readonly<{
@@ -131,6 +149,62 @@ describe('content 0.2 encrypted in a Plain Account (App and Home, real SQLite)',
             expect((await request('/v1/account/encryption/released-content', { method: 'POST', body: JSON.stringify({ todos: [], artifacts: [{ ...accepted!,
                 artifactId: annotated.id, expectedDataEncryptionKey: Buffer.from(annotated.dataEncryptionKey).toString('base64') }] }) })).status).toBe(200);
             expect(await db.artifact.findUniqueOrThrow({ where: { id: annotated.id } })).toEqual(annotated);
+        });
+    });
+
+    it('gives an Account that turned encryption off on 0.2 its folder and tag names back', async () => {
+        const { account, credentials } = await releasedAccount(2);
+        const foreign = await releasedAccount(1);
+        // Only the names are left; the other kinds have their own case.
+        await db.artifact.deleteMany({ where: { accountId: account.id } });
+        await db.userKVStore.deleteMany({ where: { accountId: account.id } });
+        const organized = { accountId: account.id, createdAt: writtenAt, updatedAt: writtenAt };
+        const later = await db.sessionOrganizationFolder.create({ data: { ...organized, folderKey: 'later', folderHash: 'later',
+            displayDbValue: JSON.stringify({ t: 'plain', v: { name: 'Made afterwards' } }) } });
+        const unreadable = await db.sessionOrganizationTag.create({ data: { ...organized, tagKey: 'foreign', tagHash: 'foreign',
+            displayDbValue: sealReleasedDisplay(foreign.encryption, { label: 'Not this key' }) } });
+        const before = await db.sessionOrganizationFolder.findMany({ where: { accountId: account.id }, orderBy: { folderKey: 'asc' } });
+        await withHome(account.id, async ({ request, posts, read }) => {
+            expect(await releasedContent(read)).toBe(true);
+            expect(await convert(account.id, credentials, request)).toBe(false);
+            expect(posts).toEqual([]);
+
+            const kept = { ...credentials, custody: 'historical' as const };
+            expect(await convert(account.id, kept, request)).toBe(true);
+            const folders = await db.sessionOrganizationFolder.findMany({ where: { accountId: account.id }, orderBy: { folderKey: 'asc' } });
+            expect(folders).toEqual(before.map((row, index) => row.id === later.id ? row
+                : { ...row, displayDbValue: JSON.stringify({ t: 'plain', v: { name: `Folder ${index}` } }) }));
+            const tags = await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, orderBy: { tagKey: 'asc' } });
+            expect(tags.find(row => row.id === unreadable.id)).toEqual(unreadable);
+            expect(tags.filter(row => row.id !== unreadable.id).map(row => row.displayDbValue))
+                .toEqual([0, 1].map(index => JSON.stringify({ t: 'plain', v: { label: `Tag ${index}` } })));
+            expect(await db.sessionOrganizationLabel.findFirstOrThrow({ where: { accountId: account.id } }))
+                .toMatchObject({ updatedAt: writtenAt, displayDbValue: JSON.stringify({ t: 'plain', v: { label: 'Work' } }) });
+            expect(await db.sessionOrganizationCheckpoint.findUniqueOrThrow({ where: { accountId: account.id } })).toMatchObject({ version: 8 });
+
+            // A second App that read the names before this conversion changes nothing.
+            const { displayDbValue } = before[0]!;
+            const stale = await request('/v1/account/encryption/released-content', { method: 'POST', body: JSON.stringify({ artifacts: [], todos: [],
+                sessionOrganization: { tags: [], labels: [], folders: [{ folderId: before[0]!.id, expectedDisplay: JSON.parse(displayDbValue!),
+                    display: { t: 'plain', v: { name: 'Stale' } } }] } }) });
+            expect(stale.status).toBe(200);
+            expect(await db.sessionOrganizationFolder.findMany({ where: { accountId: account.id }, orderBy: { folderKey: 'asc' } })).toEqual(folders);
+            posts.length = 0;
+            expect(await convert(account.id, kept, request)).toBe(false);
+            expect(posts).toEqual([]);
+        });
+    });
+
+    it('gives the names back to a person who removed more tags over the years than can be active', async () => {
+        const { account, credentials } = await releasedAccount(1);
+        const { displayDbValue } = await db.sessionOrganizationTag.findFirstOrThrow({ where: { accountId: account.id } });
+        await db.sessionOrganizationTag.createMany({ data: Array.from({ length: SESSION_ORGANIZATION_MAX_TAGS + 1 }, (_, index) => ({
+            accountId: account.id, tagKey: `removed-${index}`, tagHash: `removed-${index}`, archivedAt: writtenAt, displayDbValue })) });
+        await withHome(account.id, async ({ request, read }) => {
+            expect(await convert(account.id, { ...credentials, custody: 'historical' }, request)).toBe(true);
+            expect(await db.sessionOrganizationTag.count({ where: { accountId: account.id,
+                displayDbValue: JSON.stringify({ t: 'plain', v: { label: 'Tag 0' } }) } })).toBe(SESSION_ORGANIZATION_MAX_TAGS + 2);
+            expect(await releasedContent(read)).toBe(false);
         });
     });
 
