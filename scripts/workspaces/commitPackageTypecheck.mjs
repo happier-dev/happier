@@ -2652,7 +2652,9 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         const retire = () => isolated && (exactTests || lane === 'replay') ? io.retire?.(ssh, `refs/heads/${turnRef}`, commit) : undefined;
         // Serialize controller-side Git packing by worker across lanes and repositories.
         // Release the transfer lock before the remote command can wait for admission.
-        const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}.lock`);
+        // Quick runs share four lanes of their own: behind one lock they waited 273 s for a 7 s transfer (2026-12-23).
+        const transferLane = directFocused ? `-quick-${Number.parseInt(directFocused.requestId.slice(0, 2), 16) % 4}` : '';
+        const transferLock = join(homedir(), '.happier-stack', 'cache', 'commit-typecheck', 'source-transfers', `${worker}${transferLane}.lock`);
         const transferRequested = performance.now();
         let transferStarted;
         let push;
@@ -2883,7 +2885,7 @@ export async function rankFocusedSlotWorkers(workers, readLoad) {
 
 /** Send an ordinary literal selection straight to a host with quick-test slots, asking before the source transfer.
  * Returns nothing when no slot was granted: no test ran, so the scheduled route can take it. */
-export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, workers, env = process.env, id }) {
+export async function runDirectFocusedValidation({ repo, toolingTree, request, signal, workers, env = process.env, id, transport }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const { buildSshWorkerArgs } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2894,7 +2896,7 @@ export async function runDirectFocusedValidation({ repo, toolingTree, request, s
     return out;
   });
   signal?.throwIfAborted();
-  const dispatch = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE,
+  const dispatch = gitTreeWorker({ repo, state, env, transport, log: console.error, lane: EXACT_TESTS_LANE,
     resourceClass: request.resourceClass, entry: 'scripts/testing/runExactTree.mjs' });
   for (const { name, connection } of hosts) {
     let granted = false;

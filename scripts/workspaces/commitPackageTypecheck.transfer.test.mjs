@@ -223,3 +223,36 @@ test('a quick run tries the host with free slots first, then the shortest line, 
   assert.deepEqual(await order({ large: '0 3\n', small: '1 0\n', down: '' }), ['small', 'large']);
   assert.deepEqual(await order({ large: '0 4\n', small: '0 3\n', down: '' }), ['large', 'small']);
 });
+
+test('quick runs send their source side by side instead of behind one lock per host', { timeout: 10_000 }, async t => {
+  const { runDirectFocusedValidation } = await import('./commitPackageTypecheck.mjs');
+  const repo = await mkdtemp(join(tmpdir(), 'happier-quick-transfer-'));
+  const originalHome = process.env.HOME;
+  process.env.HOME = repo;
+  t.after(async () => { process.env.HOME = originalHome; await rm(repo, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=Quick Transfer Test', '-c', 'user.email=quick@example.invalid',
+    'commit', '--quiet', '--allow-empty', '-m', 'fixture');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const bothSending = Promise.withResolvers();
+  let sending = 0;
+  const transport = {
+    ssh: alias => ({ alias }),
+    listRefs: async () => '',
+    push: async () => {
+      if ((sending += 1) === 2) bothSending.resolve();
+      await bothSending.promise;
+      return { status: 0 };
+    },
+    dispatch: async (_worker, _args, _ssh, _tree, _signal, { directFocused }) => {
+      directFocused.onGranted();
+      return { status: 0 };
+    },
+  };
+  const send = id => runDirectFocusedValidation({ repo, toolingTree: tree, id, transport, signal: t.signal,
+    workers: [{ name: 'nl2', connection: { focusedSlots: 16 } }], env: { HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, id) },
+    request: { green: tree, resourceClass: 'focused-validation-ui' } });
+  const results = await Promise.all([send('00-first'), send('01-second')]);
+  for (const result of results) assert.equal(result.status, 0, JSON.stringify(result));
+});
