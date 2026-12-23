@@ -283,19 +283,22 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         let after = 0;
         let unresolvedAfter: number | undefined;
         let resolveLinks = Boolean(links && !await input.store.hasLinks(source.sourceId));
-        const ensureBackfill = links ? () => raceWithAbort(links.waitForBackfill(), signal) : undefined;
         let backfillReady: boolean | undefined;
+        const ensureBackfill = links ? async () => backfillReady ??= await raceWithAbort(links.waitForBackfill(), signal) : undefined;
+        const stopWithoutBackfill = async (): Promise<Publication> => {
+            failure ??= 'native_session_link_backfill_unavailable';
+            await settlePublication(life, failure);
+            return { failure, stopped: 'transport' };
+        };
+        // Without a saved link no row can leave before the backfill. Ask first: opening
+        // a page takes the main thread, and every history change comes through here.
+        if (resolveLinks && ensureBackfill && source.pendingCount > 0 && !await ensureBackfill()) return stopWithoutBackfill();
         // A ready row can publish even while Machine identity backfill is unavailable.
         while (isActive(life) && requireSource(life.sourceId).pendingCount > 0) {
             const page = await input.store.readPendingPage(life.sourceId, after);
             if (!page.length) {
                 if (unresolvedAfter === undefined || !ensureBackfill) break;
-                backfillReady ??= await ensureBackfill();
-                if (!backfillReady) {
-                    failure ??= 'native_session_link_backfill_unavailable';
-                    await settlePublication(life, failure);
-                    return { failure, stopped: 'transport' };
-                }
+                if (!await ensureBackfill()) return stopWithoutBackfill();
                 after = unresolvedAfter;
                 unresolvedAfter = undefined;
                 resolveLinks = true;
@@ -323,13 +326,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             const linkClaims = new Map<string, NativeUsageThreadLink>();
 
             let lookupFailed = false;
-            if (threads.size && resolveLinks && links && ensureBackfill) {
-                backfillReady ??= await ensureBackfill();
-                if (!backfillReady) {
-                    failure ??= 'native_session_link_backfill_unavailable';
-                    await settlePublication(life, failure);
-                    return { failure, stopped: 'transport' };
-                }
+            if (threads.size && resolveLinks && links) {
                 try {
                     const result = await links.resolve(current, threads, signal);
                     lookupFailed = result.failed;

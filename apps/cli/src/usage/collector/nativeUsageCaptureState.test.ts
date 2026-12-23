@@ -214,6 +214,65 @@ describe('native accounting capture custody', () => {
         }
     });
 
+    it('opens no waiting row while Session identities are not ready, however often the history changes', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-usage-waiting-'));
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        let opened = 0;
+        let ready = false;
+        let changed!: () => void;
+        const sent: number[] = [];
+        const collector = createNativeUsageCollector({
+            authority, storage, budgetRegistry: new ExecutionBudgetRegistry(),
+            store: { ...store, async readPendingPage(sourceId, after) {
+                const page = await store.readPendingPage(sourceId, after);
+                opened += page.length;
+                return page;
+            } },
+            discoverSources: async () => [],
+            resolveRoot: async () => { throw new Error('No root edit requested'); },
+            readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
+            subscribeSource: async (_source, onChange) => { changed = () => onChange(); return { dispose() {} }; },
+            nativeSessionLinks: {
+                waitForBackfill: async () => ready,
+                resolve: async (_source, threads) => ({ failed: false, claims: new Map([...threads.keys()].map(key => [key, null])) }),
+            },
+            publishNativeBatch: async rows => { sent.push(rows.length); return { acknowledgedCount: rows.length }; },
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            await store.seed({ v: 1, authority, sources: [{
+                sourceId: 'root', sourceKey: directory, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true, consented: true,
+                pending: Array.from({ length: NATIVE_USAGE_UPLOAD_WINDOW_ROWS }, (_, observedAt) => ({
+                    nativeSessionId: 'conversation', inferenceId: `row-${observedAt}`, observedAt,
+                    observation: { provider: 'codex', source: 'native', scope: 'turn_delta' as const,
+                        key: `row-${observedAt}`, modelId: 'model',
+                        tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 2 },
+                        cost: null, contextUsedTokens: null, contextWindowTokens: null },
+                })),
+            }] });
+            await collector.initialize();
+            for (let change = 0; change < 5; change++) {
+                changed();
+                await collector.flushPending();
+            }
+            expect(opened).toBe(0);
+            expect((await collector.get('root'))[0]).toMatchObject({
+                errorCode: 'native_session_link_backfill_unavailable', pendingCount: NATIVE_USAGE_UPLOAD_WINDOW_ROWS });
+
+            ready = true;
+            await collector.retryPendingPublication();
+            await collector.flushPending();
+            expect(sent.reduce((total, count) => total + count, 0)).toBe(NATIVE_USAGE_UPLOAD_WINDOW_ROWS);
+            expect((await collector.get('root'))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('persists priced Codex reader observations and replays one ingest from the retained cursor', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-codex-priced-custody-'));
         try {
