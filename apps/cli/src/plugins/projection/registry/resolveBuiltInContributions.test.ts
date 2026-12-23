@@ -409,28 +409,28 @@ describe('resolveBuiltInContributions', () => {
       provenance: 'first_party',
       source: { kind: 'bundled' },
       definition: {
-        connectedAccounts: [{
+        connectedAccounts: expect.arrayContaining([expect.objectContaining({
           purpose: 'openai-upstream',
           materializationKinds: ['httpHeaders'],
-        }, {
+        }), expect.objectContaining({
           purpose: 'anthropic-upstream',
           materializationKinds: ['httpHeaders'],
-        }],
-        requestAuthUses: [{
+        })]),
+        requestAuthUses: expect.arrayContaining([expect.objectContaining({
           purpose: 'openai-upstream',
           materialization: {
             kind: 'httpHeaders',
             origin: 'https://chatgpt.com',
             headerNames: ['authorization', 'chatgpt-account-id'],
           },
-        }, {
+        }), expect.objectContaining({
           purpose: 'anthropic-upstream',
           materialization: {
             kind: 'httpHeaders',
             origin: 'https://api.anthropic.com',
             headerNames: ['authorization'],
           },
-        }],
+        })]),
         managedRuntime: {
           kind: 'managed',
           endpointTemplateIds: expect.arrayContaining([

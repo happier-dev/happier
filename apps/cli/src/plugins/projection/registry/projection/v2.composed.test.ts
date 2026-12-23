@@ -1554,7 +1554,9 @@ describe('buildPluginProjectionV2', () => {
             .toEqual(['openai-codex']);
         expect(projection.agentsById['acme-agent']).not.toHaveProperty('providerSupport');
         expect(PluginProjectionV2Schema.parse(projection).agentsById['acme-agent']?.providerRequirements)
-            .toEqual(registry.agents[0].definition.providerRequirements);
+            .toEqual({ ...registry.agents[0].definition.providerRequirements, authIsolation: {
+                suppressConnectedServiceIds: ['happier.agent.codex/openai-codex'], ownedEnvKeys: ['ACME_PROVIDER_KEY'],
+            } });
         expect(buildPluginProjectionV2({
             registry: createEmptyResolvedContributionRegistry(),
             generation: 10,

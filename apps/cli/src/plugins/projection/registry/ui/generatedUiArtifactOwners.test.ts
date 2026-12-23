@@ -187,7 +187,9 @@ describe('findGeneratedReactNativeArtifactEntry', () => {
     expect(owners.map(owner => owner.contributionId).sort()).toEqual(
       [...manifest.contributes.actions.map(action => action.id),
         ...manifest.contributes.resources.filter(resource => resource.source === 'dynamic' && resource.execution?.target === 'account')
-          .map(resource => `resources/${resource.id}`)].sort(),
+          .map(resource => `resources/${resource.id}`),
+        ...manifest.contributes.connectedAccountDescriptors.filter(descriptor => descriptor.authentication.account)
+          .map(descriptor => `connectedAccountDescriptors/${descriptor.id}`)].sort(),
     );
     for (const owner of owners) {
       expect(owner).toMatchObject({ pluginId: manifest.id, artifactId: target.artifactId,
