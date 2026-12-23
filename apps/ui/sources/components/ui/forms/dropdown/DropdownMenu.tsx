@@ -500,6 +500,11 @@ type DropdownMenuLevelProps = Readonly<{
     focusOpeningChoice?: boolean;
 }>;
 
+/** Whether the chosen row stays in its menu, at any depth: each level hands its row up through the levels over it. */
+function keepsMenuOpen(items: readonly DropdownMenuItem[] | undefined, itemId: string): boolean {
+    return items?.some((item) => item.id === itemId ? item.keepMenuOpen === true : keepsMenuOpen(item.submenu?.items, itemId)) ?? false;
+}
+
 function DropdownMenuLevel({ levelLayout, focusOpeningChoice, ...props }: DropdownMenuProps & DropdownMenuLevelProps) {
     const { theme } = useUnistyles();
     const anchorRef = React.useRef<View>(null);
@@ -1080,7 +1085,7 @@ function DropdownMenuOpenPopover(hostProps: DropdownMenuLevelProps & Readonly<{
         commitSelection(item.id, primaryModifier);
     }, [commitSelection, handleCreate, props, selection]);
     const handleSubmenuSelect = React.useCallback((itemId: string, childSelection?: DropdownMenuSelection) => {
-        if (activeSubmenuItems?.some((item) => item.id === itemId && item.keepMenuOpen)) {
+        if (keepsMenuOpen(activeSubmenuItems, itemId)) {
             props.onSelect(itemId, childSelection?.primaryModifier ? { ...selection, primaryModifier: true } : selection);
             return;
         }
