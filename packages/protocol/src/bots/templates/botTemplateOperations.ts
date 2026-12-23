@@ -55,9 +55,10 @@ function readOperationFailure(error: unknown): ActionExecuteFailure | null {
   return typeof code === 'string' ? { ok: false, errorCode: code, error: code } : null;
 }
 /** The authoring boundary consumes the Artifact owner's admitted access. */
-export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null): BotTemplateDraftV1 {
+export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null, purpose: 'edit' | 'release' = 'edit'): BotTemplateDraftV1 {
   if (!resource) return failure('artifact_not_found');
-  if (resource.access !== 'owner') return failure('artifact_access_forbidden');
+  const managesTeamDraft = resource.owner?.kind === 'team' && resource.canManageGrants === true;
+  if (resource.access !== 'owner' && (purpose === 'release' || !managesTeamDraft)) return failure('artifact_access_forbidden');
   const draft = readBotTemplateArtifactV1(resource);
   if (!draft || draft.state !== 'draft') return failure('invalid_request');
   return draft;
@@ -219,24 +220,35 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       }
       if (args.actionId === 'template.draft') {
         const input = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
+        if (input.copy && (input.draftArtifactId || input.expectedRevision)) return failure('invalid_request');
         const { draftRef: ref, metadata } = await port.readDraftSource(input.sourceSessionRef, args.context);
         signal?.throwIfAborted();
-        if (ref && (ref.serverId !== input.sourceSessionRef.serverId || input.draftArtifactId && input.draftArtifactId !== ref.artifactId))
-          return failure('invalid_request');
-        const draftArtifactId = ref?.artifactId ?? input.draftArtifactId ?? port.randomId();
-        const existing = ref ? await port.artifacts.read(draftArtifactId, { signal }) : null;
+        if (!input.copy && ref && ref.serverId !== input.sourceSessionRef.serverId) return failure('invalid_request');
+        const addressedDraft = input.draftArtifactId !== undefined && input.expectedRevision !== undefined;
+        const draftArtifactId = input.copy ? port.randomId() : input.draftArtifactId ?? ref?.artifactId ?? port.randomId();
+        const isDefaultDraft = !input.copy && ref?.artifactId === draftArtifactId;
+        if (!input.copy && ref && !isDefaultDraft && !addressedDraft) return failure('invalid_request');
+        const existing = isDefaultDraft || addressedDraft ? await port.artifacts.read(draftArtifactId, { signal }) : null;
+        if (addressedDraft && !isDefaultDraft && !existing) return failure('invalid_request');
         const previous = existing ? readBotTemplateAuthorDraftV1(existing) : null;
-        if (previous?.state === 'draft' && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
+        if (previous && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
+        if (existing && input.owner && !sameStrictJsonValue(input.owner, existing.owner)) return failure('invalid_request');
         if (existing && input.expectedRevision && !sameStrictJsonValue(existing.revision, input.expectedRevision)) return failure('version_mismatch');
-        let candidates = input.candidates ?? previous?.candidates ?? { memoryRules: [], skills: [] };
-        // A dangling ref is Recreate. Existing drafts and explicitly supplied Skill content keep their authored values.
-        if (ref && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
+        const portableDraft = input.copy || (existing?.owner ?? input.owner)?.kind === 'team';
+        const emptyCandidates = { memoryRules: [], skills: [] };
+        let candidates = input.candidates ?? previous?.candidates ?? emptyCandidates;
+        // Recreate may read private Session Skills for a personal draft. Portable drafts use the supplied selection.
+        if (!portableDraft && isDefaultDraft && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
-        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
-          releaseArtifactId: previous?.state === 'draft' ? previous.releaseArtifactId : port.randomId(),
-          content: input.content, candidates };
-        if (!ref) await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
+        let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: input.sourceSessionRef,
+          releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content: input.content, candidates };
+        if (portableDraft) {
+          draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
+        }
+        if (!input.copy && !ref && !addressedDraft) {
+          await port.writeSourceDraftRef(input.sourceSessionRef, { serverId: input.sourceSessionRef.serverId, artifactId: draftArtifactId }, args.context);
+        }
         signal?.throwIfAborted();
         const write = { artifactId: draftArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(draft, existing), body: JSON.stringify(draft),
           savedBy: artifactSavedByFromActionContextV1(args.context), signal };
@@ -246,7 +258,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
           if (!result.ok) return result;
           revision = result.revision;
         } else {
-          const created = await port.artifacts.create(write);
+          const created = await port.artifacts.create({ ...write, ...(input.owner ? { owner: input.owner } : {}) });
           const admitted = readBotTemplateAuthorDraftV1(created);
           if (!sameStrictJsonValue(admitted, draft)) return failure('version_mismatch');
           revision = created.revision;
@@ -258,7 +270,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       const stored = await port.artifacts.read(input.draftArtifactId, { signal });
       signal?.throwIfAborted();
       if (!stored) return failure('artifact_not_found');
-      const draft = readBotTemplateAuthorDraftV1(stored);
+      const draft = readBotTemplateAuthorDraftV1(stored, 'release');
       if (!sameStrictJsonValue(stored.revision, input.expectedRevision)) return failure('version_mismatch');
       let release = projectBotTemplateReleaseV1(draft, { version: input.version, changelog: input.changelog,
         releasedAtMs: input.releasedAtMs ?? (port.nowMs ?? Date.now)() });
@@ -310,7 +322,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
     try {
       const input = BotTemplateActionInputSchemasV1['template.release'].parse(request.input);
       if (!input.share?.signedInLink) return { children: [] };
-      const draft = readBotTemplateAuthorDraftV1(await port.artifacts.read(input.draftArtifactId, { signal: request.context.signal }));
+      const draft = readBotTemplateAuthorDraftV1(await port.artifacts.read(input.draftArtifactId, { signal: request.context.signal }), 'release');
       return { children: [{ action: 'artifact.public_link.create', role: 'signed_in_link',
         input: signedInLinkInput(draft.releaseArtifactId) }] };
     } catch (error) {

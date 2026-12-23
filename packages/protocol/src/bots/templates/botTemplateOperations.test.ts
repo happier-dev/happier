@@ -3,7 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profil
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV1.testkit.js';
-import { createBotTemplateActionExecuteV1, listSharedBotTemplateSummariesV1 } from './botTemplateOperations.js';
+import { createBotTemplateActionExecuteV1, listSharedBotTemplateSummariesV1, readBotTemplateAuthorDraftV1 } from './botTemplateOperations.js';
 import { listArtifactHeadersV1 } from '../../artifacts/artifactListSelectionV1.js';
 import { normalizeActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { setSessionCapabilityV1 } from '../../actions/executor/sessionCapabilities.js';
@@ -13,7 +13,7 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/ski
 import { SkillReadResultV1Schema } from '../../prompts/library/skills/skillReadV1.js';
 import { readSkillInLibrary, type PromptLibraryStoredArtifact } from '../../prompts/library/promptLibraryActionOperations.js';
 import { projectBotTemplateArtifactHeaderV1, readBotTemplateArtifactV1 } from './botTemplateV1.js';
-import type { BotTemplateActionIdV1 } from './botTemplateActionsV1.js';
+import { BotTemplateActionOutputSchemasV1, type BotTemplateActionIdV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 
 const sourceSessionRef = { serverId: 'home', sessionId: 'source-bot' };
@@ -23,21 +23,30 @@ const content = { v: 1 as const, identity: { name: 'Helper', description: 'Reusa
   memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
 const draftId = '7e23f798-230a-42f3-931f-e38b20736333';
 const releaseId = '84a6bc9c-0418-44f6-a593-8a751bde13e0';
+const teamOwner = { kind: 'team', teamId: 'draft-team' } as const;
 function fixture(options?: { grant?: () => Promise<void>; signedInLink?: BotTemplateOperationPortV1['signedInLink']; ownerDisplayName?: string | null;
   resolvePluginRelease?: BotTemplateOperationPortV1['resolvePluginRelease']; recipient?: BotTemplateOperationPortV1['recipient'];
-  readSourceMetadata?: () => Readonly<Record<string, unknown>> }) {
+  readSourceMetadata?: () => Readonly<Record<string, unknown>>; teamAccess?: 'admin' | 'view' }) {
   const boundary = createWorkBoardArtifactBoundary();
   const events: string[] = [];
   let sourceRef: { serverId: string; artifactId: string } | null = null;
-  const ids = [draftId, releaseId, 'ea7d91e5-2ced-4f4b-9148-cb7165f51a35'];
+  const ids = [draftId, releaseId, 'ea7d91e5-2ced-4f4b-9148-cb7165f51a35', 'd62ee0d6-0e91-4c6a-9677-daf5b557cc91'];
   const transport = boundary.forAccount('author');
+  const projectAccess = (row: NonNullable<Awaited<ReturnType<typeof transport.read>>>) => {
+    if (row.owner?.kind !== 'team' || !options?.teamAccess) return row;
+    const { ownerAccountId: _accountOwner, ...teamRow } = row;
+    return { ...teamRow, access: options.teamAccess, canManageGrants: options.teamAccess === 'admin' };
+  };
   const execute = createBotTemplateActionExecuteV1({
     artifacts: { ...transport,
       read: async (id, readOptions) => {
         const row = await transport.read(id, readOptions);
-        return row ? { ...row, ...(options?.ownerDisplayName === undefined ? {} : { ownerDisplayName: options.ownerDisplayName }) } : null;
+        return row ? projectAccess({ ...row, ...(options?.ownerDisplayName === undefined ? {} : { ownerDisplayName: options.ownerDisplayName }) }) : null;
       },
-      create: async input => { events.push(`create:${input.artifactId}`); return transport.create(input); } },
+      create: async input => {
+        events.push(`create:${input.artifactId}`);
+        return projectAccess(await transport.create(input));
+      } },
     randomId: () => ids.shift()!, nowMs: () => 100,
     readDraftSource: async () => ({ draftRef: sourceRef, metadata: options?.readSourceMetadata?.() ?? {} }),
     writeSourceDraftRef: async (_source, value) => { sourceRef = value; events.push(`ref:${value.artifactId}`); },
@@ -341,6 +350,76 @@ describe('template Actions through the executor', () => {
     expect(await f.run('template.preview', { source: { ...source, serverId: 'other-home' } }))
       .toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
   });
+  it('creates one Team-owned Bot draft through the existing Session-bound Action', async () => {
+    const f = fixture({ teamAccess: 'admin' });
+    const candidates = { roleSourceId: 'private-original-role', skills: [],
+      memoryRules: [
+        { key: 'secret', text: 'Private memory', sourceRef: 'private-memory-ref', selected: false, personal: true },
+        { key: 'reviewed', text: 'Reviewed memory', sourceRef: 'reviewed-memory-ref', selected: true, personal: false },
+      ] };
+    expect(await f.run('template.draft', { sourceSessionRef, content, candidates, owner: teamOwner }))
+      .toMatchObject({ ok: true, result: { draftArtifactId: draftId, sourceSessionRef } });
+    expect(f.events).toEqual([`ref:${draftId}`, `create:${draftId}`]);
+    const created = await f.boundary.transport.read(draftId);
+    expect(created).toMatchObject({ owner: teamOwner, header: { state: 'draft' } });
+    expect(readBotTemplateArtifactV1(created!)).toMatchObject({ state: 'draft', sourceSessionRef,
+      content: { ...content, memoryRules: [{ key: 'reviewed', text: 'Reviewed memory' }] } });
+    expect(created?.body).not.toMatch(/Private memory|private-original-role|memory-ref/);
+    expect(await f.boundary.transport.read(releaseId)).toBeNull();
+  });
+
+  it('copies a Bot as an addressed Team draft without replacing its Session draft', async () => {
+    const f = fixture({ teamAccess: 'admin' });
+    expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({ ok: true });
+    const original = await f.boundary.transport.read(draftId);
+    f.events.length = 0;
+
+    const copied = await f.run('template.draft', { copy: true, sourceSessionRef, content, owner: teamOwner });
+    expect(copied).toMatchObject({ ok: true });
+    if (!copied.ok) throw new Error(copied.error);
+    const copy = BotTemplateActionOutputSchemasV1['template.draft'].parse(copied.result);
+    expect(copy.draftArtifactId).not.toBe(draftId);
+    expect(copy.sourceSessionRef).toEqual(sourceSessionRef);
+    expect(f.events).toEqual([`create:${copy.draftArtifactId}`]);
+    expect(f.boundary.updates).toEqual([]);
+    const created = await f.boundary.transport.read(copy.draftArtifactId);
+    expect(created).toMatchObject({ owner: teamOwner, header: { state: 'draft' } });
+    const draft = readBotTemplateArtifactV1(created!);
+    expect(draft).toMatchObject({ state: 'draft', sourceSessionRef, content });
+    if (draft?.state !== 'draft') throw new Error('The copied Artifact must contain a draft');
+    expect(await f.boundary.transport.read(draft.releaseArtifactId)).toBeNull();
+
+    const edited = { draftArtifactId: copy.draftArtifactId, expectedRevision: copy.revision,
+      content: { ...content, identity: { ...content.identity, name: 'Team copy' } },
+      candidates: { roleSourceId: 'private-editor-role', memoryRules: [], skills: [] } };
+    expect(await f.run('template.draft', { ...edited, sourceSessionRef: { ...sourceSessionRef, sessionId: 'other-bot' } }))
+      .toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    expect(await f.run('template.draft', { ...edited, sourceSessionRef })).toMatchObject({ ok: true,
+      result: { draftArtifactId: copy.draftArtifactId, revision: { headerVersion: 2, bodyVersion: 2 } } });
+    expect(f.boundary.updates).toEqual([copy.draftArtifactId]);
+    const reopened = await f.boundary.transport.read(copy.draftArtifactId);
+    expect(readBotTemplateArtifactV1(reopened!)).toMatchObject({ content: { identity: { name: 'Team copy' } } });
+    expect(reopened?.body).not.toContain('private-editor-role');
+    expect(await f.boundary.transport.read(draftId)).toEqual(original);
+    expect(await f.run('template.draft', { ...edited, sourceSessionRef }))
+      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+    expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({ ok: true,
+      result: { draftArtifactId: draftId } });
+  });
+
+  it('opens Team draft authoring only to Home-admitted managers and preserves the release boundary', async () => {
+    const f = fixture({ teamAccess: 'admin' });
+    expect(await f.run('template.draft', { sourceSessionRef, content, owner: teamOwner })).toMatchObject({ ok: true });
+    const row = await f.boundary.transport.read(draftId);
+    expect(readBotTemplateAuthorDraftV1({ ...row!, owner: teamOwner, access: 'admin', canManageGrants: true }))
+      .toMatchObject({ state: 'draft' });
+    expect(() => readBotTemplateAuthorDraftV1({ ...row!, owner: teamOwner, access: 'view', canManageGrants: false }))
+      .toThrow(expect.objectContaining({ code: 'artifact_access_forbidden' }));
+    expect(await f.run('template.release', { draftArtifactId: draftId, expectedRevision: row!.revision,
+      version: '1.0.0', changelog: '' })).toMatchObject({ ok: false, errorCode: 'artifact_access_forbidden' });
+    expect(await f.boundary.transport.read(releaseId)).toBeNull();
+  });
+
   it('writes the private source pointer before creating a draft and releases only portable content', async () => {
     const f = fixture();
     const drafted = await f.run('template.draft', { sourceSessionRef, content });

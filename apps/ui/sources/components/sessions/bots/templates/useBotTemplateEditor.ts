@@ -33,7 +33,7 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
         const retained = Boolean(pending);
         if (!pending) {
             pending = (async () => {
-                const opening = await readUiBotTemplateAuthorDraft({ serverId, artifactId, expectedAccountId: binding.scope.accountId });
+                const opening = await readUiBotTemplateAuthorDraft({ serverId, artifactId, expectedAccountId: binding.scope.accountId, allowTeamView: true });
                 return createBotTemplateEditorBuffer(opening);
             })();
             buffers.set(key, pending);
@@ -41,8 +41,8 @@ export function useBotTemplateEditor(artifactId: string, serverId: string) {
             void pending.catch(() => { if (buffers.get(key) === pending) buffers.delete(key); });
         }
         void pending.then(async buffer => {
-            if (retained && buffer.getSnapshot().status === 'saved') {
-                const opening = await readUiBotTemplateAuthorDraft({ serverId, artifactId, expectedAccountId: binding.scope.accountId });
+            if (retained && (buffer.getSnapshot().status === 'saved' || buffer.getSnapshot().team)) {
+                const opening = await readUiBotTemplateAuthorDraft({ serverId, artifactId, expectedAccountId: binding.scope.accountId, allowTeamView: true });
                 if (mounted && binding.isCurrent()) buffer.reconcile(opening);
             }
             if (mounted && binding.isCurrent()) setRead({ key, accountLifetime, buffer, failed: false });

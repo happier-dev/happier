@@ -480,11 +480,11 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
                 .latestTurnStatus === 'completed', { context: 'the released Bot completes its native onboarding' });
         });
 
-        it.fails('copies portable template content as a new Team draft without creating a release (PC-TEAM U2)', async () => {
-            const sourceSessionRef = await startDraftSource();
+        it('copies portable template content as a new Team draft without creating a release (PC-TEAM U2)', async () => {
+            const { sourceSessionRef } = original;
             fixture.takeRequestObservations();
             const drafted = await author.executeAsPerson(BOT_TEMPLATE_DRAFT_ACTION_ID_V1, {
-                sourceSessionRef, owner: { kind: 'team', teamId }, content,
+                sourceSessionRef, owner: { kind: 'team', teamId }, content, copy: true,
             });
             if (!drafted.ok) throw new Error(`Team draft refused: ${drafted.errorCode}`);
             const copy = BotTemplateDraftResultV1Schema.parse(drafted.result);
@@ -495,7 +495,7 @@ describe('Copy to uses the ordinary Session Preset owner', () => {
             expect(writes).toEqual([expect.objectContaining({ method: 'POST', path: '/v1/artifacts' })]);
             expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await reviewed(reader, 'artifact.get', {
                 artifactId: copy.draftArtifactId,
-            })).artifact.id).toBe(copy.draftArtifactId);
+            })).artifact.artifactId).toBe(copy.draftArtifactId);
             expect(await author.executeAsPerson('template.preview', { source: { kind: 'artifact', serverId: fixture.serverId,
                 artifactId: copy.draftArtifactId } })).toMatchObject({ ok: false, errorCode: 'invalid_request' });
         });

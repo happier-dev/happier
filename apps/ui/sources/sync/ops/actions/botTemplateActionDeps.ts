@@ -1,9 +1,10 @@
 import { createBotTemplateActionExecuteV1, readBotTemplateAuthorDraftV1, listSharedBotTemplateSummariesV1, type BotTemplateOperationPortV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2, readBotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
 import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import type { HomeHubArtifactV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -73,22 +74,44 @@ export async function readUiSharedBotTemplateSummaries(input: Readonly<{
     } finally { account.dispose(); }
 }
 
-/** The editor reads its private kind through the existing Account transport, not the ordinary Artifact viewer. */
+export type BotTemplateDraftTeamPresentation = Readonly<{
+    name: HomeHubArtifactV1['ownerDisplayName'];
+    canEdit: boolean;
+    canDelete: boolean;
+}>;
+
+/** Draft review uses the existing Account Artifact read and its admitted Home grants. */
 export async function readUiBotTemplateAuthorDraft(input: Readonly<{
-    serverId: string; artifactId: string; expectedAccountId: string;
-}>, signal?: AbortSignal): Promise<Readonly<{ draft: BotTemplateDraftV1; revision: BotTemplateDraftResultV1['revision'] }>> {
+    serverId: string; artifactId: string; expectedAccountId: string; allowTeamView?: boolean;
+}>, signal?: AbortSignal): Promise<Readonly<{ draft: BotTemplateDraftV1; revision: BotTemplateDraftResultV1['revision'];
+    team?: BotTemplateDraftTeamPresentation }>> {
     const account = await captureLazyActionAccountContext(input.serverId, signal);
     try {
         if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
         const resource = await account.homeHubArtifactTransport.read(input.artifactId, { signal });
         account.assertCurrent(); signal?.throwIfAborted();
+        if (input.allowTeamView && resource?.owner?.kind === 'team') {
+            const draft = readBotTemplateArtifactV1(resource);
+            if (draft?.state !== 'draft') return unavailable('invalid_request');
+            let canEdit = false;
+            if (resource.canManageGrants === true) {
+                try {
+                    await readUiOwnedSessionForAction(account, draft.sourceSessionRef, signal ? { signal } : {});
+                    canEdit = true;
+                } catch (error) {
+                    if (!(error instanceof Error) || Reflect.get(error, 'code') !== 'session_target_unavailable') throw error;
+                }
+            }
+            return { draft, revision: resource.revision, team: { name: resource.ownerDisplayName,
+                canEdit, canDelete: canEdit && resource.canDelete === true } };
+        }
         const draft = readBotTemplateAuthorDraftV1(resource);
         return { draft, revision: resource!.revision };
     } finally { account.dispose(); }
 }
 
 /** Owner-only Session snapshot, shared by content Actions that consume private work metadata. */
-export async function readUiOwnedSessionForAction(account: LazyActionAccountContext, ref: BotTemplateDraftV1['sourceSessionRef'], context: ActionExecutorContext) {
+export async function readUiOwnedSessionForAction(account: LazyActionAccountContext, ref: BotTemplateDraftV1['sourceSessionRef'], context: Pick<ActionExecutorContext, 'signal'>) {
     account.assertCurrent(); context.signal?.throwIfAborted();
     const { session } = await runWithServerRequestAuthorityForServerAccountScope({
         scope: account.accountLifetime.scope, activeRequest: account.request,

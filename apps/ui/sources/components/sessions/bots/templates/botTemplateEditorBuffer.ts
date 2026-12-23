@@ -1,4 +1,5 @@
 import type { BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateDraftTeamPresentation } from '@/sync/ops/actions/botTemplateActionDeps';
 import { encodeBase64 } from '@/encryption/base64';
 
 const sharedUtf8Encoder = new TextEncoder();
@@ -24,6 +25,7 @@ export const emptyNeedAuthoring: BotTemplateNeedAuthoring = { open: false, kind:
     skipConsequence: '', selection: null, transport: 'stdio', endpoint: '', args: '', envNames: '', headerNames: '' };
 export type BotTemplateEditorSnapshot = Readonly<{
     draft: BotTemplateDraftV1;
+    team?: BotTemplateDraftTeamPresentation;
     revision: BotTemplateRevision;
     status: 'saved' | 'unsaved' | 'saving' | 'failed' | 'conflict';
     errorCode?: string;
@@ -34,7 +36,9 @@ export type BotTemplateSave = (input: Readonly<{ draft: BotTemplateDraftV1; revi
     invocation?: CurrentUiContextCommandInvocation) => Promise<
     Readonly<{ ok: true; revision: BotTemplateRevision }> | Readonly<{ ok: false; code: string }>>;
 
-export function createBotTemplateEditorBuffer(opening: Pick<BotTemplateEditorSnapshot, 'draft' | 'revision'>) {
+type Opening = Pick<BotTemplateEditorSnapshot, 'draft' | 'revision' | 'team'>;
+
+export function createBotTemplateEditorBuffer(opening: Opening) {
     let snapshot: BotTemplateEditorSnapshot = { ...opening, status: 'saved', releaseOptions: { version: '1.0.0', changelog: '' }, needAuthoring: emptyNeedAuthoring };
     let savedDraft = opening.draft;
     let pending: Promise<void> | null = null;
@@ -53,7 +57,11 @@ export function createBotTemplateEditorBuffer(opening: Pick<BotTemplateEditorSna
         getSnapshot: () => snapshot,
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         /** External redrafts replace only clean saved content; dirty text keeps its original CAS. */
-        reconcile: (opening: Pick<BotTemplateEditorSnapshot, 'draft' | 'revision'>) => {
+        reconcile: (opening: Opening) => {
+            if (opening.team && (opening.team.canEdit !== snapshot.team?.canEdit
+                || opening.team.canDelete !== snapshot.team?.canDelete || opening.team.name !== snapshot.team?.name)) {
+                publish({ ...snapshot, team: opening.team });
+            }
             if (snapshot.status !== 'saved' || opening.revision.headerVersion < snapshot.revision.headerVersion
                 || opening.revision.bodyVersion < snapshot.revision.bodyVersion
                 || (opening.revision.headerVersion === snapshot.revision.headerVersion

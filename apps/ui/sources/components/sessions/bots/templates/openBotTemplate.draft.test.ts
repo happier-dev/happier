@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BotTemplateActionInputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { requestBotTemplateDraft } from './openBotTemplate';
+import { copyBotTemplateDraft, requestBotTemplateDraft } from './openBotTemplate';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -14,6 +15,42 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 afterEach(() => { standardCleanup(); resetRuntimeFetch(); vi.restoreAllMocks(); });
 
 describe('Give a copy…', () => {
+    it('sends the selected Team to the existing draft Action with the source Bot', async () => {
+        const owner = { kind: 'team' as const, teamId: 'publisher-team' };
+        const session = createSessionFixture({ id: 'template-bot', metadata: { path: '/garden', host: 'home',
+            name: 'Release Bot', bot: { kind: 'bot' } } as never });
+        const execute = vi.fn(async () => ({ ok: false as const, errorCode: 'observed', error: 'observed' }));
+
+        await requestBotTemplateDraft(execute as never, session, 'home', owner);
+
+        expect(execute).toHaveBeenCalledExactlyOnceWith('template.draft', expect.objectContaining({
+            sourceSessionRef: { serverId: 'home', sessionId: 'template-bot' },
+            owner,
+            content: expect.objectContaining({ identity: { name: 'Release Bot', description: '' } }),
+        }));
+    });
+
+    it('opens a copied Team draft at its new address on the chosen Bot', async () => {
+        const owner = { kind: 'team' as const, teamId: 'publisher-team' };
+        const sourceSessionRef = { serverId: 'home', sessionId: 'my-bot' };
+        const content = { v: 1 as const, identity: { name: 'Release Bot', description: '' },
+            startsAs: { preset: createEmptyCustomProfile(), role: { name: 'Release', enabled: true,
+                instructions: [], runsAs: { kind: 'session' as const }, workspaceWrites: 'allow' as const,
+                secondOpinion: 'off' as const }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+        const draftArtifactId = 'c1379077-4157-485b-81ef-86eaca7ae865';
+        const response = { draftArtifactId, sourceSessionRef, revision: { headerVersion: 1, bodyVersion: 1 },
+            summary: { identity: content.identity, includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 },
+                leftOut: { memoryRules: 0, skills: 0 } } };
+        const execute = vi.fn(async () => ({ ok: true as const, result: response }));
+        const open = vi.fn();
+
+        await copyBotTemplateDraft(execute as never, { content, sourceSessionRef, owner, open });
+
+        expect(execute).toHaveBeenCalledExactlyOnceWith('template.draft', { copy: true, sourceSessionRef, owner, content });
+        expect(open).toHaveBeenCalledExactlyOnceWith({ draftArtifactId, sourceSessionRef, presentation: 'page' });
+    });
+
     it.each(['registry', 'package', 'asset-refused', 'transport-failed'] as const)('preserves an Account pet through the draft boundary (%s)', async kind => {
         const profile = await upsertAndActivateServer({ serverUrl: 'https://pet-author.example.test', scope: 'tab' });
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'pet-author' })).toString('base64url')}.signature`;

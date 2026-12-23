@@ -33,7 +33,8 @@ import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflow
 import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
-import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
@@ -107,6 +108,13 @@ export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): Art
 export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>,
     addressedServerId?: string): string {
     const header = artifact.rawHeader ?? artifact.header ?? {};
+    if (header.kind === BOT_TEMPLATE_ARTIFACT_KIND_V1 && header.state === 'draft') {
+        const serverId = addressedServerId ?? artifact.sourceServerId;
+        if (serverId) {
+            const route = buildBotTemplateDraftAddress({ artifactId: artifact.id, serverId });
+            return `${route.pathname}?${new URLSearchParams(route.params)}`;
+        }
+    }
     const target = getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null });
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.

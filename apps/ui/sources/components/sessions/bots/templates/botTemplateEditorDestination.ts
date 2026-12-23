@@ -19,6 +19,10 @@ export function createBotTemplateEditorDetailsTab(ref: Readonly<{ artifactId: st
         title: t('botTemplates.title'), resource: { kind: BOT_TEMPLATE_EDITOR_DESTINATION, ...ref } };
 }
 
+export function buildBotTemplateDraftAddress(ref: Readonly<{ artifactId: string; serverId: string }>) {
+    return { pathname: '/bot-template' as const, params: { draft: ref.artifactId, serverId: ref.serverId } };
+}
+
 export function buildBotTemplateEditorRoute(input: BotTemplateOpenInputV1) {
     return { pathname: '/session/[id]/template' as const, params: { id: input.sourceSessionRef.sessionId,
         serverId: input.sourceSessionRef.serverId, artifactId: input.draftArtifactId } };

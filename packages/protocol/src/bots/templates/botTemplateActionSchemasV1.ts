@@ -2,6 +2,7 @@ import { PetImportOutcomeV1Schema } from '../../pets/importActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { PortableStartOmissionV1Schema } from '../../artifacts/portableStartArtifactsV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { PrincipalRefV1Schema } from '../../teams/principal.js';
@@ -31,6 +32,10 @@ export type BotTemplateActionIdV1 = z.infer<typeof BotTemplateActionIdV1Schema>;
 export const BotTemplateDraftInputV1Schema = lazyZodSchema(() => z.strictObject({
   sourceSessionRef: BotTemplateSourceSessionRefV1Schema,
   draftArtifactId: z.optional(ArtifactCreateIdV1Schema),
+  /** The owner for a new draft. Existing drafts keep their admitted owner. */
+  owner: z.optional(ArtifactOwnerV1Schema),
+  /** Save a distinct draft bound to this Session without changing the Session's default draft. */
+  copy: z.optional(z.literal(true)),
   /** An editor's observed snapshot; agent and MCP caller schemas omit it. */
   expectedRevision: z.optional(ArtifactRevisionV1Schema),
   content: BotTemplateContentV1AuthoringSchema, candidates: z.optional(BotTemplateCandidatesV1Schema),

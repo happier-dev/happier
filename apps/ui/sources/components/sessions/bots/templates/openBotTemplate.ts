@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readSessionStateFieldFromMetadata, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { BotTemplateActionOutputSchemasV1, type BotTemplateOpenInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { projectBotTemplateFaceV1, type BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { projectBotTemplateFaceV1, type BotTemplateContentV1, type BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { sessionSelectionToRoleEngineV1, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -9,6 +9,8 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotFaceV1';
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import { selectArtifactDestination } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -51,7 +53,8 @@ export async function readBotTemplateRole(execute: ReturnType<typeof useMountedA
 }
 
 export async function requestBotTemplateDraft(execute: ReturnType<typeof useMountedActionExecution>['execute'],
-    session: SessionBotTemplateSource & Parameters<typeof getSessionName>[0], serverId: string): Promise<ActionExecuteResult> {
+    session: SessionBotTemplateSource & Parameters<typeof getSessionName>[0], serverId: string,
+    owner?: ArtifactTeamOwner, open?: (input: BotTemplateOpenInputV1) => void, copy = false): Promise<ActionExecuteResult> {
     const sourceSessionRef: BotTemplateSourceSessionRefV1 = { serverId, sessionId: session.id };
     const metadata = readSessionOwnerMetadataView(session);
     const name = getSessionName(session, serverId);
@@ -92,7 +95,7 @@ export async function requestBotTemplateDraft(execute: ReturnType<typeof useMoun
             return { ok: false as const, errorCode, error: errorCode };
         }) : null;
     if (pet && !pet.ok) return pet;
-    const drafted = await execute('template.draft', { sourceSessionRef,
+    const drafted = await execute('template.draft', { sourceSessionRef, ...(owner ? { owner } : {}), ...(copy ? { copy: true } : {}),
         ...(roleId ? { candidates: { roleSourceId: roleId, memoryRules: [], skills: [] } } : {}), content: {
         v: 1, identity: { name, description: '', ...(face ? { face: projectBotTemplateFaceV1(face) } : {}) },
         ...(pet?.ok ? { pet: pet.pet } : {}),
@@ -102,7 +105,26 @@ export async function requestBotTemplateDraft(execute: ReturnType<typeof useMoun
     if (!drafted.ok) return drafted;
     const draft = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(drafted.result);
     if (!draft.success) return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };
+    if (open) {
+        open({ draftArtifactId: draft.data.draftArtifactId, sourceSessionRef, presentation: 'page' });
+        return drafted;
+    }
     return execute('template.open', { draftArtifactId: draft.data.draftArtifactId, sourceSessionRef, presentation: 'pane' });
+}
+
+export async function copyBotTemplateDraft(execute: ReturnType<typeof useMountedActionExecution>['execute'], input: Readonly<{
+    content: BotTemplateContentV1;
+    sourceSessionRef: BotTemplateSourceSessionRefV1;
+    owner?: ArtifactTeamOwner;
+    open(input: BotTemplateOpenInputV1): void;
+}>): Promise<ActionExecuteResult> {
+    const { content, sourceSessionRef, owner, open } = input;
+    const result = await execute('template.draft', { copy: true, sourceSessionRef, content, ...(owner ? { owner } : {}) });
+    if (!result.ok) return result;
+    const draft = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(result.result);
+    if (!draft.success) return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };
+    open({ draftArtifactId: draft.data.draftArtifactId, sourceSessionRef: draft.data.sourceSessionRef, presentation: 'page' });
+    return result;
 }
 
 export function useOpenBotTemplate(session: SessionBotTemplateSource | null, serverId: string, registerCommand = false) {
@@ -120,14 +142,23 @@ export function useOpenBotTemplate(session: SessionBotTemplateSource | null, ser
         const ref = readSessionTemplateDraftRef(source);
         const execute: typeof actions.execute = (actionId, input, operation) => invocation
             ? invocation.execute(actions, actionId, input, operation) : actions.execute(actionId, input, operation);
+        let owner: ArtifactTeamOwner | undefined;
+        if (!ref && !invocation) {
+            if (!actions.binding) return;
+            const selected = await selectArtifactDestination({
+                lifetime: actions.binding, purpose: 'create', isCurrent: actions.isCurrent, signal: actions.getSignal(),
+            });
+            if (selected.kind === 'cancelled') return;
+            owner = selected.owner ?? undefined;
+        }
         const result = ref ? await execute('template.open', { draftArtifactId: ref.artifactId,
             sourceSessionRef: { serverId: ref.serverId, sessionId }, presentation: 'pane' })
-            : await requestBotTemplateDraft(execute, source, serverId);
+            : await requestBotTemplateDraft(execute, source, serverId, owner);
         // Taking Info's pane retires its mounted command. That cancellation says
         // nothing about the template now presented by the successor view.
         if (!result.ok && actions.isCurrent()) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         return result;
-    }, [actions.execute, actions.executeForCaller, actions.binding, actions.isCurrent, serverId, sessionId]);
+    }, [actions.execute, actions.executeForCaller, actions.binding, actions.isCurrent, actions.getSignal, serverId, sessionId]);
     const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => registerCommand && available ? [{ key: BOT_TEMPLATE_EDITOR_DESTINATION,
         title: t('botTemplates.giveCopy'), description: t('botTemplates.giveCopyDescription'),
         invoke: async (_input, _caller, invocation) => {
