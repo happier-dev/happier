@@ -14,6 +14,7 @@ type SessionComposerColumnValue = Readonly<{
   caps: ReturnType<typeof useSessionComposerInputCaps>;
   reportCardsContentHeight: (height: number) => void;
   reportTextlessHeight: (height: number) => void;
+  reportTextHeight: (height: number) => void;
 }>;
 
 const SessionComposerColumnContext =
@@ -46,14 +47,16 @@ export function SessionComposerColumn(
 ) {
   const [cardsContentHeight, reportCardsContentHeight] = useReportedHeight();
   const [textlessHeight, reportTextlessHeight] = useReportedHeight();
+  const [textHeight, reportTextHeight] = useReportedHeight();
   const caps = useSessionComposerInputCaps({
     cardsContentHeight,
     textlessHeight,
+    textHeight,
     expansion: props.expansion,
   });
   const value = React.useMemo(
-    () => ({ caps, reportCardsContentHeight, reportTextlessHeight }),
-    [caps, reportCardsContentHeight, reportTextlessHeight],
+    () => ({ caps, reportCardsContentHeight, reportTextlessHeight, reportTextHeight }),
+    [caps, reportCardsContentHeight, reportTextlessHeight, reportTextHeight],
   );
   return (
     <SessionComposerColumnContext.Provider value={value}>

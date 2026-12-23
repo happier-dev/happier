@@ -794,6 +794,8 @@ interface AgentInputProps {
      * room for that plus a floor of text lines when cards stack above it.
      */
     onTextlessHeightChange?: (height: number) => void;
+    /** Reports the text's natural height, whatever cap it is shown under: the cards above give it that room. */
+    onTextHeightChange?: (height: number) => void;
     /**
      * Defaults to native-floating so existing-session web composers stay flex-bounded
      * without a late measured cap. New-session/modal hosts should use host-constrained
@@ -1537,7 +1539,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const textlessHeightPx = composerBlockHeightPx !== null && inputContainerHeightPx !== null
         ? Math.max(0, Math.round(composerBlockHeightPx - inputContainerHeightPx + fieldContainerChromeHeightPx))
         : null;
-    const onTextlessHeightChange = props.onTextlessHeightChange;
+    const { onTextHeightChange, onTextlessHeightChange } = props;
     React.useEffect(() => {
         if (textlessHeightPx !== null) onTextlessHeightChange?.(textlessHeightPx);
     }, [onTextlessHeightChange, textlessHeightPx]);
@@ -1546,7 +1548,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
     const handleInputContentHeightChange = React.useCallback((height: number) => {
         updateNullableLayoutHeight(setInputContentHeightPx, height);
-    }, []);
+        onTextHeightChange?.(height);
+    }, [onTextHeightChange]);
     const hasInputExpansion = Boolean(props.inputExpansion);
     React.useEffect(() => {
         setInputExpansionToggleVisible((currentVisible) => resolveAgentInputExpansionToggleVisible({
