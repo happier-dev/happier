@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { IModal } from '@/modal';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 
@@ -159,7 +159,7 @@ describe('SavedSecretCreateEditor', () => {
     it.each([true, false])('keeps the draft mounted through Account Ask review and writes only after acceptance (%s)', async accept => {
         const requestApproval = vi.fn();
         const onCreated = vi.fn(async () => {});
-        home!.replaceSettings('home-a', { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        home!.replaceSettings('home-a', { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
             'secrets.shared.create': { approvalRequiredSurfaces: ['ui'] },
         } }) }, 2);
         // Cold restore intentionally ignores an already initialized Sync runtime.

@@ -63,7 +63,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         const details = alert?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
         expect(details).toBeDefined();
         details?.onPress?.();
-        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('resource_changed');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('revision_conflict');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('dispatch');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
     });
@@ -151,7 +151,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         }, { surface: 'ui', authority: 'present_user', serverId: home.scope.serverId, expectedAccountId: home.scope.accountId });
         expect(refusedReads, result.ok ? 'unexpected_success' : JSON.stringify(result)).toBeGreaterThan(0);
         if (refusal === 'denied') expect(result).toMatchObject({ ok: false,
-            errorCode: 'account-encryption-currentness-unavailable', details: { httpStatus: 403 } });
+            errorCode: 'forbidden', details: { httpStatus: 403 } });
         else {
             expect(result.ok).toBe(false);
             expect(JSON.stringify(result)).not.toContain('private-boundary-message');

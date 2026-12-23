@@ -132,7 +132,7 @@ it.each(['outcome_unknown', 'unreachable', 'unsupported', 'forbidden'] as const)
 
 it.each([
     { status: 409, error: 'references_conflict', kind: 'conflict' },
-    { status: 403, error: 'references_conflict', kind: 'unknown' },
+    { status: 403, error: 'references_conflict', kind: 'forbidden' },
     { status: 409, error: 'unknown_refusal', kind: 'unknown' },
 ])('preserves the Saved Secret currentness classification for $status $error', ({ status, error, kind }) => {
     expect(homeDomainFailureFromActionFailure({ errorCode: error, details: { error, httpStatus: status } }, 'secrets.shared.delete'))

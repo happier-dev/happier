@@ -152,6 +152,8 @@ async function mount(editAccess = true, initializeSync = false, beforeRender?: (
     // The Account's own catalog read lands after the rows applied below, so it answers the same rows.
     harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
     harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: entries.map(materialFor) } });
+    // 55453a58a6a: the page reads metadata; only an explicit value reader asks for materials.
+    harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
     await beforeRender?.(scope);
     if (initializeSync) {
         const { readRemoteHostCatalog } = await import('@/sync/api/account/apiRemoteHostCatalog');
@@ -741,13 +743,16 @@ describe('Saved Secrets request budget (G1)', () => {
         await screen.pressByTestIdAsync('saved-secret-create-storage:shared');
         await screen.pressByTestIdAsync('saved-secret-create-submit');
         await vi.waitFor(() => expect(router.push).toHaveBeenCalled());
-        // The acknowledgement's revalidation is the one post-write read: it brings the new resource's material.
-        await vi.waitFor(() => expect(savedSecretReads(start)).toBe(1));
+        // The acknowledgement's revalidation is the one post-write read, and it asks for no value.
+        const listReads = () => harness.requests.slice(start)
+            .filter(request => request.method !== 'POST' && request.path === '/v1/account/saved-secrets/resources').length;
+        await vi.waitFor(() => expect(listReads()).toBe(1));
         // Opening the created secret's own page borrows that read.
         await openSecretPage(`happier:shared-secret:v1:${createdId}`);
         await act(async () => {});
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(savedSecretReads(start)).toBe(1);
+        expect(listReads()).toBe(1);
+        expect(savedSecretReads(start)).toBe(0);
         await screen.unmount();
     });
 });
