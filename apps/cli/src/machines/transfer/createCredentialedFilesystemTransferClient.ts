@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { IrohNativeOperationError, MACHINE_ALPN, readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { mintFiniteAccountClientTransferHandshake } from '@happier-dev/sync-client';
-import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import type { IrohEndpointDescriptorV1 } from '@happier-dev/protocol';
+import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -81,6 +82,11 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
         ? { nativeErrorCode: runtime.error.nativeCode } : {}),
     });
   }
+  const toEndpointDescriptor = (endpoint: MachineIrohEndpointAuthorityV1): IrohEndpointDescriptorV1 => ({
+    endpointId: endpoint.endpointId,
+    ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
+    ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}),
+  });
   const openMachineTunnel: Parameters<typeof createPreparedFilesystemTransferClient>[0]['openMachineTunnel'] = async request => {
       if (request.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, request.serverId,
         identifier => identifier === input.serverId || identifier === serverIdentityId ? serverIdentityId ?? input.serverId : null)) throw new Error('server_scope_mismatch');
@@ -106,10 +112,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
                 deploymentArchive: { origin: deployment.archiveOrigin, receiver: deployment.receiver } } });
             await assertCurrent();
             if (!target.endpoint) return null;
-            const { revision: _projectionRevision, ...endpoint } = target.endpoint;
-            return { ...endpoint,
-              ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),
-              ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}) };
+            return toEndpointDescriptor(target.endpoint);
           }
           const [machine] = await listCurrentAccountMachines({ token: input.credentials.token, credentials: input.credentials,
             machineIds: [request.targetMachineId], serverHttpBaseUrl: input.serverApiUrl, ...(signal ? { signal } : {}) });
@@ -117,8 +120,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
           const authority = readMachineIrohEndpointAuthorityV1({ capabilities: machine.operationProtocolCapabilities,
             revision: machine.operationProtocolCapabilitiesRevision });
           if (!authority) return null;
-          const { revision: _projectionRevision, ...endpoint } = authority;
-          return endpoint;
+          return toEndpointDescriptor(authority);
         },
         requestGrant: async grantRequest => {
           await assertCurrent();

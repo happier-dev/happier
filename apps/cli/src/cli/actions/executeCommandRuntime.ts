@@ -355,7 +355,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
       result = await execute(command.actionId, input);
     } catch (error) {
       if (error instanceof SavedSecretsInputReadApproval) {
-        await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result, executionPlacement: 'account' });
+        await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
         return;
       }
       if (error instanceof SavedSecretsInputFailure) {
@@ -649,7 +649,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     });
   } catch (error) {
     if (error instanceof SavedSecretsInputReadApproval) {
-      await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result, executionPlacement: 'account' });
+      await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
       return;
     }
     if (error instanceof SavedSecretsInputFailure) {
@@ -692,7 +692,6 @@ export async function runParsedActionCliCommand(params: Readonly<{
       return;
     }
     if (await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: payload, automationNotices: result.automationNotices,
-      executionPlacement: resolveActionExecutionPlacementForInput(command.spec, input, undefined, bridgeSessionId ? 'agent' : 'cli'),
       ...(finiteOutcome ? { exitCode: finiteOutcome.finiteActionExitCode('approval_waiting') } : {}) })) return;
     // The Action succeeded; its outcome union may still report a pending or
     // refused operation. Classify that canonical payload before generic nested
