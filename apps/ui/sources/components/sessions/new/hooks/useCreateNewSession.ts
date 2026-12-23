@@ -1,4 +1,5 @@
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
@@ -2126,7 +2127,7 @@ export function useCreateNewSession(params: Readonly<{
                 organizationPlacement: preparedOrganizationPlacement,
                 access: current.authoringDraft?.access,
                 primaryTeamId: current.authoringDraft?.primaryTeamId,
-                projectContext: current.authoringDraft?.projectContext,
+                projectContext: projectSessionDefaultsSelectionForHome(current.authoringDraft?.projectContext, resolvedTargetServerId),
                 teamCredentialBindings: current.authoringDraft?.teamCredentialBindings,
                 initialTriggers: current.authoringDraft?.initialTriggers,
                 prompt: normalizedSessionPrompt,

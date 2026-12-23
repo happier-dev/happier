@@ -189,7 +189,7 @@ import type {
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { useProjectSessionDefaultsSelectionForOrigin } from '@/hooks/projects/useProjectSessionDefaults';
+import { projectSessionDefaultsSelectionForHome, useProjectSessionDefaultsSelectionForOrigin } from '@/hooks/projects/useProjectSessionDefaults';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
@@ -1042,6 +1042,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     const projectContext = suppliedProjectContext !== undefined ? suppliedProjectContext
         : originProjectContext ?? hydratedPersistedAuthoringDraft?.projectContext;
+    // The draft keeps its Project while another Home is chosen; only that Project's own Home reads its defaults.
+    const launchProjectContext = projectSessionDefaultsSelectionForHome(projectContext, targetServerId);
     const [approvalProfileEdit, setApprovalProfileEdit] = React.useState<Readonly<{
         key: string; value: string | null | undefined;
     }> | null>(null);
@@ -1230,17 +1232,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         serverId: targetServerId ?? '',
         teamId: accessDraftState.primaryTeamId,
         access: accessDraftState.access,
-        projectContext,
+        projectContext: launchProjectContext,
         memberDefaults: memberSessionDefaults,
         explicitChoices: explicitApprovalProfileChoice,
         agentTargetKey: resolveBackendTargetKeyV2(routeBackendTarget ?? hydratedTempBackendTarget
             ?? hydratedPersistedBackendTarget ?? { kind: 'backend', backendId: DEFAULT_AGENT_ID }),
     });
     // Session admission completes an omitted Start as with this winner. Show it without authoring it.
-    const projectPresetId = React.useMemo(() => !projectContext || authoredAgentChoice
+    const projectPresetId = React.useMemo(() => !launchProjectContext || authoredAgentChoice
         || sourceContextState.sourceContext || resumeSessionId.trim() ? null
         : resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null,
-    [authoredAgentChoice, managedSessionDefaults.read.context, projectContext, resumeSessionId, sourceContextState.sourceContext]);
+    [authoredAgentChoice, managedSessionDefaults.read.context, launchProjectContext, resumeSessionId, sourceContextState.sourceContext]);
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
     const { profiles: launchProfiles, hasCompleteData, stale, status: profileCatalogStatus } = useHomeAiLaunchProfileCatalog(
         accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
@@ -1908,7 +1910,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [approvalProfileDraftKey, selectedProfileId]);
     const managedProjectRead = managedSessionDefaults.projectRead.data;
     const startAsProject = React.useMemo(() => {
-        if (!projectContext || !managedProjectRead) return null;
+        if (!launchProjectContext || !managedProjectRead) return null;
         const presetId = resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null;
         return {
             name: managedProjectRead.source?.name ?? null,
@@ -1920,7 +1922,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         : { label: t('projects.sessionDefaults.referenceUnavailable'), unavailable: true },
             crewIds: managedProjectRead.crewAttachments?.map(attachment => attachment.ref.artifactId) ?? [],
         };
-    }, [hasCompleteData, managedProjectRead, profileCatalogStatus, profileMap, projectContext]);
+    }, [hasCompleteData, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext]);
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);

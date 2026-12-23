@@ -43,6 +43,13 @@ export function useProjectSessionDefaultsSelection(workspace: WorkspaceRefV1 | n
     } satisfies ProjectSessionDefaultsContextSelectionV1 : undefined, [serverId, projectKey, sourceId]);
 }
 
+/** A Project's defaults belong to its own Home; a Session started on another Home has none. */
+export function projectSessionDefaultsSelectionForHome<T extends ProjectSessionDefaultsContextSelectionV1 | null | undefined>(
+    selection: T, serverId: string | null | undefined): T | undefined {
+    const projectServerId = selection?.projectRef?.serverId ?? selection?.sourceRef?.serverId;
+    return !projectServerId || !serverId || areServerProfileIdentifiersEquivalent(projectServerId, serverId) ? selection : undefined;
+}
+
 /** A Project draft identifies its checkout independently of its editable launch placement. */
 export function useProjectSessionDefaultsSelectionForOrigin(origin: PluginUiNewSessionSeedOriginV1 | undefined,
     scope: ServerAccountScope | null) {
