@@ -351,6 +351,8 @@ export function buildActionExecutorContextForRpc(
                 ? { defaultSessionMachineId: params.callerInputAuthorization.binding.sessionActionSource.machineId } : {}),
             actionCaller: params.sessionActionOrigin.caller,
             actionRequestId: params.sessionActionOrigin.requestId,
+            ...(params.sessionActionOrigin.approvalArtifactId
+                ? { deliveredApprovalArtifactId: params.sessionActionOrigin.approvalArtifactId } : {}),
             callerPermissionMode: params.sessionActionOrigin.callerPermissionMode,
             causalPermissionAuthority: params.sessionActionOrigin.causalPermissionAuthority ?? null,
             ...(params.sessionActionOrigin.actionRequestAttributionV1

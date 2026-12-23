@@ -2160,6 +2160,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const { externalActionExecutionAuthorization: _root, externalActionCredential: _credential, ...artifactContext } = context;
       return artifactsDeps.artifactAction!({ ...args, context: artifactContext });
     },
+    ...(params.readServerIdentityId ? { resolveServerProfileScopeId: identifier => {
+      const identity = params.readServerIdentityId?.();
+      return identity && (identifier === params.serverId || identifier === identity) ? identity : undefined;
+    } } : {}),
     forwardCrewUpdateToSession: async (input, context) => {
       const sessionId = input.sessionId;
       if (!sessionId || sessionId === readCliActionBoundSessionId(params.sessionId)) return undefined;

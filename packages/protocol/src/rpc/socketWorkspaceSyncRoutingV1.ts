@@ -26,6 +26,8 @@ export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject
     workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
   })),
   requestId: z.string().check(z.trim(), z.minLength(1)),
+  /** The approval record this delivery spends. Only the replaying host sets it; the receiving Session reads and matches the record. */
+  approvalArtifactId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export type SessionActionRpcOriginV1 = Readonly<z.infer<typeof SessionActionRpcOriginV1Schema>>;
 

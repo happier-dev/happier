@@ -1297,6 +1297,8 @@ export type ActionExecutorContext = Readonly<{
    */
   approvalOrigin?: ApprovalRequestOriginV1 | null;
 
+  /** Record named by a host's delivery of an approved Action to its Session. It grants nothing until admission matches the record. */
+  deliveredApprovalArtifactId?: string;
   /**
    * Exact present-user consent recorded by the common review owner after an
    * authenticated decision or the designed in-flow Confirm. Never accepted from Action

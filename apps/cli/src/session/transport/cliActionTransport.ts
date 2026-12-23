@@ -337,6 +337,11 @@ export function createCliSessionActionTransport(
         runId: context.runtimeRunId, controllerOccurrenceId: context.runtimeRunOccurrenceId, providerRequestId: origin.requestId,
       }) };
     }
+    // A child of an approved parent keeps its own admission; only the approved Action names its record.
+    const approval = context.presentUserApproval;
+    if (approval?.artifactId && approval.actionId === method && approval.artifactId === context.approvedActionReplay?.artifactId) {
+      return { ...origin, approvalArtifactId: approval.artifactId };
+    }
     return origin;
   };
 

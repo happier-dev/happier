@@ -51,7 +51,7 @@ import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1,
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
-import { admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
+import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './executor/hostRootInputCredentialAction.js';
 import { createHostReviewedChildPortV1, invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedChildRoleV1, readHostAdmittedReviewedParentV1, readHostReviewedChildOperationV1, readHostReviewedChildRootV1, readDeploymentRoleRootInputV1, hasHostReviewedChildCredentialScopeAdmissionV1, retainHostReviewedChildAdmissionV1, retainHostReviewedChildOperationContextV1 } from './executor/deploymentRoleChild.js';
@@ -3573,6 +3573,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         managedContinuationSessionCreationTag: _parentContinuationCreationTag,
         actionAutomationAdmission: _parentAutomationAdmission,
         prepareAdmittedExecutionOrigin: _parentExecutionOrigin,
+        deliveredApprovalArtifactId: _parentDeliveredApproval,
         admittedProjectActionPlacement: _parentProjectActionPlacement, ...caller } = inheritedCaller;
       const childCaller = childSessionContext(childId, childInput, caller);
       const parentRequestId = normalizeId(childCaller.actionRequestId);
@@ -5288,6 +5289,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
       ? { required: false, flow: 'deferred' as const, result: 'none' as const }
       : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
+    // Only where this host would ask: match the approved request its caller is running, or refuse. Never ask twice.
+    if (baseApprovalRouting.required && ctx.deliveredApprovalArtifactId) {
+      let record: unknown;
+      try { record = await deps.approvalsGet?.({ artifactId: ctx.deliveredApprovalArtifactId, serverId: null }); }
+      catch (error) { return { ...approvalContextUnavailable(error), effectAttempted: false }; }
+      if (!record) return { ...approvalContextUnavailable(), effectAttempted: false };
+      // A delivery carries no proof that the person saw a consequence this host needs reviewed, so refuse.
+      const deliveredApproval = childReviewRequired || preparedReviewRequired || inputRequired ? null : admitDeliveredApprovalV1(actionId, semanticInput, ctx,
+        StoredApprovalRequestSchema.safeParse(record).data ?? null, home => isSameHome(home, ctx.serverIdentityId ?? ctx.serverId, ctx));
+      if (!deliveredApproval) return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+      ctx = { ...ctx, presentUserApproval: deliveredApproval };
+      baseApprovalRouting = { required: false, flow: 'deferred', result: 'none' };
+    }
     const unattendedPreparation = baseApprovalRouting.unattendedPresetPreparation;
     if (unattendedPreparation && unattendedPreparation.kind !== 'unattended_local_preset_preparation') {
       const code = unattendedPreparation.kind === 'stale_preparation_admission' ? 'approval_stale' : 'action_interactive_review_required';

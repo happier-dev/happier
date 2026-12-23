@@ -1033,6 +1033,8 @@ export function registerSessionClientRuntimeHandlers(
     const sessionActionParams = {
         token: params.token,
         serverId: approvalServerId,
+        // Approval records name this Home by its portable identity; the Session runs under a profile id.
+        readServerIdentityId: () => params.session?.getServerIdentityId?.(),
         serverHttpBaseUrl: approvalServerApiUrl,
         ...(params.getServerFeaturesSnapshot
             ? { resolveServerFeaturesSnapshot: params.getServerFeaturesSnapshot }

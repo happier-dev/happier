@@ -398,6 +398,8 @@ export type CliActionDepsParams = Readonly<{
   resolveComposerAttachmentSendPreparation?: () => ComposerAttachmentSendPreparationRegistryV1 | null;
   /** Account runtimes qualify declarations locally and prepare through the target Session. */
   composerAttachmentPreparationTarget?: 'session';
+  /** The Session host's authenticated Home identity, for records that name this Home by it instead of its profile id. */
+  readServerIdentityId?: () => string | null | undefined;
   /** Reads the daemon's already-retained snapshot for this exact Home. */
   resolveServerFeaturesSnapshot?: (signal?: AbortSignal) =>
     | CliServerFeaturesSnapshot

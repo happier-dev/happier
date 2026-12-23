@@ -3,7 +3,8 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionA
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import type { ActionExecutorContext } from './types.js';
-import { admitAccountActionInvokeConfirmationV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './approvalReview.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
+import { admitAccountActionInvokeConfirmationV1, admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './approvalReview.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
 
 function consentContext(): ActionExecutorContext {
@@ -202,5 +203,52 @@ describe('present-user confirmation over a Deployment Home', () => {
     const admitted = admitDeploymentHomeInputV1(stated, confirmed, undefined);
     if (!('input' in admitted)) throw new Error('Expected the admitted Home input');
     expect(admitPresentUserConfirmationV1('deployments.teardown', admitted.input, confirmed)).not.toBeNull();
+  });
+});
+
+describe('an Agent’s approved request delivered to its Session', () => {
+  const actionId = 'session.notes.set';
+  const input = { sessionId: 'target-session', notes: 'Check the release notes' };
+  const caller = { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } as const;
+  const approved = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent', sessionId: caller.sessionId }, requestedSurface: 'agent', summary: 'Set notes',
+    actionId, actionArgs: input, approval: { flow: 'deferred', result: 'required' },
+    decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller, serverId: 'home', serverIdentityId: 'home',
+      accountId: 'alice', sessionId: input.sessionId, actionId, requestId: 'request' } });
+  const delivered: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+    runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'home', actionRequestId: 'request', deliveredApprovalArtifactId: 'ask',
+    rpcSessionAuthorization: { kind: 'session.write', sessionId: input.sessionId } };
+  const isThisHome = (serverId: string) => serverId === 'home';
+  const withOrigin = (origin: Partial<ApprovalRequestV2['executionOriginV1']>) =>
+    ({ request: { ...approved, executionOriginV1: { ...approved.executionOriginV1, ...origin } } as ApprovalRequestV2 });
+
+  it('recognises the request its host is running', () => {
+    expect(admitDeliveredApprovalV1(actionId, input, delivered, approved, isThisHome)).toMatchObject({ artifactId: 'ask', actionId,
+      requestId: 'request', decidingAccountId: 'alice' });
+    // The same id again, while its host is still running it, carries out nothing.
+    expect(admitDeliveredApprovalV1(actionId, input, delivered, approved, isThisHome)).toBeNull();
+    expect(admitDeliveredApprovalV1(actionId, input, { ...delivered, deliveredApprovalArtifactId: 'other-ask' }, approved, isThisHome)).not.toBeNull();
+  });
+
+  it.each<[string, Partial<{ action: 'session.notes.set' | 'session.role.set'; input: unknown; context: Partial<ActionExecutorContext>; request: ApprovalRequestV2 | null }>]>([
+    ['no record', { request: null }],
+    ...(['open', 'approved', 'rejected', 'canceled', 'executed', 'failed', 'outcome_unknown'] as const).map(status =>
+      [`a request that is ${status}`, { request: { ...approved, status } as ApprovalRequestV2 }] as [string, { request: ApprovalRequestV2 }]),
+    ['a declined request', { request: { ...approved, decision: { kind: 'reject', decidedAtMs: 2, authority: 'present_user' } } as ApprovalRequestV2 }],
+    ['a decision no person made', { request: { ...approved, decision: { kind: 'approve', decidedAtMs: 2 } } as ApprovalRequestV2 }],
+    ['another Action', { action: 'session.role.set' }],
+    ['other input', { input: { ...input, notes: 'Something else' } }],
+    ['another request', { context: { actionRequestId: 'other' } }],
+    ['another asking Session', { context: { actionCaller: { ...caller, sessionId: 'other-session' } } }],
+    ['another Account', { context: { runtimeAccountId: 'bob' } }],
+    ['another Home', withOrigin({ serverId: 'other', serverIdentityId: 'other' })],
+    ['another target Session', { context: { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'other-session' } } }],
+    ['a call that no Session received', { context: { rpcSessionAuthorization: undefined } }],
+    ['a request from a person', withOrigin({ caller: { kind: 'host' } })],
+  ])('refuses %s', (_name, changed) => {
+    expect(admitDeliveredApprovalV1(changed.action ?? actionId, changed.input ?? input,
+      { ...delivered, deliveredApprovalArtifactId: 'refused-ask', ...changed.context },
+      changed.request === undefined ? approved : changed.request, isThisHome)).toBeNull();
   });
 });

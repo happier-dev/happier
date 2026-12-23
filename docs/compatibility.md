@@ -4014,6 +4014,31 @@ The inspected `../0.2` frontier `d370a14c49f3383ca145938462bdfb257f6e453c`,
 including scoped staged and unstaged paths, has no Session Action origin or
 request-attribution contract; no predecessor adapter is introduced.
 
+## Approved Session Action delivery (unreleased 0.3)
+
+`SessionActionRpcOriginV1` adds an optional `approvalArtifactId`. A daemon that
+runs an approved request for an Agent sets it when it delivers that same Action
+to a Session. Home accepts this origin only from a daemon's verified Machine
+connection.
+
+The id grants nothing. The receiving Session reads the approval record and
+accepts the call only when a person approved the request, the record is
+`executing`, and the Action, exact input, request, asking Session, target
+Session, Account and Home match. It then runs the Action without a second
+request. Otherwise nothing is written: `approval_context_unavailable` when the
+record can't be read, for example without its key on another person's Machine,
+and `approval_stale` when it doesn't match. A request made for another person
+(`requesterConfirmation`) never matches. A second arrival of the same id in the
+same Session process is refused as `approval_stale`. The Session consults the record only
+where it would otherwise ask, so an Action it runs without asking is unchanged.
+
+The origin is a closed schema. A Home or Session from before this field refuses
+an origin that carries it. Those calls failed before as well: the Session
+asked a second time and the approved request ended as failed. Calls without an
+approval don't carry the field and are unchanged in both directions. Protocol,
+Home and CLI/daemon reload together under the unpublished 0.3 direct cut. No
+stored format changes.
+
 ## Availability content-addressed declaration reads (unreleased 0.3)
 
 `intents.list` and `intent.read` project `currentDeclaration` and
