@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { expect, it, vi } from 'vitest';
 
-it('releases the cloud wait on unknown custody without allowing a duplicate send', async () => {
+it('holds the wait for the dispatched turn or the autonomous turn that preempted it', async () => {
     const posted: string[] = [];
     let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;
@@ -32,7 +32,10 @@ it('releases the cloud wait on unknown custody without allowing a duplicate send
             if (input.input.text === 'unknown') {
                 uncertain = input;
                 publishAgentSessionInputCustody(input, { kind: 'unknown', diagnostic }, emit);
-            } else if (input.input.text === 'refused') {
+            } else if (input.input.text === 'refused' || input.input.text === 'goal won dispatch') {
+                if (input.input.text === 'goal won dispatch') {
+                    emit({ kind: 'turn-start', startedBy: 'provider', turnId: 'native-goal' });
+                }
                 publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
                 return { status: 'rejected', diagnostic, retryable: false };
             } else {
@@ -90,6 +93,16 @@ it('releases the cloud wait on unknown custody without allowing a duplicate send
         emit({ kind: 'turn-complete', turnId: 'c' });
         await completion;
         expect(posted).toEqual(['refused', 'unknown', 'next']);
+
+        await expect(runtime.sendTurnPrompt('goal won dispatch', { localId: 'd', turnId: 'd' })).rejects.toThrow();
+        const goalDone = vi.fn();
+        const goalCompletion = runtime.waitForTurnCompletion().then(goalDone, () => undefined);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(goalDone).not.toHaveBeenCalled();
+        emit({ kind: 'turn-complete', turnId: 'native-goal' });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(goalDone).toHaveBeenCalledOnce();
+        await goalCompletion;
     } finally {
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     }

@@ -527,7 +527,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleTurnCompletion(event);
         }
     };
-    const settleUnstartedTurn = (): void => {
+    const settleUnstartedTurn = (rejectedInputId?: string): void => {
+        const completion = turnCompletion;
+        if (completion?.dispatchedInput && completion.dispatchedInput.inputId === rejectedInputId) {
+            // A refused dispatch cannot own the wait. An autonomous turn that
+            // started during the send can still be active and has its own ID.
+            completion.dispatchedInput = null;
+        }
         if (!invariant.read().activeTurnId && !readPendingNewTurnId()) {
             settleTurnCompletion();
         }
@@ -696,7 +702,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ) {
                 activeTurnAuthority = null;
             }
-            if (!alreadyRejected && correlation.deliveryKind === 'newTurn') settleUnstartedTurn();
+            if (!alreadyRejected && correlation.deliveryKind === 'newTurn') settleUnstartedTurn(correlation.inputId);
         } else if (event.kind === 'input-accepted' && correlation.deliveryKind === 'steer') {
             const authority = readActiveTurnAuthority();
             if (authority?.admitted.turnId === correlation.turnId) {
@@ -2053,7 +2059,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             diagnostic: result.diagnostic,
                             retryable: result.retryable,
                         });
-                        settleUnstartedTurn();
+                        settleUnstartedTurn(correlation.inputId);
                     }
                 }
                 if (result.status !== 'admitted') {
