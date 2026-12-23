@@ -35,6 +35,7 @@ import { describeEffectivePermissionMode } from '@/sync/domains/permissions/desc
 import {
     getPermissionModeBadgeLabelForAgentType,
     getPermissionModeLabelForAgentType,
+    getGenericPermissionModeOptions,
     getPermissionModeOptionsForSession,
     restrictPermissionModeOptions,
 } from '@/sync/domains/permissions/permissionModeOptions';
@@ -162,7 +163,9 @@ export function useSessionAuthoringControls(
 
     const allowedPermissionModes = input.allowedPermissionModes ?? null;
     const permissionModeOptions = React.useMemo(() => {
-        return restrictPermissionModeOptions(getPermissionModeOptionsForSession(permissionAgentId, permissionMetadata), allowedPermissionModes);
+        const declared = getPermissionModeOptionsForSession(permissionAgentId, permissionMetadata);
+        // A start offers the shared choices when its Agent has no bundled entry, as a Run's launcher does.
+        return restrictPermissionModeOptions(declared.length === 0 && !permissionMetadata ? getGenericPermissionModeOptions() : declared, allowedPermissionModes);
     }, [permissionAgentId, allowedPermissionModes, permissionMetadata]);
 
     const permissionModeOrder = React.useMemo(() => {

@@ -1692,7 +1692,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const agentId: AgentId = resolvedSessionAgentId && isBundledAgentId(resolvedSessionAgentId)
         ? resolvedSessionAgentId
         : DEFAULT_AGENT_ID;
-    const sessionAgentId = resolvedSessionAgentId ?? agentId;
+    // A draft has no Session metadata yet; the Agent it chose answers, never the default one.
+    const sessionAgentId = resolvedSessionAgentId ?? props.agentType ?? agentId;
     const armedComposerTarget = resolveArmedComposerContinuation({
         armedContinuationTarget: props.armedContinuationTarget,
     });

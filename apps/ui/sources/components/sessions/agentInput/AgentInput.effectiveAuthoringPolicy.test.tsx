@@ -146,4 +146,33 @@ describe('AgentInput effective authoring policy', () => {
         expect(permissionChip).toBeDefined();
         expect(collectText(permissionChip as JsonNode)).toContain(expectedBadge);
     }, 90_000);
+
+    it('answers for the Agent a new Session chose, before any Session metadata exists', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const controls = await import('@/components/sessions/authoring/controls/useSessionAuthoringControls');
+        const resolved = vi.spyOn(controls, 'useSessionAuthoringControls');
+        const describeFor = async (agentType: string) => {
+            resolved.mockClear();
+            await renderScreen(React.createElement(AgentInput, {
+                value: '',
+                placeholder: 'placeholder',
+                onChangeText: () => {},
+                onSend: () => {},
+                autocompleteKinds: [],
+                autocompleteSuggestions: async () => [],
+                agentType,
+                permissionMode: 'default',
+                onPermissionModeChange: () => {},
+            } as never));
+            return resolved.mock.results.at(-1)!.value as ReturnType<typeof controls.useSessionAuthoringControls>;
+        };
+
+        const agentNamedBy = (answer: Awaited<ReturnType<typeof describeFor>>) =>
+            answer.effectivePermissionPolicy.reasons.find(reason => reason.code === 'agent_default_permissions')?.params?.agent;
+        expect(agentNamedBy(await describeFor('kilo'))).not.toBe(agentNamedBy(await describeFor('claude')));
+        // An Agent added from the registry has no built-in policy; it never borrows another Agent's.
+        const registryAgent = await describeFor('registry-f6f3c5c8f04a-goose');
+        expect(agentNamedBy(registryAgent)).toBeUndefined();
+        expect(registryAgent.permissionModeOptions.map(option => option.value)).toEqual(['default', 'read-only', 'safe-yolo', 'yolo']);
+    }, 90_000);
 });
