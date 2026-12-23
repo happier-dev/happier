@@ -41,9 +41,8 @@ const MtlsEnrollmentClaimAuthorizationSchema = z.strictObject({
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
 
-export type MtlsBrowserScope = Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> }>;
-
 export const MtlsIdentityClaimPurposeSchema = z.enum(["account_identity_connect", "account_identity_replace"]);
+export const MtlsBrowserPurposeSchema = z.union([MtlsEnrollmentClaimPurposeSchema, MtlsIdentityClaimPurposeSchema]);
 
 const MtlsIdentityClaimAuthorizationSchema = z.strictObject({
     purpose: MtlsIdentityClaimPurposeSchema,
@@ -52,16 +51,15 @@ const MtlsIdentityClaimAuthorizationSchema = z.strictObject({
     proofHash: MtlsProofHashSchema,
 });
 
-type MtlsClaimScope = MtlsBrowserScope | Readonly<{
-    purpose: z.infer<typeof MtlsIdentityClaimPurposeSchema>;
-    accountId: string;
-}>;
+export type MtlsIdentityClaimAuthorization = z.infer<typeof MtlsIdentityClaimAuthorizationSchema>;
+type MtlsBrowserEntryScope = Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> }>;
+type MtlsClaimScope = MtlsBrowserEntryScope | Pick<MtlsIdentityClaimAuthorization, "purpose" | "accountId">;
 
 const MtlsBrowserHandoffSchema = z.strictObject({
     purpose: z.literal("native_mtls_handoff"),
     stage: z.enum(["prepared", "browser_started"]),
     returnTo: z.string().check(z.minLength(1)),
-    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema]),
+    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema, MtlsIdentityClaimAuthorizationSchema]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
@@ -180,7 +178,7 @@ export async function createMtlsClaimCode(params: Readonly<{
 
 export async function createMtlsBrowserHandoffInTx(store: Pick<Tx, "repeatKey">, params: Readonly<{
     env: NodeJS.ProcessEnv;
-    scope: MtlsBrowserScope;
+    scope: MtlsBrowserEntryScope | Omit<MtlsIdentityClaimAuthorization, "proofHash">;
     returnTo: string;
     proofHash: string;
     ttlMs: number;
@@ -203,7 +201,7 @@ type MtlsHandoffInput = Readonly<{
     settings?: AuthMtlsFeatureEnv;
     reference: string;
     returnTo: string;
-    scope?: MtlsBrowserScope;
+    scope?: Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsBrowserPurposeSchema> }>;
 }>;
 
 function readStoredJson(value: string): unknown {

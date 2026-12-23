@@ -680,6 +680,16 @@ proof or an invalid or consumed code returns `401 { error: 'invalid-code' }`.
 A valid claim is consumed once and returns the same 403 error if its Account
 became inactive.
 
+In 0.3 development, signed-in certificate Connect and Replace also use this
+handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link
+intent, current link, initiating proof hash, Home and allowlisted return URL.
+The gateway verifies the certificate during browser completion and returns
+the bound code to the originating tab. The signed-in tab sends the code and
+proof to `POST /v1/auth/mtls` to read the verified identity for review. This
+read leaves the link and claim intact. After Action confirmation,
+`POST /v1/auth/mtls/claim` applies the link only for the initiating Account
+and intent, and only while the captured link still matches.
+
 #### Account erasure responses
 
 Self-erasure uses `POST /v1/auth/account/delete` with the app's present-user

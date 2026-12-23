@@ -52,6 +52,7 @@ import { authenticationErrorMessage } from './authenticationErrorMessage';
 import { resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
+import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
 
 type LoginWithCredentials = (
     credentials: AuthCredentials,
@@ -199,21 +200,6 @@ function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; adm
     if (typeof record.startUrl !== 'string' || !record.startUrl.trim()) return null;
     if (typeof record.admissionReference !== 'string' || !record.admissionReference.trim()) return null;
     return { startUrl: record.startUrl, admissionReference: record.admissionReference };
-}
-
-function resolveMtlsBrowserStartUrl(raw: string, exactServerUrl: string): string | null {
-    try {
-        const base = new URL(`${exactServerUrl.replace(/\/+$/, '')}/`);
-        const value = raw.trim();
-        const resolved = /^[a-z][a-z\d+.-]*:/i.test(value)
-            ? new URL(value)
-            : new URL(value.replace(/^\/+/, ''), base);
-        if (resolved.origin !== base.origin || !resolved.pathname.startsWith(base.pathname)) return null;
-        const url = resolved.toString();
-        return isSafeExternalAuthUrl(url) ? url : null;
-    } catch {
-        return null;
-    }
 }
 
 /**

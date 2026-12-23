@@ -3,7 +3,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import type { MtlsIdentityConnectionPreview } from '@/auth/flows/mtlsAccountIdentity';
-import type { LazyActionAccountContext } from './actionAccountContext';
+import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 
 type Execute = NonNullable<ActionExecutorDeps['accountIdentityConnectAction']>;
 type Confirm = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
@@ -31,10 +31,10 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
 
     const begin = async (intent: Intent, signal?: AbortSignal) => {
         const { beginMtlsIdentityConnection } = await import('@/auth/flows/mtlsAccountIdentity');
-        return await beginMtlsIdentityConnection({
-            intent, signal, scope: account.accountLifetime.scope, credentials: account.credentials,
-            assertCurrent: account.assertCurrent,
-        });
+        return await withActionAccountRequestSignal(account, signal, currentSignal => beginMtlsIdentityConnection({
+            intent, signal: currentSignal, scope: account.accountLifetime.scope, credentials: account.credentials,
+            assertCurrent: account.assertCurrent, request: account.request,
+        }));
     };
 
     const confirm = (present: Confirm): Confirm => async (request) => {
@@ -71,7 +71,7 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
         const evidence = prepared?.evidence ?? await begin(input.intent, signal);
         if (evidence.kind !== 'confirm') return failure(evidence.kind === 'failed' ? evidence.reason : 'approval_canceled');
         try {
-            const result = await evidence.confirm(account.request, signal);
+            const result = await evidence.confirm(signal);
             if (result.kind === 'connected') return { connected: true };
             return failure(result.kind === 'failed' ? result.reason : 'approval_canceled');
         } finally {

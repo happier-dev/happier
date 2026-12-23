@@ -10,8 +10,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import type { ServerAccountResponseRequest } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { parseToken } from '@/utils/auth/parseToken';
+import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { collectMtlsBrowserAuthorizationCode, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from './mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget } from './resolveHomeAuthenticationTarget';
+import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
 
 export type MtlsIdentityConnectionOutcome = Readonly<{
     kind: 'failed';
@@ -23,7 +26,7 @@ export type MtlsIdentityConnectionPreview = Readonly<{
     kind: 'confirm';
     intent: 'connect' | 'replace';
     displayName: string | null;
-    confirm: (request: ServerAccountResponseRequest, signal?: AbortSignal) =>
+    confirm: (signal?: AbortSignal) =>
         Promise<{ kind: 'connected' } | MtlsIdentityConnectionOutcome>;
     cancel: () => void;
 }>;
@@ -31,20 +34,24 @@ export type MtlsIdentityConnectionPreview = Readonly<{
 type MtlsIdentityConnectionInput = Readonly<{
     scope: ServerAccountScope;
     credentials: AuthCredentials;
+    request: ServerAccountResponseRequest;
     assertCurrent: () => void;
     intent: 'connect' | 'replace';
     signal?: AbortSignal;
 }>;
 
-/** Capture the identity with the approved gateway and confirm through the originating Account's ordinary carrier. */
+/** Review the approved gateway's identity and confirm through the originating Account's ordinary carrier. */
 export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionInput): Promise<MtlsIdentityConnectionPreview | MtlsIdentityConnectionOutcome> {
     const homeTarget = { kind: 'saved_profile', profileRef: input.scope.serverId } as const;
     const target = resolveHomeAuthenticationTarget(homeTarget);
     const gateway = target?.certificateTarget;
-    if (!target || gateway?.status !== 'ready'
-        || (Platform.OS === 'web' && globalThis.location?.origin !== new URL(gateway.applicationUrl).origin)) {
+    if (!target || gateway?.status !== 'ready') {
         return { kind: 'failed', reason: 'destination_unavailable' };
     }
+    const webOrigin = Platform.OS === 'web' ? globalThis.location?.origin : undefined;
+    if (Platform.OS === 'web' && !webOrigin) return { kind: 'failed', reason: 'destination_unavailable' };
+    const browserOrigin = webOrigin && webOrigin !== new URL(gateway.applicationUrl).origin ? webOrigin : null;
+    if (browserOrigin && desktopHostKind() !== null) return { kind: 'failed', reason: 'destination_unavailable' };
     const currentTarget = () => {
         input.assertCurrent();
         const current = resolveHomeAuthenticationTarget(homeTarget);
@@ -72,29 +79,55 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
     const cancelled = { kind: 'cancelled' } as const;
     if (input.signal?.aborted) return cancelled;
     if (parseToken(input.credentials.token) !== input.scope.accountId) return { kind: 'failed', reason: 'authentication_required' };
+    const readPreview = async (response: Response) => {
+        const body: unknown = await response.json().catch(() => null);
+        if (!response.ok) return failure(response.status, body);
+        const parsed = AccountMtlsIdentityConnectChallengeV1Schema.safeParse(body);
+        if (!parsed.success) return { kind: 'failed', reason: 'request_failed' } as const;
+        if (parsed.data.intent !== input.intent) return { kind: 'failed', reason: 'identity_changed' } as const;
+        return { kind: 'prepared', details: parsed.data } as const;
+    };
     try {
         const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
         const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
         const purpose = `account_identity_${input.intent}` as const;
         input.signal?.throwIfAborted();
         if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
-        const preview = await withApprovedHomeCertificateDispatch({
-            target: gateway,
-            canonicalAuthUrl: target.canonicalServerUrl,
-            expectedHome: {
-                serverIdentityId: target.serverIdentityId,
-                verification: { kind: 'authenticated', token: input.credentials.token },
-            },
-            credentials: input.credentials,
-            signal: input.signal,
-        }, request => request('/v1/auth/mtls', postBody({ purpose, proofHash }, input.signal), async response => {
-            const body: unknown = await response.json().catch(() => null);
-            if (!response.ok) return failure(response.status, body);
-            const parsed = AccountMtlsIdentityConnectChallengeV1Schema.safeParse(body);
-            if (!parsed.success) return { kind: 'failed', reason: 'request_failed' } as const;
-            if (parsed.data.intent !== input.intent) return { kind: 'failed', reason: 'identity_changed' } as const;
-            return { kind: 'prepared', details: parsed.data } as const;
-        }));
+        const readBrowserPreview = async (origin: string) => {
+            const callback = new URL('/mtls', origin);
+            callback.searchParams.set(MTLS_IDENTITY_BROWSER_RETURN_PARAM, '1');
+            const start = await input.request('/v1/auth/mtls/start',
+                postBody({ purpose, proofHash, returnTo: callback.href }, input.signal), { retry: 'none' }, async response => {
+                    const body: unknown = await response.json().catch(() => null);
+                    if (!response.ok) return failure(response.status, body);
+                    const startUrl = body && typeof body === 'object' && 'startUrl' in body && typeof body.startUrl === 'string'
+                        ? resolveMtlsBrowserStartUrl(body.startUrl, gateway.applicationUrl) : null;
+                    return startUrl
+                        ? { kind: 'started', startUrl } as const
+                        : { kind: 'failed', reason: 'destination_unavailable' } as const;
+                });
+            if (start.kind !== 'started') return start;
+            const returned = await collectMtlsBrowserAuthorizationCode({
+                startUrl: start.startUrl, callback, isCurrent: currentTarget, signal: input.signal,
+            });
+            if (returned.kind === 'cancelled') return cancelled;
+            if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' } as const;
+            if (returned.kind !== 'returned') return { kind: 'failed', reason: 'request_failed' } as const;
+            return await input.request('/v1/auth/mtls',
+                postBody({ purpose, code: returned.code, proof }, input.signal), { retry: 'none' }, readPreview);
+        };
+        const preview = browserOrigin
+            ? await readBrowserPreview(browserOrigin)
+            : await withApprovedHomeCertificateDispatch({
+                target: gateway,
+                canonicalAuthUrl: target.canonicalServerUrl,
+                expectedHome: {
+                    serverIdentityId: target.serverIdentityId,
+                    verification: { kind: 'authenticated', token: input.credentials.token },
+                },
+                credentials: input.credentials,
+                signal: input.signal,
+            }, request => request('/v1/auth/mtls', postBody({ purpose, proofHash }, input.signal), readPreview));
         if (input.signal?.aborted) return cancelled;
         if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
         if (preview.kind !== 'prepared') return preview;
@@ -106,7 +139,7 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
                 pending = null;
                 confirmation.abort();
             },
-            confirm: async (request, signal) => {
+            confirm: async signal => {
                 const code = pending;
                 pending = null;
                 if (!code) return cancelled;
@@ -115,7 +148,7 @@ export async function beginMtlsIdentityConnection(input: MtlsIdentityConnectionI
                 try {
                     cancellation.signal.throwIfAborted();
                     if (!currentTarget()) return { kind: 'failed', reason: 'destination_unavailable' };
-                    return await request('/v1/auth/mtls/claim', postBody({ purpose, code, proof }, cancellation.signal),
+                    return await input.request('/v1/auth/mtls/claim', postBody({ purpose, code, proof }, cancellation.signal),
                         { retry: 'none', onIssued: () => { issued = true; } }, async finalized => {
                             const result = await finalized.json();
                             if (finalized.ok && result?.success === true && result.connected === true) return { kind: 'connected' } as const;

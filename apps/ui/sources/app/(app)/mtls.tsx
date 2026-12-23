@@ -6,6 +6,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth } from '@/auth/context/AuthContext';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
+import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { encodeBase64 } from '@/encryption/base64';
@@ -94,8 +95,23 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
 }
 
 export default function MtlsCallbackScreen() {
-    const { loginWithCredentials, refreshFromActiveServer } = useAuth();
     const params = useLocalSearchParams();
+    if (params[MTLS_IDENTITY_BROWSER_RETURN_PARAM] !== undefined) return <MtlsIdentityBrowserReturn />;
+    return <MtlsSignInCallback params={params} />;
+}
+
+function MtlsIdentityBrowserReturn() {
+    const [failure, setFailure] = React.useState(false);
+    React.useEffect(() => {
+        if (!completeMtlsIdentityBrowserReturn()) setFailure(true);
+    }, []);
+    if (!failure) return null;
+    return <ConnectFamilyFrame testID="mtls-identity-browser-return" end="key" phase="problem" problem title={t('terminal.invalidConnectionLink')}
+        subtitle={t('connectedServices.errors.accountAuthenticationRestartRequired')} />;
+}
+
+function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof useLocalSearchParams> }>) {
+    const { loginWithCredentials, refreshFromActiveServer } = useAuth();
     const [failure, setFailure] = React.useState<CertificateFailure | null>(null);
     const destinationRouter = useRouter();
     const replaceAdmitted = useEventCallback((href: Href) => destinationRouter.replaceAdmitted(href));

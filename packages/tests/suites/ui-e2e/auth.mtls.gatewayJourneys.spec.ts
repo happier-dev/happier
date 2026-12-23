@@ -179,7 +179,7 @@ async function startHome(name: string, config: Record<string, string> = {}, reus
   });
 }
 
-async function startPasswordAccountFixture() {
+async function startPasswordAccountFixture(appOrigin = origin) {
   if (!gateway) throw new Error('The certificate browser gateway is unavailable');
   const protectedGateway = gateway;
   const mailbox = await startLoopbackAuthEmailSmtp();
@@ -188,7 +188,7 @@ async function startPasswordAccountFixture() {
     const link = mailbox.findVerificationUrl(email);
     if (!link) throw new Error('The Account verification mail omitted its link');
     const target = new URL(link);
-    expect(target.origin).toBe(origin);
+    expect(target.origin).toBe(appOrigin);
     return target;
   }
   const signIn = async (
@@ -244,7 +244,7 @@ async function startPasswordAccountFixture() {
       return {
         accountId,
         async signIn(page: Page, navigationTimeout?: number) {
-          await open(page);
+          await gotoCommittedWithRetries(page, `${appOrigin}/`, undefined, { exactOrigin: true });
           return await signIn(page, { email, password, accountId }, navigationTimeout);
         },
       };
@@ -804,6 +804,102 @@ test('Plan 2 F3 | certificate-only Home automatically opens the certificate Acco
     });
   } finally {
     await Promise.all([client.close(), home.stop()]);
+  }
+});
+
+test('Plan 2 review finding 4 | cross-origin browser Connect and Replace return to the originating Account Action', async ({ browser }, testInfo) => {
+  test.setTimeout(300_000);
+  const timeout = testInfo.project.use.navigationTimeout;
+  if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+  const appOrigin = gateway.origins.optional;
+  const passwordFixture = await startPasswordAccountFixture(appOrigin);
+  const home = await startHome('account-security-browser-handoff', {
+    ...configuredCertificateHome,
+    ...passwordFixture.config,
+    HAPPIER_WEBAPP_URL: appOrigin,
+    HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '0',
+    HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+  });
+  const clients = await Promise.all([gatewayBrowser(browser, 'A'), gatewayBrowser(browser, 'B')]);
+  try {
+    const account = await passwordFixture.createAccount('cross-origin-certificate-account@example.test');
+    const { accountId } = account;
+    const initial = certificateAccountState(home);
+    expect(initial.identities).toEqual([]);
+    expect(appOrigin).not.toBe(origin);
+    const openAccount = async (client: BrowserContext) => {
+      const page = await client.newPage();
+      await account.signIn(page, timeout);
+      await gotoCommittedWithRetries(page, `${appOrigin}${accountSettingsPath}`, undefined, { exactOrigin: true });
+      return page;
+    };
+    const review = async (page: Page, intent: 'connect' | 'replace', identity: 'A' | 'B') => {
+      if (intent === 'replace') await openCertificateOptions(page, timeout);
+      const action = page.getByTestId(intent === 'connect' ? 'settings-account-identity-mtls-connect' : 'replace');
+      await action.click({ timeout });
+      const continueInBrowser = page.getByRole('dialog').getByRole('button', { name: 'Open in your browser', exact: true });
+      await expect(continueInBrowser, 'The originating Account Action offers the browser certificate continuation').toBeVisible({ timeout });
+      const popup = page.waitForEvent('popup', { timeout });
+      const completed = page.context().waitForEvent('response', {
+        predicate: response => isHomeRequest(response.request(), completePath, 'GET'), timeout,
+      });
+      const loaded = page.waitForResponse(response => isHomeRequest(response.request(), directPath, 'POST'), { timeout });
+      await continueInBrowser.click({ timeout });
+      const [proof, preview] = await Promise.all([completed, loaded, popup]);
+      expect(proof.status()).toBe(302);
+      expect(Boolean(await proof.request().headerValue('authorization'))).toBe(false);
+      expect(new URL(proof.headers().location!).origin).toBe(appOrigin);
+      expect(preview.status()).toBe(200);
+      const prepared = AccountMtlsIdentityConnectChallengeV1Schema.parse(await preview.json());
+      expect(prepared.intent).toBe(intent);
+      expect(prepared.identity.displayName).toBe(`CN=${identity}`);
+      await expect(page).toHaveURL(`${appOrigin}${accountSettingsPath}`);
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText(`CN=${identity}`, { exact: true })).toBeVisible({ timeout });
+      return dialog;
+    };
+    const confirm = async (page: Page, intent: 'connect' | 'replace') => {
+      const [claim] = await Promise.all([
+        page.waitForResponse(response => isHomeRequest(response.request(), claimPath, 'POST'), { timeout }),
+        confirmCertificateConnection(page, intent),
+      ]);
+      expect(claim.status()).toBe(200);
+      expect(await claim.json()).toEqual({ success: true, connected: true });
+    };
+
+    const first = await openAccount(clients[0]);
+    const requests = certificateSignInRequests(first);
+    const reviewA = await review(first, 'connect', 'A');
+    await reviewA.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(first.getByTestId('settings-account-identity-mtls-connect')).toBeEnabled();
+    expect(requests.map(request => request.url())).toEqual([`${endpoint}${startPath}`, `${endpoint}${directPath}`]);
+    expect(certificateAccountState(home)).toEqual(initial);
+
+    await review(first, 'connect', 'A');
+    expect(certificateAccountState(home)).toEqual(initial);
+    await confirm(first, 'connect');
+    await expect.poll(() => certificateAccountState(home)).toEqual({
+      accounts: initial.accounts, identities: [{ accountId, providerUserId: 'A' }],
+    });
+
+    expect(requests.map(request => request.url())).toEqual([
+      `${endpoint}${startPath}`, `${endpoint}${directPath}`,
+      `${endpoint}${startPath}`, `${endpoint}${directPath}`, `${endpoint}${claimPath}`,
+    ]);
+
+    const second = await openAccount(clients[1]);
+    const replaceRequests = certificateSignInRequests(second);
+    await review(second, 'replace', 'B');
+    expect(certificateAccountState(home).identities).toEqual([{ accountId, providerUserId: 'A' }]);
+    await confirm(second, 'replace');
+    await expect.poll(() => certificateAccountState(home)).toEqual({
+      accounts: initial.accounts, identities: [{ accountId, providerUserId: 'B' }],
+    });
+    expect(replaceRequests.map(request => request.url())).toEqual([
+      `${endpoint}${startPath}`, `${endpoint}${directPath}`, `${endpoint}${claimPath}`,
+    ]);
+  } finally {
+    await Promise.all([...clients.map(client => client.close()), home.stop(), passwordFixture.stop()]);
   }
 });
 

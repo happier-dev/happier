@@ -228,10 +228,14 @@ For the full canonical list, see [Deployment → Environment variables](/self-ho
 ## Managing a linked certificate in 0.3 development
 
 Open **Settings → Account → Security** while signed into the Account you want
-to keep. Choose **Connect** or **Replace certificate**. On the approval prompt,
-review the verified name presented through your Home's HTTPS gateway. Canceling
-a replacement keeps your existing link. A certificate already linked to another
-Account must be disconnected from that Account first.
+to keep. Choose **Connect** or **Replace certificate**. When the web app and
+the certificate gateway use different origins, choose **Open in your browser**
+and select your certificate in the browser window. The signed-in app still
+needs its ordinary connection to the Home, and the gateway must allow the
+app's return URL. Back in the originating tab, review the verified name and
+approve the change. Canceling a replacement keeps your existing link. A
+certificate already linked to another Account must be disconnected from that
+Account first.
 
 **Disconnect** removes certificate sign-in for the Account on every device.
 Keep another usable sign-in method first. The device certificate can still
