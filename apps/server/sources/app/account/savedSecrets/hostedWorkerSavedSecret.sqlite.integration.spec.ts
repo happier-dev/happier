@@ -844,7 +844,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const ref = { service, accountId: 'selected-login' };
         const write = async (accountId: string, target: typeof ref, token: string, previous?: string) => {
             const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref: target,
-                expectedCredentialRevision: previous ?? null, ...(previous ? { expectedConfigurationRevision: null } : {}),
+                ...(previous ? { expectedCredentialRevision: previous, expectedConfigurationRevision: null } : { expectedCredentialRevision: null }),
                 authenticationModeId: 'token', content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { scopes: [] },
             });
             if (written.status !== 'written') throw new Error(`Expected a connected account: ${written.status}`);

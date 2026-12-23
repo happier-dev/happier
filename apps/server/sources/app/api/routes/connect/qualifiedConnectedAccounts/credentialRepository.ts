@@ -1736,7 +1736,7 @@ export async function readQualifiedConnectedAccountConfiguration(params: Readonl
         QualifiedConnectedAccountConfigurationTargetV4Schema.parse(
             params.target,
         );
-    const read = async (tx: Tx) => {
+    const read = async (tx: Tx): Promise<Awaited<ReturnType<typeof readQualifiedConnectedAccountConfiguration>>> => {
         const accountModeResult =
             await readEffectiveAccountEncryptionMode(tx, params.accountId);
         if (accountModeResult.status === "not_found") return null;
