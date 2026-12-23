@@ -602,7 +602,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 // A failed release must not replace the preparation error.
                 await cleanupExecutionRunIsolationBundle(connectedServicesEnv);
                 await cleanupExecutionRunIsolationBundle(requesterHome);
-                await cleanupExecutionRunIsolationBundle({ cleanup: providerLaunch?.cleanupOnExit });
+                await cleanupExecutionRunIsolationBundle({ cleanup: providerLaunch?.cleanupOnExit ?? undefined });
                 closeSecretReference();
                 throw error;
             }
