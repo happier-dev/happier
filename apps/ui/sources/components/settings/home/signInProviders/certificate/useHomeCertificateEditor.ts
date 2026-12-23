@@ -128,6 +128,8 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
                     serverId: context.scope.serverId,
                     canManageAccounts: context.projection.capabilities.manageAccounts,
                     recogniseBy: entries ? homeCertificateSectionValue('recognise', { entries, draft, projection: context.projection, dirty: false }) : '',
+                    startsFingerprints: Boolean(entries?.identitySource && built.values[entries.identitySource.key] === 'fingerprint'),
+                    viewerAccountId: context.scope.accountId,
                     focusReturnRef,
                     review: proposed.review,
                     onPage: async (cursor) => (await reviewChange(cursor)).review,

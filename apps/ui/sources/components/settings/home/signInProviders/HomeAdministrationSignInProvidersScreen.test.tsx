@@ -704,7 +704,7 @@ describe('Certificate on Sign-in platforms', () => {
 
         await screen.pressByTestIdAsync(`${ROW}.save`);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
-        expect(screen.getTextContent()).toContain('homeGovernance.certificate.mappingReview.relinkRequired');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.mappingReview.relinkFingerprint');
         // It names the new rule and only the groups with someone in them.
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.identityFingerprint');
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.mappingReview.untilThen');
@@ -738,6 +738,52 @@ describe('Certificate on Sign-in platforms', () => {
             { ...initialAttempt, mtlsMappingConfirmation: confirmation },
         ]);
         expect(harness.requestsFor('/v1/home/governance/set')).toHaveLength(0);
+    });
+
+    it.each([
+        { source: 'fingerprint', relink: 'relinkFingerprint', lastLogin: 'lastLoginFingerprint', instead: false },
+        { source: 'san_upn', relink: 'relinkRequired', lastLogin: 'lastLogin', instead: true },
+    ])('says what clears each person for a change to $source, and tells unnamed accounts apart', async ({ source, relink, lastLogin, instead }) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: `https://harbor-remedy-${source}.example`, accountId: 'owner-1' });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 7, entries: certificateEntries({
+            [`${MTLS}IDENTITY_SOURCE`]: { declaration: { type: 'enum', section: 'features', group: 'mtls', bounds: { values: ['san_email', 'san_upn', 'fingerprint'] } } },
+        }) }) });
+        harness.answer(serverId, '/v1/home/settings/set', { status: 409, body: {
+            error: 'home_mtls_mapping_review',
+            confirmation: null,
+            impact: {
+                counts: { automatic: 0, needsAttention: 2, blocked: 1 },
+                items: [
+                    { accountId: 'member-aaaaa', displayName: null, status: 'needs_attention', reason: 'relink_required' },
+                    { accountId: 'member-bbbbb', displayName: null, status: 'needs_attention', reason: 'relink_required' },
+                    { accountId: 'member-ccccc', displayName: 'Maya Chen', status: 'blocked', reason: 'last_login' },
+                ],
+                nextCursor: null,
+            },
+        } });
+        const screen = await renderScreen(<ModalProvider><HomeAdministrationSignInProvidersScreen serverId={serverId} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.header`);
+        await screen.pressByTestIdAsync(`${ROW}.section:recognise.body.source:${source}`);
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Maya Chen'));
+
+        const REVIEW = 'homeGovernance.certificate.mappingReview';
+        const lines = (accountId: string) => screen.findByTestId(`home-certificate-mapping-review-person:${accountId}`)!
+            .findAll((node) => typeof node.type === 'string' && node.children.every((child) => typeof child === 'string'))
+            .map((node) => node.children.join(''));
+        expect(lines('member-aaaaa')).toContain(`${REVIEW}.${relink}`);
+        expect(lines('member-ccccc')).toContain(`${REVIEW}.${lastLogin}`);
+        expect(screen.getTextContent().includes(`${REVIEW}.disconnectInstead`)).toBe(instead);
+        expect(lines('member-aaaaa')).toContain('accountDisplay.unnamed');
+        expect(lines('member-aaaaa')).not.toEqual(lines('member-bbbbb'));
+
+        routerPush.mockClear();
+        await screen.pressByTestIdAsync('home-certificate-mapping-review-open:member-bbbbb');
+        expect(routerPush.mock.calls.at(-1)?.[0]).toBe(`/settings/home/${serverId}/people/member-bbbbb`);
+        expect(screen.getTextContent()).not.toContain('Maya Chen');
     });
 
     it('confirms the reviewed revision when Settings refreshes while the mapping review is open', async () => {

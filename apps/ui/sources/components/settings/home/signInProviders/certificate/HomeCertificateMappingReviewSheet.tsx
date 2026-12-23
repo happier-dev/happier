@@ -16,6 +16,7 @@ import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
+import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 
 import { homeAdministrationAccountPath } from '../../governance/homeAdministrationRoutes';
@@ -26,6 +27,9 @@ type ReviewProps = Readonly<{
     canManageAccounts: boolean;
     /** The field people will be recognised by, as the card names it. */
     recogniseBy: string;
+    /** Moving to fingerprints never carries a link over: only a new link under the new rule does. */
+    startsFingerprints: boolean;
+    viewerAccountId: string;
     review: HomeMtlsMappingReviewV1;
     onPage: (cursor: string) => Promise<HomeMtlsMappingReviewV1 | null>;
     onDecision: (confirmation: string | null) => void;
@@ -33,18 +37,18 @@ type ReviewProps = Readonly<{
 
 const TEST_ID = 'home-certificate-mapping-review';
 
-function itemRemedy(reason: ImpactItem['reason']): string {
+function itemRemedy(reason: ImpactItem['reason'], startsFingerprints: boolean): string {
     switch (reason) {
         case 'collision': return t('homeGovernance.certificate.mappingReview.collision');
-        case 'last_login': return t('homeGovernance.certificate.mappingReview.lastLogin');
+        case 'last_login': return t(startsFingerprints ? 'homeGovernance.certificate.mappingReview.lastLoginFingerprint' : 'homeGovernance.certificate.mappingReview.lastLogin');
         case 'team_required': return t('homeGovernance.certificate.mappingReview.teamRequired');
-        case 'relink_required': return t('homeGovernance.certificate.mappingReview.relinkRequired');
+        case 'relink_required': return t(startsFingerprints ? 'homeGovernance.certificate.mappingReview.relinkFingerprint' : 'homeGovernance.certificate.mappingReview.relinkRequired');
         case null: return t('homeGovernance.certificate.mappingReview.updatesWithSave');
     }
 }
 
 function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjectedProps) {
-    const { serverId, canManageAccounts, onPage, onDecision, onClose, setChrome } = props;
+    const { serverId, canManageAccounts, startsFingerprints, viewerAccountId, onPage, onDecision, onClose, setChrome } = props;
     const [review, setReview] = React.useState(props.review);
     const [loadingPage, setLoadingPage] = React.useState(false);
     const [pageFailed, setPageFailed] = React.useState(false);
@@ -132,27 +136,35 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                 <View key={group.status} style={styles.group}>
                     <Text variant="body" emphasis="semiBold" accessibilityRole="header" style={styles.primary}>{group.heading}</Text>
                     {items.filter((item) => item.status === group.status).map((item) => {
-                        const name = item.displayName ?? t('homeGovernance.certificate.mappingReview.unnamedAccount');
+                        const person = resolveAccountDisplayName({
+                            profile: item.displayName ? { ...NO_PROFILE, name: item.displayName } : null,
+                            accountId: item.accountId,
+                            viewerAccountId,
+                        });
                         return (
                             <View key={item.accountId} style={styles.person} testID={`${TEST_ID}-person:${item.accountId}`}>
-                                <Avatar id={item.accountId} size={PERSON_MARK_PX} monogram={item.displayName ?? null} />
+                                <Avatar id={item.accountId} size={PERSON_MARK_PX} monogram={person.named ? person.name : null} />
                                 <View style={styles.personText}>
                                     {canManageAccounts && group.status !== 'automatic' ? (
                                         <TextLinkButton
                                             testID={`${TEST_ID}-open:${item.accountId}`}
-                                            label={name}
+                                            label={person.name}
                                             tone="strong"
                                             onPress={() => {
                                                 choose(null);
                                                 router.push(homeAdministrationAccountPath(serverId, item.accountId) as never);
                                             }}
                                         />
-                                    ) : <Text variant="body" emphasis="semiBold" style={styles.primary}>{name}</Text>}
-                                    <Text variant="meta" style={styles.secondary}>{itemRemedy(item.reason)}</Text>
+                                    ) : <Text variant="body" emphasis="semiBold" style={styles.primary}>{person.name}</Text>}
+                                    {person.hint ? <Text variant="meta" style={styles.secondary}>{person.hint}</Text> : null}
+                                    <Text variant="meta" style={styles.secondary}>{itemRemedy(item.reason, startsFingerprints)}</Text>
                                 </View>
                             </View>
                         );
                     })}
+                    {group.status === 'needs_attention' && !startsFingerprints ? (
+                        <Text variant="meta" style={styles.secondary}>{t('homeGovernance.certificate.mappingReview.disconnectInstead')}</Text>
+                    ) : null}
                 </View>
             ))}
             {impactChanged || pageFailed ? (
@@ -169,6 +181,8 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
 }
 
 const PERSON_MARK_PX = 28;
+/** The review carries only the person's display label. */
+const NO_PROFILE = { name: null, firstName: null, lastName: null, username: null, avatarUrl: null } as const;
 
 const styles = StyleSheet.create((theme) => ({
     body: { gap: theme.space.s16 },
