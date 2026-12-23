@@ -224,7 +224,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://inventory-quota.test', 'quota-account');
         const scope = { serverId: server.id, accountId: 'quota-account' };
         const machine = createMachineFixture({ id: 'quota-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -260,7 +261,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(`https://${surface}-saved-inventory.test`, 'saved-inventory-account');
         const scope = { serverId: server.id, accountId: 'saved-inventory-account' };
         const machine = createMachineFixture({ id: `${surface}-saved-machine`, active: false, activeAt: 1 });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
         const { createMachineAgentInventoryPersistence } = await import('./machineAgentInventoryPersistence');
         const persisted = getPersistenceStorage();
@@ -334,7 +336,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(['https:', '', 'cold-section.test'].join('/'), 'cold-section-account');
         const scope = { serverId: server.id, accountId: 'cold-section-account' };
         const machine = createMachineFixture({ id: 'cold-section-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -402,7 +405,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://capversion-idle.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: 'capversion-idle-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -459,7 +463,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(`https://inventory-error-${demand}.example.test`, 'inventory-retry-account');
         const scope = { serverId: server.id, accountId: 'inventory-retry-account' };
         const machine = createMachineFixture({ id: `inventory-error-${demand}`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -815,7 +820,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'isolated-inventory-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: Object.fromEntries(
             ['review', 'other-agent'].map(id => [id, { id, title: id, identity: { pluginId: 'acme.review', localId: id },
@@ -862,7 +868,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-reason-account' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: `inventory-reason-${stage}`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -910,7 +917,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: `probe-recovery-${surface}`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
@@ -954,7 +962,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(`https://cancel-inventory-${mode}.example.test`, 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: `cancel-inventory-${mode}-machine`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         rpc.mockImplementationOnce(() => new Promise(() => {}));
         const render = () => renderHook(() => {
             if (mode === 'manual') return { refresh: useRefreshMachineAgents(server.id), status: undefined };
@@ -1367,7 +1376,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(`https://embedded-agent-${outcome}.example.test`, 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: `embedded-agent-${outcome}`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -1417,7 +1427,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'definition-inventory-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['first', 'second'].map(id => ({
             id, name: id, title: `Caller ${id}`, launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] },
             env: { TOKEN: { t: 'literal', v: 'never-sent-secret' } }, createdAt: 1, updatedAt: 1,
@@ -1451,7 +1462,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'explicit-agent-retry-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         rpc.mockResolvedValue({ protocolVersion: 1, projection: emptyProjection });
         recordMachineRequestFailed({ ...scope, machineId: machine.id });
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
@@ -1465,7 +1477,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machines = ['retry-machine', 'untouched-machine'].map(id => createMachineFixture({ id, active: true, activeAt: Date.now() }));
-        storage.setState({ machineListByServerId: { [server.id]: machines }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, machines);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -1535,7 +1548,8 @@ describe('machine inventory lifecycle boundary', () => {
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'locked-inventory-machine', active: true, activeAt: Date.now(),
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         machineAgentInventoryStore.publish(key, { status: 'ready', items: [item], lastCheckedAt: 12 });
         await refreshMachineAgents({ serverId: server.id, machineId: machine.id, accountLifetime: lifetime });
@@ -1548,7 +1562,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: `reachability-${mode}-machine`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -1580,7 +1595,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: `reachability-scope-${mode}-machine`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -1682,7 +1698,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://warm-catalog-inventory.example.test', 'warm-catalog-account');
         const scope = { serverId: server.id, accountId: 'warm-catalog-account' };
         const machine = createMachineFixture({ id: 'warm-catalog-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
             id: 'configured', name: 'configured', title: 'Configured Agent',
             launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
@@ -1713,11 +1730,78 @@ describe('machine inventory lifecycle boundary', () => {
         ]);
     });
 
+    it.each(['empty', 'configured'] as const)('keeps the first native sign-in check active when the %s Account definition catalog arrives', async catalogKind => {
+        const accountId = `${catalogKind}-catalog-account`;
+        const server = await network.addHome(`https://${catalogKind}-catalog-during-agent-check.example.test`, accountId);
+        const scope = { serverId: server.id, accountId };
+        const machine = createMachineFixture({ id: 'empty-catalog-agent-check', active: true, activeAt: Date.now() });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [{ ...machine, metadata: { ...machine.metadata!,
+            agentInventory: { checkedAt: 10, installedAgentIds: ['codex'] },
+        } }]);
+        const catalogResponse = createDeferred<Response>();
+        const nativeProbe = createDeferred<void>();
+        network.setHttpResponder(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1) return catalogResponse.promise;
+            return null;
+        });
+        const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { codex: {
+            id: 'codex', title: 'Codex', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } } });
+        rpc.mockImplementation(async ({ method, payload }: { method: string;
+            payload?: { requests?: { id: string; params?: { definitions?: { definitionId: string; title: string }[] } }[] } }) => {
+            if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+            if (method === 'capabilities.detect') {
+                await nativeProbe.promise;
+                return { protocolVersion: 1, results: Object.fromEntries((payload?.requests ?? []).map(request => [request.id,
+                    { ok: true, checkedAt: 12, data: request.id === 'tool.acpAgentInventory' ? { items: (request.params?.definitions ?? []).map(definition => ({
+                        ...item, agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId,
+                        title: definition.title, managed: true, fit: { kind: 'can_run', via: 'npm' } })) } : { ...item, agentId: 'codex', title: 'Codex',
+                        authStatus: { state: 'logged_out', checkedAt: 12 },
+                        signIn: { status: 'signedOut', required: true, loginSupport: 'login_terminal' } } }])) };
+            }
+            return { jobs: [] };
+        });
+        const statuses: string[] = [];
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const stop = machineAgentInventoryStore.subscribe(key, () => {
+            const inventory = machineAgentInventoryStore.read(key);
+            const agent = inventory.agents.find(candidate => candidate.agentId === 'codex');
+            const status = resolveMachineAgentStatus(agent ?? null, undefined, inventory.status).kind;
+            if (statuses.at(-1) !== status) statuses.push(status);
+        });
+        const hook = await renderHook(() => useMachineAgents({ serverId: server.id, machineId: machine.id }));
+        try {
+            await vi.waitFor(() => expect(network.requests.filter(request => request.method === 'capabilities.detect')).toHaveLength(1));
+            expect(hook.getCurrent()).toMatchObject({ status: 'loading', agents: [{ installed: true }] });
+            statuses.length = 0;
+            await act(async () => catalogResponse.resolve(Response.json({ status: 'present', revision: 1,
+                content: { t: 'plain', v: { v: 1, definitions: catalogKind === 'empty' ? [] : [{
+                    id: 'configured', name: 'configured', title: 'Configured Agent',
+                    launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }] } } })));
+            await vi.waitFor(() => expect(getAcpCatalogSnapshot(scope)?.catalog.status).toBe('ready'));
+            expect(statuses).not.toContain('signInUnknown');
+            expect(network.requests.filter(request => request.method === 'capabilities.detect')).toHaveLength(1);
+            await act(async () => nativeProbe.resolve());
+            await vi.waitFor(() => expect(hook.getCurrent().agents.find(agent => agent.agentId === 'codex')?.state).toBe('needsSignIn'));
+            if (catalogKind === 'configured') await vi.waitFor(() =>
+                expect(hook.getCurrent().agents.some(agent => agent.definitionId === 'configured' && agent.installed)).toBe(true));
+        } finally {
+            nativeProbe.resolve();
+            catalogResponse.resolve(Response.json({ status: 'deleted', revision: 1 }));
+            stop();
+            await hook.unmount();
+        }
+    });
+
     it.each(['inventory', 'fleet', 'withdrawn'] as const)('loads native %s Agent readiness while the Account definition catalog is pending', async surface => {
         const server = await network.addHome(`https://${surface}-cold-catalog.example.test`, 'cold-catalog-account');
         const scope = { serverId: server.id, accountId: 'cold-catalog-account' };
         const machine = createMachineFixture({ id: `${surface}-cold-catalog-machine`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const catalogResponse = createDeferred<Response>();
         let catalogRequested = false;
         network.setHttpResponder(async input => {
@@ -1780,7 +1864,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome(`https://${surface}-agent-inventory.example.test`, 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: `${surface}-agent-machine`, active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         // Hold the Account definition corpus constant while measuring detection
         // demand; a separately arriving catalog legitimately changes the request.
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1,
@@ -1846,7 +1931,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'inflight-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -1879,7 +1965,8 @@ describe('machine inventory lifecycle boundary', () => {
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         let machine = createMachineFixture({ id: `freshness-${mode}-machine`, active: true, activeAt: Date.now(), daemonStateVersion: 1,
             daemonState: { status: 'running', runtimeId: 'unchanged-runtime', contributionRegistryProjectionRevision: 0 } });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Review', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -2011,7 +2098,8 @@ describe('machine inventory lifecycle boundary', () => {
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const machine = createMachineFixture({ id: 'failed-projection-machine', active: true, activeAt: Date.now() });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = PluginProjectionV2Schema.parse({ ...emptyProjection, agentsById: { review: {
             id: 'review', title: 'Current review descriptor', capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } } });
@@ -2152,7 +2240,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://detecting-inventory.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: 'detecting-machine', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const projection = createDeferred<unknown>();
         rpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
             ? { protocolVersion: 1, projection: await projection.promise } : { jobs: [] });
@@ -2180,7 +2269,8 @@ describe('machine inventory lifecycle boundary', () => {
         const server = await network.addHome('https://summary-inventory.example.test', 'inventory-account');
         const scope = { serverId: server.id, accountId: 'inventory-account' };
         const machine = createMachineFixture({ id: 'summary-machine', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
-        storage.setState({ machineListByServerId: { [server.id]: [machine] }, profileScope: scope });
+        storage.setState({ profileScope: scope });
+        await publishMachineInventoryForTest(scope, [machine]);
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
         machineAgentInventoryStore.publish(key, { status: 'ready', items: [item], lastCheckedAt: 12 });
         const hook = await renderHook(() => useMachineAgentsByMachine({ serverId: server.id, machineIds: [machine.id], load: false }));

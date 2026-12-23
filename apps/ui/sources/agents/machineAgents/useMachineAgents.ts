@@ -341,11 +341,20 @@ function useInventoryDriver(target: MachineAgentsTarget) {
             // its existing effect lifetime, unlike a finite Action, owns recovery.
             // Registry invalidation renews demand; publishing the projection this
             // acquisition loaded must not cancel and restart that same demand.
-            void refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
+            const acquire = () => refreshMachineAgents({ serverId, machineId, accountLifetime: lifetime, agentId, definitionId,
                 signal: abort.signal, retryWhileObserved: abort.signal });
-            return () => abort.abort();
+            let acquired = acquire();
+            // Changed definitions follow the check in flight: cancelling it would drop its answer and start it over.
+            let definitions = getAcpCatalogSnapshot(lifetime.scope)?.data;
+            const unsubscribe = agentId && !definitionId ? undefined : subscribeAcpCatalogSnapshots(() => {
+                const next = getAcpCatalogSnapshot(lifetime.scope)?.data;
+                if (next === definitions) return;
+                definitions = next;
+                acquired = acquired.then(acquire, acquire);
+            });
+            return () => { unsubscribe?.(); abort.abort(); };
         });
-    }, [acpCatalog?.data, agentId, definitionId, enabled, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
+    }, [agentId, definitionId, enabled, lifetime, online, presentation, projectionRevisions, machineId, serverId, target.load]);
     const refreshAbort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => refreshAbort.current?.abort(), [agentId, definitionId, enabled, lifetime, machineId, serverId, target.load]);
     const refresh = React.useCallback(async () => {
