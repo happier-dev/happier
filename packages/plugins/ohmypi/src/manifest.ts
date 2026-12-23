@@ -185,7 +185,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
       connectedAccountLaunch: {
         switchContinuity: {
           continuityMode: 'restart_shared_state_required',
-          supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'],
+          supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected', 'same_connected_group'],
         },
         fileEnvironmentUses: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.flatMap(row => row.fileCredential
           ? [{ purpose: row.purpose, ...row.fileCredential }] : []),

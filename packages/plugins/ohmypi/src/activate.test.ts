@@ -172,7 +172,7 @@ describe('OhMyPi plugin activation', () => {
       });
       expect(launch?.switchContinuity).toEqual({
         continuityMode: 'restart_shared_state_required',
-        supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'],
+        supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected', 'same_connected_group'],
       });
     } finally {
       await fixture.dispose();
@@ -395,11 +395,12 @@ describe('OhMyPi plugin activation', () => {
     expect(projectFailure?.('You have hit your ChatGPT usage limit.')).toMatchObject({
       code: 'provider_usage_limit',
       details: {
-        runtimeAuthClassification: {
-          serviceId: 'happier.agent.codex/openai-codex',
-          kind: 'usage_limit',
+        usageLimit: {
+          connectedService: { serviceId: 'happier.agent.codex/openai-codex' },
+          limitCategory: 'usage_limit',
           quotaScope: 'unknown',
         },
+        usageLimitEvidence: 'terminal_text',
       },
     });
     expect(nativeDispose).not.toHaveBeenCalled();
