@@ -2486,6 +2486,39 @@ test('a run that finished on its own with test failures is a memory measurement;
   assert.equal(await floor(), 11 * gib);
 });
 
+// windows2-linux 2026-12-23: a source-bundle booked at 12 GiB was OOM-killed at
+// 13.7 GiB and recorded nothing, so its class kept booking 12 GiB.
+test('a run killed for memory raises its class booking to that peak until the record ages out', linux, async t => {
+  const gib = 1024 * 1024;
+  let peakKiB = 12 * gib;
+  let oomKills = 0;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+    readSlotOomKillCount: () => oomKills,
+  });
+  const identity = { className: 'source-bundle', component: 'apps/ui', entry: 'vitest', projects: ['apps/ui'] };
+  const run = async status => {
+    const slot = await (await acquire(root, 2 * gib, t, identity)).admit();
+    if (status !== undefined) await slot.report({ kind: 'slot-completed', status });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  };
+  const floor = async () => (await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...identity, resourceClass: identity.className, floorKiB: 2 * gib } })).identityFloorKiB;
+  await run(0);
+  assert.equal(await floor(), 12 * gib);
+  // The kernel killed the payload, then its holder: no terminal status arrives.
+  peakKiB = Math.round(13.7 * gib);
+  oomKills = 1;
+  await run();
+  assert.equal(await floor(), Math.round(13.7 * gib), 'a memory kill is a lower bound for the class');
+  oomKills = 0;
+  peakKiB = 12 * gib;
+  for (let index = 0; index < 64 && await floor() !== 12 * gib; index += 1) await run(0);
+  assert.equal(await floor(), 12 * gib, 'the memory-kill record ages out like any other measurement');
+});
+
 test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {
   const gib = 1024 * 1024;
   let peakKiB = 15507496;
@@ -2665,14 +2698,14 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotOomKillCount = () => 0, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotOomKillCount, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
@@ -3914,39 +3947,41 @@ test('a full coherence compiler keeps its launch commitment until payload start'
   await next.release();
 });
 
-test('a running job counts its remaining need only until it reaches its peak', linux, async t => {
-  // Owner 2026-12-21 (r277), P03 2026-12-23: what a running job uses is
-  // already missing from MemAvailable; only its unreached peak is still owed.
+test('a running job owes its peak until it exits, even after it falls back', linux, async t => {
+  // Owner r277 amended by P03 2026-12-23 22:05: a running job owes
+  // max(booked, observed peak) minus current use until it exits. windows2-linux:
+  // a source-bundle booked at 12 GiB passed it, fell back, and a validation
+  // booked at 8.6 GiB was admitted beside it; the bundle then climbed to 13 GiB.
   const gib = 1024 * 1024;
-  const floorKiB = 36 * gib;
+  const totalKiB = 22547208;
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const clock = captureRecoveryClock(t);
-  let holderResidentKiB = null;
-  let hostAvailableMemoryKiB = 88 * gib;
+  let bundleResidentKiB = null;
+  let hostAvailableMemoryKiB = totalKiB - 1 * gib;
   const { root } = await fixture(t, {
-    readMemory: () => ({ availableMemoryKiB: hostAvailableMemoryKiB, totalMemoryKiB: 128 * gib,
-      hostAvailableMemoryKiB, hostTotalMemoryKiB: 128 * gib }),
-    readSlotWorkingSetKiB: pid => pid === 23000 ? holderResidentKiB : null,
+    readMemory: () => ({ availableMemoryKiB: hostAvailableMemoryKiB, totalMemoryKiB: totalKiB,
+      hostAvailableMemoryKiB, hostTotalMemoryKiB: totalKiB }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? bundleResidentKiB : null,
   });
-  const request = { className: 'compilation', resourceClass: 'gate-type-coherence',
-    durationClass: 'compilation', p99DurationMs: 1000 };
-  const holder = await (await acquire(root, floorKiB, t, { ...request, pid: 23000 })).start();
-  holderResidentKiB = 20 * gib;
-  await clock.tick();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, floorKiB, 'a ramping job still owes 16 GiB');
-  hostAvailableMemoryKiB = 72 * gib;
-  holderResidentKiB = floorKiB;
+  const bundle = await (await acquire(root, 12 * gib, t, { pid: 23000 })).start();
+  bundleResidentKiB = 12.5 * gib;
+  hostAvailableMemoryKiB = totalKiB - 13.5 * gib;
+  // The waiting validation is what keeps the broker sampling, as on windows2.
+  const validation = await acquire(root, Math.round(8.63 * gib), t, { pid: 23001 });
+  const decision = validation.next();
   now += 1001;
   await clock.tick();
-  holderResidentKiB = 8 * gib;
+  assert.equal((await requestAdmissionSample(root)).residentMemoryKiB, 12.5 * gib, 'the peak is observed');
+  bundleResidentKiB = 5 * gib;
+  hostAvailableMemoryKiB = totalKiB - 6 * gib;
   now += 1001;
-  hostAvailableMemoryKiB = 46 * gib + emergencyKiB;
   await clock.tick();
-  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 8 * gib, 'a job past its peak owes nothing more');
-  const second = await (await acquire(root, floorKiB, t, { ...request, noWait: true })).admit();
-  await second.release();
-  await holder.release();
+  assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 12.5 * gib, 'it still owes its observed peak');
+  assert.equal(await Promise.race([decision.then(response => response.kind),
+    requestAdmissionSample(root).then(() => 'waiting')]), 'waiting', 'the 8.6 GiB validation must wait');
+  await bundle.release();
+  assert.equal((await decision).kind, 'reserved', 'it starts once the bundle exits');
 });
 
 test('a routed command is identified by its own argv, not the remote wrapper script', linux, async t => {

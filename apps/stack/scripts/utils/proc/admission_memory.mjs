@@ -155,13 +155,17 @@ export function readProcessJobScopeCpuUsageUsec(pid, read = readFileSync) {
   } catch { return null; }
 }
 
-export function readProcessJobScopeOomCount(pid, read = readFileSync) {
+function readJobScopeMemoryEvent(pid, event, read) {
   try {
     const stat = readJobScopeStat(pid, 'memory.events.local', read);
-    const count = Number(/^oom +(\d+)$/m.exec(stat ?? '')?.[1]);
+    const count = Number(new RegExp(`^${event} +(\\d+)$`, 'm').exec(stat ?? '')?.[1]);
     return Number.isSafeInteger(count) && count >= 0 ? count : null;
   } catch { return null; }
 }
+
+export const readProcessJobScopeOomCount = (pid, read = readFileSync) => readJobScopeMemoryEvent(pid, 'oom', read);
+// The kernel counts a memory kill in the job scope even when the host, not the scope limit, ran out.
+export const readProcessJobScopeOomKillCount = (pid, read = readFileSync) => readJobScopeMemoryEvent(pid, 'oom_kill', read);
 
 export function readProcessJobScopeMemoryPeakBytes(pid, read = readFileSync) {
   try {

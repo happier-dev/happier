@@ -342,6 +342,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       'export const readProcessJobScopeCpuUsageUsec = () => null;',
       'export const readProcessJobScopeMemoryPeakBytes = () => null;',
       'export const readProcessJobScopeOomCount = () => 0;',
+      'export const readProcessJobScopeOomKillCount = () => 0;',
       'export const readOwnJobScopeMemoryMeasurement = () => ({ peakBytes: null, events: {} });',
       // Simulate an already capped worker. Zero is not a valid cgroup limit,
       // and an uncapped worker would try to update the real systemd scope.

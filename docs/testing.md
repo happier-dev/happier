@@ -1821,10 +1821,13 @@ budget. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-Starting a payload does not release its memory commitment. Until a slot
-reaches its peak, a working-set dip restores the corresponding growth charge;
-after that the slot holds no further charge. Missing
+Starting a payload does not release its memory commitment. Until it exits, a
+running slot owes the larger of its booking and its observed peak, minus what
+it uses now, so a dip after the peak does not free room for another job. Missing
 measurements retain the full grant. The broker records peaks for future grants.
+A run the kernel kills for memory sends no exit status, so it is not an ordinary
+measurement, but its scope peak still enters the class's recorded peaks as a
+lower bound and ages out with them.
 Before each subsequent fitting offer, the
 broker samples memory again. Waiters that cannot fit still
 share the same observation.

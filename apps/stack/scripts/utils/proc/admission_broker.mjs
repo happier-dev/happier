@@ -16,7 +16,7 @@ import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceReques
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
 import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, appSeatProducerLock, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
-import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB, readProcessWorkloadUnit } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeOomKillCount, readProcessJobScopeWorkingSetKiB, readProcessWorkloadUnit } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 // An already-loaded placement caller may still resolve the projection here.
@@ -148,14 +148,15 @@ function slotResidentKiB(slot, residentByRoot) {
   return slot.workingSetKiB ?? residentByRoot?.get(slot.pid) ?? 0;
 }
 
-// MemAvailable already accounts for resident pages. Owner 2026-12-21 (r277)
-// with P03 2026-12-23: a running job counts only what it still needs to reach
-// its measured peak, and nothing once it has reached it.
+// MemAvailable already accounts for resident pages. Owner 2026-12-21 (r277),
+// amended by P03 2026-12-23 22:05: a running job owes max(booked, observed
+// peak) minus what it uses until it exits. windows2-linux: a job that passed its
+// peak fell back, owed nothing, and climbed again beside a new admission.
 // An interactive browser stays open for hours between uses. While its CPU
 // counter is idle it counts with what it uses (nl3 2026-12-23: idle browsers
 // held 0.3 GiB each and reserved 8 GiB). It regains its peak once it works.
-const growthKiB = (slot, residentKiB) => slot.idleBrowser || slot.peakWorkingSetKiB >= slot.floorKiB ? 0
-  : Math.max(0, slot.floorKiB - residentKiB);
+const growthKiB = (slot, residentKiB) => slot.idleBrowser ? 0
+  : Math.max(0, Math.max(slot.floorKiB, slot.peakWorkingSetKiB ?? 0) - residentKiB);
 const isQaBrowser = item => (item.resourceClass ?? item.className) === QA_BROWSER_ADMISSION_CLASS;
 
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
@@ -390,7 +391,7 @@ export function createAdmissionBroker({ root,
   readAdmittedCpuCores = createJobScopeCpuObserver({ windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS }),
   readHostLoad = () => loadavg()[0],
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
-  readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes,
+  readSlotMemoryPeakBytes = readProcessJobScopeMemoryPeakBytes, readSlotOomKillCount = readProcessJobScopeOomKillCount,
   admitDisk = request => request.cacheBaseDir
     ? admitWorkerDiskBudget({ ...request, commandClass: diskClassFor(request) }) : { admitted: true },
   checkDisk = request => request.cacheBaseDir
@@ -670,7 +671,8 @@ export function createAdmissionBroker({ root,
   function recordIdentityResources(slot) {
     const resourceClass = slot.resourceClass ?? slot.className;
     // A killed or interrupted workload may have reached only its startup peak.
-    const scopeKey = measuredExit(slot.exitCode) && slot.floorKiB > 0 && Number.isSafeInteger(slot.cgroupMemoryPeakBytes) && slot.cgroupMemoryPeakBytes > 0
+    // A memory kill is still a lower bound for the class (P03 2026-12-23 22:05).
+    const scopeKey = (measuredExit(slot.exitCode) || slot.memoryKilled) && slot.floorKiB > 0 && Number.isSafeInteger(slot.cgroupMemoryPeakBytes) && slot.cgroupMemoryPeakBytes > 0
       && Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) && scopePeakKey(slot);
     const memoryKey = slot.workingSetIdentity && identityKey(slot.workingSetIdentity);
     const cpuKey = slot.exitCode === 0 && slot.cpuMilliCores && cpuHistoryKey(slot.identityKey);
@@ -1906,6 +1908,12 @@ export function createAdmissionBroker({ root,
     // Keep sampled RSS and working set separate from kernel lifetime peak.
     // Recovered slots can report that kernel peak when their class and scope
     // survived, even though their broker-side samples cover only part of the run.
+    // A memory-killed holder sends no terminal status; its scope still records the kill.
+    if (slot.admitted && !slot.judgmentFinished && Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className)
+      && readSlotOomKillCount(slot.pid) > 0) {
+      slot.memoryKilled = true;
+      slot.cgroupMemoryPeakBytes ??= readSlotMemoryPeakBytes(slot.pid);
+    }
     if (Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, slot.className) &&
       (slot.admitted && (slot.samples || isCoherence(slot)) || slot.judgmentFinished && (slot.admitted || slot.recovered))) {
       const now = Date.now();
@@ -1919,6 +1927,7 @@ export function createAdmissionBroker({ root,
           cgroupMemoryPeakBytes: slot.cgroupMemoryPeakBytes,
           ...(isCoherence(slot) ? { coherenceScope: isScopedCoherence(slot) ? 'scoped' : 'full' } : {}),
           ...(slot.peakWorkingSetKiB !== undefined || isCoherence(slot) ? { peakWorkingSetKiB: slot.peakWorkingSetKiB ?? null } : {}),
+          ...(slot.memoryKilled ? { memoryKilled: true } : {}),
           samples: slot.samples ?? 0, maxGapMs: Math.max(slot.maxGapMs ?? 0, now - slot.lastSampleAt),
           completedAt: new Date(now).toISOString(),
           method: slot.peakWorkingSetKiB === undefined ? 'broker-event-sampled-tree-rss'
@@ -2603,6 +2612,7 @@ export function createAdmissionBroker({ root,
         if (Number.isSafeInteger(metadata.status)) enqueue(() => {
           if (slot.judgmentFinished) return;
           slot.cgroupMemoryPeakBytes = readSlotMemoryPeakBytes(slot.pid);
+          slot.memoryKilled = readSlotOomKillCount(slot.pid) > 0;
           const finishedAt = Date.now();
           pruneFinished(finishedAt);
           recentlyFinished.push({ ...(slot.judgment ?? queueJudgment()), finishedAt });
