@@ -7,21 +7,37 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 // The browser boundaries, as a reduced-motion browser presents them: the media query the host watch reads, a face that
 // arrives after first paint (its metrics change), and the column's width and canvas metrics jsdom lacks.
 const fonts = vi.hoisted(() => {
-  let arrive!: () => void;
-  const face = new Promise<void>((resolve) => {
-    arrive = resolve;
-  });
+  const laidOut = new Set<Element>();
+  let report: ResizeObserverCallback = () => {};
+  window.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      report = callback;
+    }
+    observe(node: Element) {
+      laidOut.add(node);
+    }
+    unobserve(node: Element) {
+      laidOut.delete(node);
+    }
+    disconnect() {}
+  } as never;
   const state = {
     loaded: false,
+    // The line in ordinary flow takes the arrived face's width, which the browser reports as a resize.
     arrive: () => {
       state.loaded = true;
-      arrive();
+      const target = [...laidOut].find(
+        (node) =>
+          node.getAttribute('data-testid') === 'welcome-headline-line2',
+      );
+      if (target)
+        report([{ target } as ResizeObserverEntry], {} as ResizeObserver);
     },
   };
   Object.defineProperty(document, 'fonts', {
     configurable: true,
-    // Safari's engine calls the set ready before a face it has not begun to load; only the face's own load says when.
-    value: { ready: Promise.resolve(), load: () => face },
+    // Before the App has declared the face, a request for it finds nothing and is done at once.
+    value: { ready: Promise.resolve(), load: () => Promise.resolve([]) },
   });
   window.matchMedia = ((query: string) => ({
     media: query,
@@ -139,7 +155,7 @@ it('under reduced motion holds the first phrase still, and its parts jump rather
   const before = placedAt();
   await act(async () => {
     fonts.arrive();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
   });
   // The words moved to their places in the arrived face, in one step: nothing on the line is in transit.
   expect(placedAt()).not.toBe(before);

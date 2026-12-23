@@ -163,23 +163,6 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
     const node = lineRef.current as unknown as HTMLElement | null;
     widthRef.current = node?.getBoundingClientRect?.().width ?? 0;
     refit();
-    // A face still loading measures in its fallback; measure again once it has arrived. The headline asks for its own
-    // face: the whole set can already call itself ready before this face has begun to load.
-    let live = true;
-    const lead = leadRef.current;
-    const style = lead && getComputedStyle(lead);
-    if (style)
-      void document.fonts
-        ?.load(`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`)
-        .then(
-          () => {
-            if (live) refit();
-          },
-          () => {},
-        );
-    return () => {
-      live = false;
-    };
   }, [refit]);
 
   // A swap: the parts move to the new phrase's places (one render) while their letters resolve, written straight into
@@ -328,9 +311,12 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
           </Text>
         ) : null}
       </View>
+      {/* A face still loading measures in its fallback. This line stands in ordinary flow, so its box changes when the
+          face arrives, whenever the App declares it: measure again then. */}
       <Text
         accessibilityRole="header"
         testID="welcome-headline-line2"
+        onLayout={refit}
         style={[line2Style, sized]}
       >
         {line2}
