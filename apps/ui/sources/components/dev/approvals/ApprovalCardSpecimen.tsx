@@ -40,7 +40,8 @@ export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures
   'workflowReason', 'workflowReasonChannel', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonTrigger', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
-  'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut'] as const;
+  'homeDefaultsLeftOut', 'homeDefaultsCleared', 'teamDefaultsLeftOut', 'teamDefaultsCleared', 'groupDefaultsLeftOut',
+  'homeDefaultsLeftOutSettled', 'teamDefaultsLeftOutSettled'] as const;
 export type ApprovalCardScene = (typeof APPROVAL_CARD_SCENES)[number];
 
 const SCRIPT_MACHINE = createMachineFixture({ id: '67cffe92-bd4e-4b28-8512-706b1cc4ab77',
@@ -70,9 +71,11 @@ function readPolicyDefaultsScene(scene: ApprovalCardScene, serverId: string) {
   const machineOnly = { placement: { kind: 'machine', target: { serverId, machineId: SCRIPT_MACHINE.id } } };
   const team = { v: 1, teamId: POLICY_TEAM_ID };
   switch (scene) {
-    case 'homeDefaultsLeftOut': return { actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 4, sessionDefaults: machineOnly } };
+    case 'homeDefaultsLeftOut':
+    case 'homeDefaultsLeftOutSettled': return { actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 4, sessionDefaults: machineOnly } };
     case 'homeDefaultsCleared': return { actionId: 'home.policy.set' as const, actionArgs: { expectedRevision: 4, sessionDefaults: null } };
-    case 'teamDefaultsLeftOut': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team, managedDefaults: { team: machineOnly,
+    case 'teamDefaultsLeftOut':
+    case 'teamDefaultsLeftOutSettled': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team, managedDefaults: { team: machineOnly,
       groups: { [POLICY_GROUP_ID]: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } } } } };
     case 'teamDefaultsCleared': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team, managedDefaults: null } };
     case 'groupDefaultsLeftOut': return { actionId: 'teams.policy.set' as const, actionArgs: { ...team,
@@ -141,8 +144,10 @@ function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'de
   }
   const policyDefaults = readPolicyDefaultsScene(scene, scope.serverId);
   if (policyDefaults) {
-    return { ...base, ...policyDefaults, status: 'open', executionOriginV1: origin(policyDefaults.actionId),
-      summary: buildApprovalPreviewSummary(getActionSpec(policyDefaults.actionId), policyDefaults.actionArgs) } as ApprovalRequest;
+    const request = { ...base, ...policyDefaults, executionOriginV1: origin(policyDefaults.actionId),
+      summary: buildApprovalPreviewSummary(getActionSpec(policyDefaults.actionId), policyDefaults.actionArgs) };
+    return (!scene.endsWith('Settled') ? { ...request, status: 'open' } : { ...request, status: 'executed', updatedAtMs: 4,
+      decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: true, result: { ok: true } } }) as ApprovalRequest;
   }
   // An Agent asks to rename the Project, or to give it back its default name.
   if (scene === 'projectRename' || scene === 'projectRenameReset') {
@@ -403,7 +408,7 @@ export function ApprovalCardSpecimen(
       <View style={styles.tray}>
         <SharePrincipalNamesContext.Provider value={principalNames}>
         <SessionTranscriptSourceProvider source={source}>
-          {props.scene === 'delivery' || (props.scene.startsWith('project') && props.scene.endsWith('Settled')) ? (
+          {props.scene === 'delivery' || props.scene.endsWith('Settled') ? (
             // Settled requests live at their call in the transcript, not in the tray: the row's own inline card.
             <View style={styles.transcriptCards}>
               {requests.map((request) => (
