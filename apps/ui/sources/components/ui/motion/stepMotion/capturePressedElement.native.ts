@@ -9,7 +9,7 @@ type NativePressTarget = Readonly<{
     children?: Iterable<NativePressTarget>;
 }>;
 
-export function readNativeStepAnchor(event: NativePressEvent, layer: object): StepAnchor {
+export function readNativeStepAnchor(event: NativePressEvent, layer: unknown): StepAnchor {
     const target: unknown = event.target;
     let node: NativePressTarget | null | undefined = typeof target === 'object' && target !== null
         ? target as NativePressTarget

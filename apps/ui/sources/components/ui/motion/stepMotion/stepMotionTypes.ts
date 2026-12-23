@@ -8,7 +8,7 @@ export type StepAnchor = Readonly<{ testID?: string; rect: WindowFlightRect }>;
 /** A press as the native host reports it: a touch, or an activation without one. */
 export type NativePressEvent = Readonly<{
     target: unknown;
-    currentTarget: object;
+    currentTarget: unknown;
     nativeEvent: Readonly<{ pageX: number; pageY: number }>;
 }>;
 export type StepMoveKind = 'step' | 'back' | 'notice' | 'home';
