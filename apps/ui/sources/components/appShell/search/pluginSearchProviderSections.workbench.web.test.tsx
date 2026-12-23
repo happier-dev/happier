@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { widgetExecutionOrigin, widgetInstalledPackage } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { SelectionList } from '@/components/ui/selectionList';
+import { Icon } from '@/components/ui/icons/Icon';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { resolveProjectedPluginUiClientExecutables } from '@/components/plugins/reactNative/clientExecutableProjection';
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
@@ -38,7 +39,7 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-it('matches saved and linked provider names from one catalogue and opens the keyboard-selected duplicate', async () => {
+it('lists saved and linked databases under Databases with their engine and origin, and opens the keyboard-selected duplicate', async () => {
     const pluginId = DATABASE_PLUGIN_ID_V1;
     const machineId = 'machine-1';
     const serverId = 'server-1';
@@ -121,7 +122,7 @@ it('matches saved and linked provider names from one catalogue and opens the key
             label, engine, origin: { label: provider, environmentName: `Environment ${id}` }, placement, capabilities: [],
         }));
         const saved = { target: { kind: 'connection', ownerAccountId: placement.accountId, connectionId: 'local-stock' },
-            label: 'Local stockroom', engine: 'sqlite', origin: { label: 'Saved connection' }, placement, capabilities: [] };
+            label: 'Stockroom', engine: 'postgresql', origin: { label: 'Saved connection' }, placement, capabilities: [] };
         const reply = createDeferred<Awaited<ReturnType<PluginSurfaceContributedActionTransport>>>();
         const execute = vi.fn<PluginSurfaceContributedActionTransport>(() => reply.promise);
         const openSurface = vi.fn<PluginSurfaceOpenHandler>(async () => ({ ok: true }));
@@ -167,7 +168,12 @@ it('matches saved and linked provider names from one catalogue and opens the key
             } }); });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('South Project · Second Environment'));
             expect(screen.getTextContent()).toContain('North Project · First Environment');
-            for (const [query, label] of [['stockroom', 'Local stockroom'], ['accounting', 'Neon accounting'],
+            await type('stockroom');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Stockroom'));
+            expect.soft(screen.getTextContent()).toContain('Databases');
+            expect.soft(screen.getTextContent()).toContain('PostgreSQL · Saved connection');
+            expect.soft(screen.tree.root.findAllByType(Icon).some(node => node.props.name === 'database')).toBe(true);
+            for (const [query, label] of [['accounting', 'Neon accounting'],
                 ['invoices', 'Railway invoices'], ['shipments', 'Railway shipments']] as const) {
                 await type(query);
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain(label));

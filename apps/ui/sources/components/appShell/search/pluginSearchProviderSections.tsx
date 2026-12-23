@@ -26,6 +26,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { resolvePluginUiClientActionRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { t } from '@/text';
 import { comparePluginContributionOrder } from '@/sync/domains/plugins/contributionOrder';
 import { resolvePluginUiText, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import {
@@ -263,6 +264,7 @@ function buildDatabaseCatalogueSection(
     };
     return {
         id,
+        title: t('projects.deployments.services.databases'),
         resolverKey: [id, input.accountLifetimeRevision, scopedLaunchFacts.serverId, scopedLaunchFacts.machineId,
             listAction.occurrenceId, openAction.occurrenceId].join('|'),
         // Empty query is a UI state, not a wire request.
@@ -273,7 +275,7 @@ function buildDatabaseCatalogueSection(
         loadingSkeletonRows: 0,
         resultTransition: 'none',
         async resolve(_, signal) {
-            const [{ DatabaseTargetsListResultV1Schema }, { databaseOriginName, workbenchTargetKey }] = await Promise.all([
+            const [{ DatabaseTargetsListResultV1Schema }, { databaseFacts, workbenchTargetKey }] = await Promise.all([
                 import('@happier-dev/plugin-sdk/database'),
                 import('@happier-dev/plugins-database-workbench/navigation'),
             ]);
@@ -291,11 +293,11 @@ function buildDatabaseCatalogueSection(
                 const page = DatabaseTargetsListResultV1Schema.parse(outcome.result);
                 if (!page.completeness.complete && (page.completeness.reason !== 'page' || !page.nextCursor)) incomplete = true;
                 for (const descriptor of page.targets) {
-                    const subtitle = databaseOriginName(descriptor.origin);
                     options.push({
                         id: `${id}${PLUGIN_SEARCH_ROW_ID_SEPARATOR}${workbenchTargetKey(descriptor.target)}`,
                         label: descriptor.databaseName ?? descriptor.label,
-                        ...(subtitle ? { subtitle } : {}),
+                        subtitle: databaseFacts(descriptor),
+                        icon: () => <Icon name="database" size={16} />,
                         onSelect: () => input.onCommitActivation(
                             () => invoke(openDatabaseAction, projectNativeJsonValueForTransport({ descriptor })),
                             machineClientPluginId(openAction),

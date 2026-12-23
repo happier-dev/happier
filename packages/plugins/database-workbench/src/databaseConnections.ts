@@ -377,7 +377,7 @@ function readConnectionDescriptor(record: DatabaseConnectionV1, context: Connect
     const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
-        label: record.label, engine: record.engine, origin: { label: 'Saved Secret' },
+        label: record.label, engine: record.engine, origin: { label: 'Saved connection' },
         ...(record.providerEndpoint?.trust === 'encrypted_unverified' ? { endpointTrust: record.providerEndpoint.trust } : {}),
         capabilities: [...databaseEngineCapabilities(record.engine, context.databaseEngines)],
         placement: { accountId: record.ownerAccountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId },
