@@ -2,8 +2,7 @@ import { resolveSystemTaskFailureMessage } from './resolveSystemTaskFailureMessa
 
 export function readSystemTaskStartErrorMessage(error: unknown): string | null {
     if (typeof error === 'string') {
-        const trimmed = error.trim();
-        return trimmed.length > 0 ? trimmed : null;
+        return resolveSystemTaskFailureMessage({ message: error }) ?? null;
     }
     if (error instanceof Error) {
         const code: unknown = Reflect.get(error, 'code');

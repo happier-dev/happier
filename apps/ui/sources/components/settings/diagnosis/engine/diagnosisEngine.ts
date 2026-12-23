@@ -50,6 +50,16 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
   const uiServerComparableKey = createComparableServerUrlKey(input.ui.activeServerUrl);
   const uiProfileId = input.ui.profileId;
 
+  function reportAccountMismatch(snapshot: DoctorSnapshot, machineId?: string): void {
+    if (!isDaemonOfAnotherAccount({ daemonAccountId: snapshot.accountId, appAccountId: uiProfileId })) return;
+    pushFinding(findings, {
+      code: 'auth.mismatch.ui_vs_machine_account',
+      severity: 'error',
+      ...(machineId ? { machineIds: [machineId] } : {}),
+      details: { uiProfileId, machineAccountId: snapshot.accountId ?? undefined },
+    });
+  }
+
   const activeMachines = input.machinesByServerId[input.ui.activeServerId] ?? [];
   if (activeMachines.filter((m) => m.active).length === 0) {
     pushFinding(findings, {
@@ -85,16 +95,8 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
       });
     }
 
-    // The account comparison is the drift owner's (`relayDriftModel`), shared with every surface
-    // that describes a daemon.
-    if (isDaemonOfAnotherAccount({ daemonAccountId: snapshot.accountId, appAccountId: uiProfileId })) {
-      pushFinding(findings, {
-        code: 'auth.mismatch.ui_vs_machine_account',
-        severity: 'error',
-        machineIds: [entry.machineId],
-        details: { uiProfileId, machineAccountId: snapshot.accountId ?? undefined },
-      });
-    } else if (!snapshot.accountId) {
+    reportAccountMismatch(snapshot, entry.machineId);
+    if (!snapshot.accountId) {
       pushFinding(findings, {
         code: 'auth.machine_missing_account',
         severity: 'warning',
@@ -130,6 +132,8 @@ export function buildDiagnosisReport(input: DiagnosisInput): DiagnosisReport {
         severity: 'warning',
         details: { uiServerUrl, pastedServerUrl },
       });
+    } else if (uiServerComparableKey && uiServerComparableKey === pastedServerComparableKey) {
+      reportAccountMismatch(sanitized);
     }
   }
 

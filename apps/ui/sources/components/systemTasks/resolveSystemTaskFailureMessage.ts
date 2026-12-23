@@ -38,5 +38,8 @@ export function resolveSystemTaskFailureMessage(
             ? `${t(details.reason === 'authored_network' ? 'managedMachines.creation.homeAuthoredNetworkNotReachable' : key)} (${details.homeOrigin})` : t(key);
     }
     const message = typeof error.message === 'string' ? error.message.trim() : '';
+    if (message.startsWith('Unable to resolve bundled hsetup executor. Checked:')) {
+        return t('settings.desktopSetupHelperMissing');
+    }
     return message.length > 0 ? message : undefined;
 }

@@ -5371,6 +5371,7 @@ localTailscale: {
     systemTaskLatestUpdateLabel: "最新の更新",
     systemTaskStepDidNotFinish: ({ step }: { step: string }) => `${step} が完了しませんでした`,
     systemTaskBridgeUnavailable: "このビルドではシステムタスクをまだ利用できません。",
+    desktopSetupHelperMissing: "Happier Desktop に同梱のセットアップツール（hsetup）が見つかりません。インストール済みのアプリを開いてください。問題が続く場合は公式インストーラーをもう一度実行してください。",
     systemTaskStartFailed: "システムタスクを開始できませんでした。",
     appearance: "外観",
     appearanceSubtitle: "アプリの見た目をカスタマイズ",

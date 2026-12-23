@@ -148,6 +148,33 @@ describe('buildDiagnosisReport', () => {
     expect(report.findings.some((f) => f.code === 'auth.mismatch.ui_vs_machine_account')).toBe(true);
   });
 
+  it.each([
+    ['http://127.0.0.1:34567', 'acct_cli', true],
+    ['http://127.0.0.1:34567', 'acct_app', false],
+    ['http://127.0.0.1:45678', 'acct_cli', false],
+  ])('compares a pasted CLI report against the App Account for the same Home (%s, %s)', (serverUrl, accountId, mismatch) => {
+    const report = buildDiagnosisReport({
+      ui: { activeServerId: 'local', activeServerUrl: 'http://localhost:34567', profileId: 'acct_app' },
+      serverProfiles: [{ id: 'local', serverUrl: 'http://localhost:34567' }],
+      machinesByServerId: {},
+      machineDoctorSnapshots: [],
+      pastedDoctorSnapshots: [{
+        capturedAt: '2026-02-23T00:00:00.000Z',
+        server: { activeServerId: 'local', serverUrl, publicServerUrl: serverUrl, webappUrl: serverUrl },
+        accountId,
+        settings: { activeServerId: 'local', servers: [], knownAccountIds: [accountId] },
+      }],
+      serverDiagnostics: { state: 'ok' },
+      nowMs: 0,
+    });
+    const finding = report.findings.find((item) => item.code === 'auth.mismatch.ui_vs_machine_account');
+    if (mismatch) {
+      expect(finding?.details).toEqual({ uiProfileId: 'acct_app', machineAccountId: 'acct_cli' });
+    } else {
+      expect(finding).toBeUndefined();
+    }
+  });
+
   it('flags server diagnostics disabled as an informational finding', () => {
     const report = buildDiagnosisReport({
       ui: {

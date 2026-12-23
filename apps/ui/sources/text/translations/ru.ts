@@ -4758,6 +4758,7 @@ export const ru: TranslationStructure = {
     systemTaskLatestUpdateLabel: "Последнее обновление",
     systemTaskStepDidNotFinish: ({ step }: { step: string }) => `Не удалось завершить: ${step}`,
     systemTaskBridgeUnavailable: "Системные задачи пока недоступны в этой сборке.",
+    desktopSetupHelperMissing: "Happier Desktop не нашёл встроенную программу настройки (hsetup). Откройте установленное приложение. Если ошибка повторится, запустите официальный установщик ещё раз.",
     systemTaskStartFailed: "Не удалось запустить системную задачу.",
     appearance: "Внешний вид",
     appearanceSubtitle: "Настройка внешнего вида приложения",

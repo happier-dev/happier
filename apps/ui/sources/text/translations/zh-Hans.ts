@@ -4800,6 +4800,7 @@ export const zhHans: TranslationStructure = {
     systemTaskLatestUpdateLabel: "最新进展",
     systemTaskStepDidNotFinish: ({ step }: { step: string }) => `${step} 未完成`,
     systemTaskBridgeUnavailable: "此构建中暂时无法使用系统任务。",
+    desktopSetupHelperMissing: "Happier 桌面版找不到随应用安装的设置工具（hsetup）。请打开已安装的应用。如果仍然报错，请重新运行官方安装程序。",
     systemTaskStartFailed: "无法启动系统任务。",
     appearance: "外观",
     appearanceSubtitle: "自定义应用外观",
