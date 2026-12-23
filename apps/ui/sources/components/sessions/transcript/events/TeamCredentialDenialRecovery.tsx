@@ -6,6 +6,7 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/contr
 import { TurnFailureRecovery } from './TurnFailureRecovery';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
+import { isTeamCredentialShareAgainReason, teamCredentialShareAgainHandoff } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentSessionTeamCredentialDenial } from '@/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -49,6 +50,9 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     const openedNames = useOpenedTeamCredentialDisplayNames({ scope, resources });
     const credentialName = !accessRemoved && resourceId ? openedNames[resourceId] ?? null : null;
     const denial = presentSessionTeamCredentialDenial({ issue: props.issue, resolveResourceDisplayName: () => credentialName });
+    // The row above says what happened; only this viewer's catalog knows whom to ask.
+    const sharer = isTeamCredentialShareAgainReason(props.issue.teamCredential?.reasonCode) && resource?.sourceOwnerDisplayName
+        ? teamCredentialShareAgainHandoff(resource.sourceOwnerDisplayName) : null;
     if (!denial) return null;
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,
     // never a disabled step they cannot take.
@@ -59,6 +63,7 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     return (
         <View style={styles.footer}>
             <Text variant="meta" selectable style={styles.name}>{credentialName ?? t('teams.credentials.unnamedCredential')}</Text>
+            {sharer ? <Text variant="meta" selectable style={styles.name}>{sharer}</Text> : null}
             {offered ? (
                 <RoundButton
                     testID={TEAM_CREDENTIAL_DENIAL_RECOVERY_TEST_ID}

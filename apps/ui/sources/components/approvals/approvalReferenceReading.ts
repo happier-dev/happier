@@ -101,7 +101,7 @@ import { isApprovalUsageReference, readApprovalUsageText } from './approvalUsage
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 type ApprovalReference = ApprovalActionReference;
 
-export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; subject?: 'managedMachine';
+export type ApprovalReferenceReading = Readonly<{ text: string; named: boolean; resolving?: boolean; /** The account or pool is not on this Home's list. */ targetMissing?: true; subject?: 'managedMachine';
     /** What the row is called when the reference declares it (a Provider purpose slot's declared title); else the row keeps its own label. */
     label?: string;
     /** There is no name, and `text` says why in words: the card shows it, and no title takes it as its subject. */
@@ -864,7 +864,7 @@ type ApprovalReferenceSources = {
     homeLayoutItemResolving?: boolean;
     machineCatalogName?: string | null;
     machineCatalogResolving?: boolean;
-    connectedAccount?: { accessibilityLabel: string };
+    connectedAccount?: { accessibilityLabel: string; targetMissing?: true };
     savedSecret?: Readonly<{ name: string | null; resolving: boolean }>;
     launchProfileName?: string | null;
     launchProfileResolving?: boolean;
@@ -1069,7 +1069,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'connectedAccount') {
         // "Service · account" from the one connected-account naming rule; until it is read, the generic name.
         const label = reference.purpose ? readDeclaredPurposeTitle(reference.purpose, sources) : undefined;
-        return sources.connectedAccount ? { text: sources.connectedAccount.accessibilityLabel, named: true, ...(label ? { label } : {}) }
+        return sources.connectedAccount ? { text: sources.connectedAccount.accessibilityLabel, named: true, ...(sources.connectedAccount.targetMissing ? { targetMissing: true as const } : {}), ...(label ? { label } : {}) }
             : { text: t('connectedServices.fallbackName'), named: false, ...(label ? { label } : {}) };
     }
     if (reference?.kind === 'launchProfile') {

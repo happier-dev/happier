@@ -20166,9 +20166,45 @@ const italian: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Account in questo pool",
+                accountsDescription: "Condividi tutti i tuoi account di questo elenco, anche quelli disattivati. Un account aggiunto dopo è incluso solo quando condividi di nuovo.",
+                accountOff: "Disattivato",
+                accountNew: "Aggiunto dopo",
+                accountBorrowed: "Condiviso con te. Gli altri devono avere un proprio accesso.",
+                accountsUnavailable: "Impossibile leggere gli account di questo pool.",
+                accountsChanged: "Gli account di questo pool sono cambiati. Controlla l’elenco, poi condividi di nuovo.",
+                copiesTitle: "Copie leggibili",
+                copiesAllow: "Dai una copia leggibile",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} non usa la crittografia, quindi questa copia potrebbe essere letta sul server. Finché è disattivato, non viene creata alcuna copia.`
+                    : `${names} non usano la crittografia, quindi le loro copie potrebbero essere lette sul server. Finché è disattivato, non viene creata alcuna copia.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} non usa la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirla in Modifica.`
+                    : `${names} non usano la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirle in Modifica.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} persone`,
+                again: "Condividi di nuovo",
+                againCause: "Il tuo team non può usarla finché non la condividi di nuovo.",
+                againNewAccounts: ({ names }: { names: string }) => `Aggiunti dopo: ${names}`,
                 againWaiting: "Va condivisa di nuovo.",
                 askAgain: "Chiedi a chi l’ha condivisa di condividerla di nuovo",
+                askAgainNamed: ({ name }: { name: string }) => `Chiedi a ${name} di condividerla di nuovo`,
+                againSettling: "Condivisa di nuovo. Sarà pronta quando la tua macchina l’avrà controllata.",
+                againTitle: ({ name }: { name: string }) => `Condividere di nuovo ${name}?`,
+                againShort: "Da condividere di nuovo",
+                checkFailed: "Impossibile verificare se va condivisa di nuovo.",
+                keyTitle: "Condividi da un dispositivo con la tua chiave di crittografia",
+                keyBody: "Questo dispositivo non ha la tua chiave di crittografia, quindi non puoi condividere da qui. Usa un dispositivo che ce l’ha o aggiungi la chiave a questo.",
+                keyEditBody: "Cambiare la sorgente, consentire l’accesso diretto e condividere di nuovo richiedono la tua chiave di crittografia, che questo dispositivo non ha. Le altre modifiche funzionano qui.",
+                keyAction: "Apri le impostazioni di crittografia",
+                notSaved: "La condivisione non è stata salvata, quindi non è cambiato nulla. Riprova.",
+                checkUnavailable: "Impossibile verificare se questo dispositivo può condividere credenziali.",
+                notEnded: "È ancora condivisa. Il tuo elenco di account condivisi non è stato aggiornato, quindi non è cambiato nulla. Riprova.",
                 memberCheckFailed: "Impossibile verificare se è ancora condivisa. Riprova.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Condivide ${account} con ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Condivide 1 account di ${name} con ${team}.`
+                    : `Condivide ${count} account di ${name} con ${team}.`,
+                sourceUnnamed: "Impossibile leggere di quale account si tratta, quindi ora non può essere condiviso di nuovo.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker non raggiungibile',

@@ -9,6 +9,24 @@ export function teamCredentialReconnectPresentation(code: unknown, sourceOwnerDi
     return { title, message: [title, teamCredentialOwnerHandoffLabel(sourceOwnerDisplayName)].join('. ') };
 }
 
+/** The Home's typed reason for a share its sharer still has to share again. */
+export function isTeamCredentialShareAgainReason(reason: unknown): boolean {
+    return reason === 'share_again_required';
+}
+
+/** What somebody using a shared credential reads when only its sharer can make it usable again, or that can't be checked. */
+export function teamCredentialShareRefusalForMember(code: unknown, sourceOwnerDisplayName?: string | null): string | null {
+    if (code === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
+    if (!isTeamCredentialShareAgainReason(code)) return null;
+    return `${t('teams.credentials.share.againWaiting')} ${teamCredentialShareAgainHandoff(sourceOwnerDisplayName)}`;
+}
+
+/** "Ask <sharer> to share this again", or the person who shared it when the name isn't known. */
+export function teamCredentialShareAgainHandoff(sourceOwnerDisplayName?: string | null): string {
+    const name = sourceOwnerDisplayName?.trim();
+    return name ? t('teams.credentials.share.askAgainNamed', { name }) : t('teams.credentials.share.askAgain');
+}
+
 /** "Ask <owner> …" when the projection names the source owner, otherwise the person who shared it. */
 export function teamCredentialOwnerHandoffLabel(sourceOwnerDisplayName?: string | null): string {
     const name = sourceOwnerDisplayName?.trim();

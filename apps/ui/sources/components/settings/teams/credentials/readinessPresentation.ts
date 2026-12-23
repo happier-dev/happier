@@ -3,7 +3,7 @@ import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/te
 import { t } from '@/text';
 import type { TeamCredentialResourceStatus } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { presentConnectedAccountSignedOut } from '@/components/settings/connectedServices/account/connectedAccountCredentialStatusLabel';
-import { teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import { isTeamCredentialShareAgainReason, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
 import type { TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
 
 export type TeamCredentialResourceState = TeamCredentialResourceReadinessV1['kind'];
@@ -17,6 +17,8 @@ export function resourceStateLabel(
     if (typeof readiness !== 'string' && readiness.kind === 'source_unavailable') {
         const reconnect = teamCredentialReconnectPresentation(readiness.reason);
         if (reconnect) return reconnect.title;
+        if (isTeamCredentialShareAgainReason(readiness.reason)) return t('teams.credentials.share.againWaiting');
+        if (readiness.reason === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
     }
     switch (state) {
         case 'available': return t('teams.credentials.state.available');
@@ -47,6 +49,8 @@ export function resourceShortUnavailableLabel(
         case 'broker_unavailable': return t('teams.credentials.unavailableShort.brokerOffline');
         case 'source_unavailable': return teamCredentialReconnectPresentation(readiness.reason)
             ? presentConnectedAccountSignedOut().state
+            : isTeamCredentialShareAgainReason(readiness.reason) ? t('teams.credentials.share.againShort')
+            : readiness.reason === 'share_record_unavailable' ? t('common.unavailable')
             : t('teams.credentials.unavailableShort.sourceRemoved');
         case 'resource_corrupt': return t('common.unavailable');
         case 'resource_unavailable': return t('teams.credentials.unavailableShort.sourceRemoved');

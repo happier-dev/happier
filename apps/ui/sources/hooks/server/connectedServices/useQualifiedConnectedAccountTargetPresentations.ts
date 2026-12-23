@@ -12,6 +12,8 @@ import { fetchAndApplyProfile } from '@/sync/engine/account/syncAccount';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { presentQualifiedConnectedAccountTargets, type QualifiedConnectedAccountTargetPresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { sync } from '@/sync/sync';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from './useConnectedMetadataCatalog';
 
 export type QualifiedConnectedAccountPresentationTarget = Readonly<{
@@ -29,6 +31,9 @@ type ReadState = Readonly<{
     error: string | null;
 }>;
 
+const NO_ACCOUNTS: Profile['connectedAccountsV4'] = [];
+const NO_GROUPS: Profile['connectedAccountGroupsV4'] = [];
+
 /** Display only: an Account inventory never grants permission for a credential purpose. */
 export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<{
     binding: ServerCredentialAccountScopeBinding | null;
@@ -39,12 +44,16 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     presentationsByKey: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
     /** Exact captured Account facts for consumers presenting several historical targets together. */
     accounts: readonly QualifiedConnectedAccountProfileV4[];
+    /** The same Account's Pools, with their members. */
+    groups: Profile['connectedAccountGroupsV4'];
     labelsByKey: Readonly<Record<string, string | undefined>>;
     presentIdentity: ConnectedAccountIdentityPresenter;
     loading: boolean;
     /** The names come from a read profile of this Account (kept while a refresh runs). */
     resolved: boolean;
     error: string | null;
+    /** Reads the Account's accounts and Pools again. */
+    refresh: () => void;
 }> {
     const { binding, targets } = input;
     const { present } = useConnectedAccountIdentityPrivacy();
@@ -64,6 +73,11 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const stateRef = React.useRef(state);
     stateRef.current = state;
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
+    const readsSynced = syncedSource !== null;
+    const refreshSource = React.useCallback(() => {
+        if (readsSynced) fireAndForget(sync.refreshProfile(), { tag: 'useQualifiedConnectedAccountTargetPresentations.refresh' });
+        else refresh();
+    }, [readsSynced]);
     React.useEffect(() => {
         if (!binding || !readsSource || syncedSource) return;
         return subscribeHomeAccountChange(event => {
@@ -113,6 +127,6 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
         sourceNegotiation: loading ? 'indeterminate' : 'advertised-v4',
         presentIdentity: present,
     }), [targets, source, labelsByKey, loading, present]);
-    return { presentationsByKey, accounts: source?.connectedAccountsV4 ?? [], labelsByKey, presentIdentity: present,
-        loading, resolved: Boolean(source), error: syncedSource && binding?.isCurrent() ? null : visible?.error ?? null };
+    return { presentationsByKey, accounts: source?.connectedAccountsV4 ?? NO_ACCOUNTS, groups: source?.connectedAccountGroupsV4 ?? NO_GROUPS, labelsByKey, presentIdentity: present,
+        loading, resolved: Boolean(source), error: syncedSource && binding?.isCurrent() ? null : visible?.error ?? null, refresh: refreshSource };
 }

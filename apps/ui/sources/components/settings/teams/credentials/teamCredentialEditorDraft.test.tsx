@@ -112,7 +112,7 @@ describe('useTeamCredentialResourceDraft', () => {
                         deliveryPolicy: { preferredAllowedModes: ['brokered'] },
                         brokerPlacement: null,
                         sessionUsePolicy: 'personal_allowed',
-                        audience: { allMembers: null, groups: new Map(), members: new Map() },
+                        audience: { allMembers: null, groups: new Map(), members: new Map() }, unencryptedRecipients: false,
                         requestPolicy: {
                             protocols: null,
                             allowedModelIds: null,
@@ -140,7 +140,7 @@ describe('useTeamCredentialResourceDraft', () => {
                 deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
                 brokerPlacement: { kind: 'machine', machineId: 'new-machine' },
                 sessionUsePolicy: 'team_context_required',
-                audience: { allMembers: null, groups: new Map(), members: new Map() },
+                audience: { allMembers: null, groups: new Map(), members: new Map() }, unencryptedRecipients: false,
                 requestPolicy: {
                     protocols: null,
                     allowedModelIds: null,
@@ -163,7 +163,7 @@ describe('useTeamCredentialResourceDraft', () => {
                 deliveryPolicy: { preferredAllowedModes: ['brokered'] },
                 brokerPlacement: null,
                 sessionUsePolicy: 'personal_allowed',
-                audience: { allMembers: null, groups: new Map(), members: new Map() },
+                audience: { allMembers: null, groups: new Map(), members: new Map() }, unencryptedRecipients: false,
                 requestPolicy: {
                     protocols: null,
                     allowedModelIds: null,

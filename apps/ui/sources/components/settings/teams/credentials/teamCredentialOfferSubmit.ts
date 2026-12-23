@@ -2,6 +2,7 @@ import type { TeamCredentialResourceCreateInputV1, TeamCredentialResourceSummary
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
 import { createPrivateLabelClient } from '@/sync/ops/privateLabels/privateLabelClient';
 import {
     createTeamCredentialResource,
@@ -18,6 +19,8 @@ export type TeamCredentialOfferInput = Readonly<{
     /** The plain name; it is sealed to the Team before it leaves this device. */
     name: string;
     confirmedByPresentUser?: true;
+    /** The Pool's accounts as the person saw them, and whether people without encryption get a readable copy. */
+    share?: TeamCredentialShareInput;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceSummaryV1>;
 }> & Omit<TeamCredentialResourceCreateInputV1, 'teamId' | 'resourceId' | 'displayName' | 'quotaVisible'>;
 
@@ -52,6 +55,7 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         groupGrants: input.groupGrants,
         memberGrants: input.memberGrants,
         usageLimits: input.usageLimits,
+        ...(input.share ? { share: input.share } : {}),
         ...(input.handlers ? { handlers: input.handlers } : {}),
     });
 }

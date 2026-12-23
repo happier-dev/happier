@@ -48,6 +48,12 @@ async function publishBrokerMachine(serverId: string): Promise<void> {
 const LIST_PATH = '/v1/teams/credential-resources/source-resources/list';
 const UPDATE_PATH = '/v1/teams/credential-resources/update';
 
+/** The writer reads the share before it changes how it may be used. */
+function answerShare(serverId: string): void {
+    harness.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({
+        custodianAccountId: 'owner', deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] } }) });
+}
+
 async function selectBrokerMachine(
     screen: Readonly<{ findByType: (type: typeof MachineAdministrationTargetSelector) => ReactTestInstance }>,
     machineId: string,
@@ -184,6 +190,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
             },
         });
         harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
+        answerShare(serverId);
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: row.id, revision: row.revision + 1 } });
         harness.answer(serverId, '/v1/teams/credential-resources/delete', { body: { resourceId: row.id, revision: row.revision + 1 } });
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
@@ -346,6 +353,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
         await harness.requireUiApproval(serverId, 'teams.credentials.update');
         const confirmation = holdNativeConfirmation();
+        answerShare(serverId);
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: row.id, revision: row.revision + 1 } });
 
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
@@ -399,6 +407,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
             },
         });
         harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
+        answerShare(serverId);
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-1', revision: 4 } });
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
         const screen = await renderScreen(<SharedWithTeamsForSource
@@ -445,6 +454,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
             capabilities,
         });
         harness.answer(serverId, LIST_PATH, { body: { resources: [initial] } });
+        answerShare(serverId);
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-1', revision: 4 } });
 
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
@@ -501,6 +511,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
             },
         });
         harness.answer(serverId, LIST_PATH, { body: { resources: [row] } });
+        answerShare(serverId);
         harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-1', revision: 4 } });
 
         const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');

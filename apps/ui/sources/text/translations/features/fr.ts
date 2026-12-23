@@ -20242,9 +20242,45 @@ const french: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Comptes de ce pool",
+                accountsDescription: "Tu partages tous tes comptes de cette liste, même ceux qui sont désactivés. Un compte ajouté plus tard n’est inclus qu’après un nouveau partage.",
+                accountOff: "Désactivé",
+                accountNew: "Ajouté depuis",
+                accountBorrowed: "Partagé avec toi. Les autres ont besoin de leur propre accès.",
+                accountsUnavailable: "Impossible de lire les comptes de ce pool.",
+                accountsChanged: "Les comptes de ce pool ont changé. Vérifie la liste, puis partage à nouveau.",
+                copiesTitle: "Copies lisibles",
+                copiesAllow: "Donner une copie lisible",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} n’utilise pas le chiffrement : cette copie pourrait être lue sur le serveur. Tant que cette option est désactivée, aucune copie n’est créée.`
+                    : `${names} n’utilisent pas le chiffrement : leurs copies pourraient être lues sur le serveur. Tant que cette option est désactivée, aucune copie n’est créée.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} n’utilise pas le chiffrement : aucune copie directe n’est créée. Tu peux l’autoriser dans Modifier.`
+                    : `${names} n’utilisent pas le chiffrement : aucune copie directe n’est créée. Tu peux les autoriser dans Modifier.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 personne" : `${count} personnes`,
+                again: "Partager à nouveau",
+                againCause: "Ton équipe ne peut pas utiliser cet identifiant tant que tu ne l’as pas partagé à nouveau.",
+                againNewAccounts: ({ names }: { names: string }) => `Ajoutés depuis : ${names}`,
                 againWaiting: "Cet identifiant doit être partagé à nouveau.",
                 askAgain: "Demande à la personne qui l’a partagé de le partager à nouveau",
+                askAgainNamed: ({ name }: { name: string }) => `Demande à ${name} de le partager à nouveau`,
+                againSettling: "Partagé à nouveau. Il sera prêt dès que ta machine l’aura vérifié.",
+                againTitle: ({ name }: { name: string }) => `Partager ${name} à nouveau ?`,
+                againShort: "À partager à nouveau",
+                checkFailed: "Impossible de vérifier s’il faut partager à nouveau.",
+                keyTitle: "Partage depuis un appareil qui a ta clé de chiffrement",
+                keyBody: "Cet appareil n’a pas ta clé de chiffrement, tu ne peux donc pas partager d’ici. Utilise un appareil qui l’a, ou ajoute la clé à celui-ci.",
+                keyEditBody: "Changer la source, autoriser l’accès direct et partager à nouveau nécessitent ta clé de chiffrement, absente de cet appareil. Les autres modifications sont possibles ici.",
+                keyAction: "Ouvrir les réglages de chiffrement",
+                notSaved: "Le partage n’a pas pu être enregistré, rien n’a changé. Réessaie.",
+                checkUnavailable: "Impossible de vérifier si cet appareil peut partager des identifiants.",
+                notEnded: "Le partage est toujours actif. Ta liste de comptes partagés n’a pas pu être mise à jour, rien n’a changé. Réessaie.",
                 memberCheckFailed: "Impossible de vérifier si ce partage est toujours actif. Réessaie.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Partage ${account} avec ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Partage 1 compte de ${name} avec ${team}.`
+                    : `Partage ${count} comptes de ${name} avec ${team}.`,
+                sourceUnnamed: "Impossible de lire de quel compte il s’agit, il ne peut donc pas être partagé à nouveau pour le moment.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker hors ligne',

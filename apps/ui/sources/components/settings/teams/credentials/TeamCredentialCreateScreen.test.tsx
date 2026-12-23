@@ -6,7 +6,7 @@ import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -98,6 +98,8 @@ async function addHome(options?: Readonly<{ machinePoolsEnabled?: boolean }>): P
     harness.answer(serverId, TEAM_GET_PATH, {
         body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }),
     });
+    // The offered Pool's accounts are on screen before it can be shared.
+    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: 'account-ada' }) });
     harness.answer(serverId, CREATE_PATH, {
         body: teamCredentialResourceFixture({ id: 'resource-created' }),
     });

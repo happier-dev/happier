@@ -20042,9 +20042,45 @@ const simplifiedChinese: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "此账号池中的账号",
+                accountsDescription: "你会共享此列表中你自己的所有账号，包括已关闭的账号。之后添加的账号要等你再次共享后才会包含在内。",
+                accountOff: "已关闭",
+                accountNew: "之后添加",
+                accountBorrowed: "已与你共享。其他人需要有自己的访问权限。",
+                accountsUnavailable: "无法读取此账号池中的账号。",
+                accountsChanged: "此账号池中的账号已更改。请检查列表，然后再次共享。",
+                copiesTitle: "可读副本",
+                copiesAllow: "提供可读副本",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}未使用加密，因此这份副本可能会在服务器上被读取。关闭时不会创建副本。`
+                    : `${names}未使用加密，因此他们的副本可能会在服务器上被读取。关闭时不会创建副本。`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}未使用加密，因此不会创建直接副本。你可以在“编辑”中允许。`
+                    : `${names}未使用加密，因此不会为他们创建直接副本。你可以在“编辑”中允许。`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 人" : `${count} 人`,
+                again: "再次共享",
+                againCause: "在你再次共享之前，你的团队无法使用它。",
+                againNewAccounts: ({ names }: { names: string }) => `之后添加：${names}`,
                 againWaiting: "需要再次共享。",
                 askAgain: "请让共享者再次共享",
+                askAgainNamed: ({ name }: { name: string }) => `请让 ${name} 再次共享`,
+                againSettling: "已再次共享。你的机器检查后即可使用。",
+                againTitle: ({ name }: { name: string }) => `再次共享 ${name}？`,
+                againShort: "需要再次共享",
+                checkFailed: "无法检查是否需要再次共享。",
+                keyTitle: "请在有加密密钥的设备上共享",
+                keyBody: "此设备没有你的加密密钥，因此无法从这里共享。请使用有密钥的设备，或将密钥添加到此设备。",
+                keyEditBody: "更改来源、允许直接访问和再次共享都需要你的加密密钥，而此设备没有。其他更改可以在这里进行。",
+                keyAction: "打开加密设置",
+                notSaved: "无法保存共享，因此没有任何更改。请重试。",
+                checkUnavailable: "无法检查此设备是否可以共享凭据。",
+                notEnded: "它仍处于共享状态。无法更新你的共享账号列表，因此没有任何更改。请重试。",
                 memberCheckFailed: "无法检查它是否仍在共享。请重试。",
+                againWhat: ({ account, team }: { account: string; team: string }) => `与 ${team} 共享 ${account}。`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `与 ${team} 共享 ${name} 中的 1 个账号。`
+                    : `与 ${team} 共享 ${name} 中的 ${count} 个账号。`,
+                sourceUnnamed: "无法读取这是哪个账号，因此暂时无法再次共享。",
             },
             unavailableShort: {
                 brokerOffline: '代理离线',

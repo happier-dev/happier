@@ -13,7 +13,7 @@ import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDisco
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
+import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     applyTeamCredentialResource,
@@ -185,6 +185,7 @@ async function renderEditor(params?: Readonly<{
         machinePoolsEnabled: params?.poolsEnabled !== false,
     });
     await harness.selectHomes([serverId]);
+    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: 'account-ada' }) });
     harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
         body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
     });

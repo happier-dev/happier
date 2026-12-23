@@ -1685,10 +1685,17 @@ export function describeApprovalActionFields(input: Readonly<{
     // A typed value that reads as one word or path ("Directory  /repo") needs no entries under it.
     const kindValue = !isMachineCatalogAction && field.widget === 'json' && !reference && !referenceFields.has(field.path) && !place?.success && values.length === 1
       ? readApprovalKindValue(values[0]) : null;
+    // A list whose every value the Action can name reads as those names, like one value does.
+    const list: readonly unknown[] | null = values.length === 1 && Array.isArray(values[0]) && values[0].length > 0 ? values[0] : null;
+    const namedList = list?.every(value => referenceForField?.(field.path, value, presentationInput) !== undefined) ? list : null;
     // A typed reference already reads by its name; entries are for values nothing else can read.
     let entries = review?.homeSettingMapInputPaths?.includes(field.path) && isRecord(values[0])
       ? describeHomeSettingsApprovalEntries(values[0])
       : (rulesAction && field.path === 'change.rules' || field.path === 'where.rules') ? describeApprovalRuleEntries(values)
+      : namedList ? namedList.map((value, index) => ({
+        label: String(index + 1), value: String(value), depth: 0,
+        reference: referenceForField?.(field.path, value, presentationInput),
+      }))
       : (rulesAction && field.path.startsWith('items.') || referenceFields.get(field.path)) && values.length > 1 ? values.map(value => ({
         label: field.title, value: String(value), depth: 0,
         reference: describeApprovalReference(input.actionId, field, [value], presentationInput, referenceForField),

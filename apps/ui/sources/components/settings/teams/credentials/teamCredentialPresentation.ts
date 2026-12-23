@@ -32,6 +32,7 @@ import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 import { teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { teamCredentialRecoveryPresentation, teamCredentialStatusPresentation, type TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
 import { teamCredentialBrokerMachineLabel } from './teamCredentialBrokerMachineSelection';
 export { resourceStateLabel, type TeamCredentialResourceState } from './readinessPresentation';
@@ -216,6 +217,7 @@ export function sessionUsePolicyLabel(policy: TeamCredentialSessionUsePolicyV1):
  */
 function resourceRowFacts(
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
+    share: TeamCredentialShareState | null = null,
 ): Readonly<{ identity: readonly string[]; state: readonly string[] }> {
     const administration = 'capabilities' in resource ? resource : null;
     const recipientDelivery = 'allowedRoutes' in resource ? recipientDeliveryMode(resource) : null;
@@ -226,7 +228,7 @@ function resourceRowFacts(
             : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
     ].filter((part): part is string => part !== null && part !== '');
     // The same status owner as the detail page: the cause, then whom to ask for a viewer who cannot repair it.
-    const status = teamCredentialStatusPresentation(resource);
+    const status = teamCredentialStatusPresentation(resource, share);
     return { identity, state: status.handoff === null ? [status.cause] : [status.cause, status.handoff] };
 }
 
@@ -243,10 +245,9 @@ export function resourceAccessibilityLabel(
     displayName: string | null,
     // The Home's per-resource `capabilities` is the one viewer-authority gate;
     // a caller cannot widen or narrow what this viewer was told.
-    options?: Readonly<{ audienceKnown?: boolean }>,
+    options?: Readonly<{ audienceKnown?: boolean; share?: TeamCredentialShareState | null }>,
 ): string {
-    void options;
-    const facts = resourceRowFacts(resource);
+    const facts = resourceRowFacts(resource, options?.share);
     return [displayName ?? t('teams.credentials.title'), ...facts.identity, ...facts.state].join(', ');
 }
 
@@ -260,10 +261,12 @@ export function resourceAdministrationSummaryLines(
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
     /** A state the list already says once above its rows (`teamCredentialListSharedState`). */
     sharedState: string | null = null,
+    /** How the viewer's own share stands: it needs them before the Home refuses anybody. */
+    share: TeamCredentialShareState | null = null,
 ): readonly string[] {
-    const facts = resourceRowFacts(resource);
+    const facts = resourceRowFacts(resource, share);
     // A usable resource says nothing about its state: only a state that needs someone earns a line.
-    if (resourceState(resource) === 'available') return [facts.identity.join(' · ')];
+    if (share?.kind !== 'share_again' && resourceState(resource) === 'available') return [facts.identity.join(' · ')];
     const state = facts.state.join('\n');
     return state === sharedState ? [facts.identity.join(' · ')] : [facts.identity.join(' · '), ...facts.state];
 }
@@ -489,6 +492,14 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
             return failure.details && typeof failure.details === 'object'
                 && 'message' in failure.details && typeof failure.details.message === 'string'
                 ? failure.details.message : t('common.unavailable');
+        case 'share_requires_account_key':
+            return t('teams.credentials.share.keyBody');
+        case 'share_record_unavailable':
+            return t('teams.credentials.share.notSaved');
+        case 'share_pool_accounts_required':
+            return t('teams.credentials.share.accountsChanged');
+        case 'share_again_required':
+            return t('teams.credentials.share.againCause');
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':
@@ -555,6 +566,12 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
  */
 export function credentialApprovalFailureMessage(code: string): string | null {
     return credentialFailureMessage({ kind: 'unknown', retryable: false, code });
+}
+
+/** Ending a share: when the sharer's own list can't be updated, the share stays. */
+export function credentialDeleteFailureMessage(failure: Pick<HomeDomainFailure<string>, 'code'> & Partial<HomeDomainFailure<string>>): string | null {
+    return failure.code === 'share_record_unavailable' ? t('teams.credentials.share.notEnded')
+        : credentialFailureMessage({ kind: 'unknown', retryable: false, ...failure });
 }
 
 /**

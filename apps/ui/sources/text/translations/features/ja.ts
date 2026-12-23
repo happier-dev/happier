@@ -20102,9 +20102,45 @@ const japanese: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "このプールのアカウント",
+                accountsDescription: "この一覧にある自分のアカウントを、オフのものも含めてすべて共有します。後から追加したアカウントは、もう一度共有するまで含まれません。",
+                accountOff: "オフ",
+                accountNew: "その後に追加",
+                accountBorrowed: "あなたに共有されています。ほかの人には自分のアクセス権が必要です。",
+                accountsUnavailable: "このプールのアカウントを読み込めませんでした。",
+                accountsChanged: "このプールのアカウントが変わりました。一覧を確認してから、もう一度共有してください。",
+                copiesTitle: "読み取り可能なコピー",
+                copiesAllow: "読み取り可能なコピーを渡す",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}は暗号化を使っていないため、このコピーはサーバーで読み取られる可能性があります。オフの間、コピーは作成されません。`
+                    : `${names}は暗号化を使っていないため、コピーはサーバーで読み取られる可能性があります。オフの間、コピーは作成されません。`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`
+                    : `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 人" : `${count} 人`,
+                again: "もう一度共有",
+                againCause: "もう一度共有するまで、チームはこれを使えません。",
+                againNewAccounts: ({ names }: { names: string }) => `その後に追加：${names}`,
                 againWaiting: "もう一度共有する必要があります。",
                 askAgain: "共有した人に、もう一度共有するよう依頼してください",
+                askAgainNamed: ({ name }: { name: string }) => `${name} さんに、もう一度共有するよう依頼してください`,
+                againSettling: "もう一度共有しました。あなたのマシンが確認すると使えるようになります。",
+                againTitle: ({ name }: { name: string }) => `${name} をもう一度共有しますか？`,
+                againShort: "再共有が必要",
+                checkFailed: "もう一度共有する必要があるか確認できませんでした。",
+                keyTitle: "暗号化キーのあるデバイスから共有してください",
+                keyBody: "このデバイスには暗号化キーがないため、ここからは共有できません。キーのあるデバイスを使うか、このデバイスにキーを追加してください。",
+                keyEditBody: "ソースの変更、直接アクセスの許可、再共有には暗号化キーが必要ですが、このデバイスにはありません。ほかの変更はここでできます。",
+                keyAction: "暗号化の設定を開く",
+                notSaved: "共有を保存できなかったため、何も変わっていません。もう一度お試しください。",
+                checkUnavailable: "このデバイスで資格情報を共有できるか確認できませんでした。",
+                notEnded: "まだ共有されています。共有アカウントの一覧を更新できなかったため、何も変わっていません。もう一度お試しください。",
                 memberCheckFailed: "まだ共有されているか確認できませんでした。もう一度お試しください。",
+                againWhat: ({ account, team }: { account: string; team: string }) => `${account} を ${team} と共有します。`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `${name} のアカウント 1 件を ${team} と共有します。`
+                    : `${name} のアカウント ${count} 件を ${team} と共有します。`,
+                sourceUnnamed: "どのアカウントか読み込めなかったため、今はもう一度共有できません。",
             },
             unavailableShort: {
                 brokerOffline: 'ブローカーがオフライン',

@@ -19,6 +19,16 @@ const BUILTIN_PROMPT_KEYS = {
  * The host's own input labels, in the words the product already uses for the same thing.
  */
 const BUILTIN_LABEL_KEYS = {
+  'Accounts in this pool': 'teams.credentials.share.accountsTitle',
+  'Readable copies': 'teams.credentials.share.copiesTitle',
+  'Credential source': 'teams.credentials.detail.sourceLabel',
+  'Delivery policy': 'teams.credentials.audience.title',
+  'Session use policy': 'teams.credentials.usePolicy.label',
+  'Routes for all members': 'teams.credentials.audience.everyone',
+  'Group grants': 'teams.credentials.audience.groupsSection',
+  'Member grants': 'teams.credentials.audience.membersSection',
+  'Broker placement': 'teams.credentials.detail.brokerLabel',
+  'Usage limits': 'teams.credentials.limits.title',
   'Your delivery default': 'workflows.triggers.then.deliveryDefault',
   'Allow one-time Home rendering': 'workflows.bi.digestDisclosure',
   Period: 'usage.board.page.periodLabel',

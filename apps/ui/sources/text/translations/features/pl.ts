@@ -20194,9 +20194,45 @@ const polish: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Konta w tej puli",
+                accountsDescription: "Udostępniasz wszystkie swoje konta z tej listy, także wyłączone. Konto dodane później zostanie objęte dopiero po ponownym udostępnieniu.",
+                accountOff: "Wyłączone",
+                accountNew: "Dodane później",
+                accountBorrowed: "Udostępnione Tobie. Inni potrzebują własnego dostępu.",
+                accountsUnavailable: "Nie udało się odczytać kont w tej puli.",
+                accountsChanged: "Konta w tej puli się zmieniły. Sprawdź listę i udostępnij ponownie.",
+                copiesTitle: "Czytelne kopie",
+                copiesAllow: "Daj czytelną kopię",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} nie używa szyfrowania, więc tę kopię można by odczytać na serwerze. Gdy ta opcja jest wyłączona, kopia nie powstaje.`
+                    : `${names} nie używają szyfrowania, więc ich kopie można by odczytać na serwerze. Gdy ta opcja jest wyłączona, kopie nie powstają.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} nie używa szyfrowania, więc bezpośrednia kopia nie powstaje. Możesz na nią zezwolić w opcji Edytuj.`
+                    : `${names} nie używają szyfrowania, więc bezpośrednie kopie nie powstają. Możesz na nie zezwolić w opcji Edytuj.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 osoba" : `Liczba osób: ${count}`,
+                again: "Udostępnij ponownie",
+                againCause: "Twój zespół nie może z tego korzystać, dopóki nie udostępnisz tego ponownie.",
+                againNewAccounts: ({ names }: { names: string }) => `Dodane później: ${names}`,
                 againWaiting: "Trzeba to udostępnić ponownie.",
                 askAgain: "Poproś osobę, która to udostępniła, o ponowne udostępnienie",
+                askAgainNamed: ({ name }: { name: string }) => `Poproś ${name} o ponowne udostępnienie`,
+                againSettling: "Udostępniono ponownie. Będzie gotowe, gdy Twoja maszyna to sprawdzi.",
+                againTitle: ({ name }: { name: string }) => `Udostępnić ponownie ${name}?`,
+                againShort: "Wymaga ponownego udostępnienia",
+                checkFailed: "Nie udało się sprawdzić, czy trzeba to udostępnić ponownie.",
+                keyTitle: "Udostępnij z urządzenia z Twoim kluczem szyfrowania",
+                keyBody: "To urządzenie nie ma Twojego klucza szyfrowania, więc nie możesz stąd udostępniać. Użyj urządzenia, które go ma, lub dodaj klucz do tego.",
+                keyEditBody: "Zmiana źródła, zezwolenie na bezpośredni dostęp i ponowne udostępnienie wymagają Twojego klucza szyfrowania, którego to urządzenie nie ma. Inne zmiany działają tutaj.",
+                keyAction: "Otwórz ustawienia szyfrowania",
+                notSaved: "Nie udało się zapisać udostępnienia, więc nic się nie zmieniło. Spróbuj ponownie.",
+                checkUnavailable: "Nie udało się sprawdzić, czy to urządzenie może udostępniać poświadczenia.",
+                notEnded: "To nadal jest udostępnione. Nie udało się zaktualizować Twojej listy udostępnionych kont, więc nic się nie zmieniło. Spróbuj ponownie.",
                 memberCheckFailed: "Nie udało się sprawdzić, czy to nadal jest udostępnione. Spróbuj ponownie.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Udostępnia ${account} zespołowi ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Udostępnia 1 konto z puli ${name} zespołowi ${team}.`
+                    : `Udostępnia konta z puli ${name} (${count}) zespołowi ${team}.`,
+                sourceUnnamed: "Nie udało się odczytać, które to konto, więc nie można go teraz udostępnić ponownie.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker niedostępny',

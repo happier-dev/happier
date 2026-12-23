@@ -4,7 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TeamCredentialExternalApiKeySummaryV1Schema } from '@happier-dev/protocol/teams';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { teamCredentialResourceFixture, teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
@@ -231,5 +231,53 @@ it.each([
         });
         await screen.pressByTestIdAsync('approvals.technical-details.header');
         expect(screen.getTextContent()).toContain(keyId);
+    } finally { await screen.unmount(); }
+});
+
+it('names what an Agent asks to share, with which Team, how it is used and any readable copies', async () => {
+    const accountId = 'reviewer';
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://share-review.test', accountId,
+        teamsEnabled: true, credentialResourcesEnabled: true });
+    await harness.selectHomes([serverId]);
+    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: accountId }) });
+    harness.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [{ kind: 'team', teamId, name: 'Design studio' }] } });
+    const actionId = 'teams.credentials.create';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ teamId, resourceId, displayName: 'Research credential',
+        source: teamCredentialSourceCandidateFixture().source, deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+        sessionUsePolicy: 'personal_allowed', brokerPlacement: null, requestPolicy: null,
+        allMembersAllowedRoutes: ['brokered', 'direct'], groupGrants: [], memberGrants: [], usageLimits: [],
+        share: { poolAccountIds: ['pool-account-work', 'pool-account-spare'], unencryptedRecipients: true } });
+    const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={null} status="open" serverId={serverId} testID="credential-share-review" />);
+    try {
+        await waitForHomeGovernance(() => {
+            const text = screen.getTextContent();
+            for (const shown of ['Design studio', 'Fallbacks', 'Studio work', 'Spare seat',
+                t('teams.credentials.delivery.direct'), t('teams.credentials.share.copiesTitle')]) expect(text).toContain(shown);
+            for (const hidden of ['pool-account-work', 'poolAccountIds', 'unencryptedRecipients', 'preferredAllowedModes']) expect(text).not.toContain(hidden);
+        });
+    } finally { await screen.unmount(); }
+});
+
+it('names the account and the Team when an existing share is shared again', async () => {
+    const accountId = 'reviewer';
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://share-again-review.test', accountId,
+        teamsEnabled: true, credentialResourcesEnabled: true });
+    await harness.selectHomes([serverId]);
+    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: accountId }) });
+    harness.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [{ kind: 'team', teamId, name: 'Design studio' }] } });
+    const actionId = 'teams.credentials.update';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ resourceId, expectedRevision: 3,
+        replacement: { custodian: { source: teamCredentialSourceCandidateFixture().source,
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] }, brokerPlacement: null } },
+        share: { teamId, poolAccountIds: ['pool-account-work', 'pool-account-spare'] } });
+    const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={null} status="open" serverId={serverId} testID="credential-share-again-review" />);
+    try {
+        await waitForHomeGovernance(() => {
+            const text = screen.getTextContent();
+            for (const shown of ['Design studio', 'Fallbacks', 'Studio work', 'Spare seat']) expect(text).toContain(shown);
+            for (const hidden of [teamId, 'pool-account-work', 'poolAccountIds']) expect(text).not.toContain(hidden);
+        });
     } finally { await screen.unmount(); }
 });

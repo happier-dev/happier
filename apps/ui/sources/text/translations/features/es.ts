@@ -20102,9 +20102,45 @@ const spanish: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Cuentas de este pool",
+                accountsDescription: "Compartes todas tus cuentas de esta lista, también las desactivadas. Una cuenta que añadas después no se incluye hasta que vuelvas a compartir.",
+                accountOff: "Desactivada",
+                accountNew: "Añadida después",
+                accountBorrowed: "Compartida contigo. Los demás necesitan su propio acceso.",
+                accountsUnavailable: "No se pudieron leer las cuentas de este pool.",
+                accountsChanged: "Las cuentas de este pool han cambiado. Revisa la lista y vuelve a compartir.",
+                copiesTitle: "Copias legibles",
+                copiesAllow: "Dar una copia legible",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} no usa cifrado, así que esta copia podría leerse en el servidor. Mientras esté desactivado, no se crea ninguna copia.`
+                    : `${names} no usan cifrado, así que sus copias podrían leerse en el servidor. Mientras esté desactivado, no se crea ninguna copia.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} no usa cifrado, así que no se le crea ninguna copia directa. Puedes permitirla en Editar.`
+                    : `${names} no usan cifrado, así que no se les crea ninguna copia directa. Puedes permitirlas en Editar.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} personas`,
+                again: "Volver a compartir",
+                againCause: "Tu equipo no puede usarla hasta que vuelvas a compartirla.",
+                againNewAccounts: ({ names }: { names: string }) => `Añadidas después: ${names}`,
                 againWaiting: "Hay que volver a compartirla.",
                 askAgain: "Pide a quien la compartió que vuelva a compartirla",
+                askAgainNamed: ({ name }: { name: string }) => `Pide a ${name} que vuelva a compartirla`,
+                againSettling: "Compartida de nuevo. Estará lista cuando tu máquina la haya comprobado.",
+                againTitle: ({ name }: { name: string }) => `¿Volver a compartir ${name}?`,
+                againShort: "Hay que volver a compartirla",
+                checkFailed: "No se pudo comprobar si hay que volver a compartirla.",
+                keyTitle: "Comparte desde un dispositivo con tu clave de cifrado",
+                keyBody: "Este dispositivo no tiene tu clave de cifrado, así que no puedes compartir desde aquí. Usa uno que la tenga o añade la clave a este.",
+                keyEditBody: "Cambiar el origen, permitir el acceso directo y volver a compartir requieren tu clave de cifrado, que este dispositivo no tiene. Los demás cambios funcionan aquí.",
+                keyAction: "Abrir ajustes de cifrado",
+                notSaved: "No se pudo guardar lo compartido, así que nada ha cambiado. Inténtalo de nuevo.",
+                checkUnavailable: "No se pudo comprobar si este dispositivo puede compartir credenciales.",
+                notEnded: "Sigue compartida. No se pudo actualizar tu lista de cuentas compartidas, así que nada ha cambiado. Inténtalo de nuevo.",
                 memberCheckFailed: "No se pudo comprobar si sigue compartida. Inténtalo de nuevo.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Comparte ${account} con ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Comparte 1 cuenta de ${name} con ${team}.`
+                    : `Comparte ${count} cuentas de ${name} con ${team}.`,
+                sourceUnnamed: "No se pudo leer qué cuenta es, así que ahora no se puede volver a compartir.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker sin conexión',

@@ -19976,9 +19976,45 @@ const german: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Konten in diesem Pool",
+                accountsDescription: "Du teilst alle deine Konten in dieser Liste, auch ausgeschaltete. Ein später hinzugefügtes Konto gehört erst dazu, wenn du erneut teilst.",
+                accountOff: "Ausgeschaltet",
+                accountNew: "Seitdem hinzugefügt",
+                accountBorrowed: "Mit dir geteilt. Andere brauchen dafür eigenen Zugriff.",
+                accountsUnavailable: "Die Konten in diesem Pool konnten nicht gelesen werden.",
+                accountsChanged: "Die Konten in diesem Pool haben sich geändert. Prüfe die Liste und teile dann erneut.",
+                copiesTitle: "Lesbare Kopien",
+                copiesAllow: "Lesbare Kopie geben",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} nutzt keine Verschlüsselung, daher könnte diese Kopie auf dem Server gelesen werden. Solange dies aus ist, wird keine Kopie erstellt.`
+                    : `${names} nutzen keine Verschlüsselung, daher könnten ihre Kopien auf dem Server gelesen werden. Solange dies aus ist, werden keine Kopien erstellt.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} nutzt keine Verschlüsselung, daher wird keine direkte Kopie erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`
+                    : `${names} nutzen keine Verschlüsselung, daher werden keine direkten Kopien erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 Person" : `${count} Personen`,
+                again: "Erneut teilen",
+                againCause: "Dein Team kann dies erst nutzen, wenn du es erneut teilst.",
+                againNewAccounts: ({ names }: { names: string }) => `Seitdem hinzugefügt: ${names}`,
                 againWaiting: "Dies muss erneut geteilt werden.",
                 askAgain: "Bitte die Person, die dies geteilt hat, es erneut zu teilen",
+                askAgainNamed: ({ name }: { name: string }) => `Bitte ${name}, dies erneut zu teilen`,
+                againSettling: "Erneut geteilt. Es ist bereit, sobald dein Rechner es geprüft hat.",
+                againTitle: ({ name }: { name: string }) => `${name} erneut teilen?`,
+                againShort: "Muss erneut geteilt werden",
+                checkFailed: "Es konnte nicht geprüft werden, ob dies erneut geteilt werden muss.",
+                keyTitle: "Teile von einem Gerät mit deinem Verschlüsselungsschlüssel",
+                keyBody: "Auf diesem Gerät fehlt dein Verschlüsselungsschlüssel, daher kannst du von hier aus nicht teilen. Nutze ein Gerät, das ihn hat, oder füge den Schlüssel hier hinzu.",
+                keyEditBody: "Um die Quelle zu ändern, direkten Zugriff zu erlauben oder erneut zu teilen, brauchst du deinen Verschlüsselungsschlüssel. Er fehlt auf diesem Gerät. Andere Änderungen sind hier möglich.",
+                keyAction: "Verschlüsselungseinstellungen öffnen",
+                notSaved: "Die Freigabe konnte nicht gespeichert werden, es wurde nichts geändert. Versuche es erneut.",
+                checkUnavailable: "Es konnte nicht geprüft werden, ob dieses Gerät Zugangsdaten teilen kann.",
+                notEnded: "Dies ist weiterhin geteilt. Deine Liste geteilter Konten konnte nicht aktualisiert werden, es wurde nichts geändert. Versuche es erneut.",
                 memberCheckFailed: "Es konnte nicht geprüft werden, ob dies noch geteilt ist. Versuche es erneut.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Teilt ${account} mit ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Teilt 1 Konto aus ${name} mit ${team}.`
+                    : `Teilt ${count} Konten aus ${name} mit ${team}.`,
+                sourceUnnamed: "Es konnte nicht gelesen werden, um welches Konto es geht. Daher kann es gerade nicht erneut geteilt werden.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker nicht erreichbar',

@@ -5960,6 +5960,7 @@ export function useSessionComposerController({
                 const teamCredentialDenial = presentSessionTeamCredentialDenial({
                     issue: sessionRuntimeStatusSource.lastRuntimeIssue ?? null,
                     resolveResourceDisplayName: (resourceId) => teamCredentialCatalog.displayNames[resourceId] ?? null,
+                    resolveSourceOwnerName: (resourceId) => teamCredentialCatalog.resources.find((resource) => resource.id === resourceId)?.sourceOwnerDisplayName ?? null,
                 });
                 if (teamCredentialDenial) return teamCredentialDenial;
             }

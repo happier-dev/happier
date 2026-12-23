@@ -32,6 +32,7 @@ import {
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { serverAccountScopedTeamResourceKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialUnencryptedMember } from '@/sync/domains/teams/teamCredentialShareContract';
 import {
     loadMoreTeamCredentialResources,
     observeTeamCredentialResource,
@@ -322,12 +323,15 @@ export type TeamCredentialSourceCandidatesProjection = Readonly<{
      */
     supportedKinds: readonly TeamCredentialSourceCandidateV1['source']['kind'][];
     brokerPresentation: TeamCredentialSourceCandidateListOutputV1['brokerPresentation'];
+    /** The Team's people without encryption; empty when the sharer doesn't use it either. */
+    unencryptedMembers: readonly TeamCredentialUnencryptedMember[];
     status: 'loading' | 'ready' | 'error';
     hasObservation: boolean;
     error: HomeDomainFailure | null;
     reload: () => Promise<void>;
 }>;
 
+const NO_UNENCRYPTED_MEMBERS: readonly TeamCredentialUnencryptedMember[] = Object.freeze([]);
 const NO_CANDIDATES: readonly TeamCredentialSourceCandidateV1[] = Object.freeze([]);
 const NO_KINDS: readonly TeamCredentialSourceCandidateV1['source']['kind'][] = Object.freeze([]);
 const NO_BROKER_PRESENTATION: TeamCredentialSourceCandidateListOutputV1['brokerPresentation'] = Object.freeze({
@@ -402,6 +406,7 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
         ),
         supportedKinds: result?.supportedKinds ?? NO_KINDS,
         brokerPresentation: result?.brokerPresentation ?? NO_BROKER_PRESENTATION,
+        unencryptedMembers: result?.unencryptedMembers ?? NO_UNENCRYPTED_MEMBERS,
         hasObservation: result != null,
         status,
         error,

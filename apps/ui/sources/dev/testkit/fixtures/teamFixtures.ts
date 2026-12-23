@@ -1,3 +1,4 @@
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import {
     TeamPolicyV1Schema,
     TeamSummaryV1Schema,
@@ -424,5 +425,38 @@ export function teamCredentialCatalogEntryFixture(input: Readonly<{
         sessionUsePolicy: 'personal_allowed',
         providerModels: [],
         connectedServiceSelections: [],
+    });
+}
+
+/**
+ * The sharer's own Account profile holding {@link teamCredentialSourceCandidateFixture}'s Pool, as the Home answers it.
+ * Two own accounts (one switched off) unless a case names its own.
+ */
+export function teamCredentialPoolProfileFixture(input: Readonly<{
+    id: string;
+    accounts?: readonly Readonly<{ accountId: string; name: string; enabled?: boolean }>[];
+    borrowed?: readonly Readonly<{ memberKey: string; teamId: string; resourceId: string }>[];
+}>) {
+    const service = { pluginId: 'happier.connected-account.test', localId: 'subscription' };
+    const accounts = input.accounts ?? [
+        { accountId: 'pool-account-work', name: 'Studio work' },
+        { accountId: 'pool-account-spare', name: 'Spare seat', enabled: false },
+    ];
+    const member = { v: 1, state: {}, createdAt: 0, updatedAt: 0 };
+    return AccountProfileSchema.parse({
+        id: input.id,
+        connectedAccountsV4: accounts.map(({ accountId, name }) => ({
+            ref: { service, accountId }, revisionSemantics: 'revisioned', credentialRevision: `csr_${accountId.padEnd(22, '0')}`,
+            status: 'connected', kind: 'oauth', authenticationModeId: 'oauth', configurationReady: true,
+            configurationRevision: null, displayName: name, scopes: [],
+        })),
+        connectedAccountGroupsV4: [{
+            v: 1, ref: { service, groupId: 'fallbacks' }, incarnation: 'pool-life-1', displayName: 'Fallbacks',
+            generation: 1, runtimeStateRevision: 1, policy: {}, activeConnectedAccountId: null, state: {}, createdAt: 0, updatedAt: 0,
+            members: [
+                ...accounts.map(({ accountId, enabled }, index) => ({ ...member, connectedAccountId: accountId, enabled: enabled !== false, priority: index })),
+                ...(input.borrowed ?? []).map(({ memberKey, ...teamCredential }) => ({ ...member, memberKey, teamCredential, enabled: true, priority: 100 })),
+            ],
+        }],
     });
 }

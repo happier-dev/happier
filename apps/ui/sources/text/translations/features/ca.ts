@@ -20180,9 +20180,45 @@ const catalan: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Comptes d’aquest pool",
+                accountsDescription: "Comparteixes tots els teus comptes d’aquesta llista, també els desactivats. Un compte que afegeixis després no s’inclou fins que tornis a compartir.",
+                accountOff: "Desactivat",
+                accountNew: "Afegit després",
+                accountBorrowed: "Compartit amb tu. Els altres hi necessiten el seu propi accés.",
+                accountsUnavailable: "No s’han pogut llegir els comptes d’aquest pool.",
+                accountsChanged: "Els comptes d’aquest pool han canviat. Revisa la llista i torna a compartir.",
+                copiesTitle: "Còpies llegibles",
+                copiesAllow: "Dona una còpia llegible",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} no fa servir xifratge, així que aquesta còpia es podria llegir al servidor. Mentre estigui desactivat, no es crea cap còpia.`
+                    : `${names} no fan servir xifratge, així que les seves còpies es podrien llegir al servidor. Mentre estigui desactivat, no es crea cap còpia.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} no fa servir xifratge, així que no se li crea cap còpia directa. Pots permetre-la a Edita.`
+                    : `${names} no fan servir xifratge, així que no se’ls crea cap còpia directa. Les pots permetre a Edita.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 persona" : `${count} persones`,
+                again: "Torna a compartir",
+                againCause: "El teu equip no la pot fer servir fins que la tornis a compartir.",
+                againNewAccounts: ({ names }: { names: string }) => `Afegits després: ${names}`,
                 againWaiting: "Cal tornar-la a compartir.",
                 askAgain: "Demana a qui la va compartir que la torni a compartir",
+                askAgainNamed: ({ name }: { name: string }) => `Demana a ${name} que la torni a compartir`,
+                againSettling: "S’ha tornat a compartir. Estarà a punt quan la teva màquina l’hagi comprovat.",
+                againTitle: ({ name }: { name: string }) => `Vols tornar a compartir ${name}?`,
+                againShort: "Cal tornar-la a compartir",
+                checkFailed: "No s’ha pogut comprovar si cal tornar-la a compartir.",
+                keyTitle: "Comparteix des d’un dispositiu amb la teva clau de xifratge",
+                keyBody: "Aquest dispositiu no té la teva clau de xifratge, així que no pots compartir des d’aquí. Fes servir un dispositiu que la tingui o afegeix la clau a aquest.",
+                keyEditBody: "Canviar l’origen, permetre l’accés directe i tornar a compartir necessiten la teva clau de xifratge, que aquest dispositiu no té. Els altres canvis funcionen aquí.",
+                keyAction: "Obre la configuració de xifratge",
+                notSaved: "No s’ha pogut desar el que comparteixes, així que no ha canviat res. Torna-ho a provar.",
+                checkUnavailable: "No s’ha pogut comprovar si aquest dispositiu pot compartir credencials.",
+                notEnded: "Encara es comparteix. No s’ha pogut actualitzar la teva llista de comptes compartits, així que no ha canviat res. Torna-ho a provar.",
                 memberCheckFailed: "No s’ha pogut comprovar si encara es comparteix. Torna-ho a provar.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Comparteix ${account} amb ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Comparteix 1 compte de ${name} amb ${team}.`
+                    : `Comparteix ${count} comptes de ${name} amb ${team}.`,
+                sourceUnnamed: "No s’ha pogut llegir quin compte és, així que ara no es pot tornar a compartir.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker fora de línia',

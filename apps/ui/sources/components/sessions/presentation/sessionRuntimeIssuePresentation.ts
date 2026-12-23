@@ -21,7 +21,7 @@ import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPrese
 import { t, type TranslationKey } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
-import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
@@ -155,6 +155,8 @@ function resolveSessionStartupFailureCause(
     }
     const reconnect = teamCredentialReconnectPresentation(code);
     if (reconnect) return reconnect.message;
+    const shareRefusal = teamCredentialShareRefusalForMember(issue?.teamCredential?.reasonCode ?? code);
+    if (shareRefusal) return shareRefusal;
     if (issue?.teamCredential?.reasonCode === 'access_removed') {
         return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
     }

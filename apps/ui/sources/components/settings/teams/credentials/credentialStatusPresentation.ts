@@ -6,7 +6,8 @@ import type {
 
 import { t } from '@/text';
 import { resourceStateLabel } from './readinessPresentation';
-import { teamCredentialOwnerHandoffLabel } from './sourceHealthPresentation';
+import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
+import { isTeamCredentialShareAgainReason, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
 
 /**
  * The Home's recovery instruction for one unavailable resource, mapped to the
@@ -23,9 +24,11 @@ export type TeamCredentialRecoveryDestination =
     | 'broker_selection'
     | 'source_owner_handoff'
     | 'app_update'
-    | 'choose_another_resource';
+    | 'choose_another_resource'
+    | 'share_again';
 
 export type TeamCredentialRecoveryTranslationKey =
+    | 'teams.credentials.share.again'
     | 'teams.unavailable.retry'
     | 'teams.credentials.recovery.openSettings'
     | 'teams.credentials.recovery.selectBroker'
@@ -118,7 +121,25 @@ export function teamCredentialViewerIsSourceCustodian(
 
 export function teamCredentialStatusPresentation(
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
+    /** How the viewer's own share stands on this device; `null` for somebody else's share. */
+    share: TeamCredentialShareState | null = null,
 ): TeamCredentialStatusPresentation {
+    if (share?.kind === 'share_again') return {
+        cause: t(share.usable ? 'teams.credentials.share.accountsChanged' : 'teams.credentials.share.againCause'),
+        handoff: null,
+        recovery: { destination: 'share_again', labelKey: 'teams.credentials.share.again' },
+    };
+    if (resource.readiness.kind === 'source_unavailable' && isTeamCredentialShareAgainReason(resource.readiness.reason)) {
+        if (share?.kind === 'shared') return { cause: t('teams.credentials.share.againSettling'), handoff: null, recovery: null };
+        return {
+            cause: resourceStateLabel(resource.readiness),
+            handoff: share !== null ? null : teamCredentialShareAgainHandoff(resource.sourceOwnerDisplayName),
+            recovery: null,
+        };
+    }
+    if (resource.readiness.kind === 'source_unavailable' && resource.readiness.reason === 'share_record_unavailable') {
+        return { cause: resourceStateLabel(resource.readiness), handoff: null, recovery: null };
+    }
     const recovery = teamCredentialRecoveryPresentation(resource.recoveryAction, {
         isSourceCustodian: teamCredentialViewerIsSourceCustodian(resource),
     });

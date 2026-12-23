@@ -39,11 +39,14 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
+    credentialDeleteFailureMessage,
     credentialFailureMessage,
     credentialDirectExportFailureMessage,
     resourceStateLabel,
     teamCredentialBrokerPlacementsEqual,
 } from './teamCredentialPresentation';
+import { teamCredentialDetailPath } from '../teamsRoutes';
+import { isTeamCredentialShareAgainReason } from './sourceHealthPresentation';
 import { TeamCredentialBrokerPlacementSection } from './teamCredentialEditorDraft';
 import {
     useOpenedTeamCredentialBrokerPoolNames,
@@ -284,7 +287,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
             if (signal.aborted) return;
             if (outcome.kind === 'failed') {
                 await reload();
-                setError(credentialFailureMessage(outcome.failure));
+                setError(credentialDeleteFailureMessage(outcome.failure));
             } else {
                 fireAndForget(reload(), { tag: 'SharedWithTeamsSourceAdministration.revalidate' });
             }
@@ -318,7 +321,12 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
         const busy = !rowsCurrent || pendingId === row.id || approval.approvalPending;
         const displayName = openedDisplayNames[row.id] ?? t('teams.credentials.title');
         // A row's operations live in its ⋯ menu; the row itself names the Team share and its state.
+        const team = row.team;
         const actions: ItemAction[] = [
+            // The share's own page says what is shared and does it.
+            ...(team && row.readiness.kind === 'source_unavailable' && isTeamCredentialShareAgainReason(row.readiness.reason) ? [{
+                id: `shared-with-teams:share-again:${row.id}`, title: t('teams.credentials.share.again'), icon: 'share' as const,
+                onPress: () => router.push(teamCredentialDetailPath({ serverId: scope.serverId, teamId: team.id }, row.id)) }] : []),
             ...(row.capabilities.updateBrokerPlacement ? [{ id: `shared-with-teams:broker-location:${row.id}`,
                 title: t('teams.credentials.sourceAdministration.changeBroker'), icon: 'hard-drives' as const,
                 disabled: approval.approvalPending, onPress: () => setOpenId(row.id) }] : []),

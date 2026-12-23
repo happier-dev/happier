@@ -164,8 +164,9 @@ function readActionPolicyDefaultAnswer(presentation: ApprovalActionFieldsPresent
 /** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
 function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
-    const fields = findActionSpec(actionId)?.inputHints?.fields;
-    if (!fields?.length) return presentation;
+    const spec = findActionSpec(actionId);
+    const fields = [...(spec?.inputHints?.fields ?? []), ...(spec?.approvalPresentation?.inputHints?.fields ?? [])];
+    if (!fields.length) return presentation;
     const byPath = new Map(fields.map(field => [field.path, field.title]));
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {

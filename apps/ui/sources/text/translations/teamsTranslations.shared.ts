@@ -1105,9 +1105,45 @@ export const english = {
         },
         credentials: {
             share: {
+                accountsTitle: "Accounts in this pool",
+                accountsDescription: "You share every account of your own listed here, including any that are switched off. An account you add later isn’t included until you share again.",
+                accountOff: "Switched off",
+                accountNew: "Added since",
+                accountBorrowed: "Shared with you. People need their own access to it.",
+                accountsUnavailable: "Couldn’t read the accounts in this pool.",
+                accountsChanged: "The accounts in this pool changed. Check the list, then share again.",
+                copiesTitle: "Readable copies",
+                copiesAllow: "Give them a readable copy",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} doesn’t use encryption, so this copy could be read on the server. While this is off, no copy is made.`
+                    : `${names} don’t use encryption, so their copies could be read on the server. While this is off, no copies are made.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} doesn’t use encryption, so no direct copy is made for them. You can allow one in Edit.`
+                    : `${names} don’t use encryption, so no direct copies are made for them. You can allow them in Edit.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 person" : `${count} people`,
+                again: "Share this again",
+                againCause: "Your Team can’t use this until you share it again.",
+                againNewAccounts: ({ names }: { names: string }) => `Added since: ${names}`,
                 againWaiting: "This needs to be shared again.",
                 askAgain: "Ask the person who shared this to share it again",
+                askAgainNamed: ({ name }: { name: string }) => `Ask ${name} to share this again`,
+                againSettling: "Shared again. It’s ready once your machine has checked it.",
+                againTitle: ({ name }: { name: string }) => `Share ${name} again?`,
+                againShort: "Needs sharing again",
+                checkFailed: "Couldn’t check whether this needs to be shared again.",
+                keyTitle: "Share from a device with your encryption key",
+                keyBody: "This device doesn’t have your encryption key, so you can’t share from here. Use a device that has it, or add the key to this one.",
+                keyEditBody: "Changing the source, allowing direct access and sharing again need your encryption key, which this device doesn’t have. Other changes work here.",
+                keyAction: "Open encryption settings",
+                notSaved: "The share couldn’t be saved, so nothing changed. Try again.",
+                checkUnavailable: "Couldn’t check whether this device can share credentials.",
+                notEnded: "This is still shared. Your list of shared accounts couldn’t be updated, so nothing changed. Try again.",
                 memberCheckFailed: "Couldn’t check whether this is still shared. Try again.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Shares ${account} with ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Shares 1 account from ${name} with ${team}.`
+                    : `Shares ${count} accounts from ${name} with ${team}.`,
+                sourceUnnamed: "Couldn’t read which account this is, so it can’t be shared again right now.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker offline',

@@ -7,7 +7,7 @@ import {
     limitMetricLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { t } from '@/text';
-import { teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
+import { teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 
 import { presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
 
@@ -40,6 +40,8 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
     issue: SessionRuntimeIssueV1 | null | undefined;
     /** Display name of that credential, when this viewer's catalog carries it. */
     resolveResourceDisplayName: (resourceId: string) => string | null;
+    /** Who shared it, when this viewer's catalog says so. */
+    resolveSourceOwnerName?: (resourceId: string) => string | null;
 }>): SessionTeamCredentialDenialPresentation | null {
     const issue = input.issue;
     if (!issue || issue.source !== 'team_credential') return null;
@@ -57,7 +59,8 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         resourceId === null ? null : input.resolveResourceDisplayName(resourceId),
         // A reconnect refusal is its title; the body adds only who can reconnect it.
         bindingReason ? presentSessionTeamCredentialBindingRejection(bindingReason)
-            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : credentialApprovalFailureMessage(reason) ?? reason,
+            : reason === undefined ? null : reconnect ? teamCredentialOwnerHandoffLabel() : teamCredentialShareRefusalForMember(reason, resourceId === null ? null : input.resolveSourceOwnerName?.(resourceId))
+                ?? credentialApprovalFailureMessage(reason) ?? reason,
         usageLimit === null ? null : limitMetricLabel(usageLimit.metric),
         usageLimit === null ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),

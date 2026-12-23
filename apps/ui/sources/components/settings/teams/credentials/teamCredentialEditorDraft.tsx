@@ -69,6 +69,8 @@ export type TeamCredentialResourceDraft = Readonly<{
     requestPolicy: TeamCredentialPolicyDraft;
     limits: readonly TeamCredentialLimitDraft[];
     pendingLimit: TeamCredentialLimitDraft;
+    /** People without encryption get a copy the server could read. */
+    unencryptedRecipients: boolean;
 }>;
 
 export const EMPTY_TEAM_CREDENTIAL_POLICY_DRAFT: TeamCredentialPolicyDraft = Object.freeze({
@@ -95,6 +97,7 @@ export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft =
         maximum: '',
         enabled: true,
     }),
+    unencryptedRecipients: false,
 });
 
 /**
@@ -107,6 +110,7 @@ export function teamCredentialResourceDraftFromSummary(
     /** The recipient projection opened under this resource's display-name binding. */
     displayName: string,
     limits: readonly TeamCredentialUsageLimitV1[] = [],
+    unencryptedRecipients = false,
 ): TeamCredentialResourceDraft {
     return {
         name: displayName,
@@ -131,6 +135,7 @@ export function teamCredentialResourceDraftFromSummary(
             enabled: limit.enabled,
         })),
         pendingLimit: EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT,
+        unencryptedRecipients,
     };
 }
 
@@ -215,6 +220,7 @@ export function teamCredentialResourceDraftFingerprint(draft: TeamCredentialReso
         policyKey(draft.requestPolicy),
         [...draft.limits].map(limitKey).sort((left, right) => left.localeCompare(right)),
         limitKey(draft.pendingLimit),
+        draft.unencryptedRecipients,
     ]);
 }
 

@@ -8,6 +8,7 @@ import {
     renderScreen,
     standardCleanup,
     teamCapabilitiesFixture,
+    teamCredentialPoolProfileFixture,
     teamCredentialResourceFixture,
     teamCredentialSourceCandidateFixture,
     teamCredentialViewerFixture,
@@ -22,6 +23,15 @@ import type { ShareSheetActions, ShareSheetModel } from '@/components/sharing/sh
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPush = vi.hoisted(() => vi.fn());
+/** The person's encrypted record on this device, which only its own reader opens. */
+const record = vi.hoisted(() => ({ availability: 'ready' as 'ready' | 'needs_key', host: { mode: 'plain' } as unknown }));
+// test-policy-boundary: the record is end-to-end encrypted Account storage; its reader needs the Account's key.
+vi.mock('@/sync/ops/teams/teamCredentialShareRecord', () => ({
+    readTeamCredentialShareAvailability: async () => ({ kind: record.availability }),
+    readTeamCredentialShareStates: async (_scope: unknown, resources: readonly { id: string }[]) =>
+        new Map(resources.map(({ id }) => [id, { kind: 'shared', recorded: null }])),
+    openTeamCredentialShareRecord: async () => record.host,
+}));
 // The person's answer to the disclosure question; each case states its own.
 const confirm = vi.hoisted(() => vi.fn(async () => true));
 const alert = vi.hoisted(() => vi.fn());
@@ -81,7 +91,10 @@ async function addHome(home: Readonly<{ name: string; serverUrl: string; account
     const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) });
     harness.answer(serverId, TEAMS_LIST_PATH, { body: { items: [team], nextCursor: null } });
     harness.answer(serverId, '/v1/teams/get', { body: team });
+    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: home.accountId }) });
     harness.answer(serverId, CREATE_PATH, { body: teamCredentialResourceFixture({ id: 'resource-created', revision: 1 }) });
+    // The writer reads the share before it changes what may be used.
+    harness.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({ id: 'resource-created', custodianAccountId: home.accountId }) });
     harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
         body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
     });
@@ -91,12 +104,14 @@ async function addHome(home: Readonly<{ name: string; serverUrl: string; account
 function answerTeam(serverId: string, input: Readonly<{
     viewer: Readonly<{ offerOwnCredential: boolean; manageCredentials: boolean }>;
     candidate?: Partial<TeamCredentialSourceCandidateV1>;
+    unencryptedMembers?: readonly Readonly<{ teamMembershipId: string; displayName: string | null }>[];
 }>): void {
     harness.answer(serverId, LIST_PATH, { body: { resources: [], viewer: teamCredentialViewerFixture(input.viewer) } });
     harness.answer(serverId, SOURCES_PATH, {
         body: {
             candidates: [teamCredentialSourceCandidateFixture(input.candidate)],
             supportedKinds: ['connected_pool'],
+            unencryptedMembers: input.unencryptedMembers ?? [],
             brokerPresentation: {
                 selectedTarget: null,
                 eligibleTargets: [{ machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' }],
@@ -286,6 +301,43 @@ describe('Credential Share sheet', () => {
             groupGrants: [],
             memberGrants: [],
         });
+    });
+
+    it('says where to share when this device has no encryption key, and writes nothing', async () => {
+        record.availability = 'needs_key';
+        try {
+            const serverId = await addHome();
+            answerTeam(serverId, { viewer: MANAGER });
+            const { row, addTeam } = await openSheet(serverId);
+            await addTeam();
+            await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked', reason: { message: 'teams.credentials.share.keyBody' } }));
+            const level = row()!.level;
+            if (level.kind !== 'locked') throw new Error('expected a locked row');
+            await act(async () => level.reason.action?.onPress());
+            expect(routerPush).toHaveBeenCalledWith('/settings/account/security');
+            expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        } finally { record.availability = 'ready'; }
+    });
+
+    it('names who could only get a readable copy once the value is given, and turns it on alone', async () => {
+        const serverId = await addHome();
+        answerTeam(serverId, { viewer: MANAGER, candidate: { directExportSupport: 'supported' },
+            unencryptedMembers: [{ teamMembershipId: 'membership-bob', displayName: 'Bob Stone' }] });
+        harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-created', revision: 2 } });
+        const { screen, sheet, row, addTeam } = await openSheet(serverId);
+        await addTeam();
+        await vi.waitFor(() => expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(1));
+        await act(async () => screen.findByType(TeamCredentialBrokerPlacementSection).props.onChange({ kind: 'machine', machineId: 'machine-broker' }));
+        await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+        const copies = () => screen.findAllByTestId('credential-share:team-1:readable-copies')[0];
+        expect(copies()).toBeUndefined();
+        await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+        await vi.waitFor(() => expect(copies()?.props.accessibilityChecked).toBe(false));
+        await act(async () => copies()!.props.onPress());
+        await vi.waitFor(() => expect(copies()?.props.accessibilityChecked).toBe(true));
+        // The choice is the sharer's own agreement; the Home sees two updates and never the choice.
+        expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(2);
+        for (const { input } of harness.requestsFor(UPDATE_PATH)) expect(input).not.toHaveProperty('share');
     });
 
     it('says why a Team cannot take it, and writes nothing', async () => {

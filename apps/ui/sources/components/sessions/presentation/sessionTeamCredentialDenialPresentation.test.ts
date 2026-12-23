@@ -24,6 +24,18 @@ const resourceNames: Readonly<Record<string, string>> = { 'resource-acme': 'Acme
 const resolveResourceDisplayName = (resourceId: string) => resourceNames[resourceId] ?? null;
 
 describe('presentSessionTeamCredentialDenial', () => {
+    it('says who has to share it again, by name when this viewer knows it, and never the code', () => {
+        const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'share_again_required' } });
+        const named = presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' });
+        expect(named?.body).toContain(t('teams.credentials.share.askAgainNamed', { name: 'Ada Lovelace' }));
+        const unnamed = presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName });
+        expect(unnamed?.body).toContain(t('teams.credentials.share.askAgain'));
+        const unchecked = presentSessionTeamCredentialDenial({ resolveResourceDisplayName,
+            issue: runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'share_record_unavailable' } }) });
+        expect(unchecked?.body).toContain(t('teams.credentials.share.memberCheckFailed'));
+        for (const { body } of [named!, unnamed!, unchecked!]) expect(body).not.toMatch(/share_(again|record)/);
+    });
+
     it('preserves reconnect recovery from the real retained transcript reader', () => {
         const issue = runtimeIssue({ teamCredential: {
             v: 1, resourceId: 'resource-acme', reasonCode: 'connected_service_credential_reconnect_required',

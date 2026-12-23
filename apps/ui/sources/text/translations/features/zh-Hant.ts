@@ -20062,9 +20062,45 @@ const traditionalChinese: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "此帳號池中的帳號",
+                accountsDescription: "你會共用此清單中你自己的所有帳號，包括已關閉的帳號。之後新增的帳號要等你再次共用後才會包含在內。",
+                accountOff: "已關閉",
+                accountNew: "之後新增",
+                accountBorrowed: "已與你共用。其他人需要有自己的存取權限。",
+                accountsUnavailable: "無法讀取此帳號池中的帳號。",
+                accountsChanged: "此帳號池中的帳號已變更。請檢查清單，然後再次共用。",
+                copiesTitle: "可讀副本",
+                copiesAllow: "提供可讀副本",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}未使用加密，因此這份副本可能會在伺服器上被讀取。關閉時不會建立副本。`
+                    : `${names}未使用加密，因此他們的副本可能會在伺服器上被讀取。關閉時不會建立副本。`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names}未使用加密，因此不會建立直接副本。你可以在「編輯」中允許。`
+                    : `${names}未使用加密，因此不會為他們建立直接副本。你可以在「編輯」中允許。`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 人" : `${count} 人`,
+                again: "再次共用",
+                againCause: "在你再次共用之前，你的團隊無法使用它。",
+                againNewAccounts: ({ names }: { names: string }) => `之後新增：${names}`,
                 againWaiting: "需要再次共用。",
                 askAgain: "請讓共用者再次共用",
+                askAgainNamed: ({ name }: { name: string }) => `請讓 ${name} 再次共用`,
+                againSettling: "已再次共用。你的機器檢查後即可使用。",
+                againTitle: ({ name }: { name: string }) => `再次共用 ${name}？`,
+                againShort: "需要再次共用",
+                checkFailed: "無法檢查是否需要再次共用。",
+                keyTitle: "請在有加密金鑰的裝置上共用",
+                keyBody: "此裝置沒有你的加密金鑰，因此無法從這裡共用。請使用有金鑰的裝置，或將金鑰新增到此裝置。",
+                keyEditBody: "變更來源、允許直接存取和再次共用都需要你的加密金鑰，而此裝置沒有。其他變更可以在這裡進行。",
+                keyAction: "開啟加密設定",
+                notSaved: "無法儲存共用，因此沒有任何變更。請重試。",
+                checkUnavailable: "無法檢查此裝置是否可以共用憑證。",
+                notEnded: "它仍處於共用狀態。無法更新你的共用帳號清單，因此沒有任何變更。請重試。",
                 memberCheckFailed: "無法檢查它是否仍在共用。請重試。",
+                againWhat: ({ account, team }: { account: string; team: string }) => `與 ${team} 共用 ${account}。`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `與 ${team} 共用 ${name} 中的 1 個帳號。`
+                    : `與 ${team} 共用 ${name} 中的 ${count} 個帳號。`,
+                sourceUnnamed: "無法讀取這是哪個帳號，因此暫時無法再次共用。",
             },
             unavailableShort: {
                 brokerOffline: '代理離線',

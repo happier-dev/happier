@@ -29,6 +29,8 @@ import {
     teamCredentialListSharedState,
 } from './teamCredentialPresentation';
 import { TeamCredentialResourceFilterPicker } from './TeamCredentialResourceFilterPicker';
+import { useTeamCredentialShareStates } from '@/hooks/teams/useTeamCredentialShares';
+import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { useTeamCredentialsProjection } from './useTeamCredentialsProjection';
 
 /**
@@ -46,6 +48,8 @@ export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
     language: string;
     /** The cause the list states once above its rows, so this row does not repeat it. */
     sharedState: string | null;
+    /** How the viewer's own share stands; absent for somebody else's. */
+    share?: TeamCredentialShareState | null;
 }>) {
     const router = useRouter();
     const { address, resource, displayName, sharedState } = props;
@@ -55,7 +59,7 @@ export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
     // reads: a member is shown empty grant lists and masked policy defaults
     // because they are not theirs to see, and the Team-wide management flag
     // does not answer that question for one resource.
-    const summaryLines = resourceAdministrationSummaryLines(resource, sharedState);
+    const summaryLines = resourceAdministrationSummaryLines(resource, sharedState, props.share);
     return (
         <Item
             testID={`team-credentials-row:${resource.id}`}
@@ -63,7 +67,7 @@ export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
             icon={<ConnectedServiceMark service={resource.sourcePresentation?.kind === 'connected_service' ? resource.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(resource, registry)} size="row" />}
             subtitle={summaryLines.join('\n')}
             subtitleLines={0}
-            accessibilityLabel={resourceAccessibilityLabel(resource, displayName)}
+            accessibilityLabel={resourceAccessibilityLabel(resource, displayName, { share: props.share })}
             onPress={() => router.push(teamCredentialDetailPath(address, resource.id))}
         />
     );
@@ -118,7 +122,11 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
     const { featureEnabled, projection, hasRows, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
     const showSearch = rows.length >= 10 || projection.hasMore || search.length > 0;
-    const sharedState = React.useMemo(() => teamCredentialListSharedState(rows), [rows]);
+    const shares = useTeamCredentialShareStates(context.scope, rows);
+    // What only this person can put right is read together, first; the rest keeps the list's order.
+    const againRows = rows.filter(resource => { const share = shares.stateFor(resource); return share?.kind === 'share_again' && !share.usable; });
+    const otherRows = againRows.length === 0 ? rows : rows.filter(resource => !againRows.includes(resource));
+    const sharedState = teamCredentialListSharedState(otherRows);
 
     const header = <>
         <TeamSectionPageHeader
@@ -227,6 +235,17 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
         );
     }
 
+    const credentialRow = (resource: (typeof rows)[number], groupState: string | null) => (
+        <CredentialRow
+            key={resource.id}
+            address={context.address}
+            resource={resource}
+            displayName={displayNames[resource.id] ?? null}
+            language={getPreferredLanguage()}
+            sharedState={groupState}
+            share={shares.stateFor(resource)}
+        />
+    );
     return (
         <>
             {header}
@@ -250,7 +269,13 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
                     />
                 </ItemGroup>
             ) : null}
-            <ItemGroup description={sharedState ?? undefined}>
+            {againRows.length > 0 ? (
+                <ItemGroup testID="team-credentials-share-again" title={t('teams.credentials.share.againShort')}
+                    description={t('teams.credentials.share.againCause')}>
+                    {againRows.map(resource => credentialRow(resource, t('teams.credentials.share.againCause')))}
+                </ItemGroup>
+            ) : null}
+            {otherRows.length > 0 || againRows.length === 0 || shares.failed || projection.hasMore || refusalLine ? <ItemGroup description={sharedState ?? undefined}>
                 {(projection.status === 'loading' || recipientPending) && rows.length === 0 ? (
                     <ItemLoadStateRows
                         testID="team-credentials-loading"
@@ -274,16 +299,16 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
                             },
                         }}
                     />
-                ) : rows.map((resource) => (
-                    <CredentialRow
-                        key={resource.id}
-                        address={context.address}
-                        resource={resource}
-                        displayName={displayNames[resource.id] ?? null}
-                        language={getPreferredLanguage()}
-                        sharedState={sharedState}
+                ) : otherRows.map(resource => credentialRow(resource, sharedState))}
+                {shares.failed ? (
+                    <SurfaceStateCard
+                        testID="team-credentials-shares-unavailable"
+                        kind="error"
+                        size="line"
+                        title={t('teams.credentials.share.checkFailed')}
+                        action={{ label: t('teams.unavailable.retry'), onPress: shares.reload, testID: 'team-credentials-shares-retry' }}
                     />
-                ))}
+                ) : null}
                 {projection.hasMore && !projection.error ? (
                     <Item
                         testID="team-credentials-load-more"
@@ -294,7 +319,7 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
                     />
                 ) : null}
                 {refusalLine}
-            </ItemGroup>
+            </ItemGroup> : null}
         </>
     );
 });

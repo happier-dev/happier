@@ -64,6 +64,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialReshareInput, TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
 import { invalidateTeamCredentialResources } from '@/sync/store/teams/teamsSnapshots';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -137,7 +138,9 @@ function failed<TValue>(failure: HomeDomainFailure): TeamCredentialOutcome<TValu
 }
 
 function mutationMayHaveCommitted<TValue>(outcome: TeamCredentialOutcome<TValue>): boolean {
-    return outcome.kind === 'succeeded' || outcome.failure.kind === 'outcome_unknown';
+    return outcome.kind === 'succeeded' || outcome.failure.kind === 'outcome_unknown'
+        // The Home holds the share; only the sharer's own agreement is still missing.
+        || String(outcome.failure.code) === 'share_again_required';
 }
 
 export function listTeamCredentialResources(params: Readonly<{
@@ -447,6 +450,7 @@ export function createTeamCredentialResource(params: Readonly<{
     scope: ServerAccountScope;
     address: TeamAddress;
     confirmedByPresentUser?: true;
+    share?: TeamCredentialShareInput;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceSummaryV1>;
 }> & Omit<TeamCredentialResourceCreateInputV1, 'teamId'>): Promise<TeamCredentialOutcome<TeamCredentialResourceSummaryV1>> {
     return resourceMutation({
@@ -461,7 +465,8 @@ export function createTeamCredentialResource(params: Readonly<{
             source: params.source, deliveryPolicy: params.deliveryPolicy, sessionUsePolicy: params.sessionUsePolicy,
             brokerPlacement: params.brokerPlacement, requestPolicy: params.requestPolicy,
             allMembersAllowedRoutes: params.allMembersAllowedRoutes, groupGrants: params.groupGrants,
-            memberGrants: params.memberGrants, usageLimits: params.usageLimits },
+            memberGrants: params.memberGrants, usageLimits: params.usageLimits,
+            ...(params.share ? { share: params.share } : {}) },
     });
 }
 
@@ -483,6 +488,8 @@ export function updateTeamCredentialResource(params: Readonly<{
     brokerPlacement?: TeamCredentialBrokerPlacementV1 | null;
     requestPolicy?: TeamCredentialRequestPolicyV1 | null;
     replacement?: TeamCredentialResourceUpdateInputV1['replacement'];
+    /** What the sharer agrees to share: needed when the source or its routes change, and to share again. */
+    share?: TeamCredentialReshareInput;
     confirmedByPresentUser?: true;
     signal?: AbortSignal;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceMutationResultV1>;
@@ -505,6 +512,7 @@ export function updateTeamCredentialResource(params: Readonly<{
             ...(params.brokerPlacement === undefined ? {} : { brokerPlacement: params.brokerPlacement }),
             ...(params.requestPolicy === undefined ? {} : { requestPolicy: params.requestPolicy }),
             ...(params.replacement === undefined ? {} : { replacement: params.replacement }),
+            ...(params.share === undefined ? {} : { share: params.share }),
         },
         ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

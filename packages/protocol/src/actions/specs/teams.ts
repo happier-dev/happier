@@ -2,6 +2,8 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
+import { ConnectedAccountServiceIdentityV1Schema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import { PrivateLabelStoredV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 
@@ -332,6 +334,14 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
           return { kind: 'teamCredentialLimit', id: value, resourceId, resourceRevision: expectedRevision };
         }
       }
+      if (path === 'share.teamId') return { kind: 'team', id: value };
+      if (path === 'share.poolAccountIds') {
+        // The Pool's own service names its accounts; an update carries the Pool only when it shares it.
+        const { source, replacement } = readRecord(input);
+        const service = ConnectedAccountServiceIdentityV1Schema.safeParse(
+          readRecord(readRecord(source ?? readRecord(readRecord(replacement).custodian).source).target).service);
+        return service.success ? { kind: 'connectedAccount', id: value, service: buildQualifiedPluginContributionKey(service.data) } : undefined;
+      }
       if (path === 'source.connectionId' || path === 'replacement.custodian.source.connectionId') {
         return { kind: 'providerConnection', id: value };
       }
@@ -363,6 +373,7 @@ function teamCredentialApprovalReferences(actionId: TeamCredentialHomeActionIdV1
       'replacement.requestPolicy.allowedProtocolKinds', 'replacement.requestPolicy.allowedModelIds', 'replacement.requestPolicy.reasoningEffort',
     ],
     technicalInputPaths: ['cursor', 'query.cursor', 'limit.id', 'replacement.usageLimitDelta.upserts.[].id',
+      ...['source', 'replacement.custodian.source'].flatMap(path => [`${path}.kind`, `${path}.poolIncarnation`, `${path}.credentialIncarnation`, `${path}.connectionSecurityFingerprint`]),
       ...(createsResource ? ['resourceId'] : []),
       ...(actionId === TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 ? ['keyId'] : [])],
   };
@@ -561,6 +572,12 @@ function createTeamActionSpecs(): TeamActionSpecs {
     { value: 'team_context_required', label: 'Team context required', labelKey: 'teams.credentials.usePolicy.teamContextRequired' },
     { value: 'team_visibility_required', label: 'Team visibility required', labelKey: 'teams.credentials.usePolicy.teamVisibilityRequired' },
   ];
+  const credentialRouteOptions = [
+    { value: 'brokered', label: 'Brokered', labelKey: 'teams.credentials.delivery.brokered' },
+    { value: 'direct', label: 'Direct access', labelKey: 'teams.credentials.delivery.direct' },
+    { value: 'vendor-native', label: 'Delivered by the machine’s cloud provider', labelKey: 'teams.credentials.delivery.vendorNative' },
+  ];
+  const approvalRouteField = (path: string, title: string): ActionInputFieldHint => ({ path, title, widget: 'multiselect', options: credentialRouteOptions });
   const credentialProtocolOptions = [
     { value: 'openai_responses', label: 'OpenAI Responses', labelKey: 'teams.credentials.requestPolicy.protocol.openaiResponses' },
     { value: 'openai_chat_completions', label: 'OpenAI Chat Completions', labelKey: 'teams.credentials.requestPolicy.protocol.openaiChatCompletions' },
@@ -588,13 +605,17 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('resourceId', 'Resource ID', { required: true }),
       approvalField('displayName', 'Name', { widget: 'json', required: true }),
       approvalField('source', 'Credential source', { widget: 'json', required: true }),
-      approvalField('deliveryPolicy', 'Delivery policy', { widget: 'json' }),
+      approvalField('share.poolAccountIds', 'Accounts in this pool'),
+      approvalField('share.unencryptedRecipients', 'Readable copies'),
+      approvalRouteField('deliveryPolicy.preferredAllowedModes', 'Delivery policy'),
       approvalChoiceField('sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
       approvalField('brokerPlacement', 'Broker placement', { widget: 'json' }),
       approvalField('requestPolicy', 'Request policy', { widget: 'json' }),
-      approvalField('allMembersAllowedRoutes', 'Routes for all members', { widget: 'json' }),
+      approvalRouteField('allMembersAllowedRoutes', 'Routes for all members'),
       approvalField('groupGrants', 'Group grants', { widget: 'json' }),
+      approvalRouteField('groupGrants.[].allowedRoutes', 'Delivery policy'),
       approvalField('memberGrants', 'Member grants', { widget: 'json' }),
+      approvalRouteField('memberGrants.[].allowedRoutes', 'Delivery policy'),
       approvalField('usageLimits', 'Usage limits', { widget: 'json' }),
     ],
     'teams.credentials.update': [
@@ -602,12 +623,17 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('expectedRevision', 'Expected revision', { required: true }),
       approvalField('enabled', 'Enabled'),
       approvalField('displayName', 'Name', { widget: 'json' }),
-      approvalField('deliveryPolicy', 'Delivery policy', { widget: 'json' }),
+      approvalRouteField('deliveryPolicy.preferredAllowedModes', 'Delivery policy'),
       approvalChoiceField('sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
       approvalField('brokerPlacement', 'Broker placement', { widget: 'json' }),
       approvalField('requestPolicy', 'Request policy', { widget: 'json' }),
       { path: 'requestPolicy.allowedProtocolKinds', title: 'Allowed protocols', widget: 'multiselect', options: credentialProtocolOptions },
       approvalField('replacement', 'Changes', { widget: 'json' }),
+      approvalRouteField('replacement.custodian.deliveryPolicy.preferredAllowedModes', 'Delivery policy'),
+      approvalRouteField('replacement.allMembersAllowedRoutes', 'Routes for all members'),
+      approvalField('share.teamId', 'Team'),
+      approvalField('share.poolAccountIds', 'Accounts in this pool'),
+      approvalField('share.unencryptedRecipients', 'Readable copies'),
       approvalChoiceField('replacement.sessionUsePolicy', 'Session use policy', credentialSessionUseOptions),
       { path: 'replacement.requestPolicy.allowedProtocolKinds', title: 'Allowed protocols', widget: 'multiselect', options: credentialProtocolOptions },
       approvalChoiceField('replacement.usageLimitDelta.upserts.[].subjectKind', 'Audience', credentialLimitAudienceOptions),

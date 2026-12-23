@@ -33,7 +33,7 @@ export function useProjectedQualifiedConnectedAccountTargetPresentations(
     presentationsByKey: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
     serviceTitleByKey: Readonly<Record<string, string>>;
     loading: boolean;
-}> {
+}> & Pick<ReturnType<typeof useQualifiedConnectedAccountTargetPresentations>, 'accounts' | 'groups' | 'labelsByKey' | 'presentIdentity' | 'resolved' | 'error' | 'refresh'> {
     const resolvedServerId = resolveMachineRpcTargetServerId(serverId) ?? null;
     const requestedServerIds = React.useMemo(
         () => targets.length > 0 && resolvedServerId ? [resolvedServerId] : [],
@@ -54,10 +54,10 @@ export function useProjectedQualifiedConnectedAccountTargetPresentations(
             registryMatchesScope ? localize : undefined,
         ),
     })), [localize, registry, registryMatchesScope, targets]);
-    const { presentationsByKey, loading } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: titled });
+    const { presentationsByKey, loading, accounts, groups, labelsByKey, presentIdentity, resolved, error, refresh } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: titled });
     const serviceTitleByKey = React.useMemo(
         () => Object.fromEntries(titled.map(entry => [entry.key, entry.serviceTitle ?? ''])),
         [titled],
     );
-    return { presentationsByKey, serviceTitleByKey, loading };
+    return { presentationsByKey, serviceTitleByKey, loading, accounts, groups, labelsByKey, presentIdentity, resolved, error, refresh };
 }

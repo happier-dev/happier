@@ -20152,9 +20152,45 @@ const portuguese: TeamsTranslationRoot = {
         },
         credentials: {
             share: {
+                accountsTitle: "Contas deste pool",
+                accountsDescription: "Partilha todas as suas contas desta lista, incluindo as desativadas. Uma conta adicionada depois só é incluída quando partilhar novamente.",
+                accountOff: "Desativada",
+                accountNew: "Adicionada depois",
+                accountBorrowed: "Partilhada consigo. As outras pessoas precisam do seu próprio acesso.",
+                accountsUnavailable: "Não foi possível ler as contas deste pool.",
+                accountsChanged: "As contas deste pool mudaram. Verifique a lista e partilhe novamente.",
+                copiesTitle: "Cópias legíveis",
+                copiesAllow: "Dar uma cópia legível",
+                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} não usa encriptação, por isso esta cópia pode ser lida no servidor. Enquanto estiver desligado, não é criada nenhuma cópia.`
+                    : `${names} não usam encriptação, por isso as suas cópias podem ser lidas no servidor. Enquanto estiver desligado, não é criada nenhuma cópia.`,
+                copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
+                    ? `${names} não usa encriptação, por isso não é criada nenhuma cópia direta. Pode permiti-la em Editar.`
+                    : `${names} não usam encriptação, por isso não são criadas cópias diretas. Pode permiti-las em Editar.`,
+                peopleCount: ({ count }: { count: number }) => count === 1 ? "1 pessoa" : `${count} pessoas`,
+                again: "Partilhar novamente",
+                againCause: "A sua equipa só pode usar esta credencial depois de a partilhar novamente.",
+                againNewAccounts: ({ names }: { names: string }) => `Adicionadas depois: ${names}`,
                 againWaiting: "É preciso partilhar esta credencial novamente.",
                 askAgain: "Peça a quem a partilhou para a partilhar novamente",
+                askAgainNamed: ({ name }: { name: string }) => `Peça a ${name} para a partilhar novamente`,
+                againSettling: "Partilhada novamente. Fica pronta quando a sua máquina a verificar.",
+                againTitle: ({ name }: { name: string }) => `Partilhar ${name} novamente?`,
+                againShort: "Precisa de nova partilha",
+                checkFailed: "Não foi possível verificar se é preciso partilhar novamente.",
+                keyTitle: "Partilhe a partir de um dispositivo com a sua chave de encriptação",
+                keyBody: "Este dispositivo não tem a sua chave de encriptação, por isso não pode partilhar a partir daqui. Use um que a tenha ou adicione a chave a este.",
+                keyEditBody: "Mudar a origem, permitir acesso direto e partilhar novamente exigem a sua chave de encriptação, que este dispositivo não tem. As outras alterações funcionam aqui.",
+                keyAction: "Abrir definições de encriptação",
+                notSaved: "Não foi possível guardar a partilha, por isso nada mudou. Tente novamente.",
+                checkUnavailable: "Não foi possível verificar se este dispositivo pode partilhar credenciais.",
+                notEnded: "Continua partilhada. Não foi possível atualizar a sua lista de contas partilhadas, por isso nada mudou. Tente novamente.",
                 memberCheckFailed: "Não foi possível verificar se continua partilhada. Tente novamente.",
+                againWhat: ({ account, team }: { account: string; team: string }) => `Partilha ${account} com ${team}.`,
+                againWhatPool: ({ count, name, team }: { count: number; name: string; team: string }) => count === 1
+                    ? `Partilha 1 conta de ${name} com ${team}.`
+                    : `Partilha ${count} contas de ${name} com ${team}.`,
+                sourceUnnamed: "Não foi possível ler que conta é esta, por isso não pode ser partilhada novamente agora.",
             },
             unavailableShort: {
                 brokerOffline: 'Broker indisponível',

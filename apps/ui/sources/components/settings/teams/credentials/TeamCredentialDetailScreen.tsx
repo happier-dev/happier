@@ -35,6 +35,7 @@ import {
     audienceSummary,
     brokerPlacementLabel,
     credentialApprovalFailureMessage,
+    credentialDeleteFailureMessage,
     credentialFailureMessage,
     deliveryModeLabel,
     recipientDeliveryMode,
@@ -50,6 +51,9 @@ import {
     teamCredentialStatusPresentation,
     type TeamCredentialRecoveryPresentation,
 } from './credentialStatusPresentation';
+import { useTeamCredentialShareStates } from '@/hooks/teams/useTeamCredentialShares';
+import { ACCOUNT_ENCRYPTION_SETTINGS_PATH } from './TeamCredentialShareReview';
+import { useTeamCredentialShareAgain } from './useTeamCredentialShareAgain';
 import { useTeamCredentialResourceView } from './useTeamCredentialResourceView';
 import { TeamCredentialRecipientQuotaRows } from './TeamCredentialRecipientQuotaRows';
 import { useTeamCredentialExternalApiAvailability } from './useTeamCredentialExternalApiAvailability';
@@ -200,6 +204,15 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
         setTestResult(null);
         return () => controller.abort();
     }, [targetKey]);
+
+    const ownResources = React.useMemo(() => view.resource ? [view.resource] : [], [view.resource]);
+    const shares = useTeamCredentialShareStates(context.scope, ownResources);
+    const share = view.resource ? shares.stateFor(view.resource) : null;
+    const shareAgain = useTeamCredentialShareAgain({
+        context, resource: view.resource, share, name: view.displayName,
+        onShared: () => { shares.reload(); void view.reload(); },
+        onChanged: () => { shares.reload(); void view.reload(); },
+    });
 
     // Identity first: the page opens with the credential itself — its name, and who shared it —
     // rather than a generic title over a section repeating the name.
@@ -360,7 +373,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const delivery = capabilities.manageAudience && resource.readiness.kind === 'available' ? resourceDeliverySummary(resource) : null;
     // One status voice: the state row says the cause and, for someone who cannot repair it, whom to ask.
     // Test is the retry, and the broker's owner changes it on its own row, so neither repeats as a banner.
-    const status = teamCredentialStatusPresentation(resource);
+    const status = teamCredentialStatusPresentation(resource, share);
     const ownerHandoff = status.handoff ?? undefined;
     // Any other repair this viewer can make is the state row's action; Test waits until it is made.
     const rowRecovery = status.recovery !== null && status.recovery.destination !== 'retry'
@@ -373,12 +386,12 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 ? <TeamCredentialRecipientQuotaRows scope={context.scope} resourceId={resourceId} />
                 : null}
             <ItemGroup>
-                {notice ? (
+                {notice ?? shareAgain.notice ? (
                     <SurfaceStateCard
                         testID="team-credential-notice"
                         kind="error"
                         size="line"
-                        title={notice}
+                        title={notice ?? shareAgain.notice ?? ''}
                         accessibilitySemantics="alert"
                     />
                 ) : null}
@@ -393,13 +406,23 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     // A short label, the state as its description: the cause, then the last test's answer while
                     // there is one, else whom to ask or how it is delivered.
                     title={t('teams.authentication.detail.status')}
-                    subtitle={[status.cause, testResult?.code ? ownerHandoff ?? delivery : testResult?.message ?? ownerHandoff ?? delivery]
+                    subtitle={[status.cause, shareAgain.what, shareAgain.newAccounts, shareAgain.withoutCopy, testResult?.code ? ownerHandoff ?? delivery : testResult?.message ?? ownerHandoff ?? delivery]
                         .filter(Boolean).join('\n')}
                     subtitleLines={0}
                     showChevron={false}
                     // Test or the repair is an operation: beside the label while it fits, beneath it on a phone.
                     accessoryLayout="adaptive"
-                    rightElement={rowRecovery ? (
+                    rightElement={rowRecovery?.destination === 'share_again' ? (
+                        // The page's one thing to do while nobody can use the share.
+                        <RoundButton
+                            testID="team-credential-share-again"
+                            size="small"
+                            title={teamCredentialRecoveryLabel(rowRecovery)}
+                            loading={shareAgain.busy}
+                            disabled={busy || !shareAgain.ready}
+                            onPress={shareAgain.press}
+                        />
+                    ) : rowRecovery ? (
                         <RoundButton
                             testID="team-credential-recovery"
                             size="small"
@@ -475,7 +498,26 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                         accessibilitySemantics="alert"
                     />
                 ) : null}
-{capabilities.managePolicy ? <Item
+                {share?.kind === 'unavailable' ? (
+                    <SurfaceStateCard
+                        testID="team-credential-share-unavailable"
+                        kind="error"
+                        size="line"
+                        title={t('teams.credentials.share.checkFailed')}
+                        action={{ label: t('teams.unavailable.retry'), onPress: shares.reload, testID: 'team-credential-share-retry' }}
+                    />
+                ) : null}
+                {share?.kind === 'needs_key' ? (
+                    <SurfaceStateCard
+                        testID="team-credential-share-needs-key"
+                        kind="unavailable"
+                        size="line"
+                        title={t('teams.credentials.share.keyEditBody')}
+                        action={{ label: t('teams.credentials.share.keyAction'),
+                            onPress: () => router.push(ACCOUNT_ENCRYPTION_SETTINGS_PATH), testID: 'team-credential-share-open-encryption' }}
+                    />
+                ) : null}
+                {capabilities.managePolicy ? <Item
                     testID="team-credential-use-policy"
                     title={t('teams.credentials.usePolicy.label')}
                     detail={sessionUsePolicyLabel(resource.sessionUsePolicy)}
@@ -652,7 +694,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                                                 },
                                                 onApprovalFailed: (code) => {
                                                     if (currentTargetKey.current !== requestedTargetKey) return;
-                                                    setNotice(credentialApprovalFailureMessage(code));
+                                                    setNotice(credentialDeleteFailureMessage({ code }));
                                                 },
                                             },
                                         });
@@ -663,7 +705,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                                         }
                                         // The Home named this refusal; the screen shows
                                         // the recovery that refusal actually implies.
-                                        setNotice(credentialFailureMessage(outcome.failure));
+                                        setNotice(credentialDeleteFailureMessage(outcome.failure));
                                     } catch (cause) {
                                         if (currentTargetKey.current !== requestedTargetKey) return;
                                         if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.registration);
