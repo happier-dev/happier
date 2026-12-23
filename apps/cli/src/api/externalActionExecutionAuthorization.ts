@@ -3508,8 +3508,15 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
     return { ok: true, headers: { Authorization: `Bearer ${input.daemonToken}`,
       ...(input.context?.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) } };
   }
-  if (!input.privateKey) return refuse('signing_key_missing');
-  if (!input.installationId) return refuse('installation_id_missing');
+  // This installation signs for the root that names it. A caller that was handed no key reads the installation's own
+  // identity here, the one place that decides it; a root naming another installation, or a process without the
+  // identity, is refused as before. The key stays inside this function and never reaches a handler or a log.
+  const ownInstallation = input.privateKey ? null : readInstallationIdentityIfExistsSync();
+  const namesOwnInstallation = ownInstallation?.installationId === authorization.binding.installationId;
+  const privateKey = input.privateKey ?? (namesOwnInstallation ? ownInstallation?.privateKey : undefined);
+  if (!privateKey) return refuse('signing_key_missing');
+  const installationId = input.installationId ?? (namesOwnInstallation ? ownInstallation?.installationId : undefined);
+  if (!installationId) return refuse('installation_id_missing');
   if (authorization.binding.serverIdentityId !== input.serverIdentityId) return refuse('dependency_home_identity_mismatch');
   const binding = authorization.binding;
   // The requester bearer is not target-bound: a Session-placed SCM child runs
@@ -3575,12 +3582,12 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
       authorization,
       effectActionId,
       target,
-      installationId: input.installationId,
+      installationId,
       method: input.method,
       path: input.path,
       ...(reviewedChild ? { reviewedChild } : {}),
       ...(input.body === undefined ? {} : { body: input.body }),
-      privateKey: input.privateKey,
+      privateKey,
     }),
   };
 }
