@@ -211,5 +211,6 @@
   "plugins.telemetry.actions.events.referral-channels": "Verweisquellen abrufen",
   "plugins.telemetry.actions.events.delete-actor": "Produktereignisse eines Akteurs löschen",
   "plugins.telemetry.actions.funnel.set": "Produkt-Funnel speichern",
+  "plugins.telemetry.actions.capture.regressions.publish": "Vergleich einer Bereitstellung melden",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Vorfälle nach einer Bereitstellung abgleichen"
 }

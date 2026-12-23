@@ -94,6 +94,16 @@ export interface DeploymentDatabasesServiceV1 {
     }>>;
     /** Admits a destructive partition clear as the Environment manager; a read admission cannot authorize it. */
     admitTelemetryClear?(input: Readonly<{ serverId: string; environmentId: string }>): Promise<void>;
+    /** Records what a check after a deployment found, as one health condition of the Environment. The
+     * Environment's saved alert settings decide who hears about it outside the App. */
+    publishDeploymentComparison?(input: Readonly<{
+        serverId: string; environmentId: string; deploymentId: string;
+        /** Names the same check after every deployment, so only its own clean result ends a regression. */
+        checkId: string;
+        label: string;
+        outcome: 'clean' | 'regression';
+        changePercent?: number;
+    }>): Promise<void>;
     listTargets(input: DatabaseTargetsListInputV1): Promise<DatabaseTargetsListResultV1>;
     resolve(input: DatabaseOperationInputV1, access: DatabaseOperationClassV1): Promise<DeploymentDatabaseResolutionV1>;
     /** This request's access through the server's current Environment authorization, without a credential or

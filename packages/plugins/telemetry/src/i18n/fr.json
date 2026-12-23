@@ -211,5 +211,6 @@
   "plugins.telemetry.actions.events.referral-channels": "Consulter les canaux d’acquisition",
   "plugins.telemetry.actions.events.delete-actor": "Supprimer les événements produit d’un acteur",
   "plugins.telemetry.actions.funnel.set": "Enregistrer l’entonnoir de conversion du produit",
+  "plugins.telemetry.actions.capture.regressions.publish": "Signaler la comparaison d’un déploiement",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Clore les incidents après un déploiement"
 }

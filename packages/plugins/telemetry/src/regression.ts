@@ -1,4 +1,4 @@
-import { PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
+import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -9,9 +9,9 @@ import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
-    regressionScheduleResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
+    regressionScheduleResultSchema, publishComparisonInputSchema, publishComparisonResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
-import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { deploymentRegressionHistory } from './deploymentRegressionHistory.js';
 
 function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
@@ -27,6 +27,25 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
 }
 
 export const telemetryRegressionActions = {
+    [PUBLISH_COMPARISON_LOCAL_ID]: {
+        title: { key: 'plugins.telemetry.actions.capture.regressions.publish', fallback: 'Report a deployment comparison' },
+        description: 'Report what the check after a deployment found, through the alert settings saved for its Environment.',
+        scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
+        execution: { target: 'daemon' as const }, dangerLevel: 'safe' as const, readOnly: false,
+        inputSchema: publishComparisonInputSchema, resultSchema: publishComparisonResultSchema,
+        async run(input: ProtocolActionSchemaInput<typeof publishComparisonInputSchema>, context: PluginInvocationContext) {
+            const { serverId, environmentId, serviceName, measure, deploymentId, comparison, changePercent } = input;
+            const publish = context.services.deploymentDatabases?.publishDeploymentComparison;
+            if (!publish) throw new PluginError({ code: 'deployment_target_role_unavailable' });
+            const measured = measure.kind === 'route' ? `${measure.routes.map(route => `${route.method} ${route.route}`).join(', ')} ${measure.statistic}`
+                : measure.kind === 'runtime' ? `${measure.metricName} ${measure.statistic}` : measure.kind;
+            await publish({ serverId, environmentId, deploymentId, outcome: comparison, changePercent,
+                checkId: computeCanonicalDomainSeparatedDigest('happier.telemetry.deployment-comparison.v1',
+                    [serviceName ?? '', JSON.stringify(measure)]),
+                label: serviceName ? `${serviceName} ${measured}` : measured });
+            return { published: true as const };
+        },
+    },
     [SETTLE_INCIDENTS_LOCAL_ID]: {
         title: { key: 'plugins.telemetry.actions.capture.regressions.settle-incidents', fallback: 'Settle incidents after a deployment' },
         description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',

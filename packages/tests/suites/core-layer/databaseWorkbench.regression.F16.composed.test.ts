@@ -15,6 +15,7 @@ import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptEventSetupV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -499,6 +500,13 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     expect(prompt).toContain('/checkout');
     expect(prompt).toContain(baselineId);
     expect(prompt).toContain(liveId);
+    // Both checks of the slow release report the one condition of this measure.
+    const inbox = await account.execute('inbox.get', {});
+    if (!inbox.ok) throw new Error(`F16 Inbox read refused (${inbox.errorCode})`);
+    const regressionTitle = 'F16 checkout: checkout POST /checkout p95 regressed after a deployment';
+    expect(AppShellActionOutputSchemas['inbox.get'].parse(inbox.result)).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ title: regressionTitle })]) });
+    expect(JSON.stringify(inbox.result).split(`"title":${JSON.stringify(regressionTitle)}`)).toHaveLength(2);
     console.info('P7-F16 once trigger fired; comparison and diagnosis Session completed');
     // The comparison/condition/Session branch must add no further schedule.
     expect((await readTriggers()).filter(row => row.kind === 'schedule')).toHaveLength(2);

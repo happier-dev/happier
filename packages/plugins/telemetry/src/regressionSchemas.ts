@@ -80,3 +80,12 @@ export const settleIncidentsResultSchema = defineProtocolObject({
         prRef: defineProtocolObject({ url: text }, { policy: 'closed' }),
     }, { policy: 'closed' })),
 }, { policy: 'closed' });
+
+export const publishComparisonInputSchema = defineProtocolObject({ serverId: text, environmentId: text,
+    serviceName: text.optional(), measure: defineProtocolUnion([keyFlowMeasureSchema, defineProtocolObject({
+        kind: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
+    }, { policy: 'closed' })]),
+    deploymentId: text, comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]),
+    changePercent: defineProtocolNumber(),
+}, { policy: 'closed' });
+export const publishComparisonResultSchema = defineProtocolObject({ published: defineProtocolLiteral(true) }, { policy: 'closed' });

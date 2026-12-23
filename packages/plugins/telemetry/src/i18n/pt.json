@@ -211,5 +211,6 @@
   "plugins.telemetry.actions.events.referral-channels": "Consultar canais de indicação",
   "plugins.telemetry.actions.events.delete-actor": "Excluir eventos de produto de um ator",
   "plugins.telemetry.actions.funnel.set": "Salvar funil do produto",
+  "plugins.telemetry.actions.capture.regressions.publish": "Comunicar a comparação de uma implantação",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resolver incidentes após uma implantação"
 }

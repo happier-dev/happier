@@ -211,5 +211,6 @@
   "plugins.telemetry.actions.events.referral-channels": "Consultar canales de referencia",
   "plugins.telemetry.actions.events.delete-actor": "Eliminar eventos del producto de un actor",
   "plugins.telemetry.actions.funnel.set": "Guardar el embudo de producto",
+  "plugins.telemetry.actions.capture.regressions.publish": "Informar de la comparación de un despliegue",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Resolver incidentes tras un despliegue"
 }

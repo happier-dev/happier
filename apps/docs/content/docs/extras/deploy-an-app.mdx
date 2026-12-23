@@ -446,9 +446,11 @@ do not treat a configured Environment as proof that such a route is reachable.
 
 Metrics is off until selected for the Environment. App LLM cost and Exceptions
 are separate choices in the same development setup; Regression uses an armed
-Workflow. Project and Source defaults preselect new Environments without changing
-existing ones. Turning Metrics off stops new metric batches at the next request
-and leaves traces and logs available.
+Workflow. When it finds one, the notice follows the alerts saved for the
+Environment under **Checks & alerts**, and a clean check after a later
+deployment ends it. Project and Source defaults preselect new Environments
+without changing existing ones. Turning Metrics off stops new metric batches at
+the next request and leaves traces and logs available.
 
 Each Environment has its own ingest token in a Saved Secret. The collector receives
 its hash and the selected capabilities. Exporter configuration changes apply on

@@ -49,6 +49,7 @@ import { readCurrentDeploymentTargetLinkForHost, readDeploymentTargetEnvironment
     type DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
 import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } from '../secrets/createManagedDataRoleSecretReaderForHost';
 import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
+import { publishDeploymentComparisonNoticeForHost } from '../deploymentServiceHealthNotices';
 import { createManagedReadAccessForHost } from './managedReadAccessForHost';
 import { bindReviewedReadLoginForHost } from './bindReviewedReadLoginForHost';
 import { readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -594,6 +595,11 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                     eventsEnabled: resolveDeploymentTelemetryCapabilitiesV1(content?.telemetry).events,
                     funnel: content?.telemetryFunnel ?? null,
                 }) };
+        },
+        async publishDeploymentComparison({ serverId, environmentId, ...comparison }) {
+            const { detail, host } = await readEnvironment(
+                { kind: 'environment', environment: { serverId, environmentId } }, undefined, { nativeMember: true });
+            await publishDeploymentComparisonNoticeForHost(host, detail, comparison, input.seed.signal);
         },
         async admitTelemetryClear(request) {
             if (!context) return refuse('deployment_target_role_unavailable');

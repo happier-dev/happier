@@ -3774,6 +3774,10 @@ release. It uses the source label from the Account-opened Receipt investigation
 and anchors the earlier observation window at the first successful deployment
 of the serving release. An intervening repeat keeps that boundary. An
 unestablished label or insufficient retained evidence returns Inconclusive.
+Either comparable outcome is one health condition of the Environment, keyed by the
+measured service and measure. `deploymentServiceHealthNotices.ts` writes it with the
+writer saved health checks use, and `readEnvironmentAlertDeliveryForHost` supplies the
+Environment's alert choice, so a clean check after a later deployment sends the recovery.
 Spend comparisons use the producer versions on the retained calls. The Databases
 comparison owner requires matching measured durations for additive runtime
 metrics, even when the requested windows are the same length.

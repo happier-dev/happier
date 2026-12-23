@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
+import type { DeploymentDatabasesServiceV1 } from '@happier-dev/plugin-sdk';
 import type { StoredCredentials } from '@/persistence';
 import type { ProjectManagedServiceHandle, EnvironmentProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { MachineDeploymentServiceIdentityV1Schema } from '@happier-dev/protocol';
@@ -11,6 +12,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { logger } from '@/ui/logger';
 import { deploymentNoticeRollbackChoice, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
 import { createCommittedServiceHealthDelivery } from '@/notifications/activity/committedServiceHealthDelivery';
 import { observeNativeWorkload } from './healthChecks/readNativeWorkload';
@@ -23,6 +25,65 @@ import { HealthCheckSourceConfigV1Schema, HealthCheckTransitionV1Schema, createH
     healthAlertIdentityTupleV1,
     type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
+type CheckNotice = Readonly<{
+    source: Extract<Parameters<ReturnType<typeof createCredentialedAccountArtifactStore>['writeNotice']>[0]['source'], { kind: 'host' }>;
+    page: ServiceHealthNoticePageV1;
+    title: string;
+    body: string;
+    recovered: boolean;
+    protection: DeploymentEnvironmentDetailV1['environment']['protection'];
+    controllerMachineId: string | null | undefined;
+    signal: AbortSignal;
+}>;
+
+/** Every check's condition is written and sent here. The notice store decides equal updates, a recovery with
+ * nothing to recover, and reopening; delivery failure never undoes a written notice. */
+function createCheckNoticeWriter(host: Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string }>) {
+    const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
+    const deliver = createCommittedServiceHealthDelivery(host);
+    return async (notice: CheckNotice, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>) => {
+        const { source, page, title, body, recovered, protection, controllerMachineId, signal } = notice;
+        const accountId = readAccountIdFromToken(host.credentials.token);
+        if (!accountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'notice_account_scope_mismatch', error: 'notice_account_scope_mismatch' });
+        const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
+            accountId, source, page, title, type: !recovered && protection === 'production' ? 'blocked' : 'update',
+            healthPhase: recovered ? 'recovered' : 'open', resolved: false,
+            body: delivery.kind === 'unavailable' ? `${body} Off-app alert settings are unavailable (${delivery.code}).` : body, signal,
+        }));
+        if (delivery.kind !== 'available') return committed;
+        try { await deliver({ receipt: committed, signal, controllerMachineId, alerts: delivery.alerts }); }
+        catch (error) {
+            if (!signal.aborted) logger.warnLocalFile('[deploymentHealth] Check notice delivery unavailable', {
+                failureCause: projectActionFailureCauseV1(error, 'deployment.notice.check_delivery', { allowUnknownErrorCode: false }),
+            });
+        }
+        return committed;
+    };
+}
+
+/** A check after a deployment is one more health condition of its Environment. */
+export async function publishDeploymentComparisonNoticeForHost(
+    host: Readonly<{ credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string }>,
+    detail: Pick<DeploymentEnvironmentDetailV1, 'environment'> & Readonly<{ content?: Pick<NonNullable<DeploymentEnvironmentDetailV1['content']>, 'name'> | null }>,
+    comparison: Omit<Parameters<NonNullable<DeploymentDatabasesServiceV1['publishDeploymentComparison']>>[0], 'serverId' | 'environmentId'>,
+    signal: AbortSignal,
+): Promise<void> {
+    const { environment } = detail;
+    const { deploymentId, checkId, label, outcome, changePercent } = comparison;
+    const recovered = outcome === 'clean';
+    const change = changePercent === undefined ? '' : ` The measured change is ${changePercent > 0 ? '+' : ''}${Math.round(changePercent)}%.`;
+    await createCheckNoticeWriter(host)({
+        source: { kind: 'host', topic: 'service_health', subject: { kind: 'healthCheck',
+            subject: { kind: 'environment', environmentId: environment.id }, checkId } },
+        page: { kind: 'host', page: 'environment', targetLinkId: environment.runtimeTargetLinkId, deploymentId,
+            environment: { serverId: host.serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id } },
+        title: `${detail.content?.name ?? environment.id}: ${label} ${recovered ? 'recovered' : 'regressed after a deployment'}`,
+        body: `${recovered ? 'The check after the latest deployment found no regression.'
+            : 'The check after the latest deployment found a regression.'}${change}`,
+        recovered, protection: environment.protection, controllerMachineId: environment.controllerMachineId, signal,
+    }, await readEnvironmentAlertDeliveryForHost(host, environment.id, signal));
+}
 
 type ServiceHealthNoticeSubject = Parameters<typeof healthAlertIdentityTupleV1>[0];
 const serviceHealthSubjectKey = (subject: ServiceHealthNoticeSubject) =>
@@ -37,8 +98,7 @@ export type ConfiguredHealthCheckNoticeHost = Readonly<{
 /** The observer settled thresholds and E2 stamped this occurrence's admission.
  * C1 alone decides equal updates, private retention and notification opening. */
 export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNoticeHost) {
-    const store = createCredentialedAccountArtifactStore(host.credentials, { serverIdentityId: host.serverId });
-    const deliver = createCommittedServiceHealthDelivery(host);
+    const writeCheckNotice = createCheckNoticeWriter(host);
     const unavailable = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'health_check_subject_unavailable', error: 'health_check_subject_unavailable' }); };
     return async (input: CommittedAutomationEventObservationV1) => {
         const source = HealthCheckSourceConfigV1Schema.safeParse(input.definition.sourceConfig);
@@ -49,8 +109,6 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         if (input.definition.sourceInstanceId !== transition.sourceInstanceId
             || !sameStrictJsonValue(source.data.subject, transition.subject)) return unavailable();
         input.signal.throwIfAborted();
-        const accountId = readAccountIdFromToken(host.credentials.token);
-        if (!accountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'notice_account_scope_mismatch', error: 'notice_account_scope_mismatch' });
         let page: ServiceHealthNoticePageV1;
         let protection: DeploymentEnvironmentDetailV1['environment']['protection'] = 'nonProduction';
         let controllerMachineId: string | null | undefined = host.machineId;
@@ -90,24 +148,16 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         const probeCoverage = transition.vantage === 'sameMachine'
             ? ' Checked from the server itself. Outside reachability is unverified.'
             : transition.vantage === 'outside' ? ' Checked from outside.' : '';
-        const notice = {
-            accountId, source: { kind: 'host', topic: 'service_health', subject: check.binding.kind === 'domain'
+        const committed = await writeCheckNotice({
+            source: { kind: 'host', topic: 'service_health', subject: check.binding.kind === 'domain'
                 && subject.kind === 'environment'
                 ? { kind: 'domain', environmentId: subject.environmentId, targetLinkId: check.binding.targetLinkId,
                     domainId: check.binding.domainId, condition: check.binding.condition }
                 : { kind: 'healthCheck', subject, checkId: check.checkId } }, page,
             title: `${name}: ${checkLabel} ${recovered ? 'recovered' : degraded ? 'degraded' : 'needs attention'}`,
-            type: !recovered && protection === 'production' ? 'blocked' : 'update',
-            healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-            body: `Saved health check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`, signal: input.signal,
-        } satisfies Parameters<typeof store.writeNotice>[0];
-        const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice(notice));
-        try { await deliver({ receipt: committed, signal: input.signal, controllerMachineId, alerts: source.data.alerts }); }
-        catch (error) {
-            if (!input.signal.aborted) logger.warnLocalFile('[deploymentHealth] Check notice delivery unavailable', {
-                failureCause: projectActionFailureCauseV1(error, 'deployment.notice.check_delivery', { allowUnknownErrorCode: false }),
-            });
-        }
+            body: `Saved health check ${recovered ? 'recovered' : degraded ? 'degraded' : 'failed'}.${probeCoverage}`,
+            recovered, protection, controllerMachineId, signal: input.signal,
+        }, { kind: 'available', alerts: source.data.alerts });
         return { kind: 'consumed' as const, changed: committed.changed, artifactId: committed.artifactId };
     };
 }

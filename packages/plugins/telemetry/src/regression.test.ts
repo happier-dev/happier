@@ -11,7 +11,7 @@ import type { NormalizedMetricPoint } from './otlp/types.js';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
-import { SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
 
 const collectorCompare = databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
@@ -22,6 +22,25 @@ describe('retained regression Actions', () => {
     it('can pass the retained comparison to incident settlement in both branches', () => {
         expect(validateWorkflowDefinition(TELEMETRY_REGRESSION_WORKFLOW_V1.definition))
             .toMatchObject({ valid: true, issues: [] });
+    });
+
+    it('publishes a comparison as the same check after every deployment', async () => {
+        const published: unknown[] = [];
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { deploymentDatabases: { publishDeploymentComparison: async (input: unknown) => { published.push(input); } } as unknown as PluginServices['deploymentDatabases'] } });
+        const check = { serverId: 'home', environmentId: 'env', serviceName: 'checkout',
+            measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } };
+        try {
+            await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, deploymentId: 'live', comparison: 'regression', changePercent: 80 });
+            await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, deploymentId: 'fixed', comparison: 'clean', changePercent: -45 });
+            await host.invokeAction(PUBLISH_COMPARISON_LOCAL_ID, { ...check, measure: { ...check.measure, statistic: 'errorRate' },
+                deploymentId: 'fixed', comparison: 'clean', changePercent: 0 });
+        } finally { await host.dispose(); }
+        const [opened, ended, other] = published as { checkId: string }[];
+        expect(opened).toMatchObject({ serverId: 'home', environmentId: 'env', deploymentId: 'live',
+            label: 'checkout POST /checkout p95', outcome: 'regression', changePercent: 80 });
+        expect(ended).toMatchObject({ checkId: opened!.checkId, deploymentId: 'fixed', outcome: 'clean' });
+        expect(other!.checkId).not.toBe(opened!.checkId);
     });
 
     it.each(['matched', 'other deployment', 'version conflict'] as const)('reports incident settlement for %s', async outcome => {

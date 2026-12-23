@@ -211,5 +211,6 @@
   "plugins.telemetry.actions.events.referral-channels": "Read Referral Channels",
   "plugins.telemetry.actions.events.delete-actor": "Delete an actor’s product events",
   "plugins.telemetry.actions.funnel.set": "Save the product funnel",
+  "plugins.telemetry.actions.capture.regressions.publish": "Report a deployment comparison",
   "plugins.telemetry.actions.capture.regressions.settle-incidents": "Settle incidents after a deployment"
 }
