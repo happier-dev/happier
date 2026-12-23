@@ -1,5 +1,6 @@
 import type { PreflightSessionControlsProbeParams } from './preflightSessionControlsProbeAdapterTypes';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
 import type { AgentModelConfig } from '@happier-dev/agents';
 
 import type { CatalogAgentLookupId } from '@/agent/catalog/ids';
@@ -53,6 +54,8 @@ const COLD_PROBE_PROCESS_ENV_KEYS = [
   'NODE_ENV',
   'TSX_TSCONFIG_PATH',
   'HAPPIER_HOME_DIR',
+  FIRST_PARTY_INSTALL_HOME_ENV_KEY,
+  MANAGED_TOOLS_ROOT_ENV_KEY,
   'HAPPIER_JS_RUNTIME_PATH',
   'HAPPIER_MANAGED_NODE_BIN',
   'HAPPIER_NODE_PATH',

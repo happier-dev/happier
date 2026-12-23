@@ -1,3 +1,4 @@
+import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents/managedToolsRoot';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -123,6 +124,18 @@ describe('resolvePreflightSessionControlsProbeEnvironment', () => {
       HAPPIER_MANAGED_NODE_BIN: '/opt/happier/managed-node',
       HAPPIER_NODE_PATH: '/opt/happier/node-compat',
     });
+  });
+
+  it.each([
+    { HAPPIER_MANAGED_TOOLS_ROOT: '/shared/tools' },
+    { HAPPIER_FIRST_PARTY_INSTALL_HOME: '/shared/install' },
+  ])('looks for installed Agent CLIs where the daemon installs them (%o)', async (location) => {
+    const processEnv = { HOME: '/home/person', HAPPIER_HOME_DIR: '/home/person/.happier', ...location };
+
+    const { env } = await resolvePreflightSessionControlsProbeEnvironment({ processEnv });
+
+    expect(resolveManagedToolsRoot(env)).toBe(resolveManagedToolsRoot(processEnv));
+    expect(resolveManagedToolsRoot(env)).toContain('shared');
   });
 
   it('adds only an explicit materializer-produced environment after cold-probe sanitization', async () => {
