@@ -189,7 +189,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     // "Scout's own" has no mark while its Role names no Agent: its name stands in the strip instead.
     namedOption: {
-        width: 'auto',
+        width: 'auto' as const,
         paddingHorizontal: theme.space.s8,
     },
     iconSlot: {

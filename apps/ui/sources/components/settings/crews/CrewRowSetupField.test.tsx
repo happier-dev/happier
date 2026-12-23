@@ -10,6 +10,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
+import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -109,7 +110,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
     return {
         presets, state, serverId: served.homes.home!.id, find, banner, press,
-        agentChoices: () => screen.findAllByType(AgentInputChipPickerPopover).flatMap(picker => picker.props.open ? picker.props.options.map(option => option.id) : []), row, setupLabel, stored,
+        agentChoices: () => screen.findAllByType(AgentInputChipPickerPopover).flatMap(picker => picker.props.open ? picker.props.options.map((option: AgentInputChipPickerOption) => option.id) : []), row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
             .map(({ home, accountId }) => ({ home, accountId })),
