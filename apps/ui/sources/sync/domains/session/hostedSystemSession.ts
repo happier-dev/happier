@@ -2,7 +2,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnve
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionDisplayV1, addSessionInitialAccessTeamShareStatement,
+import { projectSessionDisplayV1, addSessionInitialAccessShareStatement,
     materializeSessionInitialAccessCreateFields,
     SessionInitialAccessEnvelopeHostError, type SessionDisplayProjectionV1,
     type SessionInitialAccessMaterializedV1, type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions';
@@ -138,7 +138,7 @@ async function buildCreateBody(
         ...(input.initialAccess === undefined ? {} : { initialAccess: input.initialAccess }),
         ...(input.primaryTeamId === undefined ? {} : { primaryTeamId: input.primaryTeamId }),
     };
-    const metadata = addSessionInitialAccessTeamShareStatement(input.metadata, accessFields, input.accountMode);
+    const metadata = addSessionInitialAccessShareStatement(input.metadata, accessFields, input.accountMode);
     // Birth authors no AgentState; null on the storage wire is known empty here.
     const usageTimingV1 = projectUsageSessionTimingV1({ metadata, agentState: {} });
     const readRecipient = async (accountId: string): Promise<unknown> => {

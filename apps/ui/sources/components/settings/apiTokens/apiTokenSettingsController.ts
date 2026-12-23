@@ -1,4 +1,4 @@
-import { AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
@@ -47,6 +47,7 @@ export type ApiTokenSettingsErrorCode =
     | 'unsupported'
     | 'api_token_encryption_not_ready'
     | 'api_token_encryption_stale'
+    | typeof EMBED_SESSION_BINDING_REQUIRED_ERROR
     | 'api_token_id_conflict'
     | 'api_token_required'
     | 'credential_authentication_evidence_limit'
@@ -246,6 +247,7 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'unsupported':
         case 'api_token_encryption_not_ready':
         case 'api_token_encryption_stale':
+        case EMBED_SESSION_BINDING_REQUIRED_ERROR:
         case 'api_token_id_conflict':
         case 'api_token_required':
         case 'credential_authentication_evidence_limit':
@@ -763,7 +765,8 @@ export function createApiTokenSettingsController(
                     activeRequest = pending;
                     const context = await readEncryptionContext(lifetime, pending.signal);
                     prepared = await prepareApiTokenEncryptionAccess({ ...context, tokenId: attempt.tokenId,
-                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant), embed: draft.embedConfig != null, signal: pending.signal });
+                        restricted: grant !== null && isApiTokenGrantRestrictedV1(grant),
+                        ...(draft.embedConfig ? { embed: { targets: grant?.targets ?? null } } : {}), signal: pending.signal });
                     binding = { serverIdentityId: context.serverIdentityId, accountId: context.accountId };
                     if (activeRequest === pending) activeRequest = null;
                 }

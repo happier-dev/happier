@@ -13,7 +13,7 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './encryption';
-import { materializeSessionAccessGrantEnvelope, prepareSessionRecipientEnvelopes } from './sessionAccessGrantEnvelopeHost';
+import { materializeSessionAccessGrantEnvelope, prepareSessionRecipientEnvelopes, updateSessionShareStatement } from './sessionAccessGrantEnvelopeHost';
 
 const homeUrl = 'https://share-home.test';
 const homeIdentity = 'srv_share_home';
@@ -75,6 +75,10 @@ const materializeTeamGrant = () => materializeSessionAccessGrantEnvelope({
 const materializeDirectGrant = () => materializeSessionAccessGrantEnvelope({
   token: 'token', credentials, serverHttpBaseUrl: homeUrl, serverIdentityId: homeIdentity, input: directGrant,
 });
+const openedStatement = (patch: ReturnType<typeof serveSession>) => {
+  const body = patch.mock.calls.at(-1)![1] as Readonly<{ sharedMetadata: Readonly<{ ciphertext: string }> }>;
+  return (decrypt(sessionKey, 'dataKey', decodeBase64(body.sharedMetadata.ciphertext)) as { teamShareStatementV1?: unknown }).teamShareStatementV1;
+};
 const openedByRecipient = (input: unknown) => {
   const envelope = (input as { accountEnvelopeInput?: { encryptedDataKey: string } }).accountEnvelopeInput;
   return envelope ? openEncryptedDataKeyEnvelopeV1({
@@ -84,9 +88,10 @@ const openedByRecipient = (input: unknown) => {
 describe('materializeSessionAccessGrantEnvelope direct grant key binding', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('seals the Session key that opens this Session\'s shared metadata to the recipient', async () => {
-    serveSession();
+  it('names the person in the Session\'s share statement, then seals its key to them', async () => {
+    const patch = serveSession();
     const result = await materializeDirectGrant();
+    expect(openedStatement(patch)).toEqual({ v: 1, teamIds: [], accountIds: ['recipient'] });
     expect(result.retainedEnvelopeFallback).toBe(false);
     expect(openedByRecipient(result.input)).toEqual(sessionKey);
   });
@@ -196,6 +201,18 @@ describe('materializeSessionAccessGrantEnvelope Team share statement', () => {
   it('keeps the share working when the statement cannot be written', async () => {
     serveSession({ patchStatus: 403 });
     await expect(materializeTeamGrant()).resolves.toMatchObject({ input: teamGrant, retainedEnvelopeFallback: false });
+  });
+});
+
+describe('removed direct access', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('withdraws the person from the statement and keeps the Team', async () => {
+    const patch = serveSession({ metadata: encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1,
+      teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient'] } })) });
+    await updateSessionShareStatement({ token: 'token', credentials, serverHttpBaseUrl: homeUrl,
+      sessionId: 'shared-session', change: 'remove', subject: { kind: 'account', accountId: 'recipient' } });
+    expect(openedStatement(patch)).toEqual({ v: 1, teamIds: ['team-1'] });
   });
 });
 

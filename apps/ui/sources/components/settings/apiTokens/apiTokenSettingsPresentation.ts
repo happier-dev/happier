@@ -1,6 +1,6 @@
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
-import type { AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 
@@ -122,7 +122,8 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown, operatio
     if (error === 'network_error' || error === 'unreachable') {
         return 'settingsApiTokens.errors.offline';
     }
-    if (error === 'encryption-material-unavailable' || error === 'account-mode-mismatch') {
+    // This device can't prove the embed's new scope without the account's key.
+    if (error === EMBED_SESSION_BINDING_REQUIRED_ERROR || error === 'encryption-material-unavailable' || error === 'account-mode-mismatch') {
         return 'settingsApiTokens.errors.encryptionMaterialUnavailable';
     }
     return 'settingsApiTokens.errors.unavailable';

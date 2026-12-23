@@ -470,7 +470,7 @@ describe('Session key envelope due delivery', () => {
       recipientPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url'),
     };
     expect(SessionDataKeyEnvelopeDuePageV1Schema.safeParse({
-      items: [{ sessionId, recipient }],
+      items: [{ sessionId, recipient }], embeds: [],
       nextCursor,
     }).success).toBe(true);
     const invalidSessionId = ' ' + sessionId;
@@ -479,7 +479,7 @@ describe('Session key envelope due delivery', () => {
       afterSessionId: invalidSessionId,
     }))).toBeNull();
     expect(SessionDataKeyEnvelopeDuePageV1Schema.safeParse({
-      items: [{ sessionId: invalidSessionId, recipient }],
+      items: [{ sessionId: invalidSessionId, recipient }], embeds: [],
       nextCursor: null,
     }).success).toBe(false);
   });

@@ -1,12 +1,13 @@
 import { SessionTeamCredentialBindingRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { SessionInitialAccessEnvelopeHostError, materializeSessionInitialAccessCreateFields as materializeSessionInitialAccessCreateFieldsV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
-export { SessionInitialAccessEnvelopeHostError, addSessionInitialAccessTeamShareStatement } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
+export { SessionInitialAccessEnvelopeHostError, addSessionInitialAccessShareStatement } from '@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { shareStatementAdmitsAudienceAccountV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
@@ -46,27 +47,29 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
   if (!collective || params.sessionEncryptionMode === 'plain') return;
   params.signal?.throwIfAborted();
   const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: params.session });
-  const key = opened?.dataKey;
-  if (!key || key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
+  if (opened?.dataKey.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
   }
   const result = await runSessionRecipientEnvelopePass({
     sessionId: params.sessionId, token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.isScopeCurrent ? { isScopeCurrent: params.isScopeCurrent } : {}),
-    resolveSessionDataKey: () => key,
+    resolveSessionKey: () => opened,
   });
   if (result.status === 'scope_changed') throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed');
   return result;
 }
 
+type ServedSessionKey = NonNullable<Awaited<ReturnType<typeof openSessionDataEncryptionKeyForReseal>>>;
+
 /**
  * The CLI's one page → seal → commit pass over a Session's Home-owned audience.
- * The Home decides who is owed; the key is read only once a page holds real work.
+ * The Home decides who is owed; the key is read only once a page holds real work. The Session's
+ * own share statement decides who may receive it.
  */
 export async function runSessionRecipientEnvelopePass(params: Readonly<{
   sessionId: string;
-  resolveSessionDataKey: () => Uint8Array | null | Promise<Uint8Array | null>;
+  resolveSessionKey: () => ServedSessionKey | null | Promise<ServedSessionKey | null>;
   state?: 'owed';
   token: string;
   serverHttpBaseUrl: string;
@@ -74,7 +77,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
   isScopeCurrent?: () => boolean;
 }>): Promise<SessionDataKeyPreparationPassResult> {
   const url = `${params.serverHttpBaseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`;
-  let openedKey: Promise<Uint8Array | null> | null = null;
+  let openedKey: Promise<ServedSessionKey | null> | null = null;
   let home: Promise<string | null | undefined> | undefined;
   const options = {
     headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
@@ -98,7 +101,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
     },
     itemKey: item => item.recipientAccountId,
     prepareEntries: async items => {
-      const key = await (openedKey ??= Promise.resolve(params.resolveSessionDataKey()));
+      const key = await (openedKey ??= Promise.resolve(params.resolveSessionKey()));
       if (!key) return { entries: [], failedItemKeys: items.map(item => item.recipientAccountId) };
       const homeId = items.some(item => item.currentRecipient)
         ? await (home ??= fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl, signal: params.signal })
@@ -108,8 +111,12 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
       for (const item of items) {
         params.signal?.throwIfAborted();
         if (params.isScopeCurrent?.() === false) break;
+        if (!shareStatementAdmitsAudienceAccountV1(key.sharedMetadata.teamShareStatementV1, item.recipientAccountId)) {
+          failedItemKeys.push(item.recipientAccountId);
+          continue;
+        }
         const prepared = await sealSessionDataKeyEnvelopeItemV1({
-          item, sessionDataKey: key, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
+          item, sessionDataKey: key.dataKey, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
         });
         if (prepared.kind === 'prepared') entries.push(prepared.entry);
         else failedItemKeys.push(item.recipientAccountId);

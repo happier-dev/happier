@@ -122,6 +122,7 @@ function SessionShareAccessContent(props: Readonly<{
         scope: props.scope,
         sessionId: props.sessionId,
         metadataLayoutVersion: snapshot.session ? readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) : null,
+        shareStatement: snapshot.session?.metadata ? snapshot.session.metadata.teamShareStatementV1 ?? null : undefined,
     });
     const responsibleAccountId = useSessionListRowSelector(props.scope.serverId, props.sessionId, (row) => row?.responsibleAccountId);
     const setQuery = access.actions.setQuery;

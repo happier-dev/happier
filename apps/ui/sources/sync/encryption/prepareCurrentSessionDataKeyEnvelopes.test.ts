@@ -34,6 +34,8 @@ const SESSION_ID = 'session-1';
 /** The one Session DEK this manager already opened locally; every envelope must carry exactly it. */
 const SESSION_DATA_KEY = new Uint8Array(32).fill(7);
 
+const SHARED_WITH_TEAM = { v: 1 as const, teamIds: ['team-1'] };
+
 let scope: CurrentSessionPreparationScope;
 
 beforeEach(async () => {
@@ -174,7 +176,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee', scope, transport,
             reprepareRecipientAccountId: 'removed-account',
-            sessionDataKey: SESSION_DATA_KEY, isHostScopeCurrent: () => true,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM, isHostScopeCurrent: () => true,
         });
         expect(outcome).toMatchObject({ status: 'incomplete', preparedCount: 0 });
         expect(transport.patchPage).not.toHaveBeenCalled();
@@ -188,7 +190,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee', scope, transport,
             reprepareRecipientAccountId: 'account-a',
-            sessionDataKey: SESSION_DATA_KEY, isHostScopeCurrent: () => current,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM, isHostScopeCurrent: () => current,
         });
         expect(outcome).toMatchObject({ status: 'scope_changed', preparedCount: 1 });
     });
@@ -200,7 +202,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         ]);
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee', scope, transport,
-            sessionDataKey: SESSION_DATA_KEY, isHostScopeCurrent: () => true,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM, isHostScopeCurrent: () => true,
         });
         expect(transport.patchPage).not.toHaveBeenCalled();
         expect(outcome).toMatchObject({ status: 'incomplete', preparedCount: 0 });
@@ -217,7 +219,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
             onProgress,
         });
@@ -251,7 +253,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'plain',
             scope,
             transport,
-            sessionDataKey: null,
+            sessionDataKey: null, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -268,7 +270,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'plain',
             scope,
             transport,
-            sessionDataKey: null,
+            sessionDataKey: null, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => false,
         });
 
@@ -285,7 +287,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             scope,
             transport,
             // An Account-scoped fallback reader yields no standalone 32-byte Session key.
-            sessionDataKey: null,
+            sessionDataKey: null, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -302,7 +304,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: new Uint8Array(16).fill(7),
+            sessionDataKey: new Uint8Array(16).fill(7), shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -326,7 +328,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -356,7 +358,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -381,7 +383,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -402,7 +404,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
         });
 
@@ -422,7 +424,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => hostScopeCurrent,
             onProgress,
             // The Home/account switch lands between cooperative sealing chunks.
@@ -456,7 +458,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
             encryption,
             sealChunkSize: 1,
@@ -495,7 +497,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
             sessionEncryptionMode: 'e2ee',
             scope,
             transport,
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
             yieldBetweenChunks: async () => {},
         });
@@ -516,7 +518,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
         let yields = 0;
         const outcome = await prepareCurrentSessionDataKeyEnvelopes({
             sessionEncryptionMode: 'e2ee',
-            scope, transport, sessionDataKey: SESSION_DATA_KEY,
+            scope, transport, sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => true,
             sealChunkSize: 1,
             yieldBetweenChunks: async () => { yields += 1; },
@@ -535,7 +537,7 @@ describe('prepareCurrentSessionDataKeyEnvelopes', () => {
                 fetchPage: async () => { current = false; return { status: 'not_required' }; },
                 patchPage: async () => { throw new Error('unexpected PATCH'); },
             },
-            sessionDataKey: SESSION_DATA_KEY,
+            sessionDataKey: SESSION_DATA_KEY, shareStatement: SHARED_WITH_TEAM,
             isHostScopeCurrent: () => current,
         });
         expect(outcome.status).toBe('scope_changed');

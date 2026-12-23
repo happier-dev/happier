@@ -13,6 +13,7 @@ import type {
     EncryptionGenerationScopeAuthority,
     EncryptionScopeInput,
 } from './encryption';
+import { shareStatementAdmitsAudienceAccountV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 /**
@@ -24,7 +25,8 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
  * whereas history holds one recipient and fans out across Sessions.
  *
  * It owns no access decision. The audience, each recipient's key readiness, and stored envelope
- * state are resolved by their canonical owners and consumed here as a worklist. It performs no
+ * state are resolved by their canonical owners and consumed here as a worklist. A recipient
+ * the Session's own share statement doesn't admit is left out. It performs no
  * fallback: a recipient whose advertised binding does not verify is skipped as an exception, never
  * sealed to an unverified key.
  */
@@ -113,6 +115,8 @@ export type PrepareCurrentSessionParams = Readonly<{
      * Session key and must never be sealed to another Account.
      */
     sessionDataKey: Uint8Array | null;
+    /** From the shared metadata that proved `sessionDataKey`. */
+    shareStatement: ShareStatementV1 | null | undefined;
     /** Home/Account/Session authority captured by the host when the operation started. */
     isHostScopeCurrent: () => boolean;
     /**
@@ -221,7 +225,8 @@ export async function prepareCurrentSessionDataKeyEnvelopes(
         },
         itemKey: (item) => item.recipientAccountId,
         prepareEntries: async (items) => {
-            const failedItemKeys: string[] = [];
+            const shared = items.filter(item => shareStatementAdmitsAudienceAccountV1(params.shareStatement, item.recipientAccountId));
+            const failedItemKeys = items.filter(item => !shared.includes(item)).map(item => item.recipientAccountId);
             // Verification is asymmetric crypto too. Keep it in the same measured cooperative
             // chunk as sealing, including pages whose bindings all fail verification.
             const notePreparation = (item: SessionDataKeyEnvelopeItemV1, classified: PreparedSessionDataKeyEnvelopeItemV1) => {
@@ -242,7 +247,7 @@ export async function prepareCurrentSessionDataKeyEnvelopes(
                 ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
             };
             const homeId = resolvePortableServerIdentityForRoutingId(scope.session.serverId);
-            const prepared = await mapAsyncCryptoBatchWithYield(items, async item => notePreparation(item, await sealSessionDataKeyEnvelopeItemV1({
+            const prepared = await mapAsyncCryptoBatchWithYield(shared, async item => notePreparation(item, await sealSessionDataKeyEnvelopeItemV1({
                     item, sessionDataKey, homeId: homeId ?? undefined, randomBytes: getRandomBytes,
                 })), { ...batchOptions, isCurrent: isScopeCurrent });
             const entries = prepared.filter((entry) => entry !== null);

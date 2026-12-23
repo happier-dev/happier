@@ -23,8 +23,9 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
         const row=readSessionListRowForServerId(state.sessionListRowsByServerId,props.scope.serverId,props.sessionId);
         return row?readSessionMetadataLayoutVersion(row.metadataLayoutVersion):null;
     }, rowScope);
-    const controller=useLiveSessionAccessEditorController({scope:props.scope,sessionId:props.sessionId,metadataLayoutVersion});
     const session = useSessionViewShellSession(props.sessionId, props.scope.serverId);
+    const controller=useLiveSessionAccessEditorController({scope:props.scope,sessionId:props.sessionId,metadataLayoutVersion,
+        shareStatement:session?.metadata?session.metadata.teamShareStatementV1??null:undefined});
     return <SessionAccessEditor {...controller} presentation={props.presentation} onRequestClose={props.onRequestClose}
         templateSource={session ? { session, serverId: props.scope.serverId } : undefined}
         onOpenFullSurface={props.onOpenFullSurface} linkPath={buildScopedSessionRouteHref({sessionId:props.sessionId})} testID={props.testID}/>;

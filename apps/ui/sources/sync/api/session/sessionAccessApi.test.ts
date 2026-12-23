@@ -743,7 +743,7 @@ describe('Session access exact Account transport', () => {
         ['session.access.grant.set', { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false },
             { changed: true, grant: { subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false, requiredByTeamPolicy: false } }],
         ['session.access.context.set', { primaryTeamId: 'team-1' }, { changed: true, primaryTeamId: 'team-1' }],
-    ] as const)('seals the Team share statement with the Session key before %s reaches the Home', async (actionId, input, result) => {
+    ] as const)('seals the share statement with the Session key before %s reaches the Home', async (actionId, input, result) => {
         // The app entry registers this runtime; the tuple owner under it stays real.
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
@@ -785,6 +785,49 @@ describe('Session access exact Account transport', () => {
         const opened = await cipher.decrypt(sealedShared.map(sealed => decodeBase64(sealed, 'base64')));
         expect(opened.filter(metadata => metadata?.teamShareStatementV1)).toEqual([expect.objectContaining({
             teamShareStatementV1: { v: 1, teamIds: ['team-1'] } })]);
+    }, 180_000);
+
+    it('withdraws a person from the share statement after their access is removed', async () => {
+        await import('@/sync/syncEngine');
+        const env = await setup({ accountEncryption: 'e2ee' });
+        const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
+        const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
+        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const sessionDataKey = new Uint8Array(32).fill(15);
+        const cipher = new AES256Encryption(sessionDataKey);
+        const metadata = encodeBase64((await cipher.encrypt([{ v: 1,
+            teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['recipient', 'other'] } }]))[0]!, 'base64');
+        const writes: string[] = [];
+        let sealed = '';
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            const method = init?.method ?? 'GET';
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v2/sessions/same' && method === 'PATCH') {
+                writes.push('statement');
+                sealed = (JSON.parse(String(init?.body)) as { sharedMetadata: { ciphertext: string } }).sharedMetadata.ciphertext;
+                return Response.json({ success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 } });
+            }
+            if (path === '/v2/sessions/same') return Response.json({ session: {
+                id: 'same', createdAt: 1, updatedAt: 2, seq: 3, active: true, activeAt: 2,
+                encryptionMode: 'e2ee', dataEncryptionKey: encryptDataKeyForRecipientV0(sessionDataKey, encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64')),
+                metadataLayoutVersion: 1, metadataVersion: 1, metadata, ownerMetadata: env.ownerMetadata,
+                agentStateVersion: 1, agentState: null, share: null,
+            } });
+            if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
+            if (path === '/v2/sessions/access-grants/remove') {
+                writes.push('remove');
+                return Response.json({ changed: true, subject: { kind: 'account', accountId: 'recipient' } });
+            }
+            throw new Error(`Unexpected path ${path}`);
+        });
+        await executeSessionAccessHttpAction({
+            scope: { serverId: env.target.id, accountId: 'target-account' }, availability: 'available',
+            actionId: 'session.access.grant.remove', input: { sessionId: 'same', subject: { kind: 'account', accountId: 'recipient' } },
+        });
+        expect(writes).toEqual(['remove', 'statement']);
+        expect((await cipher.decrypt([decodeBase64(sealed, 'base64')]))[0])
+            .toMatchObject({ teamShareStatementV1: { v: 1, teamIds: ['team-1'], accountIds: ['other'] } });
     }, 180_000);
 
     it('does not bless a Session snapshot fetched across an Account encryption generation change', async () => {

@@ -1,6 +1,6 @@
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
-import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { FastifyRequest } from 'fastify';
@@ -50,6 +50,7 @@ function serializeApiTokenSummary(token: ApiTokenSummary) {
         parentTokenId: token.parentTokenId,
         activeChildCount: token.activeChildCount,
         embedConfig: token.embedConfig,
+        ...(token.embedSessionRecipient ? { embedSessionRecipient: token.embedSessionRecipient } : {}),
     };
 }
 
@@ -153,6 +154,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     || error.code === "api_token_encryption_not_ready"
                     || error.code === "credential_authentication_evidence_limit"
                     || error.code === "credential_authentication_evidence_unavailable"
+                    || error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR
                 )) {
                     return await reply.code(409).send({ error: error.code });
                 }
@@ -324,7 +326,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return reply.code(403).send({ error: error.code });
             }
             if (error instanceof ApiTokenOperationError && (error.code === "credential_authentication_evidence_unavailable"
-                || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable")) {
+                || error.code === "credential_authentication_evidence_limit" || error.code === "api_token_encryption_unavailable"
+                || error.code === EMBED_SESSION_BINDING_REQUIRED_ERROR)) {
                 return reply.code(409).send({ error: error.code });
             }
             throw error;

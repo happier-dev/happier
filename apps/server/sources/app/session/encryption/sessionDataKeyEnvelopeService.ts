@@ -368,6 +368,7 @@ type EmbedEnvelopeCandidate = Readonly<{
     sessionId: string;
     embedTokenId: string;
     recipientPublicKey: string;
+    binding: string;
     grant: ApiTokenGrantV1;
 }>;
 
@@ -447,7 +448,7 @@ async function readDirectEnvelopeDuePageInTx(
             currentRecipient: projectSessionCurrentRecipient(grant.current),
         } });
     }
-    return { items, nextCursor };
+    return { items, embeds: [], nextCursor };
 }
 
 async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyEnvelopeDueInput & Readonly<{
@@ -513,7 +514,7 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
     const cursor = input.query.cursor ? decodeSessionEmbedEnvelopeDueCursorV1(input.query.cursor) : null;
     const snapshot = await captureReadSnapshot(async tx => {
         const direct: SessionDataKeyEnvelopeDuePageV1 = cursor
-            ? { items: [], nextCursor: null }
+            ? { items: [], embeds: [], nextCursor: null }
             : await readDirectEnvelopeDuePageInTx(tx, input);
         if (direct.nextCursor) return { direct, embeds: null };
         const embeds = await readEmbedEnvelopeDueCandidatesInTx(tx, {
@@ -527,12 +528,14 @@ export async function readSessionDataKeyEnvelopeDuePage(input: SessionDataKeyEnv
         ? [candidate.sessionId] : []))];
     const machines = machineScoped.length ? await input.resolveCurrentSessionMachines?.(machineScoped) : undefined;
     const items: SessionDataKeyEnvelopeDuePageV1['items'] = [...snapshot.direct.items];
-    for (const { sessionId, embedTokenId, recipientPublicKey, grant } of candidates) {
+    const embeds = new Map<string, SessionDataKeyEnvelopeDuePageV1['embeds'][number]>();
+    for (const { sessionId, embedTokenId, recipientPublicKey, binding, grant } of candidates) {
         if (admitsEmbedEnvelopeDelivery(grant, sessionId, machines?.get(sessionId))) {
             items.push({ sessionId, recipient: { kind: 'embed', embedTokenId, recipientPublicKey } });
+            embeds.set(embedTokenId, { embedTokenId, recipientPublicKey, binding, targets: grant.targets });
         }
     }
-    return { items, nextCursor };
+    return { items, embeds: [...embeds.values()], nextCursor };
 }
 
 export async function readSessionDataKeyEnvelopePage(input: Readonly<{

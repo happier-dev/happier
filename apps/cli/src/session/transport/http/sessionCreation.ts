@@ -27,7 +27,7 @@ import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '
 import { encodeBase64 } from '@/api/encryption';
 import { createSessionContentRootUpgradePendingError, resolveSessionBirthEncryption, resolveSessionLaunchInstallation } from '@/api/session/rotatedSessionBirth';
 import { buildSessionMetadataEnvelopeCreateFields, SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import { addSessionInitialAccessTeamShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
+import { addSessionInitialAccessShareStatement, buildSessionInitialAccessCreateFields, materializeSessionInitialAccessCreateFields, prepareSessionInitialAccessDataKeyEnvelopes, readSessionTeamCredentialBindingRejectedError, readSessionTeamCredentialBindingUpdateRequiredError, readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -224,7 +224,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   } = encryptionModeResolution;
 
   const initialAccessFields = buildSessionInitialAccessCreateFields(params, serverFeaturesSnapshot);
-  const creationMetadata = addSessionInitialAccessTeamShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
+  const creationMetadata = addSessionInitialAccessShareStatement(params.metadata, initialAccessFields, desiredSessionEncryptionMode);
   const birthServerId = configuration.activeServerId;
   const { format, credentials } = await resolveSessionBirthEncryption({
     credentials: params.credentials, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,

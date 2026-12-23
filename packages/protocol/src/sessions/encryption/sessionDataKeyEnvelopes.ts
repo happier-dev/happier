@@ -24,6 +24,7 @@ import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/conte
 import { ResourceCurrentAccountRecipientV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { SessionIdSchema, SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { EmbedSessionRecipientBindingV1Schema, EmbedSessionTargetsV1Schema } from '../../embed/embedSessionRecipientBindingV1.js';
 import { ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from '../../auth/accountApiTokenCredentialV1.js';
 
 /**
@@ -319,6 +320,12 @@ export const SessionDataKeyEnvelopeDuePageV1Schema = lazyZodSchema(() => z.stric
     sessionId: asProtocolZod(SessionIdSchema),
     recipient: SessionDataKeyEnvelopeDueRecipientV1Schema,
   })).check(z.maxLength(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1)),
+  /** What the Home stores about each Embed in `items`; the owner's client proves it before sealing. */
+  embeds: z.array(z.strictObject({
+    ...SessionEmbedRecipientV1Schema.shape,
+    binding: EmbedSessionRecipientBindingV1Schema,
+    targets: EmbedSessionTargetsV1Schema,
+  })),
   nextCursor: z.nullable(SessionDataKeyEnvelopeDueCursorV1Schema),
 }));
 export type SessionDataKeyEnvelopeDuePageV1 = Readonly<z.infer<typeof SessionDataKeyEnvelopeDuePageV1Schema>>;

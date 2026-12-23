@@ -1,102 +1,274 @@
-import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { createApiTokenEmbedSessionRecipientV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
+import {
+    createSessionEmbedRecipientContextV1,
+    PatchSessionDataKeyEnvelopeRequestV1Schema,
+    SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1,
+} from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { expect, it } from 'vitest';
 
 import { DEFAULT_EMBED_DRAFT } from '@/components/settings/embeds/embedDraft';
-import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 
-import { ACCOUNT_TOKEN, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
+import { ACCOUNT_ID, ACCOUNT_TOKEN, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
 
-// The Home names every recipient on its due list. Until the App can prove a person chose them, it sends no key by itself.
-it('sends no Session key by itself when the Home lists a private Session for a recipient', async () => {
-    const { updateCurrentAccountApiToken } = await import('./api/account/apiTokens');
+const NOTHING_DUE = { items: [], embeds: [], nextCursor: null };
+
+/** A signed, sealable person. */
+async function createReadyPerson(homeId: string, accountId: string): Promise<ResourceCurrentAccountRecipientV1> {
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId, accountId,
+        recoverySecret: new Uint8Array(32).fill(91), randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
+    return { recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, signedXWingRecipient };
+}
+
+it('resumes after retention recovery while one due read is pending and preserves a later reconnect', async () => {
+    const observed: string[] = [];
+    const releaseRecoveryDue = createDeferred<void>();
+    let changesFloor = 0;
+    let holdRecoveryDue = false;
+    await restoreTestAccount({
+        accountMode: 'e2ee',
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(71), 'base64url') },
+        connectedSocket: true,
+        physicalRequest: (url, init) => {
+            const request = new URL(url);
+            if (request.pathname === '/v2/sessions/data-key/envelopes/due') {
+                observed.push('due');
+                const ready = holdRecoveryDue ? releaseRecoveryDue.promise : Promise.resolve();
+                return waitForNetworkResponseForTests(ready.then(() => jsonResponse(NOTHING_DUE)), init?.signal);
+            }
+            if (request.pathname === '/v2/cursor') {
+                return Promise.resolve(jsonResponse({ cursor: changesFloor, changesFloor }));
+            }
+            if (request.pathname === '/v2/changes') {
+                if (Number(request.searchParams.get('after')) < changesFloor) {
+                    observed.push('expired');
+                    return Promise.resolve(Response.json({ error: 'cursor-gone', currentCursor: changesFloor }, { status: 410 }));
+                }
+                return Promise.resolve(jsonResponse({ changes: [], nextCursor: changesFloor }));
+            }
+            return undefined;
+        },
+    });
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    const runtime = syncRuntime;
+    await runtime.resumeSync('changes-catch-up');
+    await waitForHomeGovernance(() => expect(observed).toEqual(['due']));
+
+    changesFloor = 5;
+    holdRecoveryDue = true;
+    const recovered = Promise.all([runtime.resumeSync('changes-catch-up'), runtime.resumeSync('socket-reconnect')]);
+    void recovered.catch(() => {});
+    try {
+        await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'expired', 'due']));
+        await recovered;
+        await runtime.resumeSync('changes-catch-up');
+        expect(observed).toEqual(['due', 'expired', 'due']);
+        // This reconnect completes after recovery, while its earlier worklist is still outstanding.
+        await runtime.resumeSync('socket-reconnect');
+        expect(observed).toEqual(['due', 'expired', 'due']);
+    } finally {
+        holdRecoveryDue = false;
+        releaseRecoveryDue.resolve();
+    }
+
+    await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'expired', 'due', 'due']));
+});
+
+it('reads the due list once on a start with nothing to catch up on, and again after that read fails', async () => {
+    let failing = true;
+    let reads = 0;
+    await restoreTestAccount({
+        accountMode: 'e2ee',
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(72), 'base64url') },
+        connectedSocket: true,
+        physicalRequest: url => {
+            if (new URL(url).pathname !== SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) return undefined;
+            reads += 1;
+            return Promise.resolve(failing ? Response.json({ error: 'internal' }, { status: 500 }) : jsonResponse(NOTHING_DUE));
+        },
+    });
+    // Nothing in this test asks for a catch-up before the first read.
+    await waitForHomeGovernance(() => expect(reads).toBe(1));
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    failing = false;
+    await waitForHomeGovernance(async () => {
+        await syncRuntime!.resumeSync('changes-catch-up');
+        expect(reads).toBe(2);
+    });
+    await syncRuntime.resumeSync('changes-catch-up');
+    expect(reads).toBe(2);
+});
+
+it('delivers only to the Embed key and Sessions the owner proved', async () => {
     const { Encryption } = await import('./encryption/encryption');
     const serverIdentityId = 'srv_embed_due_fixture';
-    const embedTokenId = '73493223-0cea-4f4b-b70e-0725b2b42532';
-    const sessionId = 'current-embed-session';
-    const config = DEFAULT_EMBED_DRAFT.config;
-    const grant = buildEmbedParentGrantV1({ ...DEFAULT_EMBED_DRAFT.access,
-        sites: ['https://embed.example'], targets: { sessions: [sessionId], machines: [] },
-    }, config);
-    const apiToken = {
-        tokenId: embedTokenId, grant, label: { content: { t: 'plain', v: 'Example embed' }, recipientEnvelope: null },
-        embedConfig: config, displayPrefix: 'hap_v1_73493223', createdAt: '2026-12-20T12:00:00.000Z',
-        lastUsedAt: null, expiresAt: null, parentTokenId: null, activeChildCount: 0,
-        hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
-    };
     const secret = new Uint8Array(32).fill(81);
-    const sessionDataKey = new Uint8Array(32).fill(82);
-    const embedRecipient = await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(83));
-    try {
-        const writer = await Encryption.create(secret);
-        await writer.initializeSessions(new Map([[sessionId, sessionDataKey]]));
-        const content = writer.getSessionEncryption(sessionId)!;
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+    const writer = await Encryption.create(secret);
+    const createSession = async (sessionId: string, fill: number, machineId: string | null, statement?: ShareStatementV1) => {
+        const dataKey = new Uint8Array(32).fill(fill);
+        await writer.initializeSessions(new Map([[sessionId, dataKey]]));
         const detail = V2SessionByIdResponseSchema.parse({ session: {
             ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
             encryptionMode: 'e2ee', metadataLayoutVersion: 1, agentState: null,
-            metadata: await content.encryptRaw({ v: 1 }),
+            metadata: await writer.getSessionEncryption(sessionId)!.encryptRaw({ v: 1, ...(statement ? { teamShareStatementV1: statement } : {}) }),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                ownerMetadata: { v: 1 },
-                material: { type: 'legacy', secret },
-                randomBytes: length => new Uint8Array(length).fill(85),
+                ownerMetadata: { v: 1, ...(machineId ? { workspace: { machineId } } : {}) },
+                material: { type: 'legacy', secret }, randomBytes,
             }),
-            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(sessionDataKey, { suite: 'self', purpose: 'session' })),
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
         } });
-        const recipient = {
-            kind: 'embed', embedTokenId, recipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'),
-        } as const;
-        let changesFloor = 0;
-        const dueReads: number[] = [];
-        const deliveries: unknown[] = [];
-        await restoreTestAccount({
-            serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
-            credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
-            physicalRequest: (url, init) => {
-                const request = new URL(url);
-                if (request.pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) {
-                    dueReads.push(changesFloor);
-                    return Promise.resolve(jsonResponse({ items: [{ sessionId, recipient }], nextCursor: null }));
-                }
-                if (request.pathname === '/v2/cursor') {
-                    return Promise.resolve(jsonResponse({ cursor: changesFloor, changesFloor }));
-                }
-                if (request.pathname === '/v2/changes') {
-                    if (Number(request.searchParams.get('after')) < changesFloor) {
-                        return Promise.resolve(Response.json({ error: 'cursor-gone', currentCursor: changesFloor }, { status: 410 }));
-                    }
-                    return Promise.resolve(jsonResponse({ changes: [], nextCursor: changesFloor }));
-                }
-                if (request.pathname === `/v2/sessions/${sessionId}/data-key/envelopes` && init?.method === 'PATCH') {
-                    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${ACCOUNT_TOKEN}`);
-                    deliveries.push(JSON.parse(String(init.body)));
-                    return Promise.resolve(jsonResponse({ appliedCount: 1 }));
-                }
-                if (request.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 && init?.method === 'POST') {
-                    return Promise.resolve(jsonResponse({ apiToken }));
-                }
-                return undefined;
-            },
-            runtimeRequest: path => path === `/v2/sessions/${sessionId}` ? jsonResponse(detail) : undefined,
-        });
-        if (!syncRuntime) throw new Error('Expected restored Sync');
-        await syncRuntime.resumeSync('changes-catch-up');
-        changesFloor = 5;
-        await syncRuntime.resumeSync('socket-reconnect');
-        await expect(updateCurrentAccountApiToken({ tokenId: embedTokenId, grant })).resolves.toEqual({ apiToken });
-        await flushHookEffects({ cycles: 20, turns: 5 });
-        expect.soft(deliveries).toEqual([]);
-        expect(dueReads).toEqual([]);
-    } finally {
-        embedRecipient.secretKey.fill(0);
-        secret.fill(0);
-        sessionDataKey.fill(0);
+        return { dataKey, detail };
+    };
+    const person = await createReadyPerson(serverIdentityId, 'person');
+    const sessions = new Map([
+        ['chosen', await createSession('chosen', 11, null)],
+        ['on-chosen-machine', await createSession('on-chosen-machine', 12, 'laptop')],
+        ['private', await createSession('private', 13, 'desktop')],
+        // Until the owner decides about unattended delivery to people, even a named person waits for a share.
+        ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', { v: 1, teamIds: [], accountIds: ['person'] })],
+    ]);
+    const targets = { sessions: ['chosen'], machines: ['laptop'] };
+    const createEmbed = async (embedTokenId: string, fill: number) => {
+        const recipient = await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(fill));
+        return { recipient, embedTokenId, recipientPublicKey: encodeBase64(recipient.publicKey, 'base64url') };
+    };
+    const owned = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42532', 83);
+    const unproven = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42533', 84);
+    const widened = await createEmbed('73493223-0cea-4f4b-b70e-0725b2b42534', 85);
+    const prove = (embed: typeof owned) => sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes, target: {
+        homeId: serverIdentityId, accountId: ACCOUNT_ID, embedTokenId: embed.embedTokenId, recipientPublicKey: embed.recipientPublicKey, targets } });
+    const listEmbed = (embed: typeof owned, binding: string, listedTargets: typeof targets | null) =>
+        ({ embedTokenId: embed.embedTokenId, recipientPublicKey: embed.recipientPublicKey, binding, targets: listedTargets });
+    const due = (sessionId: string, { embedTokenId, recipientPublicKey }: typeof owned) =>
+        ({ sessionId, recipient: { kind: 'embed', embedTokenId, recipientPublicKey } });
+    const page = {
+        items: [
+            due('chosen', owned),
+            due('on-chosen-machine', owned),
+            due('private', owned),
+            // A key the binding doesn't cover, under the owner's Embed ID and under another one.
+            due('chosen', { ...owned, recipientPublicKey: unproven.recipientPublicKey }),
+            due('chosen', unproven),
+            // A real key and proof, listed with other targets than the proven ones.
+            due('private', widened),
+            ...['private', 'shared-with-person'].map(sessionId => ({ sessionId, recipient: { kind: 'account', directGrantId: `grant-${sessionId}`,
+                accountId: 'person', currentRecipient: person } })),
+        ],
+        embeds: [listEmbed(owned, prove(owned), targets), listEmbed(unproven, prove(owned), targets), listEmbed(widened, prove(widened), null)],
+        nextCursor: null,
+    };
+    const deliveries: Array<Readonly<{ sessionId: string; body: unknown }>> = [];
+    let started = false;
+    await restoreTestAccount({
+        serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
+        physicalRequest: (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) return Promise.resolve(jsonResponse(started ? page : NOTHING_DUE));
+            const delivered = /^\/v2\/sessions\/([^/]+)\/data-key\/envelopes$/u.exec(pathname);
+            if (delivered && init?.method === 'PATCH') {
+                deliveries.push({ sessionId: delivered[1]!, body: JSON.parse(String(init.body)) });
+                return Promise.resolve(jsonResponse({ appliedCount: 1 }));
+            }
+            return undefined;
+        },
+        runtimeRequest: path => {
+            const session = sessions.get(path.slice('/v2/sessions/'.length));
+            return session ? jsonResponse(session.detail) : undefined;
+        },
+    });
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    await syncRuntime.resumeSync('changes-catch-up');
+    started = true;
+    await syncRuntime.resumeSync('socket-reconnect');
+    await waitForHomeGovernance(() => expect(deliveries.length).toBeGreaterThanOrEqual(2));
+    await flushHookEffects({ cycles: 20, turns: 5 });
+    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'on-chosen-machine']);
+    const kem = await loadXWingDraft11();
+    for (const { sessionId, body } of deliveries) {
+        const delivery = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(body);
+        expect(delivery.delivery).toEqual({ kind: 'embed', embedTokenId: owned.embedTokenId, recipientPublicKey: owned.recipientPublicKey });
+        if (!('encryptedDataKey' in delivery)) throw new Error('Expected exact Embed recipient material');
+        expect(openEncryptedDataKeyEnvelopeV1({
+            envelope: decodeBase64(delivery.encryptedDataKey), purpose: 'session', recipient: owned.recipient, kem,
+            context: createSessionEmbedRecipientContextV1({ serverIdentityId, accountId: ACCOUNT_ID, sessionId, tokenId: owned.embedTokenId }),
+        })).toEqual(sessions.get(sessionId)!.dataKey);
     }
+});
+
+it('renews the proof for a changed Embed scope, then runs the due pass without waiting for a reconnect', async () => {
+    const { updateCurrentAccountApiToken } = await import('./api/account/apiTokens');
+    const serverIdentityId = 'srv_embed_scope_fixture';
+    const tokenId = '8746a868-aaa3-4f91-bb19-ebf18fa36391';
+    const secret = new Uint8Array(32).fill(84);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const config = DEFAULT_EMBED_DRAFT.config;
+    const buildGrant = (sessionId: string) => buildEmbedParentGrantV1({ ...DEFAULT_EMBED_DRAFT.access,
+        sites: ['https://embed.example'], targets: { sessions: [sessionId], machines: [] },
+    }, config);
+    const storedGrant = buildGrant('previous-session');
+    const grant = buildGrant('selected-session');
+    const publicKey = encodeBase64((await createApiTokenEmbedSessionRecipientV1(new Uint8Array(32).fill(86))).publicKey, 'base64url');
+    const provenFor = (targets: typeof grant.targets) => ({ homeId: serverIdentityId, accountId: ACCOUNT_ID, embedTokenId: tokenId,
+        recipientPublicKey: publicKey, targets });
+    let stored = { grant: storedGrant, binding: sealEmbedSessionRecipientBindingV1({ target: provenFor(storedGrant.targets), contentRoot,
+        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) }) };
+    const readToken = () => ({
+        tokenId, grant: stored.grant, label: { content: { t: 'plain', v: 'Example embed' }, recipientEnvelope: null },
+        embedConfig: config, displayPrefix: 'hap_v1_8746a868', createdAt: '2026-12-20T12:00:00.000Z',
+        lastUsedAt: null, expiresAt: null, parentTokenId: null, activeChildCount: 0,
+        hasEncryptionAccess: true, hasUnattendedTeamAccess: false, embedSessionRecipient: { publicKey, binding: stored.binding },
+    });
+    const observed: string[] = [];
+    await restoreTestAccount({
+        serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
+        credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
+        physicalRequest: (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) {
+                observed.push('due');
+                return Promise.resolve(jsonResponse(NOTHING_DUE));
+            }
+            if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return Promise.resolve(jsonResponse({ tokens: [readToken()] }));
+            if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as { grant: typeof grant; embedSessionRecipientBinding?: string };
+                // The Home refuses new targets without a new proof.
+                if (body.embedSessionRecipientBinding === undefined) {
+                    observed.push('refused');
+                    return Promise.resolve(Response.json({ error: 'embed_session_binding_required' }, { status: 409 }));
+                }
+                observed.push('saved');
+                stored = { grant: body.grant, binding: body.embedSessionRecipientBinding };
+                return Promise.resolve(jsonResponse({ apiToken: readToken() }));
+            }
+            return undefined;
+        },
+    });
+    if (!syncRuntime) throw new Error('Expected restored Sync');
+    await syncRuntime.resumeSync('changes-catch-up');
+    await waitForHomeGovernance(() => expect(observed).toEqual(['due']));
+
+    await expect(updateCurrentAccountApiToken({ tokenId, grant })).resolves.toMatchObject({ apiToken: { tokenId, grant } });
+    expect(verifyEmbedSessionRecipientBindingV1({ binding: stored.binding, expected: provenFor(grant.targets), contentRoot })).toBe(true);
+    await waitForHomeGovernance(() => expect(observed).toEqual(['due', 'refused', 'saved', 'due']));
 });

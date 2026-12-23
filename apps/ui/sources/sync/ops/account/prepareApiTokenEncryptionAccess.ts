@@ -2,6 +2,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createApiTokenEmbedSessionRecipientV1, openApiTokenEncryptionAccessV1, openApiTokenEncryptionAccessV2, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { sealEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountApiTokenEncryptionAccess } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -32,7 +33,8 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     accountId: string;
     tokenId: string;
     restricted?: boolean;
-    embed?: boolean;
+    /** A new Embed's targets; its key is made and proven for exactly these. */
+    embed?: Readonly<{ targets: EmbedSessionTargetsV1 }>;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array }>> {
     if (params.currentness.mode !== 'e2ee'
@@ -99,8 +101,14 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
             if (params.embed) {
                 const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
                 try {
-                    encryptionAccess = { ...encryptionAccess,
-                        embedSessionRecipientPublicKey: encodeBase64(recipient.publicKey, 'base64url') };
+                    // Without the content root nobody could prove this key later, so no Embed is made here.
+                    contentRoot = await encryption.copyCurrentAccountContentRoot();
+                    if (!contentRoot) throw new Error('api_token_encryption_not_ready');
+                    const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+                    encryptionAccess = { ...encryptionAccess, embedSessionRecipientPublicKey: recipientPublicKey,
+                        embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot, randomBytes: getRandomBytes,
+                            target: { homeId: params.serverIdentityId, accountId: params.accountId, embedTokenId: params.tokenId,
+                                recipientPublicKey, targets: params.embed.targets } }) };
                 } finally { recipient.secretKey.fill(0); }
             }
             const opened = openApiTokenEncryptionAccessV1({ context, wrappingSecret, encryptionAccess });

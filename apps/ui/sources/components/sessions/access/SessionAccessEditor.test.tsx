@@ -489,6 +489,21 @@ describe('SessionAccessEditor', () => {
         expect(intent.toggleAllRecipients).toHaveBeenCalledTimes(1);
     });
 
+    it('offers the share on the row of a person the Session was never shared with, and only there', async () => {
+        const intent = actions();
+        const screen = await renderScreen(<SessionAccessEditor model={model({ grants: [team], encryption: {
+            statusKey: 'needs_attention', summaryLabel: '2 pending', accessibilityLabel: 'Encrypted access: 2 pending',
+            actionLabel: 'Prepare now', showAllLabel: 'Show all people', recipientsView: 'exceptions',
+            recipients: { rows: [
+                { recipientAccountId: 'bo', state: 'not_shared', label: 'Bo', stateLabel: 'Waiting for you to share', accessibilityLabel: 'Bo: Waiting for you to share', actionLabel: 'Share with Bo' },
+                { recipientAccountId: 'cy', state: 'pending', label: 'Cy', stateLabel: 'Encrypted access pending', accessibilityLabel: 'Cy: Encrypted access pending', actionLabel: 'Prepare now' },
+            ], hasMore: false, loading: false },
+        } })} actions={intent} presentation="full" />);
+        expect(screen.findByTestId('session-access-recipient-cy')).toBeNull();
+        await screen.pressByTestIdAsync('session-access-reprepare-bo');
+        expect(intent.prepareAccess).toHaveBeenCalledWith('bo');
+    });
+
     it.each([
         { audience: 'a Team recipient with no direct grant', grants: [team], hasMore: false, directGrant: false },
         { audience: 'a partial recipient page', grants: [alice], hasMore: true, directGrant: true },

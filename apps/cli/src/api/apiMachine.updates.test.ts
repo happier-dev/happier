@@ -904,6 +904,9 @@ describe('ApiMachineClient updates', () => {
       transferredKey: otherResourceKey, metadataLayoutVersion: 1, metadata: sealedTo(sessionKey, { v: 1 }) })],
     ['a Session no key holder shared with a Team', sessionKey => ({
       transferredKey: sessionKey, metadataLayoutVersion: 1, metadata: sealedTo(sessionKey, { v: 1 }) })],
+    ['a Session shared with one person only', sessionKey => ({
+      transferredKey: sessionKey, metadataLayoutVersion: 1,
+      metadata: sealedTo(sessionKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['someone-else'] } }) })],
   ])('leaves recipients pending and seals nothing when the Home serves %s as the Session key', async (_case, serveSessionRow) => {
     const { delivered, patch } = await runShareWakePass(serveSessionRow);
     expect(patch).not.toHaveBeenCalled();

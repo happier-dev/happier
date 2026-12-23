@@ -46,11 +46,11 @@ describe("Session envelope due storage", () => {
         const readDue = (actorAccountId: string) => readSessionDataKeyEnvelopeDuePage({
             actorAccountId, query: { limit: 10 }, authentication: createPresentUserSessionAccessAuthentication(),
         });
-        expect(await readDue(owner.accountId)).toEqual({ nextCursor: null, items: [{ sessionId: session.id,
+        expect(await readDue(owner.accountId)).toEqual({ nextCursor: null, embeds: [], items: [{ sessionId: session.id,
             recipient: expect.objectContaining({ kind: "account", directGrantId: grant.id, accountId: recipient.accountId }) }] });
-        expect(await readDue(recipient.accountId)).toEqual({ items: [], nextCursor: null });
+        expect(await readDue(recipient.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
         await db.sessionGrant.delete({ where: { id: grant.id } });
-        expect(await readDue(owner.accountId)).toEqual({ items: [], nextCursor: null });
+        expect(await readDue(owner.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
     });
 
     it("stores an Embed envelope with or without a key and removes it with its parent key or Session", async () => {

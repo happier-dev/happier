@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PrincipalRefV1} from '@happier-dev/protocol/teams/principal';
+import { shareStatementAdmitsAudienceAccountV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import type { SessionGrantMutationV1 } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import type {
     RemoveSessionAccessGrantResponseV1,
@@ -57,6 +58,8 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     sessionId: string;
     /** The Session's persisted metadata layout as the host's projection knows it; absent when unknown. */
     metadataLayoutVersion?: number | null;
+    /** Whom the opened Session says it was shared with; absent when this device hasn't opened it. */
+    shareStatement?: ShareStatementV1 | null;
     /** The card needs grants; recipient and directory details need an open Share panel. */
     detailsDemanded?: boolean;
 }>): SessionAccessEditorController {
@@ -776,21 +779,25 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         [current.snapshot],
     );
     const visibleRecipientAccountIds=React.useMemo(
-        ()=>current.recipients.rows.map((row)=>row.recipientAccountId),
-        [current.recipients.rows],
+        ()=>current.recipients.rows
+            // The folded list still shows, and asks by name about, people who need a share.
+            .filter((row)=>current.recipients.view==='all'||(input.shareStatement!==undefined&&row.envelopeState!=='prepared'
+                &&!shareStatementAdmitsAudienceAccountV1(input.shareStatement,row.recipientAccountId)))
+            .map((row)=>row.recipientAccountId),
+        [current.recipients.rows,current.recipients.view,input.shareStatement],
     );
     const teamRecipientLabelFor=useSessionAccessTeamRecipientLabels({
         scope:input.scope,teamIds:sessionTeamIds,visibleRecipientAccountIds,
         isAlreadyNamed:(accountId)=>grantedDisplayNameForAccount(accountId)!==undefined,
         enabled:detailsDemanded&&availability==='available'&&current.snapshot?.effectiveAccess.capabilities.manageAccess===true
-            &&current.recipients.view==='all',
+            &&visibleRecipientAccountIds.length>0,
     });
     const displayNameForAccount=React.useCallback(
         (accountId:string)=>grantedDisplayNameForAccount(accountId)??teamRecipientLabelFor(accountId),
         [grantedDisplayNameForAccount,teamRecipientLabelFor],
     );
     const encryption=projectSessionAccessEncryptionSection({
-        preparation:current.preparation,recipients:current.recipients,displayNameForAccount,
+        preparation:current.preparation,recipients:current.recipients,displayNameForAccount,shareStatement:input.shareStatement,
     });
     const contextArchived = admittedCandidateContext?.context?.archived === true;
     const currentContextPolicyTeam = current.snapshot?.primaryTeamId && !contextArchived

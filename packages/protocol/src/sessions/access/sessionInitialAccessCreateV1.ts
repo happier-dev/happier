@@ -1,5 +1,6 @@
 import { sealPreparedSessionGrantRecipientV1, SessionRecipientEnvelopeBindingError } from './sessionRecipientEnvelopeBindingV1.js';
-import { addSessionTeamsToShareStatementV1 } from '../metadata/sessionMetadataSchemasV1.js';
+import { addSessionShareRecipientsV1 } from '../metadata/sessionMetadataSchemasV1.js';
+import { readShareStatementRecipientV1 } from '../../teams/shareStatementV1.js';
 import { SessionInitialAccessMaterializedV1Schema, type SessionInitialAccessDraftV1, type SessionInitialAccessMaterializedV1 } from './sessionInitialAccessDraftV1.js';
 
 export class SessionInitialAccessEnvelopeHostError extends Error {
@@ -20,16 +21,16 @@ export class SessionInitialAccessEnvelopeHostError extends Error {
   }
 }
 
-/** A creator's collective E2EE grants carry their share statement from birth. */
-export function addSessionInitialAccessTeamShareStatement<T extends Readonly<Record<string, unknown>>>(
+/** A creator's E2EE grants carry their share statement from birth. */
+export function addSessionInitialAccessShareStatement<T extends Readonly<Record<string, unknown>>>(
   metadata: T,
   fields: Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>,
   sessionEncryptionMode: 'e2ee' | 'plain',
 ): T {
   if (sessionEncryptionMode === 'plain') return metadata;
-  return addSessionTeamsToShareStatementV1(metadata, [
-    ...(fields.primaryTeamId ? [fields.primaryTeamId] : []),
-    ...(fields.initialAccess?.grants ?? []).flatMap(({ subject }) => subject.kind === 'account' ? [] : [subject.teamId]),
+  return addSessionShareRecipientsV1(metadata, [
+    ...(fields.primaryTeamId ? [{ kind: 'team' as const, teamId: fields.primaryTeamId }] : []),
+    ...(fields.initialAccess?.grants ?? []).map(({ subject }) => readShareStatementRecipientV1(subject)),
   ]);
 }
 

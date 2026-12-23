@@ -82,6 +82,8 @@ export const sessionAccessTranslationsEnglish = { "en": {
         aggregatePending: ({ count }: { count: number }) => `${count} pending`,
         aggregateNeedsAttention: ({ count }: { count: number }) => `${count} ${count === 1 ? 'needs' : 'need'} setup or repair`,
         prepareNow: "Prepare now",
+        notShared: "Waiting for you to share",
+        shareWithPerson: ({ name }: { name: string }) => `Share with ${name}`,
         prepareAgain: "Prepare again",
         preparingProgressOf: ({ count, total }: { count: number; total: number }) => `Preparing encrypted access… ${count} of ${total}`,
         showAllRecipients: "Show encryption per person",

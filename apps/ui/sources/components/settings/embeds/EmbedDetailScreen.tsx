@@ -11,6 +11,7 @@ import { showApiTokenCreateModal } from '@/components/settings/apiTokens/showApi
 import type { ApiTokenExpiryPreset, ApiTokenSettingsController, ApiTokenSettingsState } from '@/components/settings/apiTokens/apiTokenSettingsController';
 import {
     buildApiTokenCreateRestorePath,
+    buildApiTokenCreateResumePath,
     isApiTokenCreateResumeForActiveAccount,
     readApiTokenCreateResume,
 } from '@/components/settings/apiTokens/apiTokenCreateResume';
@@ -31,6 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
+import { isCurrentAccountEmbedSessionRecipientProven } from '@/sync/api/account/apiTokens';
 import { getServerUrl } from '@/sync/domains/server/serverConfig';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
@@ -304,15 +306,17 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         navigate(router, embedDetailPath(reveal.apiToken.tokenId), 'EmbedCreate.created');
     }, [activeScope, controller, createDraft, draftIssue, encryptionReady, labelReady, router]);
 
-    const restoreEncryption = React.useCallback(() => {
+    const openCreateWithDraft = React.useCallback((buildPath: typeof buildApiTokenCreateRestorePath | typeof buildApiTokenCreateResumePath, tag: string) => {
         const serverUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
         if (!activeScope || !serverUrl || draftIssue) return;
-        navigate(router, buildApiTokenCreateRestorePath('/settings/embeds/new', createDraft(), {
+        navigate(router, buildPath('/settings/embeds/new', createDraft(), {
             targetServerId: activeScope.serverId,
             targetServerUrl: serverUrl,
             expectedAccountId: activeScope.accountId,
-        }), 'EmbedDetail.restoreEncryption', 'push');
+        }), tag, 'push');
     }, [activeScope, createDraft, draftIssue, router]);
+    const restoreEncryption = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateRestorePath, 'EmbedDetail.restoreEncryption'), [openCreateWithDraft]);
+    const createReplacement = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateResumePath, 'EmbedDetail.createReplacement'), [openCreateWithDraft]);
 
     const remove = React.useCallback(async () => {
         if (!props.token) return;
@@ -387,6 +391,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
 
     const settings = (
         <>
+            {props.token ? <EmbedKeyReplacementNotice token={props.token} onCreate={createReplacement} /> : null}
             {enforcedEdit ? <Text style={styles.reconnect} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.reconnect')}</Text> : null}
             {saveError ? <Text style={styles.error} accessibilityLiveRegion="assertive">{saveError}</Text> : null}
             {create ? (
@@ -516,6 +521,33 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         </View>
     );
 });
+
+/**
+ * An embed whose key this account no longer proves gets no new encrypted chat, however long it
+ * waits: it was made before current keys, or before the recovery key was replaced. A new key fixes
+ * both. A device that can't check says nothing.
+ */
+function EmbedKeyReplacementNotice(props: Readonly<{ token: ApiTokenSettingsToken; onCreate: () => void }>) {
+    const styles = stylesheet;
+    const { token } = props;
+    const [replace, setReplace] = React.useState(false);
+    React.useEffect(() => {
+        const checking = new AbortController();
+        void (token.hasEncryptionAccess
+            ? isCurrentAccountEmbedSessionRecipientProven(token, { signal: checking.signal }) : Promise.resolve(true))
+            .catch(() => true)
+            .then((proven) => { if (!checking.signal.aborted) setReplace(!proven); });
+        return () => checking.abort();
+    }, [token]);
+    if (!replace) return null;
+    return (
+        <View style={styles.encryption} testID="settings-embed-key-replacement">
+            <Text style={styles.reviewNote} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.keyReplacement')}</Text>
+            <RoundButton testID="settings-embed-create-replacement" size="normal" display="secondary"
+                title={t('settingsEmbeds.detail.createReplacement')} onPress={props.onCreate} />
+        </View>
+    );
+}
 
 /**
  * Whether this account can hold an embed key right now. A plain account and a usable encrypted one say

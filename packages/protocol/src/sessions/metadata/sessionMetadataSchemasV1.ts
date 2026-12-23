@@ -102,6 +102,8 @@ import { SessionActionConfirmationsV1Schema } from './sessionActionConfirmations
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 import { createSessionTerminalMetadataSchema } from './terminalMetadata.js';
+import { addRecipientsToShareStatementV1, removeAccountFromShareStatementV1, ShareStatementV1Schema,
+  type ShareStatementRecipientV1, type ShareStatementV1 } from '../../teams/shareStatementV1.js';
 import { SessionGuardStateV1Schema } from '../../machines/guard/sessionGuardStateV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 import { SessionMcpSelectionAuthoringV1Schema, SessionMcpSelectionRestartRequiredAuthoringV1Schema } from '../../mcp/servers/sessionSelectionV1.js';
@@ -564,27 +566,38 @@ export type SessionPublicAgentStateV1 = z.infer<
 >;
 
 /**
- * A key holder's statement that this Session is shared with these Teams. Sealed inside the
- * Session key's own metadata, it proves key possession: the Home stores it but cannot forge it.
- * The daemon releases the key to a later Team member only on this statement. The per-Session
- * key binds it to the Session; the Home has not assigned the Session id yet at creation.
+ * A key holder's statement of the Teams and people this Session is shared with. Sealed inside the
+ * Session key's own metadata, it proves key possession: the
+ * statement and the key it lets out always belong together. The per-Session key binds it to the
+ * Session; the Home has not assigned the Session id yet at creation. Keys go out without a
+ * person sharing only to recipients it admits. The stored field keeps its first name.
  */
-export const SessionTeamShareStatementV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  teamIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
-}));
-export type SessionTeamShareStatementV1 = z.infer<typeof SessionTeamShareStatementV1Schema>;
+export const SessionTeamShareStatementV1Schema = ShareStatementV1Schema;
+export type SessionTeamShareStatementV1 = ShareStatementV1;
 
-/** Names one more Team in flat metadata; plain Sessions carry no statement. */
-export function addSessionTeamsToShareStatementV1<T extends Readonly<Record<string, unknown>>>(
+function replaceSessionShareStatementV1<T extends Readonly<Record<string, unknown>>>(
   metadata: T,
-  teamIds: readonly string[],
+  replace: (statement: ShareStatementV1 | null) => ShareStatementV1 | null,
 ): T {
-  const stated = SessionTeamShareStatementV1Schema.safeParse(metadata.teamShareStatementV1);
-  const current = stated.success ? stated.data.teamIds : [];
-  const added = teamIds.filter(teamId => !current.includes(teamId));
-  if (added.length === 0) return metadata;
-  return Object.assign({}, metadata, { teamShareStatementV1: { v: 1, teamIds: [...new Set([...current, ...added])] } });
+  const stated = ShareStatementV1Schema.safeParse(metadata.teamShareStatementV1);
+  const current = stated.success ? stated.data : null;
+  const next = replace(current);
+  if (next === current) return metadata;
+  const { teamShareStatementV1: _replaced, ...rest } = metadata;
+  return (next ? { ...rest, teamShareStatementV1: next } : rest) as T;
+}
+
+/** Names recipients in flat metadata; plain Sessions carry no statement. */
+export function addSessionShareRecipientsV1<T extends Readonly<Record<string, unknown>>>(
+  metadata: T,
+  recipients: readonly ShareStatementRecipientV1[],
+): T {
+  return replaceSessionShareStatementV1(metadata, statement => addRecipientsToShareStatementV1(statement, recipients));
+}
+
+/** Withdraws one person whose direct access was removed. */
+export function removeSessionShareAccountV1<T extends Readonly<Record<string, unknown>>>(metadata: T, accountId: string): T {
+  return replaceSessionShareStatementV1(metadata, statement => removeAccountFromShareStatementV1(statement, accountId));
 }
 
 /**

@@ -14,6 +14,7 @@ import {
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { createApiTokenEmbedSessionRecipientV1, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -279,7 +280,10 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 if (embedRecipient) keys.push(embedRecipient.secretKey);
                 const access = embed
                     ? { ...wrapApiTokenEncryptionAccessV1({ context, wrappingSecret, contentPrivateKey: retiredContent.secretKey, randomBytes }),
-                        ...(embedRecipient ? { embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url') } : {}) }
+                        ...(embedRecipient ? { embedSessionRecipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url'),
+                            embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot: rotatedRoot, randomBytes, target: {
+                                homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: { sessions: [legacy], machines: [] },
+                                recipientPublicKey: encodeBase64(embedRecipient.publicKey, 'base64url') } }) } : {}) }
                     : await wrapApiTokenEncryptionAccessV2({ context: currentContext, wrappingSecret,
                         contentPrivateKey: retiredContent.secretKey, contentRoot: rotatedRoot, randomBytes });
                 const issued = await app.inject({
@@ -320,10 +324,17 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const input = { ...frameInput, sessionId: current };
             await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'api_token_child_invalid' });
 
-            const updateScope = async (sessions: string[]) => app.inject({
+            const proofTarget = (sessions: string[]) => ({ homeId: serverIdentityId, accountId, embedTokenId: embedParentId,
+                recipientPublicKey: encodeBase64(recipientPublicKey, 'base64url'), targets: { sessions, machines: [] } });
+            const updateScope = async (sessions: string[], proof: Readonly<{ embedSessionRecipientBinding?: string | null }> = {
+                embedSessionRecipientBinding: sealEmbedSessionRecipientBindingV1({ contentRoot: rotatedRoot, randomBytes, target: proofTarget(sessions) }),
+            }) => app.inject({
                 method: 'POST', url: ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, headers: bearer(signed),
-                payload: { tokenId: embedParentId, grant: { ...grant, targets: { sessions, machines: [] } } },
+                payload: { tokenId: embedParentId, grant: { ...grant, targets: { sessions, machines: [] } }, ...proof },
             });
+            const unproven = await updateScope([legacy, current], {});
+            expect(unproven.statusCode, 'new targets need the owner’s proof').toBe(409);
+            expect(unproven.json()).toEqual({ error: 'embed_session_binding_required' });
             expect((await updateScope([legacy, current])).statusCode).toBe(200);
             await expect(embed.embed.createCredential(input)).rejects.toMatchObject({ code: 'session_key_pending' });
             await pruneAgedAccountChangesOnce({ cutoff: new Date(), batchSize: 1_000, dryRun: false });
@@ -335,10 +346,14 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 expect(response.statusCode, 'recovery can read due envelopes after change retention').toBe(200);
                 return SessionDataKeyEnvelopeDuePageV1Schema.parse(response.json());
             };
-            const { items, nextCursor } = await readDue();
+            const { items, embeds, nextCursor } = await readDue();
             const recipient = { kind: 'embed', embedTokenId: embedParentId, recipientPublicKey: encodeBase64(recipientPublicKey, 'base64url') };
             expect(items).toEqual([{ sessionId: current, recipient }]);
             expect(nextCursor).toBeNull();
+            expect(embeds).toHaveLength(1);
+            expect(embeds[0]).toMatchObject({ embedTokenId: embedParentId, targets: { sessions: [legacy, current], machines: [] } });
+            expect(verifyEmbedSessionRecipientBindingV1({ binding: embeds[0]!.binding, contentRoot: rotatedRoot,
+                expected: proofTarget([legacy, current]) }), 'the Home returns the owner’s proof unchanged').toBe(true);
             const pending = items[0]?.recipient;
             if (pending?.kind !== 'embed') throw new Error('Recovery omitted the active Embed recipient');
             const target = await app.inject({ method: 'GET', url: '/v2/sessions/' + current,
@@ -362,7 +377,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             const shared = await publish(current);
             expect(shared.statusCode, 'the shared envelope collection accepts the selected recipient').toBe(200);
             expect(PatchSessionDataKeyEnvelopesResultV1Schema.parse(shared.json())).toEqual({ appliedCount: 1 });
-            expect(await readDue()).toEqual({ items: [], nextCursor: null });
+            expect(await readDue()).toEqual({ items: [], embeds: [], nextCursor: null });
             const recipientDetail = await app.inject({
                 method: 'GET', url: '/v2/sessions/' + current,
                 headers: { ...bearer(embedBearer), ...contentHeaders, [SESSION_DETAIL_EMBED_RECIPIENT_HEADER]: '1' },
@@ -455,8 +470,12 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             await enrollE2eeFixtureAccount(person.id, personSecret);
             const personToken = await auth.createToken(person.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
 
-            expect((await updateScope([managed])).statusCode).toBe(200);
             const managedInput = { ...frameInput, sessionId: managed };
+            // Without a proof the owner's App never delivers, so the Embed isn't told to wait.
+            expect((await updateScope([managed], { embedSessionRecipientBinding: null })).statusCode).toBe(200);
+            await expect(embed.embed.createCredential(managedInput)).rejects.not.toMatchObject({ code: 'session_key_pending' });
+            expect((await readDue()).items.filter(({ recipient: due }) => due.kind === 'embed')).toEqual([]);
+            expect((await updateScope([managed])).statusCode).toBe(200);
             await expect(embed.embed.createCredential(managedInput)).rejects.toMatchObject({ code: 'session_key_pending' });
             const managedDue = (await readDue()).items;
             expect(managedDue).toEqual([
@@ -476,7 +495,7 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                 expect(delivered.statusCode, delivered.body).toBe(200);
                 expect(delivered.json()).toEqual({ appliedCount: 1 });
             }
-            expect(await readDue()).toEqual({ items: [], nextCursor: null });
+            expect(await readDue()).toEqual({ items: [], embeds: [], nextCursor: null });
             const managedFrameKey = openEncryptedDataKeyEnvelopeV1({ recipientSecretKeyOrSeed: frame.secretKey,
                 envelope: decodeBase64(EmbedSessionKeyV1Schema.parse(projectEmbedCredentialV1(await embed.embed.createCredential(managedInput)).sessionKey)) });
             expect(managedFrameKey).toEqual(managedKey);

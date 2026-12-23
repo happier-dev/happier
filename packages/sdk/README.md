@@ -562,7 +562,9 @@ requires a standalone Session-key envelope and layout-1 shared metadata. The
 SDK verifies the key against the metadata before sealing it to the frame. A
 plain Session in an E2EE Account can carry sealed options. Create a new Embed
 key to receive current Session keys. A covered Session awaiting delivery returns
-`session_key_pending`. Carry the code through the host credential callback.
+`session_key_pending` until the owner opens Happier. Carry the code through the host
+credential callback. A key made before the owner replaced their recovery key receives none;
+the Embed's settings page asks for a new one.
 An E2EE Account with a bearer-only backend key throws
 `encryption_credential_required`.
 

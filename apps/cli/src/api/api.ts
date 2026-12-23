@@ -146,7 +146,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { resolveConnectedServicesServerApiTimeoutMs } from './client/connectedServicesServerApiTimeout';
 import { SessionCreationPlacementError } from './session/sessionCreationPlacementError';
 import {
-  addSessionInitialAccessTeamShareStatement,
+  addSessionInitialAccessShareStatement,
   buildSessionInitialAccessCreateFields,
   materializeSessionInitialAccessCreateFields,
   prepareSessionInitialAccessDataKeyEnvelopes,
@@ -715,7 +715,7 @@ export class ApiClient {
       serverFeaturesSnapshot,
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
-    const creationMetadata = addSessionInitialAccessTeamShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    const creationMetadata = addSessionInitialAccessShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
     const requesterEncryption = this.credential.encryption;
     // The requester runtime supplies this Machine only after own-Account custody is admitted.
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined

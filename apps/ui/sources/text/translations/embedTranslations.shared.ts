@@ -13,7 +13,7 @@ export const english = {
             originNotAllowedReason: 'Add this site to the embed’s allowed sites in Happier.',
             unavailable: 'This conversation isn’t available here.',
             encrypted: 'This conversation is encrypted and can’t be opened here.',
-            sessionKeyPending: 'Waiting for the chat key.',
+            sessionKeyPending: 'This account’s owner needs to open Happier to unlock this chat.',
             createNotGranted: 'This app can’t start new chats.',
             unsupportedVersion: 'This chat needs a newer embed.',
             unsupportedVersionReason: 'Update @happier-dev/embed in this app.',

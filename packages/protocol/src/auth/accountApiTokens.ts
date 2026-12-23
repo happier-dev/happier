@@ -4,6 +4,7 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenApprovalProfileBindingV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
+import { EmbedSessionRecipientBindingV1Schema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -30,6 +31,7 @@ export const AccountApiTokenEncryptionAccessV1Schema = lazyZodSchema(() => z.str
   contentPublicKey: ApiTokenContentPublicKeySchema,
   wrappedContentPrivateKey: accountApiTokenCanonicalBytesSchema(72, 'base64url'),
   embedSessionRecipientPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
+  embedSessionRecipientBinding: z.optional(EmbedSessionRecipientBindingV1Schema),
 }));
 export type AccountApiTokenEncryptionAccessV1 = z.infer<typeof AccountApiTokenEncryptionAccessV1Schema>;
 
@@ -70,6 +72,8 @@ export const AccountApiTokenSummaryV1Schema = lazyZodSchema(() => z.strictObject
   parentTokenId: z.nullable(AccountApiTokenIdV1Schema),
   activeChildCount: z.number().check(z.int(), z.nonnegative()),
   embedConfig: z.nullable(EmbedConfigV1Schema),
+  /** An Embed's own key for current encrypted Sessions; absent on Embeds that have none. */
+  embedSessionRecipient: z.optional(EmbedSessionRecipientStateV1Schema),
 }));
 export type AccountApiTokenSummaryV1 = z.infer<typeof AccountApiTokenSummaryV1Schema>;
 
@@ -155,6 +159,11 @@ function apiTokenUpdateHttpInputSchemaV1(allowProfileUpdate: boolean) {
     oauthEncryptedContent: z.optional(z.nullable(z.literal('via_home'))),
     /** The person's proof for turning the consent on (`createRemoteAssistantConsentProofV1`). */
     oauthEncryptedContentProof: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
+    /**
+     * The owner's proof for an Embed whose targets change, from the App or computer holding the
+     * content root. Null drops a proof that host can't renew; the Embed then needs a new key.
+     */
+    embedSessionRecipientBinding: z.optional(z.nullable(EmbedSessionRecipientBindingV1Schema)),
     profileUpdate: z.optional(allowProfileUpdate ? AccountApiTokenApprovalProfileUpdateV1Schema : z.never()),
   }).check(
     z.refine(value => value.profileUpdate !== undefined || hasAccountApiTokenUpdateChange(value) || value.oauthEncryptedContent !== undefined,
@@ -359,6 +368,8 @@ export type AccountApiTokenIntrospectionConnectionFailureV1 = z.infer<
 
 /** A scoped Embed parent was admitted, and the Session key holder still owes its envelope. */
 export const SESSION_EMBED_KEY_PENDING_ERROR = 'session_key_pending' as const;
+/** An Embed's key or changed targets came without the owner's proof for them. */
+export const EMBED_SESSION_BINDING_REQUIRED_ERROR = 'embed_session_binding_required' as const;
 
 export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.enum([
@@ -370,7 +381,7 @@ export const AccountApiTokensServerErrorV1Schema = lazyZodSchema(() => z.strictO
     'api_token_label_recipient_envelope_rejected',
     'api_token_child_forbidden', 'api_token_child_invalid',
     'credential_scope_denied', 'credential_origin_denied', 'model_not_granted',
-    SESSION_EMBED_KEY_PENDING_ERROR,
+    SESSION_EMBED_KEY_PENDING_ERROR, EMBED_SESSION_BINDING_REQUIRED_ERROR,
     'approval_profile_changed', 'approval_profile_unavailable', 'approval_profile_not_owner_exclusive',
     'credential_authentication_evidence_limit',
     'credential_authentication_evidence_unavailable',

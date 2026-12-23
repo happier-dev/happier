@@ -1,5 +1,7 @@
 import type { SessionDataKeyEnvelopeItemV1, SessionDataKeyEnvelopeSummaryV1 } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 
+import { shareStatementAdmitsAudienceAccountV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
+
 import { t } from '@/text';
 
 import type {
@@ -37,11 +39,16 @@ function summarySegments(summary: SessionDataKeyEnvelopeSummaryV1): string {
     ].filter((segment): segment is string => segment !== undefined).join(' · ');
 }
 
-function recipientState(item: SessionDataKeyEnvelopeItemV1): SessionAccessEncryptionRecipientState {
+function recipientState(
+    item: SessionDataKeyEnvelopeItemV1,
+    shareStatement: ShareStatementV1 | null | undefined,
+): SessionAccessEncryptionRecipientState {
     // Readiness outranks stored bytes, exactly as the server's own buckets do: an
     // inert tuple left behind on a Plain or inconsistent Account is not delivery.
     if (item.contentKey.status === 'unavailable') return item.contentKey.reason;
-    return item.envelopeState === 'prepared' ? 'prepared' : item.envelopeState === 'invalid' ? 'invalid' : 'pending';
+    if (item.envelopeState === 'prepared') return 'prepared';
+    if (shareStatement !== undefined && !shareStatementAdmitsAudienceAccountV1(shareStatement, item.recipientAccountId)) return 'not_shared';
+    return item.envelopeState === 'invalid' ? 'invalid' : 'pending';
 }
 
 /**
@@ -55,9 +62,10 @@ function recipientState(item: SessionDataKeyEnvelopeItemV1): SessionAccessEncryp
  * An Account that has not finished its own encryption setup can only be explained:
  * repeating delivery against it would fail every time.
  */
-function recipientActionLabel(state: SessionAccessEncryptionRecipientState): string | undefined {
+function recipientActionLabel(state: SessionAccessEncryptionRecipientState, name: string): string | undefined {
     switch (state) {
         case 'pending': return t('session.access.prepareNow');
+        case 'not_shared': return t('session.access.shareWithPerson', { name });
         case 'prepared':
         case 'invalid': return t('session.access.prepareAgain');
         case 'encryption_inconsistent':
@@ -70,6 +78,7 @@ function recipientStateLabel(state: SessionAccessEncryptionRecipientState): stri
     switch (state) {
         case 'prepared': return t('session.access.prepared');
         case 'pending': return t('session.access.pending');
+        case 'not_shared': return t('session.access.notShared');
         case 'invalid': return t('session.access.repair');
         case 'plain_account': return t('session.access.recipientPlainAccount');
         case 'encryption_setup_required': return t('session.access.setup');
@@ -82,15 +91,18 @@ function recipientStateLabel(state: SessionAccessEncryptionRecipientState): stri
  *   The encryption resource deliberately carries no names, so an Account outside
  *   the visible grant rows — a Team member, typically — keeps its identifier
  *   rather than acquiring a fabricated one.
+ * @param shareStatement Whom the opened Session says it was shared with; undefined while this
+ *   device hasn't opened it.
  */
 export function projectSessionAccessEncryptionRecipientRow(
     item: SessionDataKeyEnvelopeItemV1,
     displayNameForAccount: (accountId: string) => string | undefined,
+    shareStatement: ShareStatementV1 | null | undefined,
 ): SessionAccessEncryptionRecipientRowModel {
-    const state = recipientState(item);
+    const state = recipientState(item, shareStatement);
     const stateLabel = recipientStateLabel(state);
-    const actionLabel = recipientActionLabel(state);
     const label = displayNameForAccount(item.recipientAccountId) ?? item.recipientAccountId;
+    const actionLabel = recipientActionLabel(state, label);
     return {
         recipientAccountId: item.recipientAccountId,
         state,
@@ -105,6 +117,7 @@ export function projectSessionAccessEncryptionSection(input: Readonly<{
     preparation: SessionAccessEncryptionPreparation;
     recipients: SessionAccessEncryptionRecipientsState;
     displayNameForAccount: (accountId: string) => string | undefined;
+    shareStatement: ShareStatementV1 | null | undefined;
 }>): SessionAccessEncryptionModel | undefined {
     const { preparation, recipients } = input;
     // The all-people view always lists (an empty audience is itself an answer). The
@@ -114,7 +127,7 @@ export function projectSessionAccessEncryptionSection(input: Readonly<{
     const expansion = {
         recipientsView: recipients.view,
         ...(listed ? { recipients: {
-            rows: recipients.rows.map((item) => projectSessionAccessEncryptionRecipientRow(item, input.displayNameForAccount)),
+            rows: recipients.rows.map((item) => projectSessionAccessEncryptionRecipientRow(item, input.displayNameForAccount, input.shareStatement)),
             hasMore: recipients.nextCursor !== null,
             loading: recipients.loading,
             ...(recipients.error ? { error: recipients.error } : {}),
@@ -203,6 +216,10 @@ export function projectSessionAccessEncryptionSection(input: Readonly<{
                 };
             }
             const summaryLabel = summarySegments(summary);
+            // Preparing reaches only people the Session was shared with. When the whole list needs a share, each row offers it.
+            const listsEveryException = recipients.view === 'exceptions' && recipients.nextCursor === null && !recipients.loading && !recipients.error;
+            const preparable = actionable > 0 && !(listsEveryException && recipients.rows.length > 0
+                && recipients.rows.every(item => !['pending', 'invalid'].includes(recipientState(item, input.shareStatement))));
             return {
                 statusKey: 'needs_attention',
                 announcement: t('session.access.preparationAnnouncedNeedsAttention'),
@@ -212,7 +229,7 @@ export function projectSessionAccessEncryptionSection(input: Readonly<{
                 }),
                 // Replacing structurally invalid bytes is the same operation as first
                 // delivery, so it is named for what the manager is repeating.
-                actionLabel: actionable === 0 ? undefined : summary.invalid > 0
+                actionLabel: !preparable ? undefined : summary.invalid > 0
                     ? t('session.access.prepareAgain')
                     : t('session.access.prepareNow'),
                 showAllLabel,

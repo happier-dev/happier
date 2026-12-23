@@ -90,6 +90,8 @@ export type SessionAccessEditorNotice = Readonly<{
 export type SessionAccessEncryptionRecipientState =
     | 'prepared'
     | 'pending'
+    /** This person has access but isn't named in the share statement yet; the action names them. */
+    | 'not_shared'
     | 'invalid'
     | 'plain_account'
     | 'encryption_setup_required'

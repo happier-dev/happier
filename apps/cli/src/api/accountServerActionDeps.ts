@@ -31,7 +31,7 @@ import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsola
 import { ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1, ACCOUNT_API_TOKENS_APPROVAL_PROFILE_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensUpdateHttpInputV1, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateActionInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ProjectWorkerActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -77,7 +77,7 @@ import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHtt
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import { SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { RemoveSessionAccessGrantRequestV1Schema, SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -95,9 +95,10 @@ import { configuration } from '@/configuration';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import type { EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import {
   materializeSessionAccessGrantEnvelope,
-  recordSessionTeamShareStatement,
+  updateSessionShareStatement,
   SessionAccessGrantEnvelopeHostError,
 } from '@/api/sessionAccessGrantEnvelopeHost';
 import {
@@ -601,6 +602,29 @@ export function createAccountServerActionDeps(input: Readonly<{
       return { ok: false as const, errorCode: code, error: code };
     }
   }
+  /** Undefined when this computer can't prove it; null when the Embed's current proof no longer counts. */
+  const prepareEmbedSessionRecipientBinding = async (
+    tokenId: string, targets: EmbedSessionTargetsV1, context: ActionExecutorContext, signal?: AbortSignal,
+  ): Promise<string | null | undefined> => {
+    const credentials = input.credentials?.token === input.token ? input.credentials : undefined;
+    if (!credentials || !serverIdentityId || credentials.requesterSessionCredentialScope) return undefined;
+    const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }, { getRandomBytes }, { resealEmbedSessionRecipientBindingV1 }] = await Promise.all([
+      import('@/persistence'), import('@/auth/accountScopedCryptoMaterial'), import('@/api/encryption'),
+      import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1'),
+    ]);
+    if (readAccountE2eeCustody(credentials) !== 'active') return undefined;
+    const accountId = readAccountIdFromToken(input.token);
+    const contentRoot = resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot;
+    if (!accountId || !contentRoot) return undefined;
+    const listed = await deps.accountApiTokensListAction!({ input: { tokenId }, context, ...(signal ? { signal } : {}) });
+    const parsed = AccountApiTokensListActionOutputV1Schema.safeParse(listed);
+    const embed = parsed.success ? parsed.data.tokens.find(token => token.tokenId === tokenId) : undefined;
+    if (!embed?.embedSessionRecipient) return undefined;
+    return resealEmbedSessionRecipientBindingV1({
+      recipient: embed.embedSessionRecipient, targets, contentRoot, randomBytes: getRandomBytes,
+      current: { homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
+    });
+  };
   const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     const signed = context.externalActionExecutionAuthorization;
@@ -2268,8 +2292,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         const { sessionId, primaryTeamId } = SetSessionAccessContextRequestV1Schema.parse(actionInput);
         if (primaryTeamId !== null) {
           try {
-            await recordSessionTeamShareStatement({ token: input.token, credentials: input.credentials,
-              serverHttpBaseUrl, sessionId, teamId: primaryTeamId, ...(signal ? { signal } : {}) });
+            await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
+              serverHttpBaseUrl, sessionId, change: 'add', subject: { kind: 'team', teamId: primaryTeamId }, ...(signal ? { signal } : {}) });
           } catch {
             // The statement never fails a share, so only cancellation reaches here.
             return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
@@ -2418,7 +2442,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           return result;
         }
-        return spec.outputSchema?.parse(response.data) ?? response.data;
+        const result = spec.outputSchema?.parse(response.data) ?? response.data;
+        if (actionId === 'session.access.grant.remove' && input.credentials?.token === input.token) {
+          const { sessionId, subject } = RemoveSessionAccessGrantRequestV1Schema.parse(actionInput);
+          // The access is gone either way; a cancelled statement update must not hide that.
+          await updateSessionShareStatement({ token: input.token, credentials: input.credentials,
+            serverHttpBaseUrl, sessionId, change: 'remove', subject }).catch(() => undefined);
+        }
+        return result;
       } catch (error) {
         if (!mutation) throw error;
         // A successful HTTP status proves that request bytes reached the Home,
@@ -2502,7 +2533,16 @@ export function createAccountServerActionDeps(input: Readonly<{
       const prepared = await prepareApiTokenBody('account.apiTokens.update', actionInput,
         signal ? { ...actionContext, signal } : actionContext);
       if (!prepared.ok) return prepared;
-      return dispatchAccountApiTokenUpdate('account.apiTokens.update', prepared.body, actionContext, signal, prepared.assertCurrent);
+      const send = (body: AccountApiTokensUpdateHttpInputV1) =>
+        dispatchAccountApiTokenUpdate('account.apiTokens.update', body, actionContext, signal, prepared.assertCurrent);
+      const { body } = prepared;
+      const result = await send(body);
+      if (!('errorCode' in result) || result.errorCode !== EMBED_SESSION_BINDING_REQUIRED_ERROR || !body.grant) return result;
+      // An Embed's changed targets need the owner's proof, which only a computer holding the content root can make.
+      const embedSessionRecipientBinding = await prepareEmbedSessionRecipientBinding(body.tokenId, body.grant.targets, actionContext, signal);
+      return embedSessionRecipientBinding === undefined
+        ? { ...result, error: `${result.errorCode}: change this Embed's targets in the Happier app, or on a computer signed in with your recovery key.` }
+        : send({ ...body, embedSessionRecipientBinding });
     },
     accountApiTokenApprovalProfileAction: async ({ input: { tokenId, profileId }, kind, context, signal }) => {
       const mismatch = await accountServerTargetMismatch(context);

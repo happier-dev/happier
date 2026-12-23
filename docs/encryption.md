@@ -9133,11 +9133,23 @@ access returns `encryption_credential_required`.
 
 The signed-in key holder seals current Session keys within the parent grant’s
 scope. Home stores an opaque envelope for the exact Session and Embed parent and
-serves it to that parent on an admitted detail read. The App doesn't
-deliver pending work by itself: the Home names each recipient, and the App can't
-yet prove that a person chose them. An in-scope Session
+serves it to that parent on an admitted detail read. An in-scope Session
 awaiting delivery returns `session_key_pending`. Older Embed keys can still open
 supported retained Session envelopes.
+
+Delivery requires the owner's proof. When the owner creates an Embed key or changes
+its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
+(`embedSessionRecipientBindingV1.ts`): a digest of the Home, Account, Embed ID,
+public key and targets, in a `self` envelope with its own purpose. The Home stores
+it beside the key, returns it unchanged and refuses new targets without a new one
+(`embed_session_binding_required`). Before the App's pass seals a key it checks the
+binding and that the Session is in the proven targets. For a Machine target it reads
+the Session's Machine ID from the owner metadata, which only the Account can seal.
+
+An Embed without a binding is not listed and doesn't answer `session_key_pending`.
+A binding from before a recovery-key replacement no longer counts, because the
+replacement retires the root it was sealed with. Such an Embed keeps what it already received
+and needs a new key for anything else; its settings page says so.
 
 Both the credential-serving backend and active host-page code are trusted. The
 backend holding the Embed’s encryption-capable parent credential (`hapc`) can open
@@ -10659,12 +10671,24 @@ Session fence. Delivery is
 best effort and never holds the daemon cursor. A refused or failed pass leaves the
 recipient `key_pending`, which a manager can resolve from the access editor or member sheet.
 
-The daemon delivers only for a Session a key holder chose to share. Before a Team or Group
-share reaches the Home, or at creation for a collective E2EE Session, the key-holding device
-adds `teamShareStatementV1` to the Session's shared metadata, sealed with the Session key.
-The daemon delivers when the key the Home served carries such a statement. It does not
-compare the statement with the Home's current Team audience: the census already excludes
-removed Teams, and an active Home could answer that read however it liked.
+A client seals a Session key to someone else only when a key holder chose them. Before a
+share reaches the Home, or at creation, the key-holding device names the Team or person in
+`teamShareStatementV1` in the Session's shared metadata. Removing a person's direct access
+withdraws their name. The statement is sealed with the same Session key it lets out, so the
+two always belong together.
+
+`teams/shareStatementV1.ts` owns the statement's shape and its one check. It knows nothing
+about Sessions; a Session is its first user. What each path asks:
+
+- The daemon delivers only when the statement names a Team. It does not compare that Team
+  with the Home's current audience: the census already excludes removed Teams.
+- The access editor's pass and the creation-time pass deliver to a person the statement names,
+  or to the Home's audience once it names a Team. Someone it doesn't name shows as
+  waiting for a share. Choosing that person names them first, then seals. People who got
+  access before statements existed, including in 0.2, use the same action.
+- The App's own pass at start, on reconnect and after an Embed changes delivers to Embeds with
+  a valid binding. It delivers to no person: unattended delivery to people is off
+  (`DELIVERS_TO_PEOPLE_UNATTENDED`).
 
 Every path that seals a Session key the Home served to someone else first proves the key is
 that Session's. The Protocol predicate `readSessionKeyBoundSharedMetadataV1` accepts only
@@ -10672,8 +10696,8 @@ bytes that decrypt into this Session's strict layout-1 shared metadata. The CLI 
 keys only through `openSessionDataEncryptionKeyForReseal`: the daemon's Team delivery, a
 direct grant, the creation-time recipient pass and the statement writer. The app applies the
 same predicate through `readTransferableSessionDataKey` and
-`isSessionKeyBoundToServedMetadata` on each of its reseal paths: a direct grant, a public
-link, the Team statement writer, the manager's current-Session pass over the recipient
+`openSessionKeyBoundSharedMetadata` on each of its reseal paths: a direct grant, a public
+link, the share statement writer, the manager's current-Session pass over the recipient
 collection, and membership-history preparation. The current-Session pass opens the key from
 the served Session row, not from the hydrated key map. Each membership-history item carries
 its Session's stored `metadata` and `metadataLayoutVersion`. An item without them, sent by an
@@ -10687,9 +10711,7 @@ falls back to the recipient's retained envelope, and the CLI error names
 `session.access.layout.update` as the repair. The app moves a layout-0 Session to layout 1
 once, through the same tuple owner as `session.access.layout.update`, before a direct grant
 or its first current-Session pass seals the key. Membership history skips a layout-0 Session
-until its owner's ordinary sync upgrades it. Sessions with no statement also keep the manager
-path, including shares from a device without the key and Sessions shared before this check
-existed.
+until its owner's ordinary sync upgrades it.
 
 Two residuals are accepted for 0.3 (`.project/OWNER-RULINGS.md`, 2026-10-31):
 
@@ -10702,6 +10724,11 @@ Two residuals are accepted for 0.3 (`.project/OWNER-RULINGS.md`, 2026-10-31):
   This needs an active Home and that person's share action, reaches one Session per share,
   and is not reachable from a database dump. The full fix seals each Session's identity into
   its metadata, with a backfill for existing Sessions; it is planned after 0.3.
+  The same change will also bind owner metadata, which names a Session's Machine, to its
+  Session.
+
+Withdrawing access does not invalidate an earlier statement or binding for a recipient the
+owner had chosen before.
 
 A direct grant wakes every Manage holder through `sessionAccessGrantService.ts`, not only
 the owner.

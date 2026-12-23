@@ -84,7 +84,8 @@ import { decodeMachineStoredContent, withMachineContentSelect } from "@/storage/
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DECISION_ACTION_IDS } from '@happier-dev/protocol/actions/decisionAuthority';
-import type { AccountApiTokenApprovalProfileUpdateV1, AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import type { EmbedSessionRecipientStateV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -345,6 +346,7 @@ export type ApiTokenSummary = Readonly<{
     parentTokenId: string | null;
     activeChildCount: number;
     embedConfig: EmbedConfigV1 | null;
+    embedSessionRecipient?: EmbedSessionRecipientStateV1;
 }>;
 
 /** Only PostgreSQL shares the Account lock between a child mint and an Artifact write. The other providers order them already. */
@@ -360,7 +362,7 @@ function projectChildApiTokenAuthority(grant: ApiTokenGrantV1): ApiTokenGrantV1 
 }
 
 export class ApiTokenOperationError extends Error {
-    constructor(readonly code: ApprovalProfileBindingRefusal | "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
+    constructor(readonly code: ApprovalProfileBindingRefusal | typeof EMBED_SESSION_BINDING_REQUIRED_ERROR | "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope" | "present_user_required" | "workflow_requester_confirmation_required" | "approval_stale",
         readonly grantReason?: ApiTokenGrantDenialReasonV1,
         readonly details?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['details'],
         readonly failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['failureCause']) {
@@ -610,6 +612,14 @@ function selectApiTokenSummary(now: Date) {
     } satisfies Prisma.AccountApiTokenSelect;
 }
 
+/** An Embed's own key for current Sessions and its owner's proof; null for every other credential. */
+function readStoredEmbedSessionRecipient(encryptionAccess: unknown): EmbedSessionRecipientStateV1 | null {
+    const access = AccountApiTokenEncryptionAccessSchema.safeParse(encryptionAccess);
+    if (!access.success || access.data.v !== 1 || !access.data.embedSessionRecipientPublicKey) return null;
+    const { embedSessionRecipientPublicKey: publicKey, embedSessionRecipientBinding: binding } = access.data;
+    return { publicKey, ...(binding ? { binding } : {}) };
+}
+
 function projectApiTokenSummary(
     row: Prisma.AccountApiTokenGetPayload<{ select: ReturnType<typeof selectApiTokenSummary> }>,
     accountId: string,
@@ -617,6 +627,7 @@ function projectApiTokenSummary(
 ): ApiTokenSummary {
     const grant = readApiTokenGrant(row.accessGrant);
     const labelSource = grant.oauth?.labelSource;
+    const embedSessionRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
     return {
         tokenId: row.id,
         ...(labelSource === undefined ? {} : { labelSource }),
@@ -631,6 +642,7 @@ function projectApiTokenSummary(
         parentTokenId: row.parentTokenId,
         activeChildCount: row._count.children,
         embedConfig: readApiTokenEmbedConfig(row.embedConfig),
+        ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
     };
 }
 
@@ -653,6 +665,8 @@ type CreateApiTokenParams = Readonly<{
     | Readonly<{ label: PrivateLabelStoredV1; oauthDefaultLabel?: never }>
     | Readonly<{ label?: never; oauthDefaultLabel: string }>
 );
+
+type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string; binding: string }>;
 
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
@@ -2202,6 +2216,10 @@ class AuthModule {
                     && (embedConfig === null || !isApiTokenGrantRestrictedV1(grant) || grant.oauth !== undefined)) {
                     throw new ApiTokenOperationError("credential_scope_denied");
                 }
+                if (encryption.access.v === 1 && (encryption.access.embedSessionRecipientPublicKey === undefined)
+                    !== (encryption.access.embedSessionRecipientBinding === undefined)) {
+                    throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
+                }
                 if (encryption.access.v === 2 && isApiTokenGrantRestrictedV1(grant)) {
                     throw new ApiTokenOperationError("credential_scope_denied");
                 }
@@ -2256,6 +2274,7 @@ class AuthModule {
             throw error;
         });
 
+        const embedSessionRecipient = readStoredEmbedSessionRecipient(encryption?.access);
         return {
             tokenId: created.row.id,
             token: createApiTokenBearer(tokenId, secret),
@@ -2270,6 +2289,7 @@ class AuthModule {
             parentTokenId: child?.parentTokenId ?? null,
             activeChildCount: 0,
             embedConfig,
+            ...(embedSessionRecipient ? { embedSessionRecipient } : {}),
         };
     }
 
@@ -2310,6 +2330,7 @@ class AuthModule {
         oauthEncryptedContent?: 'via_home' | null;
         /** Required with `'via_home'`: the person's proof for this token. */
         oauthEncryptedContentProof?: string;
+        embedSessionRecipientBinding?: string | null;
         authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         deployment?: AccountApiTokenDeploymentInputV1 | null;
     }>): Promise<Readonly<{ apiToken: ApiTokenSummary; revokedTokenIds: readonly string[]; grantChanged: boolean; embedConfigChanged: boolean;
@@ -2326,7 +2347,7 @@ class AuthModule {
                 && params.oauthEncryptedContent === undefined && params.oauthEncryptedContentProof === undefined;
             const row = await tx.accountApiToken.findFirst({ where: { id: params.tokenId, accountId: params.accountId,
                 ...(evidenceOnly ? {} : { parentTokenId: null }) },
-                select: { accessGrant: true, embedConfig: true, authenticationEvidence: true,
+                select: { accessGrant: true, embedConfig: true, authenticationEvidence: true, encryptionAccess: true,
                     Account: { select: { encryptionMode: true } } } });
             if (!row) throw new ApiTokenOperationError("invalid_token");
             const mode = requireApiTokenLabelMode(row.Account);
@@ -2404,6 +2425,13 @@ class AuthModule {
                 }
             } catch { throw new ApiTokenOperationError('credential_scope_denied'); }
             const grantChanged = grant !== undefined && !isDeepStrictEqual(grant, storedGrant);
+            // The owner's proof names the targets, so new targets need a new one. This Home can't check it.
+            const embedRecipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+            if (params.embedSessionRecipientBinding === undefined
+                ? embedRecipient?.binding !== undefined && grant !== undefined && !isDeepStrictEqual(grant.targets, storedGrant.targets)
+                : embedRecipient === null) {
+                throw new ApiTokenOperationError(EMBED_SESSION_BINDING_REQUIRED_ERROR);
+            }
             // Renaming an OAuth connection updates provenance without changing authority.
             const oauth = (grant ?? storedGrant).oauth;
             if (label !== undefined && oauth && oauth.labelSource !== 'person') {
@@ -2423,6 +2451,10 @@ class AuthModule {
                 }),
                 ...(label !== undefined ? { label: serializePrivateLabelStoredV1(label) } : {}),
                 ...(grant !== undefined ? { accessGrant: grant } : {}),
+                ...(params.embedSessionRecipientBinding !== undefined ? { encryptionAccess: {
+                    ...AccountApiTokenEncryptionAccessSchema.parse(row.encryptionAccess),
+                    embedSessionRecipientBinding: params.embedSessionRecipientBinding ?? undefined,
+                } } : {}),
                 ...(embedConfig !== undefined ? { embedConfig: embedConfig === null
                     ? getActivePrismaRuntime().DbNull : embedConfig } : {}),
             }, select: selectApiTokenSummary(new Date()) });
@@ -2437,7 +2469,7 @@ class AuthModule {
         serverIdentityId: string;
         tokenId?: string;
         fromTokenId?: string;
-    }>): Promise<ReadonlyMap<string, Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string }>>> {
+    }>): Promise<ReadonlyMap<string, ApiTokenEmbedParentRecipient>> {
         const rows = await tx.accountApiToken.findMany({
             where: { accountId: input.accountId, parentTokenId: null,
                 embedConfig: { not: getActivePrismaRuntime().DbNull },
@@ -2448,7 +2480,7 @@ class AuthModule {
                 status: true, encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true,
             } } },
         });
-        const parents = new Map<string, Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string }>>();
+        const parents = new Map<string, ApiTokenEmbedParentRecipient>();
         const account = rows[0]?.Account;
         if (!account || !isActiveHomeAccountStatus(account.status)) return parents;
         const contentPublicKey = readApiTokenAccountContentBinding(account);
@@ -2458,9 +2490,11 @@ class AuthModule {
             const grant = StoredApiTokenGrantV1Schema.safeParse(row.accessGrant);
             if (!grant.success || !isApiTokenGrantRestrictedV1(grant.data) || grant.data.oauth) continue;
             const access = AccountApiTokenEncryptionAccessSchema.safeParse(row.encryptionAccess);
-            if (!access.success || access.data.v !== 1 || !access.data.embedSessionRecipientPublicKey
+            const recipient = readStoredEmbedSessionRecipient(row.encryptionAccess);
+            // An Embed without the owner's proof isn't waiting for a key.
+            if (!access.success || access.data.v !== 1 || !recipient?.binding
                 || !matchesApiTokenClassicalEncryptionBinding(contentPublicKey, access.data, input.serverIdentityId)) continue;
-            parents.set(row.id, { grant: grant.data, recipientPublicKey: access.data.embedSessionRecipientPublicKey });
+            parents.set(row.id, { grant: grant.data, recipientPublicKey: recipient.publicKey, binding: recipient.binding });
         }
         return parents;
     }
@@ -2468,7 +2502,7 @@ class AuthModule {
     /** The parent binding can only receive Session keys within its admitted grant. */
     async readApiTokenEmbedParentRecipientInTx(tx: Tx, input: Readonly<{
         accountId: string; tokenId: string; serverIdentityId: string;
-    }>): Promise<Readonly<{ grant: ApiTokenGrantV1; recipientPublicKey: string }> | null> {
+    }>): Promise<ApiTokenEmbedParentRecipient | null> {
         return (await this.readApiTokenEmbedParentRecipientsInTx(tx, input)).get(input.tokenId) ?? null;
     }
 

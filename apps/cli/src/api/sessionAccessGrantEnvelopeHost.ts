@@ -4,7 +4,9 @@ import {
   PrepareSessionGrantRecipientRequestV1Schema,
   SessionAccessErrorCodeV1Schema,
 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
-import { addSessionTeamsToShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { addSessionShareRecipientsV1, removeSessionShareAccountV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readShareStatementRecipientV1 } from '@happier-dev/protocol/teams/shareStatementV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -65,21 +67,27 @@ function throwReadFailure(params: Readonly<{
 }
 
 /**
- * States, on a device holding the key, that this Session is shared with a Team. It lands
- * before the grant so a member's wake finds it. Failing it never fails the grant: the
- * Session stays on the manager path, and the Team share keeps its key-free contract.
+ * Updates the share statement on a device holding the key. A new name lands before the grant, so
+ * the recipient's wake finds it; a withdrawn person is removed after the grant is gone. Failing it
+ * never fails the grant: that recipient waits until someone shares with them again.
  */
-export async function recordSessionTeamShareStatement(params: Readonly<{
+export async function updateSessionShareStatement(params: Readonly<{
   token: string;
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   sessionId: string;
-  teamId: string;
+  change: 'add' | 'remove';
+  subject: PrincipalRefV1;
+  /** The caller's own current read of this Session. */
+  session?: RawSessionRecord;
   signal?: AbortSignal;
 }>): Promise<void> {
+  const { subject } = params;
+  // A Team can still be shared through another of its Groups, so its name stays.
+  if (params.change === 'remove' && subject.kind !== 'account') return;
   try {
-    const session = await fetchSessionById({
+    const session = params.session ?? await fetchSessionById({
       reason: 'session-control',
       token: params.token,
       serverUrl: params.serverHttpBaseUrl,
@@ -95,12 +103,14 @@ export async function recordSessionTeamShareStatement(params: Readonly<{
       credentials: params.credentials,
       sessionId: params.sessionId,
       rawSession: session,
-      updater: metadata => addSessionTeamsToShareStatementV1(metadata, [params.teamId]),
+      updater: metadata => params.change === 'remove' && subject.kind === 'account'
+        ? removeSessionShareAccountV1(metadata, subject.accountId)
+        : addSessionShareRecipientsV1(metadata, [readShareStatementRecipientV1(subject)]),
       ...(params.signal ? { currentness: { signal: params.signal } } : {}),
     }));
   } catch (error) {
     if (params.signal?.aborted) throw error;
-    logger.warn('[SESSION ACCESS] Team share statement not recorded', {
+    logger.warn('[SESSION ACCESS] Share statement not updated', {
       sessionId: params.sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
     });
   }
@@ -112,8 +122,9 @@ export async function recordSessionTeamShareStatement(params: Readonly<{
  * The Home's audience census is the only worklist, so the history horizon, removal and
  * recipient readiness stay its decisions; a wake carries no recipient. Sealed bytes are
  * all the Home receives. Recipients stay pending unless the key opens this Session's own
- * metadata and that metadata holds a key holder's Team share statement. This proves key
- * possession only: the Home still decides who is in that Team.
+ * metadata and that metadata holds a key holder's statement naming a Team; one that names only
+ * people releases nothing here. This proves key possession only: the Home still decides who is
+ * in that Team.
  */
 export async function prepareSessionRecipientEnvelopes(params: Readonly<{
   credentials: StoredCredentials;
@@ -129,7 +140,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
     serverHttpBaseUrl: params.serverHttpBaseUrl,
     signal: params.signal,
     isScopeCurrent: params.isScopeCurrent,
-    resolveSessionDataKey: async () => {
+    resolveSessionKey: async () => {
       const session = await fetchSessionById({
         reason: 'session-control',
         token: params.credentials.token,
@@ -139,7 +150,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
       });
       if (!session) return null;
       const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
-      return opened?.sharedMetadata.teamShareStatementV1 ? opened.dataKey : null;
+      return opened?.sharedMetadata.teamShareStatementV1?.teamIds.length ? opened : null;
     },
   });
   // A recipient without a signed current key stays owed at the Home; record only the count.
@@ -155,7 +166,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
  * The Home remains the final authorization/currentness owner. This trusted
  * host only opens material already available to its exact Account credential,
  * verifies the recipient binding, and seals the existing Session DEK. Team,
- * Group, Plain, and recipient-setup paths remain key-free, though a Team or Group
+ * Group, Plain, and recipient-setup paths remain key-free, though every E2EE
  * share first records this holder's share statement; an existing grant
  * is not treated as proof that its recipient-envelope tuple is usable.
  */
@@ -179,13 +190,13 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   const logical = SessionAccessGrantSetActionInputV1Schema.parse(params.input);
   if (logical.subject.kind !== 'account') {
     if (params.credentials?.token === params.token) {
-      await recordSessionTeamShareStatement({
+      await updateSessionShareStatement({
         token: params.token,
         credentials: params.credentials,
         serverHttpBaseUrl: params.serverHttpBaseUrl,
         ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
         sessionId: logical.sessionId,
-        teamId: logical.subject.teamId,
+        change: 'add', subject: logical.subject,
         ...(params.signal ? { signal: params.signal } : {}),
       });
     }
@@ -238,6 +249,12 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
       ? { input: logical, retainedEnvelopeFallback: true }
       : { input: logical, retainedEnvelopeFallback: true, repairActionId: 'session.access.layout.update' };
   }
+  await assertCurrent();
+  await updateSessionShareStatement({
+    token: params.token, credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
+    sessionId: logical.sessionId, change: 'add', subject: logical.subject, session: rawSession,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
   await assertCurrent();
 
   const requestConfig = {

@@ -26,7 +26,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "
 import { SessionDataKeyEnvelopePageV1Schema } from "@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes";
 import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
 import { SessionReadBatchResponseV1Schema } from "@happier-dev/protocol/sessions/read/sessionReadBatchV1";
-import { addSessionTeamsToShareStatementV1, encodeSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
+import { addSessionShareRecipientsV1, encodeSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
 import { PrepareSessionGrantRecipientResponseV1Schema } from "@happier-dev/protocol/sessions/access/sessionAccessOperationsV1";
 import { materializeSessionInitialAccessCreateFields } from "@happier-dev/protocol/sessions/access/sessionInitialAccessCreateV1";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
@@ -303,7 +303,7 @@ describe("protected Session share", () => {
             writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
         });
         const kem = await loadXWingDraft11();
-        const sharedMetadata = addSessionTeamsToShareStatementV1({ v: 1 }, direct ? [] : [team.id]);
+        const sharedMetadata = addSessionShareRecipientsV1({ v: 1 }, direct ? [] : [{ kind: "team", teamId: team.id }]);
         const sealedSharedMetadata = encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, dataKey), "base64");
 
         await withAuthenticatedTestApp(app => {
@@ -546,7 +546,7 @@ describe("protected Session share", () => {
         const accountGrant = (accountId: string) => ({
             subject: { kind: "account", accountId }, accessLevel: "view", canApprovePermissions: false,
         } as const);
-        const sharedMetadata = addSessionTeamsToShareStatementV1({ v: 1 }, [team.id]);
+        const sharedMetadata = addSessionShareRecipientsV1({ v: 1 }, [{ kind: "team", teamId: team.id }]);
         const sealedSharedMetadata = encodeBase64(await sealSessionDataKeyBundleV0(sharedMetadata, dataKey), "base64");
         const readyGrant = accountGrant(recipient.accountId);
         const waitingGrant = accountGrant(classical.id);

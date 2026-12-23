@@ -1762,6 +1762,8 @@ class Sync {
     // Generic locking mechanism
     private recalculationLockCount = 0;
     private lastRecalculationTime = 0;
+      /** The first online pass for this scope and each resumed connection share the same due read. */
+      private sessionEnvelopeDueReadPending = true;
     private machinesRefreshInFlight: Promise<void> | null = null;
     private lastMachinesRefreshAt = 0;
     private fullMachinesReadInFlight: Promise<void> | null = null;
@@ -3879,6 +3881,7 @@ class Sync {
         this.automationInFlightIncludesRuns = false;
         this.changesCatchUpQueuedAfterResume = null;
         this.postSubscriptionChangesCatchUpPending = false;
+        this.sessionEnvelopeDueReadPending = true;
         this.sessionDraftSyncEnabled = false;
         this.sessionDraftFlushSync?.stop();
         this.sessionDraftFlushSync = null;
@@ -9398,6 +9401,10 @@ class Sync {
           reason: 'app-foreground' | 'socket-reconnect' | 'changes-catch-up' | 'manual' | 'server-reachable',
           pushedPage?: PushedAccountChangesPageV1,
       ): Promise<void> => {
+          if (reason === 'socket-reconnect' || reason === 'app-foreground' && this.socketStatus !== 'connected') {
+              // Mark before joining: an incoming push may already own the shared resume.
+              this.sessionEnvelopeDueReadPending = true;
+          }
           return runWithInFlightDedupe(
               {
                   get: () => this.resumeInFlight,
@@ -9877,7 +9884,12 @@ class Sync {
               if (candidates.teamLabels) this.teamLabelEnvelopeSync.invalidateCoalesced();
           };
           // No surface waits for a repair: it never starts beside the destination's first paint.
-          void Promise.allSettled([repairsReady, whenLaunchUsable()]).then(wakeEnvelopeRepairs);
+          void Promise.allSettled([repairsReady, whenLaunchUsable()]).then(() => {
+              wakeEnvelopeRepairs();
+              // A start with nothing new runs no changes catch-up, so it takes the pending due read itself.
+              const context = isCurrent() ? this.captureTeamEnvelopeRepairContext() : null;
+              if (context) this.takePendingSessionEnvelopeDueRead(context.scope, generation, context.isCurrent);
+          });
 
           // Draft writes retry through their local outbox. Pending messages have their
           // own durable address index. Neither needs an Account draft collection read.
@@ -15404,6 +15416,7 @@ class Sync {
                         refreshedByCatchUp.machines = !embedScope;
                         if (embedScope) return snapshot;
                         refreshedByCatchUp.projectAccountRows = true;
+	                    this.sessionEnvelopeDueReadPending = true;
 	                    this.invalidateTeamEnvelopeRepairs();
 	                    resetCollectionWatches();
 	                    resetSettingsWatches();
@@ -15896,8 +15909,47 @@ class Sync {
               this.safeCursorLagState = null;
           }
 
+          if (!embedScope && sessionRecordChangeScope && shouldContinue() && isAppliedTransportCurrent()) {
+              this.takePendingSessionEnvelopeDueRead(sessionRecordChangeScope, scopeGeneration,
+                  () => shouldContinue() && isAppliedTransportCurrent(), opts.signal);
+          }
+
           return finish('ok');
       }
+
+    onEmbedScopeCommitted(lifetime: ServerAccountScopeLifetime): void {
+        if (this.embedSessionScope || !areServerAccountScopesEqual(getActiveServerAccountScope(), lifetime.scope)) return;
+        this.scheduleSessionEnvelopeDueDelivery(lifetime.scope, this.serverScopeGeneration, () => lifetime.isCurrent());
+    }
+
+    /** Bootstrap and the changes catch-up share one due read per connection; whichever finishes first takes it. */
+    private takePendingSessionEnvelopeDueRead(
+        scope: ServerAccountScope, scopeGeneration: number, isCurrent: () => boolean, signal?: AbortSignal,
+    ): void {
+        if (!this.sessionEnvelopeDueReadPending) return;
+        this.sessionEnvelopeDueReadPending = false;
+        this.scheduleSessionEnvelopeDueDelivery(scope, scopeGeneration, isCurrent, signal);
+    }
+
+    private scheduleSessionEnvelopeDueDelivery(
+        scope: ServerAccountScope, scopeGeneration: number, isCurrent: () => boolean, signal?: AbortSignal,
+    ): void {
+        if (!this.encryption) return;
+        const repair = async () => {
+            const { deliverDueSessionDataKeyEnvelopes } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
+            if (!isCurrent()) return;
+            try {
+                await deliverDueSessionDataKeyEnvelopes({
+                    scope, scopeGeneration, isCurrent, signal, requestConcurrencyLimit: this.syncTuning.resumeConcurrencyLimit,
+                });
+            } catch (error) {
+                // The next catch-up repeats an unfinished read, for example after an offline start.
+                if (this.serverScopeGeneration === scopeGeneration) this.sessionEnvelopeDueReadPending = true;
+                if (isCurrent()) throw error;
+            }
+        };
+        fireAndForget(repair(), { tag: 'Sync.deliverDueSessionDataKeyEnvelopes' });
+    }
 
     private handleUpdate = async (update: unknown) => {
           const scope = this.embedSessionScope;

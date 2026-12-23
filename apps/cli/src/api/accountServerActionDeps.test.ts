@@ -1094,6 +1094,44 @@ describe('Account API token HTTP adapter', () => {
     expect(requests).toBe(0);
   });
 
+  it.each([true, false])('proves an Embed’s changed targets, or refuses and says where to do it (content root here: %s)', async holdsRoot => {
+    const { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1');
+    const { encodeBase64: encode, getRandomBytes } = await import('./encryption');
+    const contentRoot = new Uint8Array(32).fill(51);
+    const keys = tweetnacl.box.keyPair();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const tokenId = '12345678-1234-4234-8234-123456789abc';
+    const publicKey = encode(new Uint8Array(1216).fill(5), 'base64url');
+    const grantFor = (sessionId: string) => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } });
+    const proofFor = (sessionId: string) => ({ homeId: 'srv_embed_home', accountId: 'owner', embedTokenId: tokenId,
+      recipientPublicKey: publicKey, targets: grantFor(sessionId).targets });
+    const row = (sessionId: string, binding: string) => ({ tokenId, label: { content: { t: 'plain', v: 'Embed' }, recipientEnvelope: null },
+      displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
+      hasUnattendedTeamAccess: false, grant: grantFor(sessionId), parentTokenId: null, activeChildCount: 0,
+      embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
+      embedSessionRecipient: { publicKey, binding } });
+    const stored = sealEmbedSessionRecipientBindingV1({ target: proofFor('before'), contentRoot, randomBytes: getRandomBytes });
+    const proofs: string[] = [];
+    app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row('before', stored)] }));
+    app.post('/v1/auth/api-tokens/update', async (request, reply) => {
+      const { embedSessionRecipientBinding } = request.body as { embedSessionRecipientBinding?: string };
+      if (embedSessionRecipientBinding === undefined) return reply.code(409).send({ error: 'embed_session_binding_required' });
+      proofs.push(embedSessionRecipientBinding);
+      return { apiToken: row('after', embedSessionRecipientBinding) };
+    });
+    const deps = createAccountServerActionDeps({ token, serverId: 'home-a', serverIdentityId: 'srv_embed_home', serverHttpBaseUrl: 'http://account.test',
+      credentials: { token, encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey, ...(holdsRoot ? { contentRoot } : {}) } } });
+    const result = await deps.accountApiTokensUpdateAction!({ input: { tokenId, grant: grantFor('after') }, context: { surface: 'cli', serverId: 'home-a' } });
+    if (!holdsRoot) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'embed_session_binding_required', error: expect.stringContaining('recovery key') });
+      expect(proofs).toEqual([]);
+      return;
+    }
+    expect(result).toMatchObject({ apiToken: { tokenId } });
+    expect(proofs).toHaveLength(1);
+    expect(verifyEmbedSessionRecipientBindingV1({ binding: proofs[0], expected: proofFor('after'), contentRoot })).toBe(true);
+  });
+
   it.each(['accountApiTokensCreateAction', 'accountApiTokensUpdateAction'] as const)(
     'settles %s cancelled before transport issuance without fabricating uncertainty', async (action) => {
     let requests = 0;

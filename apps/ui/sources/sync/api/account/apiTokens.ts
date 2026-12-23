@@ -1,10 +1,12 @@
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListHttpInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, AccountApiTokensUpdateHttpInputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, type AccountApiTokenSummaryV1, type AccountApiTokensCreateHttpInputV1, type AccountApiTokensCreateActionOutputV1, type AccountApiTokensListHttpInputV1, type AccountApiTokensListActionOutputV1, type AccountApiTokensRevokeActionInputV1, type AccountApiTokensRevokeActionOutputV1, type AccountApiTokensRevokeAllActionInputV1, type AccountApiTokensRevokeAllActionOutputV1, type AccountApiTokensUpdateHttpInputV1, type AccountApiTokensUpdateActionOutputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { resealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { z } from 'zod/mini';
 
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { fetchAccountEncryptionCurrentness } from './apiAccountEncryptionMode';
@@ -79,6 +81,7 @@ async function requestCurrentAccountApiTokens<
     outputSchema: TOutputSchema,
     options?: CurrentAccountApiTokensOptionsV1,
     effect: 'read' | 'write' = 'read',
+    onCommitted?: (output: z.output<TOutputSchema>, lifetime: ActiveServerAccountScopeLifetime) => void,
 ): Promise<CurrentAccountApiTokensResult<z.output<TOutputSchema>>> {
     const request = inputSchema.parse(input);
     if (options?.signal?.aborted) return unavailable();
@@ -149,6 +152,7 @@ async function requestCurrentAccountApiTokens<
             return effect === 'write' && issued ? outcomeUnknown() : unavailable();
         }
         if (!parsed.success) return effect === 'write' ? outcomeUnknown() : invalidResponse();
+        onCommitted?.(parsed.data, lifetime);
         return parsed.data;
     } catch {
         if ((controller.signal.aborted || !isCurrent(captured)) && !issued) return unavailable();
@@ -158,6 +162,14 @@ async function requestCurrentAccountApiTokens<
         options?.signal?.removeEventListener('abort', abort);
         retirement.dispose();
     }
+}
+
+/** A new Embed key or scope can already have Sessions waiting for it. */
+function deliverToProvenEmbed({ apiToken }: Readonly<{ apiToken: AccountApiTokenSummaryV1 }>, lifetime: ActiveServerAccountScopeLifetime): void {
+    if (!apiToken.embedSessionRecipient?.binding) return;
+    fireAndForget(import('@/sync/syncEngine').then(({ sync }) => sync.onEmbedScopeCommitted(lifetime)), {
+        tag: 'deliver due Session envelopes after an Embed key or scope save',
+    });
 }
 
 /**
@@ -175,6 +187,7 @@ export async function createCurrentAccountApiToken(
         AccountApiTokensCreateActionOutputV1Schema,
         options,
         'write',
+        deliverToProvenEmbed,
     );
 }
 
@@ -219,11 +232,16 @@ export async function revokeAllCurrentAccountApiTokens(
     );
 }
 
-/** Write the person's encrypted-content consent for one OAuth token using this Account's current content root. */
-export async function createCurrentAccountApiTokenEncryptedContentProof(
-    tokenId: string,
-    options?: Readonly<{ lifetime?: ActiveServerAccountScopeLifetime; signal?: AbortSignal }>,
-): Promise<string> {
+type CurrentAccountContentRootOptions = Readonly<{
+    lifetime?: Pick<ActiveServerAccountScopeLifetime, 'scope' | 'isCurrent' | 'onRetire'>;
+    signal?: AbortSignal;
+}>;
+
+/** Lends this Account's current content root for one proof only the person's own device can make or check. */
+async function withCurrentAccountContentRoot<T>(
+    options: CurrentAccountContentRootOptions | undefined,
+    use: (root: Readonly<{ contentRoot: Uint8Array; serverIdentityId: string; accountId: string }>) => T,
+): Promise<T> {
     const lifetime = options?.lifetime ?? captureActiveAccountApiTokens()?.lifetime;
     if (!lifetime?.isCurrent()) return unavailable();
     const scope = lifetime.scope;
@@ -249,32 +267,81 @@ export async function createCurrentAccountApiTokenEncryptedContentProof(
         try {
             signal.throwIfAborted();
             if (!lifetime.isCurrent()) return unavailable();
-            return createRemoteAssistantConsentProofV1({
-                accountContentRoot: material.contentRoot,
-                serverIdentityId,
-                accountId: scope.accountId,
-                tokenId,
-            });
+            return use({ contentRoot: material.contentRoot, serverIdentityId, accountId: scope.accountId });
         } finally {
             material.contentRoot.fill(0);
             if (material.type === 'dataKey') material.key.fill(0);
         }
     } finally {
         retirement.dispose();
-        fireAndForget(authority?.release(), { tag: 'release API token consent authority', logError: false });
+        fireAndForget(authority?.release(), { tag: 'release API token proof authority', logError: false });
     }
+}
+
+/** Write the person's encrypted-content consent for one OAuth token using this Account's current content root. */
+export async function createCurrentAccountApiTokenEncryptedContentProof(
+    tokenId: string,
+    options?: CurrentAccountContentRootOptions,
+): Promise<string> {
+    return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId, accountId }) =>
+        createRemoteAssistantConsentProofV1({ accountContentRoot: contentRoot, serverIdentityId, accountId, tokenId }));
+}
+
+type EmbedKeyFacts = Pick<AccountApiTokenSummaryV1, 'tokenId' | 'grant' | 'embedSessionRecipient'>;
+
+/** Whether this Account still proves the Embed's key and scope, so its App keeps delivering Session keys to it. */
+export async function isCurrentAccountEmbedSessionRecipientProven(
+    embed: EmbedKeyFacts,
+    options?: CurrentAccountContentRootOptions,
+): Promise<boolean> {
+    const recipient = embed.embedSessionRecipient;
+    if (!recipient?.binding) return false;
+    return await withCurrentAccountContentRoot(options, ({ contentRoot, serverIdentityId, accountId }) =>
+        verifyEmbedSessionRecipientBindingV1({ binding: recipient.binding, contentRoot, expected: { homeId: serverIdentityId,
+            accountId, embedTokenId: embed.tokenId, recipientPublicKey: recipient.publicKey, targets: embed.grant.targets } }));
+}
+
+/** Prove an Embed's changed targets, or drop a proof this Account can no longer renew. */
+async function prepareEmbedSessionRecipientBinding(
+    tokenId: string,
+    targets: EmbedSessionTargetsV1,
+    options?: CurrentAccountApiTokensOptionsV1,
+): Promise<string | null> {
+    const listed = await listCurrentAccountApiTokens({ tokenId }, options);
+    const embed = 'tokens' in listed ? listed.tokens.find(token => token.tokenId === tokenId) : undefined;
+    if (!embed?.embedSessionRecipient) return unavailable();
+    const recipient = embed.embedSessionRecipient;
+    return await withCurrentAccountContentRoot({
+        ...(options?.accountContext ? { lifetime: options.accountContext.accountLifetime } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
+    }, ({ contentRoot, serverIdentityId, accountId }) => resealEmbedSessionRecipientBindingV1({
+        recipient, current: { homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
+        targets, contentRoot, randomBytes: getRandomBytes,
+    }));
 }
 
 export async function updateCurrentAccountApiToken(
     input: AccountApiTokensUpdateHttpInputV1,
     options?: CurrentAccountApiTokensOptionsV1,
 ): Promise<CurrentAccountApiTokensResult<AccountApiTokensUpdateActionOutputV1>> {
-    return await requestCurrentAccountApiTokens(
+    const send = (request: AccountApiTokensUpdateHttpInputV1) => requestCurrentAccountApiTokens(
         ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
-        input,
+        request,
         AccountApiTokensUpdateHttpInputV1Schema,
         AccountApiTokensUpdateActionOutputV1Schema,
         options,
         'write',
+        request.grant === undefined ? undefined : deliverToProvenEmbed,
     );
+    const result = await send(input);
+    // Only an Embed whose targets change gets this refusal; every other update stays one request.
+    if (!('errorCode' in result) || result.errorCode !== EMBED_SESSION_BINDING_REQUIRED_ERROR || !input.grant) return result;
+    let embedSessionRecipientBinding: string | null;
+    try {
+        embedSessionRecipientBinding = await prepareEmbedSessionRecipientBinding(input.tokenId, input.grant.targets, options);
+    } catch {
+        // This device can't prove the change, so the refusal and its reason stand.
+        return result;
+    }
+    return await send({ ...input, embedSessionRecipientBinding });
 }
