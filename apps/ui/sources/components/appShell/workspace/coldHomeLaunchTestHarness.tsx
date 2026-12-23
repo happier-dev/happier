@@ -727,6 +727,11 @@ export async function expectColdHomeLaunch(
                 id: 'machine-seen-before', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, revokedAt: null, metadataVersion: 1,
                 metadata: { displayName: 'Seen before', host: 'seen-before', homeDir: '/home/seen' } } });
             const asked = vi.spyOn(Modal, 'alert').mockImplementation(() => 'unsaved');
+            // A dialog drawn above the workspace, such as a transcript table.
+            const dialogs = new Set<string>();
+            const releaseDialogs = Modal.registerProvider({ isRoot: true, showModal: () => { dialogs.add('table'); return 'table'; },
+                hideModal: id => { dialogs.delete(id); }, hideAllModals: () => { dialogs.clear(); }, updateCustomModalProps: () => {} });
+            Modal.show({ component: () => null });
             const draft = { saved: 0 };
             const releaseDraft = registerMountedTabUnsavedChangesGuard('cold', { isDirtyRef: { current: true }, tag: 'draft',
                 requestDecision: async () => 'keepEditing', preparePresentationTransfer: () => { draft.saved += 1; return true; } });
@@ -735,6 +740,7 @@ export async function expectColdHomeLaunch(
                 await settle();
                 expect(card(), why).toBeNull();
                 expect(admit(), why).toBe(1);
+                expect(dialogs.size, why).toBe(1);
                 expect(screen.root.findByType('Editor').props.text, why).toBe('unsaved');
             };
             try {
@@ -754,6 +760,7 @@ export async function expectColdHomeLaunch(
                 await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
                 await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
                 expect(admit()).toBe(0);
+                expect(dialogs.size, 'an open dialog leaves with the workspace').toBe(0);
                 expect(screen.root.findAllByType('Editor')).toHaveLength(0);
                 expect(asked).not.toHaveBeenCalled();
                 expect(draft.saved).toBeGreaterThan(0);
@@ -776,7 +783,7 @@ export async function expectColdHomeLaunch(
                 expect(card()).not.toBeNull();
                 expect(admit() + shown).toBe(0);
                 expect(await stored()).toEqual(credentials);
-            } finally { releaseDraft(); asked.mockRestore(); }
+            } finally { releaseDraft(); releaseDialogs(); asked.mockRestore(); }
             return;
         }
         if (connection === 'second-tab-key') {

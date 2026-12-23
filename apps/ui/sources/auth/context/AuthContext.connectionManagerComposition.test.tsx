@@ -636,7 +636,9 @@ describe('AuthContext with the production connection manager', () => {
                 visiblePresentations.add(id);
                 return id;
             },
-            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => { visiblePresentations.clear(); }, updateCustomModalProps: (id, props) => {
+            hideModal: id => { visiblePresentations.delete(id); }, hideAllModals: () => {
+                for (const { id, config } of presentations) if (!('host' in config) || config.host !== 'root') visiblePresentations.delete(id);
+            }, updateCustomModalProps: (id, props) => {
                 presentationUpdates.push({ id, props });
             },
         }) : undefined;

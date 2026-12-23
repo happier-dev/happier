@@ -26,6 +26,7 @@ import {
 import { HappyError } from '@/utils/errors/errors';
 import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
+import { Modal } from '@/modal/ModalManager';
 import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountRecoverySignInRequiredError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
@@ -249,6 +250,8 @@ async function requireSignInAgain(
     if (!await applies() || !await leave() || !await applies()) return;
     const accountId = homeAccountCredentialScope(snapshot.serverId, credentials.token)?.accountId;
     publishAppliedActiveServerRuntimeAvailability(false);
+    // A dialog sits above the workspace and can show this Account's content.
+    Modal.hideAll();
     retireRefusedHomeRequests();
     abortServerFetches();
     publishHomeAdmission(snapshot, verdict, accountId);
@@ -890,6 +893,8 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
 
         requestedGeneration = targetGeneration;
         abortServerFetches();
+        // No Account follows the one that was open: its dialogs go with its workspace.
+        if (!credentials && appliedCredentialScopeKey !== null) Modal.hideAll();
         const publicationTarget = capturePublicationTargetForSnapshot(snapshot);
         if (!publicationTarget) continue;
         const publishesHomeAdmission = hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable();

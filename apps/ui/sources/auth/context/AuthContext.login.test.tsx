@@ -829,6 +829,27 @@ describe('AuthContext.login', () => {
         }
     });
 
+    it('closes an open dialog when the Account signs out, and leaves one open while signing in', async () => {
+        const { Modal } = await import('@/modal/ModalManager');
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const dialogs = new Set<string>();
+        const release = Modal.registerProvider({ isRoot: true, showModal: () => { dialogs.add('open'); return 'open'; },
+            hideModal: id => { dialogs.delete(id); }, hideAllModals: () => { dialogs.clear(); }, updateCustomModalProps: () => {} });
+        const screen = await mountAuth(null);
+        try {
+            Modal.show({ component: () => null });
+            await act(async () => { await getCurrentAuth()!.loginWithCredentials({ token: buildTokenWithSub('server-test') }); });
+            expect(dialogs.size).toBe(1);
+            await act(async () => { await getCurrentAuth()!.logout({ localOnly: true }); });
+            expect(getCurrentAuth()?.isAuthenticated).toBe(false);
+            expect(dialogs.size).toBe(0);
+        } finally {
+            release();
+            await screen.unmount();
+        }
+    });
+
     it('remembers how this device last signed in, keeps it across logout, and leaves it for credential replacements', async () => {
         const { clearPersistence } = await import('@/sync/domains/state/persistence');
         await clearPersistence();

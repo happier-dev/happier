@@ -58,6 +58,10 @@ function DummyModalB(_props: { onClose: () => void }) {
     return React.createElement('DummyModalB');
 }
 
+function DummyModalC(_props: { onClose: () => void }) {
+    return React.createElement('DummyModalC');
+}
+
 function DummyModalWithLabel(props: { onClose: () => void; label: string }) {
     return React.createElement('DummyModalWithLabel', { label: props.label });
 }
@@ -481,6 +485,42 @@ describe('ModalProvider', () => {
         });
 
         expect(onHostUnmount).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes the dialogs of every host at once, and tells each owner', async () => {
+        const { ModalProvider } = await import('./ModalProvider');
+        const { Modal } = await import('./ModalManager');
+        const outerGone = vi.fn();
+        let showInner!: () => void;
+        function Hosts() {
+            const [inner, setInner] = React.useState(false);
+            showInner = () => setInner(true);
+            return React.createElement(ModalProvider, null, inner ? React.createElement(ModalProvider) : null);
+        }
+        const screen = await renderScreen(React.createElement(Hosts));
+        const progressGone = vi.fn();
+        act(() => {
+            Modal.show({ component: DummyModalA, onHostUnmount: outerGone });
+            // Work that outlives the page, such as deleting the Account.
+            Modal.show({ component: DummyModalC, host: 'root', onHostUnmount: progressGone });
+        });
+        act(() => { showInner(); });
+        let answer!: Promise<string | null>;
+        act(() => {
+            Modal.show({ component: DummyModalB });
+            answer = Modal.prompt('Name');
+        });
+        expect(screen.findAllByType(DummyModalA)).toHaveLength(1);
+        expect(screen.findAllByType(DummyModalB)).toHaveLength(1);
+
+        act(() => { Modal.hideAll(); });
+
+        expect(screen.findAllByType(DummyModalA)).toHaveLength(0);
+        expect(screen.findAllByType(DummyModalB)).toHaveLength(0);
+        expect(outerGone).toHaveBeenCalledTimes(1);
+        await expect(answer).resolves.toBeNull();
+        expect(screen.findAllByType(DummyModalC)).toHaveLength(1);
+        expect(progressGone).not.toHaveBeenCalled();
     });
 
     it('settles every owned modal when an earlier custom host-unmount callback throws', async () => {
