@@ -197,8 +197,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     } = props;
     const multiProviderPoolDraft = selection.kind === 'multiProviderPoolDraft';
     const rows = React.useMemo(() => {
-        const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
-        const pooled = agentSheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
+        const pooled = model.sheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
         const draftServiceKey = draftAccountServiceKey ?? draftPoolServiceKey;
         const isExpanded = (sheet: ConnectedServicesIndexSheet) => {
             if (sheet.serviceKey === draftServiceKey) return true;
@@ -361,7 +360,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             || sheet.label.toLowerCase().includes(needle))
             && (!filterActive || sheet.accounts.some((account) => matchesFilter(`${sheet.serviceKey}:${account.accountId}`))));
         const poolDraftSheet = draftPoolServiceKey
-            ? agentSheets.find((sheet) => sheet.serviceKey === draftPoolServiceKey) ?? null
+            ? model.sheets.find((sheet) => sheet.serviceKey === draftPoolServiceKey) ?? null
             : null;
 
         // Beside a detail, the way back to the overview leads the column (lab `cr` aRail), as on Providers.

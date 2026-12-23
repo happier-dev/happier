@@ -327,6 +327,22 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(onOpenPool).toHaveBeenCalledWith(expect.objectContaining({ serviceKey: CLAUDE_KEY }), 'work-pool');
     });
 
+    it('lists the pool of a service no agent signs in with, and draws its new pool as a draft', async () => {
+        const key = 'happier.scm.forge.github/github-account';
+        const pool = {
+            ref: { service: GITHUB, groupId: 'key-pool' }, displayName: 'Key pool', activeConnectedAccountId: 'gh',
+            policy: { strategy: 'least_limited' }, members: [{ v: 1, connectedAccountId: 'gh', priority: 0, enabled: true }], defaultFor: [],
+        } as unknown as (typeof MODEL)['sheets'][number]['pools'][number];
+        const model = { ...MODEL, sheets: MODEL.sheets.map((sheet) => (sheet.serviceKey === key ? { ...sheet, pools: [pool] } : sheet)) };
+        const onOpenPool = vi.fn();
+        const screen = await render({ model, onOpenPool });
+        screen.pressByTestId(`connected-services-rail:pool:${key}:key-pool`);
+        expect(onOpenPool).toHaveBeenCalledWith(expect.objectContaining({ serviceKey: key }), 'key-pool');
+
+        const drafting = await render({ selection: { kind: 'poolDraft', serviceKey: key } });
+        expect(drafting.findByTestId(`connected-services-rail:pool-draft:${key}`)).not.toBeNull();
+    });
+
     it('lists each multi-provider pool by name with its providers, opens the pressed one, and draws the new one as a draft', async () => {
         const onOpenMultiProviderPool = vi.fn();
         const multiProviderPools = [{ id: 'primary', title: 'Primary coding pool', subtitle: 'OpenAI Codex → Claude' }];
