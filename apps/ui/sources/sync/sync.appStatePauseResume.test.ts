@@ -732,9 +732,11 @@ describe('sync AppState pause/resume', () => {
             const { isServerReachabilityNetworkAllowed } = await import('./runtime/connectivity/serverReachabilitySupervisorPool');
             sync.acquireUserRequestLease();
 
-            browser.window.dispatchEvent(eventName === 'pagehide'
-                ? new browser.window.PageTransitionEvent(eventName, { persisted: true })
-                : new browser.window.Event(eventName));
+            if (eventName === 'pagehide') {
+                browser.window.dispatchEvent(new browser.window.PageTransitionEvent(eventName, { persisted: true }));
+            } else {
+                browser.document.dispatchEvent(new browser.window.Event(eventName));
+            }
 
             expect(apiSocketDisconnect).toHaveBeenCalledTimes(1);
             expect(isServerReachabilityNetworkAllowed()).toBe(false);

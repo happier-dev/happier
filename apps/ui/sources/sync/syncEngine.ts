@@ -2146,6 +2146,8 @@ class Sync {
               };
               try {
                   doc.addEventListener('visibilitychange', onVisibilityChange);
+                  doc.addEventListener('freeze', onFreeze);
+                  doc.addEventListener('resume', onResume);
               } catch {
                   // ignore
               }
@@ -2153,8 +2155,6 @@ class Sync {
               try {
                   eventTarget.addEventListener?.('pagehide', onPageHide);
                   eventTarget.addEventListener?.('pageshow', onPageShow);
-                  eventTarget.addEventListener?.('freeze', onFreeze);
-                  eventTarget.addEventListener?.('resume', onResume);
               } catch {
                   // ignore
               }

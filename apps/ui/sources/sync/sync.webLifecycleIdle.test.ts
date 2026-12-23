@@ -117,7 +117,7 @@ it('keeps settled browser tabs idle and reconciles a missed profile change after
         setVisible(false);
         setVisible(true);
         browser.dispatchEvent(new Event('pageshow'));
-        browser.dispatchEvent(new Event('resume'));
+        document.dispatchEvent(new Event('resume'));
         browser.dispatchEvent(new Event('focus'));
         try {
             await settle();
@@ -130,12 +130,14 @@ it('keeps settled browser tabs idle and reconciles a missed profile change after
         expect(homeSocket?.connected).toBe(true);
 
         setVisible(false);
-        liveSocket.disconnect();
-        expect(liveSocket.connected).toBe(false);
+        expect(liveSocket.connected).toBe(true);
+        document.dispatchEvent(new Event('freeze'));
+        expect(liveSocket.connected, 'document freeze disconnects the live transport').toBe(false);
         profileName = 'After gap';
         changesCursor = 1;
         requests.length = 0;
-        setVisible(true);
+        document.visibilityState = 'visible';
+        document.dispatchEvent(new Event('resume'));
         await vi.waitFor(() => expect(storage.getState().profile.firstName).toBe('After gap'));
         await settle();
         const gapChangesReads = requests.filter(path => path === '/v2/changes').length;
