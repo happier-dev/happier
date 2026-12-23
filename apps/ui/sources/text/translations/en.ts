@@ -19384,7 +19384,7 @@ const enSettingsAccount = {
       legacyDescription: "They can’t be listed one by one. Signing them out keeps this device signed in.",
       legacySignInRequired: "Sign in again on this device to keep it signed in while ending older sign-ins.",
       legacyConfirmTitle: "Sign out devices from before this update?",
-      encryptionUpgradeWaitingForMachine: "This Machine is holding up the encryption upgrade. Bring it online or remove it from Machines.",
+      encryptionUpgradeWaitingForMachine: "This Machine is holding up the encryption upgrade. Bring it online. If it’s online and still listed here, pair it again or remove it from Machines.",
       legacyConsequence: "Devices signed in before this update will lose access. This device stays signed in. If your account is encrypted, those devices also keep their encryption key, so replace your recovery key too if one is lost.",
       noRecordedDevices: "No device sign-ins are listed yet.",
       notFound: "This sign-in is no longer listed.",

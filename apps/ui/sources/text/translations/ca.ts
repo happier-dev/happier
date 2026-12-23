@@ -16181,7 +16181,7 @@ settingsSession: {
             legacyDescription: "No es poden mostrar un per un. Tancar-les manté la sessió d’aquest dispositiu.",
             legacySignInRequired: "Torna a iniciar sessió en aquest dispositiu abans de tancar les sessions anteriors.",
             legacyConfirmTitle: "Vols tancar les sessions anteriors a l’actualització?",
-            encryptionUpgradeWaitingForMachine: "Aquesta màquina està endarrerint l’actualització del xifratge. Posa-la en línia o elimina-la de Màquines.",
+            encryptionUpgradeWaitingForMachine: "Aquesta màquina està endarrerint l’actualització del xifratge. Posa-la en línia. Si ja ho està i encara surt aquí, torna-la a vincular o elimina-la de Màquines.",
             legacyConsequence: "Els dispositius connectats abans de l’actualització perdran l’accés. Aquest dispositiu continuarà connectat. Si el teu compte està xifrat, aquests dispositius també conserven la clau de xifratge; si n’has perdut algun, substitueix també la clau de recuperació.",
             noRecordedDevices: "Encara no hi ha sessions de dispositius a la llista.",
             notFound: "Aquesta sessió ja no és a la llista.",

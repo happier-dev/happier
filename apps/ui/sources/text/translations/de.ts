@@ -17203,7 +17203,7 @@ settingsSession: {
             legacyDescription: "Sie lassen sich nicht einzeln anzeigen. Wenn du sie abmeldest, bleibt dieses Gerät angemeldet.",
             legacySignInRequired: "Melde dich auf diesem Gerät erneut an, bevor du ältere Geräte abmeldest.",
             legacyConfirmTitle: "Vor dem Update angemeldete Geräte abmelden?",
-            encryptionUpgradeWaitingForMachine: "Diese Maschine hält das Verschlüsselungs-Upgrade auf. Bring sie online oder entferne sie unter Maschinen.",
+            encryptionUpgradeWaitingForMachine: "Diese Maschine hält das Verschlüsselungs-Upgrade auf. Bring sie online. Ist sie online und steht trotzdem noch hier, kopple sie erneut oder entferne sie unter Maschinen.",
             legacyConsequence: "Vor dem Update angemeldete Geräte verlieren den Zugriff. Dieses Gerät bleibt angemeldet. Wenn dein Konto verschlüsselt ist, behalten diese Geräte auch ihren Verschlüsselungsschlüssel. Ersetze deshalb auch deinen Wiederherstellungsschlüssel, falls eines verloren ist.",
             noRecordedDevices: "Es sind noch keine Geräteanmeldungen aufgeführt.",
             notFound: "Diese Anmeldung ist nicht mehr aufgeführt.",

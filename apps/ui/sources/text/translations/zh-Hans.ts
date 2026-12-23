@@ -16631,7 +16631,7 @@ settingsSession: {
         loadFailed: "无法加载已登录的设备。",
         legacyTitle: "更新前的登录",
         legacyDescription: "无法逐一列出。退出它们后，此设备仍保持登录。",
-        encryptionUpgradeWaitingForMachine: "这台机器正在阻碍加密升级。请让它上线，或将其从机器列表中移除。",
+        encryptionUpgradeWaitingForMachine: "这台机器正在阻碍加密升级。请让它上线。如果它已在线但仍显示在这里，请重新配对，或将其从机器列表中移除。",
         legacySignInRequired: "请先在此设备上重新登录，再结束旧登录。",
         legacyConfirmTitle: "退出更新前已登录的设备？",
         legacyConsequence: "更新前登录的设备将失去访问权限。此设备将保持登录。如果你的账户已加密，这些设备还会保留加密密钥；如果其中有设备丢失，请同时更换恢复密钥。",

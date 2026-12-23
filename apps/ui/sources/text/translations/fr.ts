@@ -16976,7 +16976,7 @@ settingsSession: {
         legacyDescription: "Elles ne peuvent pas être listées une à une. Les déconnecter garde cet appareil connecté.",
         legacySignInRequired: "Reconnectez-vous sur cet appareil avant de fermer les anciennes sessions.",
         legacyConfirmTitle: "Déconnecter les appareils connectés avant cette mise à jour ?",
-        encryptionUpgradeWaitingForMachine: "Cette machine retarde la mise à niveau du chiffrement. Remettez-la en ligne ou retirez-la de Machines.",
+        encryptionUpgradeWaitingForMachine: "Cette machine retarde la mise à niveau du chiffrement. Remettez-la en ligne. Si elle l’est déjà et figure toujours ici, associez-la à nouveau ou retirez-la de Machines.",
         legacyConsequence: "Les appareils connectés avant cette mise à jour perdront l’accès. Cet appareil restera connecté. Si votre compte est chiffré, ces appareils conservent aussi leur clé de chiffrement : si l’un d’eux est perdu, remplacez également votre clé de récupération.",
         noRecordedDevices: "Aucune connexion d’appareil n’est encore affichée.",
         notFound: "Cette connexion ne figure plus dans la liste.",

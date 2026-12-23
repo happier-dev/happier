@@ -17339,7 +17339,7 @@ settingsSession: {
         legacyTitle: "Accessi precedenti a questo aggiornamento",
         legacyDescription: "Non si possono elencare uno per uno. Disconnetterli lascia connesso questo dispositivo.",
         legacySignInRequired: "Accedi di nuovo su questo dispositivo prima di terminare gli accessi precedenti.",
-        encryptionUpgradeWaitingForMachine: "Questa macchina sta bloccando l’aggiornamento della crittografia. Portala online o rimuovila da Macchine.",
+        encryptionUpgradeWaitingForMachine: "Questa macchina sta bloccando l’aggiornamento della crittografia. Portala online. Se è già online e compare ancora qui, associala di nuovo o rimuovila da Macchine.",
         legacyConfirmTitle: "Disconnettere i dispositivi collegati prima dell’aggiornamento?",
         legacyConsequence: "I dispositivi collegati prima dell’aggiornamento perderanno l’accesso. Questo dispositivo resterà connesso. Se il tuo account è crittografato, questi dispositivi conservano anche la chiave di crittografia: se ne hai perso uno, sostituisci anche la chiave di recupero.",
         noRecordedDevices: "Nessun accesso da dispositivi in elenco.",

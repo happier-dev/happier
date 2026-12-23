@@ -17232,7 +17232,7 @@ settingsSession: {
         legacyDescription: "Não podem ser listados um a um. Terminá-los mantém a sessão deste dispositivo.",
         legacySignInRequired: "Volte a iniciar sessão neste dispositivo antes de terminar as sessões anteriores.",
         legacyConfirmTitle: "Terminar as sessões anteriores a esta atualização?",
-        encryptionUpgradeWaitingForMachine: "Esta máquina está a atrasar a atualização da encriptação. Ligue-a ou remova-a de Máquinas.",
+        encryptionUpgradeWaitingForMachine: "Esta máquina está a atrasar a atualização da encriptação. Ligue-a. Se já estiver online e continuar aqui, emparelhe-a novamente ou remova-a de Máquinas.",
         legacyConsequence: "Os dispositivos ligados antes da atualização vão perder o acesso. Este dispositivo continuará ligado. Se a sua conta estiver encriptada, esses dispositivos também mantêm a chave de encriptação; se tiver perdido algum, substitua também a sua chave de recuperação.",
         noRecordedDevices: "Ainda não há sessões de dispositivos na lista.",
         notFound: "Esta sessão já não está na lista.",

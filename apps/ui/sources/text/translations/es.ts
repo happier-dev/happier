@@ -17118,7 +17118,7 @@ settingsSession: {
         consequence: "El dispositivo pierde el acceso a tu cuenta la próxima vez que se conecta. Conserva sus descargas y tu clave de recuperación sigue siendo la misma. Se detendrán las sesiones, los flujos de trabajo y las activaciones que haya iniciado en máquinas de otras personas. Sus notificaciones y Live Activities se detienen ahora. Si tu cuenta está cifrada, el dispositivo también conserva su clave de cifrado; si lo has perdido, sustituye también tu clave de recuperación.",
         logoutConsequence: "Se cerrará la sesión de tu cuenta en este dispositivo. Se detendrán las sesiones, los flujos de trabajo y las activaciones que haya iniciado en máquinas de otras personas. El dispositivo conserva sus descargas y tu clave de recuperación sigue siendo la misma. Sus notificaciones y Live Activities se detienen ahora.",
         loadFailed: "No se han podido cargar los dispositivos con sesión iniciada.",
-        encryptionUpgradeWaitingForMachine: "Esta máquina está reteniendo la actualización de cifrado. Conéctala o quítala de Máquinas.",
+        encryptionUpgradeWaitingForMachine: "Esta máquina está reteniendo la actualización de cifrado. Conéctala. Si ya está en línea y sigue apareciendo aquí, vuelve a vincularla o quítala de Máquinas.",
         legacyTitle: "Sesiones anteriores a esta actualización",
         legacyDescription: "No se pueden listar uno a uno. Cerrarlas mantiene la sesión de este dispositivo.",
         legacySignInRequired: "Vuelve a iniciar sesión en este dispositivo antes de cerrar las sesiones anteriores.",

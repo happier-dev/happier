@@ -16957,7 +16957,7 @@ settingsSession: {
         legacySignInRequired: "Zaloguj się ponownie na tym urządzeniu przed zakończeniem wcześniejszych sesji.",
         legacyConfirmTitle: "Wylogować urządzenia zalogowane przed aktualizacją?",
         legacyConsequence: "Urządzenia zalogowane przed aktualizacją stracą dostęp. To urządzenie pozostanie zalogowane. Jeśli konto jest zaszyfrowane, te urządzenia zachowają też klucz szyfrowania, więc w razie utraty któregoś z nich zastąp również klucz odzyskiwania.",
-        encryptionUpgradeWaitingForMachine: "Ten komputer wstrzymuje aktualizację szyfrowania. Połącz go z internetem lub usuń z listy komputerów.",
+        encryptionUpgradeWaitingForMachine: "Ten komputer wstrzymuje aktualizację szyfrowania. Połącz go z internetem. Jeśli jest online i nadal tu widnieje, sparuj go ponownie lub usuń z listy komputerów.",
         noRecordedDevices: "Na liście nie ma jeszcze żadnych logowań urządzeń.",
         notFound: "Tego logowania nie ma już na liście.",
         signOutFailed: "Nie udało się potwierdzić wylogowania urządzenia.",
