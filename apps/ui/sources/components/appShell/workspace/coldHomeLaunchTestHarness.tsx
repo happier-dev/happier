@@ -68,11 +68,12 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
 ) {
+    const isInterruptedFirstKey = connection === 'interrupted-first-key' || connection === 'interrupted-first-key-unanswered';
     const isSecondTabKey = connection === 'second-tab-key' || connection === 'second-tab-key-revoked';
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
-    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || connection === 'interrupted-first-key' || isSecondTabKey || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || isInterruptedFirstKey || isSecondTabKey || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
         || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
@@ -104,6 +105,7 @@ export async function expectColdHomeLaunch(
     const { InboxSummaryBoundary } = await import('@/hooks/inbox/useInboxSummary');
     const { MachineFleetWidget } = await import('@/components/machines/widgets/MachineFleetWidget');
     const { sync } = await import('@/sync/sync');
+    const { AccountEncryptionSettingsSection } = await import('@/components/settings/account/AccountEncryptionSettingsSection');
     const { SessionDestinationBody } = await import('@/components/sessions/shell/SessionDestinationBody');
     const { storage } = await import('@/sync/domains/state/storage');
     const { isAppliedActiveServerRuntimeAvailable } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -145,7 +147,7 @@ export async function expectColdHomeLaunch(
     const secondTabSignIn = { currentAccount: true, signInId: 'this-browser' } as const;
     const token = createAccountTokenForTests(accountId, isSecondTabKey ? secondTabSignIn : undefined);
     const liveOptIn = connection === 'token-only-live-opt-in';
-    const firstKey = connection === 'interrupted-first-key'
+    const firstKey = isInterruptedFirstKey
         ? await (await import('@/dev/testkit/fixtures/accountEncryptionFirstKey')).createAccountEncryptionFirstKeyFixture({ accountId }) : null;
     const credentials = firstKey ? { token: firstKey.currentCredentials.token } : liveOptIn || isSecondTabKey || (typeof connection === 'object' && connection.tokenOnly)
         ? { token }
@@ -242,6 +244,7 @@ export async function expectColdHomeLaunch(
                 <WorkspaceDestinationBody target={target} pathname={route.pathname}
                     renderSession={renderSession} renderSessionDetails={() => null} />
                 {isSecondTabKey || connection === 'second-tab-home-list' || refusedSignIn ? <Editor /> : null}
+                {connection === 'interrupted-first-key-unanswered' ? <AccountEncryptionSettingsSection /> : null}
             </DestinationInstanceHost>
         </>;
     }
@@ -307,6 +310,11 @@ export async function expectColdHomeLaunch(
     // Every connected socket first receives the Home's current answer.
     let firstMessageLost = false;
     setSocketInitialCurrentnessBoundary(() => firstMessageLost ? null : encryptedCurrentness);
+    const shownDialogs = vi.spyOn(Modal, 'show');
+    const shownErrors = vi.spyOn(Modal, 'alertAsync');
+    if (connection === 'interrupted-first-key-unanswered') {
+        storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'encryption.accountOptOut': true } });
+    }
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
@@ -392,6 +400,7 @@ export async function expectColdHomeLaunch(
             if (path === '/health') return Response.json({});
             if (path === '/v1/account/encryption') return Response.json({ mode: encryptedCurrentness ? 'e2ee' : 'plain', updatedAt: 0 });
             if (firstKey && path === '/v1/account/encryption/migrate') {
+                if (connection === 'interrupted-first-key-unanswered') throw new TypeError('Failed to fetch');
                 return Response.json({ error: 'migration_inventory_changed' }, { status: 400 });
             }
             // A lost answer is lost however the App asks: a read that got through would bring the card back by itself.
@@ -411,6 +420,7 @@ export async function expectColdHomeLaunch(
                 }
                 return Response.json(createRootLayoutFeaturesResponse(dualCarrier
                     ? { capabilities: { serverIdentity: { serverIdentityId: connection === 'dual-carrier-other-home' ? 'srv_another_home' : descriptorIdentity } } }
+                    : connection === 'interrupted-first-key-unanswered' ? { features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } } } }
                     : undefined));
             }
             if (path === '/v2/account/settings') {
@@ -716,6 +726,16 @@ export async function expectColdHomeLaunch(
             expect(readHomeShownUnavailable(null)).toBe(false);
             expect(screen.findAllByTestId('workspace-account-restoring')).not.toHaveLength(0);
             await act(async () => { accountRead.resolve(); });
+        }
+        if (connection === 'interrupted-first-key-unanswered') {
+            // The replay fails again while the encryption settings are on screen. One answer: the Finish dialog.
+            const finishDialogs = () => shownDialogs.mock.calls.filter(([dialog]) => 'abandon' in (dialog.props ?? {}));
+            await vi.waitFor(() => expect(finishDialogs()).toHaveLength(1), { timeout: 8000 });
+            await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption-mode-switch')).not.toBeNull(), { timeout: 8000 });
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+            expect(shownErrors).not.toHaveBeenCalled();
+            expect(finishDialogs()).toHaveLength(1);
+            return;
         }
         if (firstKey) {
             const { TokenStorage } = await import('@/auth/storage/tokenStorage');

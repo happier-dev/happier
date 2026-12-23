@@ -38,6 +38,7 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { useUnistyles } from 'react-native-unistyles';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
+import { isInterruptedFirstKeySetupInProgress } from '@/sync/runtime/orchestration/connectionManager';
 import { persistAccountE2eeMaterialCustody } from '@/sync/ops/account/accountE2eeMaterialCustody';
 
 type AccountEncryptionModePresentation = Readonly<{
@@ -205,6 +206,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                             : credentials.token;
                     if (
                         res.mode !== 'e2ee'
+                        || isInterruptedFirstKeySetupInProgress(credentials)
                         || firstKeyRecoveryAttemptedTokenRef.current
                             === recoveryAttemptKey
                     ) {

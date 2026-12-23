@@ -322,6 +322,12 @@ function checkAppliedSignInRefusal(): void {
 
 /** The sign-in this page applied while its first-key setup was already interrupted. A setup running on this page is not. */
 let interruptedFirstKeySetup: string | null = null;
+let resumesFirstKeySetup = false;
+
+/** This page is about to finish that setup, or is asking how to continue. Another replay would only add a second answer. */
+export function isInterruptedFirstKeySetupInProgress(credentials: AuthCredentials): boolean {
+    return resumesFirstKeySetup || interruptedFirstKeySetup === readCredentialScopeKey(credentials);
+}
 
 function checkAppliedAccountEncryption(credentials: AuthCredentials | null, observed?: AccountEncryptionObservationBinding): void {
     if (!isAppliedActiveServerRuntimeAvailable()) return;
@@ -343,7 +349,8 @@ function checkAppliedAccountEncryption(credentials: AuthCredentials | null, obse
         if (guard.kind !== 'allowed') {
             if (interruptedFirstKeySetup !== scopeKey || !stillApplies()) return;
             interruptedFirstKeySetup = null;
-            await resumeInterruptedFirstKeySetup(snapshot, credentials);
+            resumesFirstKeySetup = true;
+            try { await resumeInterruptedFirstKeySetup(snapshot, credentials); } finally { resumesFirstKeySetup = false; }
             return;
         }
         await requireSignInAgain(snapshot, credentials, readHomeOpenFailure(new AccountRecoverySignInRequiredError()), async () =>
@@ -365,7 +372,10 @@ async function resumeInterruptedFirstKeySetup(target: Readonly<{ serverId: strin
     const resumed = await retryPendingAccountEncryptionFirstKeyExternalAuth({
         currentCredentials, target: home, persistCredentials: auth.loginWithCredentials,
     }).catch(() => null);
-    if (resumed) return;
+    if (resumed) {
+        if (resumed.sharedReadersAwaitingEncryption) (await import('@/components/settings/account/presentSharedReadersEncryptionNotice')).presentSharedReadersEncryptionNotice();
+        return;
+    }
     const { presentFirstKeyCredentialLifecycle } = await import('@/components/account/presentFirstKeyCredentialLifecycle');
     await presentFirstKeyCredentialLifecycle({
         run: async () => {
