@@ -3,7 +3,6 @@ import { z } from "zod/mini";
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import type { FastifyRequest } from 'fastify';
 import { db } from '@/storage/db';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
@@ -17,6 +16,7 @@ import {
     type CreatedApiToken,
 } from "@/app/auth/auth";
 import {
+    isDirectMachineSignIn,
     isNonMachinePresentUserSignIn,
     isPresentUserAuthTokenKind,
     PRESENT_USER_REQUIRED_ERROR,
@@ -28,12 +28,6 @@ import { isApprovalProfileBindingRefusal } from '@/app/auth/apiTokenApprovalProf
 import { eventRouter } from '@/app/events/eventRouter';
 
 import { type Fastify } from "../../types";
-
-function isDirectTerminalApiTokenSignIn(request: FastifyRequest): boolean {
-    return request.authTokenKind === 'terminal' && request.authTokenLegacy === false
-        && request.authSignInId !== undefined && request.authTerminalCredential === undefined
-        && !request.externalActionExecutionAuthorized;
-}
 
 function serializeApiTokenSummary(token: ApiTokenSummary) {
     return {
@@ -85,8 +79,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const directTerminalSignIn = isDirectTerminalApiTokenSignIn(request);
-            if (!directTerminalSignIn && !isNonMachinePresentUserSignIn(request)) {
+            const directMachineSignIn = isDirectMachineSignIn(request);
+            if (!directMachineSignIn && !isNonMachinePresentUserSignIn(request)) {
                 return await reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
             }
             if (request.validationError) {
@@ -113,7 +107,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                         tokenEpoch: request.authTokenEpoch,
                         signInId: request.authSignInId,
                         legacySignIn: request.authLegacySignIn,
-                        ...(directTerminalSignIn ? { directTerminalSignIn: true } : {}),
+                        ...(directMachineSignIn ? { directMachineSignIn: true } : {}),
                     },
                     label: request.body.label,
                     expiresAt,
@@ -297,7 +291,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
         const profileAuthorized = request.body?.profileUpdate !== undefined && (request.externalActionExecutionAuthorized
             ? isPresentUserAuthTokenKind(request.authTokenKind)
                 && isAccountApiTokenApprovalProfileActionIdV1(request.externalActionEffectActionId ?? '')
-            : isDirectTerminalApiTokenSignIn(request) && !hasVerifiedMachineBinding(request.authMachineId)
+            : isDirectMachineSignIn(request) && !hasVerifiedMachineBinding(request.authMachineId)
                 && request.headers[AUTHORITY_CEILING_HEADER_V1] === undefined);
         if (!profileAuthorized && !isNonMachinePresentUserSignIn(request)) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });

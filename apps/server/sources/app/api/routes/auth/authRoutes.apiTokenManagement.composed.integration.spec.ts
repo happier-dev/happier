@@ -196,6 +196,43 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
+    it("admits an Account sign-in tied to its own Full Machine like a terminal and refuses it on Restricted custody", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "e2ee" } });
+        const issueAccountSignIn = async (accessClass?: "full" | "restricted") => {
+            const signIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: "account" } });
+            if (accessClass) {
+                await db.machine.create({ data: {
+                    id: randomUUID(), accountId: account.id, signInId: signIn.id, accessClass, metadata: "{}",
+                } });
+            }
+            return auth.createToken(account.id, undefined, {
+                kind: "account", authority: "present_user", signIn: { existing: signIn.id },
+            });
+        };
+        const app = createTestApp();
+        try {
+            const unbound = await issueAccountSignIn();
+            const full = await issueAccountSignIn("full");
+            const restricted = await issueAccountSignIn("restricted");
+            const create = (signIn: string) => app.inject({
+                method: "POST", url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, headers: bearer(signIn),
+                payload: { tokenId: randomUUID(), label: plainPrivateLabel("Wrong mode") },
+            });
+            // The app's unbound sign-in is unchanged; the bound one gains the terminal's Full custody.
+            for (const signIn of [unbound, full]) {
+                const response = await create(signIn);
+                expect(response.statusCode).toBe(400);
+                expect(response.json<{ error?: string }>().error).toBe("api_token_label_mode_mismatch");
+            }
+            const refused = await create(restricted);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json<{ error?: string }>().error).toBe("present_user_required");
+            expect(await db.accountApiToken.count({ where: { accountId: account.id } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("issues a session-scoped credential through HTTP and admits only its stored grant at transcript ingress", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -938,7 +975,7 @@ describe("authRoutes (API-token management) (integration)", () => {
                 signIn: { existing: machineSignIn.id }, kind: 'account', authority: 'present_user',
             });
             await db.machine.create({ data: {
-                id: randomUUID(), accountId: account.id, signInId: machineSignIn.id, metadata: 'test',
+                id: randomUUID(), accountId: account.id, signInId: machineSignIn.id, accessClass: 'restricted', metadata: 'test',
             } });
             const refused = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
                 headers: bearer(machineAccount), payload: { tokenId, label: tokenLabel, encryption: { access: encryptionAccess } } });

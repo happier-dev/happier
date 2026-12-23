@@ -149,7 +149,7 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
-import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { z } from 'zod/mini';
@@ -1386,6 +1386,12 @@ async function prepareOriginalAccountAction(
   input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
   pendingSessionResume?: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation> {
+  // Home holds a terminal to automation by its kind. This computer's own Account sign-in has no such floor, so a call
+  // that doesn't say a person typed it (from the daemon, an agent, a plugin or a Workflow) is automation here.
+  if (input.authority === undefined && input.invocation?.authority === undefined && isMachineCliSignIn(input.credentials)
+    && readAuthTokenProvenance(decodeJwtPayload(input.credentials.token), { allowLegacyHome: false })?.provenance.kind === 'account') {
+    input = { ...input, authority: 'account_automation' };
+  }
   // Preparation cannot start the effect; delivery owns evidence after submission.
   const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => errorCode === PQ_ACCOUNT_FOREIGN_MACHINE
     ? createPqAccountForeignMachineFailure() : ({
@@ -3151,6 +3157,8 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   credentials?: StoredCredentials;
   /** Only the incumbent authenticated Session host supplies this origin. */
   sessionActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['sessionActionOrigin'];
+  /** Background work with neither a Session nor a Workflow origin states that no person asked. */
+  authorityCeiling?: 'account_automation';
   /** A Session child's immediate Account plugin caller; Home binds it into the Session proof. */
   pluginInvocation?: Extract<NonNullable<ExternalActionRequestEnvelope['pluginInvocation']>, { kind: 'clientPluginAction' }>;
   workflowActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin'];
@@ -3293,6 +3301,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
   const minted = await mintExternalActionExecutionAuthorization({
     actionId, envelope, machineId: input.machineId, pat: input.token,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
+    ...(input.authorityCeiling ? { authorityCeiling: input.authorityCeiling } : {}),
     ...(sessionActionOrigin ? { sessionActionOrigin,
       sessionActionSource: { machineId: input.sourceMachineId!, installationId: input.installationId },
       installationProof: signMachineInstallationProof({
@@ -3941,7 +3950,7 @@ export function isOriginalLocalManagedSetupContext(input: Readonly<{
   const accountId = readAccountIdFromToken(credentials.token);
   const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: false });
   return Boolean(accountId && accountId === input.custodianAccountId
-    && hasStoredSessionCredentialProvenance(credentials) && provenance?.provenance.kind === 'terminal'
+    && isMachineCliSignIn(credentials)
     && (context.surface === 'cli' || context.surface === 'ui') && context.actionCaller?.kind === 'host'
     && context.actionRequestId && context.serverIdentityId === input.homeId
     && (!context.runtimeAccountId || context.runtimeAccountId === accountId)
@@ -3967,7 +3976,7 @@ function isAdmittedLocalReviewedSetupContext(input: Readonly<{
   return Boolean(context.actionRequestId && context.serverIdentityId === input.homeId
     && accountId && accountId === input.custodianAccountId
     && context.runtimeAccountId === accountId
-    && hasStoredSessionCredentialProvenance(credentials) && provenance?.provenance.kind === 'terminal'
+    && isMachineCliSignIn(credentials)
     && !context.externalActionCredential && !context.signal?.aborted
     && (!context.externalActionTarget || context.externalActionTarget.kind === 'machine'
       && context.externalActionTarget.machineId === input.input.machineId)

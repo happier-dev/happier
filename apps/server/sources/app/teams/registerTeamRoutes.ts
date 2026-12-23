@@ -7,6 +7,7 @@ import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/pr
 
 import type { Fastify } from "@/app/api/types";
 import { z } from 'zod/mini';
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { requirePresentUser, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -188,7 +189,7 @@ export function registerTeamRoutes(
         } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
-        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user") {
+        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user" || isMachineCliSignIn(request)) {
             return sendTeamError(reply, "team_forbidden");
         }
         const authentication = readTeamOperationAuthenticationFromRequest(request, env);

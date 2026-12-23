@@ -88,7 +88,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     let enrolled = false;
-    let terminalSignInActive = false;
+    let cliSignInActive = false;
     let temporarySignInActive = false;
     let logoutAttempted = false;
     const patchOps: string[] = [];
@@ -108,11 +108,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
       }
       if (method === 'POST' && path === '/v1/auth') {
         const body = JSON.parse(String(config.data)) as { proofSuite?: string; credentialKind?: 'terminal'; expectedAccountId?: string };
-        if (body.credentialKind === 'terminal') {
+        // A person's recovery key signs this computer in as the Account; only the enrollment proof names the Account.
+        expect(body.credentialKind).toBeUndefined();
+        if (body.expectedAccountId === undefined) {
           if (body.proofSuite !== (existingVerifier ? 'ml-dsa-65' : 'ed25519')) {
             return reply(401, { error: 'Invalid signature' });
           }
-          terminalSignInActive = true;
+          cliSignInActive = true;
           return reply(200, { success: true, token });
         }
         expect(body.expectedAccountId).toBe(accountId);
@@ -121,9 +123,9 @@ describe('CLI recovery-key login PQ enrollment', () => {
         return reply(200, { success: true, token: enrollmentToken });
       }
       if (method === 'POST' && path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
-        if (terminalSignInActive && config.headers.get('Authorization') === `Bearer ${token}`) {
+        if (cliSignInActive && config.headers.get('Authorization') === `Bearer ${token}`) {
           expect(new URL(axios.getUri(config)).origin).toBe(origin);
-          terminalSignInActive = false;
+          cliSignInActive = false;
           return reply(200, { status: 'signed_out' });
         }
         const isTemporarySignIn = temporarySignInActive && config.headers.get('Authorization') === `Bearer ${enrollmentToken}`;
@@ -172,7 +174,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
 
-    expect(terminalSignInActive).toBe(!refusesEnrollment);
+    expect(cliSignInActive).toBe(!refusesEnrollment);
     expect(temporarySignInActive).toBe(refusesLogout);
     expect(logoutAttempted).toBe(true);
     const signOutWarning = stderr.mock.calls.some(([message]) =>

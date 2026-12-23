@@ -9847,7 +9847,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // The replay host refuses an approve it cannot spend before consent is
         // recorded, so the Ask stays open for a reviewer instead of failing late.
         const admittedDecision = spendsApproval && existing.v === 2 && existing.status === 'open'
-          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ artifactId, request: existing }) : null;
+          && !existing.requesterConfirmation ? deps.admitOpenApprovalDecision?.({ artifactId, request: existing, context: ctx }) : null;
         if (admittedDecision && 'ok' in admittedDecision) return admittedDecision;
         // A standalone person decision can claim a local Account effect with
         // its consent. A signed proposal needs explicit local placement and

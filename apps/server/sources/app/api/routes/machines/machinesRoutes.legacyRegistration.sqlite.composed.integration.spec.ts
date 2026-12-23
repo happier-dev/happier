@@ -1222,4 +1222,42 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(replaced.statusCode, replaced.body).toBe(200);
         expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
     });
+    it("lets this computer's own Account sign-in discard a stale installation binding like a terminal", async () => {
+        const recoverySecret = new Uint8Array(32).fill(71);
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
+        const f = await fixture(createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)));
+        await f.storePredecessor();
+        const toB64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+        const accountMlDsa65Pk = toB64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+        await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        // A recovery-key login makes an Account sign-in; registration binds it to this Machine.
+        const signIn = await auth.createToken(f.account.id, { session: randomUUID() }, {
+            signIn: "new", kind: "account", authority: "present_user",
+        });
+        const recipient = toB64((await createXWingDraft11Recipient(new Uint8Array(32).fill(72))).publicKey);
+        const incumbent = {
+            id: f.id, metadata: f.proposal().metadata, installationId: randomUUID(),
+            installationPublicKey: toB64(f.installation.publicKey), installationXWingPublicKey: recipient,
+        };
+        const withProof = (body: typeof incumbent) => ({ ...body,
+            installationProof: signMachineInstallationProof({
+                payload: { version: 1, accountId: f.account.id, machineId: f.id, installationId: body.installationId, installationXWingPublicKey: recipient },
+                privateKey: f.installation.secretKey,
+            }),
+        });
+        const binding = await signMachineInstallationBindingV1({
+            payload: { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId: f.account.id, machineId: f.id,
+                installationId: incumbent.installationId, installationEd25519Pk: incumbent.installationPublicKey, installationXWingPk: recipient },
+            recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        const accepted = await f.register(signIn, { ...withProof(incumbent), installationBinding: binding });
+        expect(accepted.statusCode, accepted.body).toBe(200);
+
+        const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(73)));
+        await db.account.update({ where: { id: f.account.id }, data: { pqSigningPublicKey: Buffer.from(rotatedSigningKey) } });
+        const afterRotation = await f.register(signIn, { ...withProof(incumbent), installationBinding: binding });
+        expect(afterRotation.statusCode, afterRotation.body).toBe(200);
+        expect(afterRotation.json()).toMatchObject({ installationBindingStatus: "installation_binding_stale" });
+        expect((await db.machine.findUniqueOrThrow({ where: { id: f.id } })).installationBinding).toBeNull();
+    });
 });

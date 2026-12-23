@@ -102,13 +102,11 @@ describe('readStoredCredentials API Token selection', () => {
       expect(warn.mock.calls.length).toBe(2);
     });
   });
-  it('refuses an account bearer as re-login required without rewriting any profile key file', async () => {
+  it('refuses the account bearer of an older CLI as re-login required without rewriting any profile key file', async () => {
     await withTempDir('happier-cli-relogin-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
       reloadConfiguration();
-      const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
-        v: 1, kind: 'account', authority: 'present_user',
-      } })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url');
       await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
       const material = { secret: Buffer.alloc(32, 7).toString('base64') };
       const activeCredential = JSON.stringify({ ...material, token: `hdr.${payload}.sig` });
@@ -125,6 +123,25 @@ describe('readStoredCredentials API Token selection', () => {
       await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
       await expect(readStoredCredentialsForServerId(configuration.activeServerId)).rejects.toMatchObject({ code: 'cli_relogin_required' });
       await expect(readFile(configuration.privateKeyFile, 'utf8')).resolves.toBe(activeCredential);
+    });
+  });
+
+  it('reads the Account sign-in a login stores, and asks for a new login when an older CLI stored the bearer', async () => {
+    await withTempDir('happier-cli-machine-sign-in-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_TOKEN: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      reloadConfiguration();
+      const bearer = (claims: object) => `hdr.${Buffer.from(JSON.stringify({ sub: 'account-a', ...claims })).toString('base64url')}.sig`;
+      const { isMachineCliSignIn, readStoredCredentials, writeCredentialsLegacy } = await import('./persistence');
+      const secret = Buffer.alloc(32, 7);
+
+      const account = bearer({ provenance: { v: 1, kind: 'account', authority: 'present_user' } });
+      await writeCredentialsLegacy({ token: account, secret });
+      const stored = await readStoredCredentials();
+      expect(stored?.token).toBe(account);
+      expect(isMachineCliSignIn(stored)).toBe(true);
+
+      await writeCredentialsLegacy({ token: bearer({}), secret });
+      await expect(readStoredCredentials()).rejects.toMatchObject({ code: 'cli_relogin_required' });
     });
   });
 
@@ -198,9 +215,7 @@ describe('readStoredCredentials API Token selection', () => {
       await expect(readStoredCredentials({ serverId: 'selected-home' })).resolves.toMatchObject({ token: SYNTHETIC_API_TOKEN, credentialProvenance: 'api_token' });
       await expect(readStoredCredentialsForServerId('selected-home')).resolves.toMatchObject({ token: 'selected-fixture-bearer', credentialProvenance: 'stored_session' });
       envScope.patch({ HAPPIER_TOKEN: undefined });
-      const payload = Buffer.from(JSON.stringify({ sub: 'account-a', provenance: {
-        v: 1, kind: 'account', authority: 'present_user',
-      } })).toString('base64url');
+      const payload = Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url');
       const material = { secret: Buffer.alloc(32, 7).toString('base64') };
       const selectedCredential = JSON.stringify({ ...material, token: `hdr.${payload}.sig` });
       await writeFile(selectedPath, selectedCredential);

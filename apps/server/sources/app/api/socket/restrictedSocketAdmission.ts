@@ -1,4 +1,5 @@
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 
 import {
@@ -44,7 +45,8 @@ export async function resolveRestrictedSessionSocketAdmission(input: Readonly<{
     if (clientType !== "session-scoped" || typeof sessionId !== "string" || !sessionId
         || typeof machineId !== "string" || !machineId || !proof || typeof proof !== "object"
         || Array.isArray(proof) || credential.legacy
-        || (credential.authTokenKind !== "terminal" && credential.authTokenKind !== "restricted_machine")) return null;
+        || credential.authTokenKind !== "restricted_machine" && !isMachineCliSignIn({ authTokenKind: credential.authTokenKind,
+            authMachineId: credential.signIn?.machineId })) return null;
 
     const headers = proof as Readonly<Record<string, unknown>>;
     const authorizationToken = headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];

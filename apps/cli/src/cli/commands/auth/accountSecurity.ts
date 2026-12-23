@@ -8,14 +8,12 @@ import {
   AccountSecurityGetResponseV1Schema,
   AccountSecurityRouteErrorV1Schema,
 } from '@happier-dev/protocol/auth/accountSecurity';
-import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import type { ActionExecuteResult, ActionId, AccountSecurityGetResponseV1 } from '@happier-dev/protocol';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
-import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, isMachineCliSignIn, readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { assertCommandArguments, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
@@ -264,9 +262,8 @@ async function readAccountSecurityMutationCredentials(): Promise<StoredCredentia
   if (!hasStoredSessionCredentialProvenance(credentials)) {
     throw new AccountSecurityCommandError('present_user_required');
   }
-  // Use stored provenance for the handoff message. Home still admits the direct operation.
-  const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true });
-  if (provenance?.provenance.kind === 'terminal') {
+  // This computer's own sign-in gets the handoff message. Home still admits the direct operation.
+  if (isMachineCliSignIn(credentials)) {
     throw new AccountSecurityCommandError('present_user_required',
       'Open Account Security in the Happier app for the selected Home to change your sign-in email.');
   }

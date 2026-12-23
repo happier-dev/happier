@@ -34,7 +34,6 @@ import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/work
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
-import { isManagedPresentUser } from '@/app/machines/managed/managedRequestAuthority';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isApiTokenSessionInputTargetV1, isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isExternalActionInvocationTransportFrameV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -118,7 +117,8 @@ import { readAutomationRunNowMachineReachRefusalInTx } from '@/app/automations/a
 import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
 import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
-import { isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionManagedRecoveryAdmission, readExternalActionManagedControlAdmission } from '@/app/auth/externalActionManagedAdmission';
@@ -731,7 +731,7 @@ async function readManagedGuestContinuation(
     if (request.externalActionExecutionAuthorized !== true) {
         // The request principal owns Account/terminal provenance. The retained
         // marker scopes initialization; it never grants authority or child consent.
-        const portablePresentUser = isManagedPresentUser(request);
+        const portablePresentUser = isNonMachinePresentUserSignIn(request);
         if ((!isolationCreation && !portablePresentUser) || !originalPrincipal || !('authentication' in originalPrincipal)
             || body.sessionActionOrigin || body.sessionActionSource || body.workflowActionOrigin || body.installationProof
             || body.envelope.target?.kind !== 'machine' || body.envelope.target.machineId !== body.machineId) return null;
@@ -1652,7 +1652,7 @@ export function registerExternalActionRoutes(
             if (wrapped.success && Object.keys(wrapped.data).length === 3
                 && wrapped.data.envelope.target?.kind === 'session'
                 && !wrapped.data.envelope.pluginInvocation && !wrapped.data.envelope.handoffAdmission
-                && ('grant' in principal || principal.authority === 'present_user' || principal.authentication.kind === 'terminal')) {
+                && ('grant' in principal || principal.authority === 'present_user' || isMachineCliSignIn(request))) {
                 const signedRootAction = SignedRootActionIdSchema.safeParse(actionId.data);
                 if (signedRootAction.success
                     && getActionSpec(signedRootAction.data).originalExecution?.sessionReceiver === 'linked_source_machine') {

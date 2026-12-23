@@ -21,6 +21,7 @@ import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from "@
 import type { FastifyRequest } from "fastify";
 
 import { auth } from "@/app/auth/auth";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountContentKeyAdmission";
@@ -34,7 +35,7 @@ import type { Tx } from "@/storage/inTx";
 import { isMachineContentRootUpgradeReady } from "./machineContentRootReadiness";
 import { ownPersistentMachineContentReaderWhere, readCurrentMachinePredecessorInstallationInTx, readMachinePredecessorInstallationInTx } from "./machinePredecessorInstallations";
 
-type Request = Pick<FastifyRequest, "userId" | "authTokenKind" | "authAuthority" | "authLegacySignIn"
+type Request = Pick<FastifyRequest, "userId" | "authTokenKind" | "authAuthority" | "authLegacySignIn" | "authMachineId"
     | "authTokenEpoch" | "authSignInId" | "authTerminalPairingClaimConsumed" | "method" | "headers">;
 type Result =
     | Readonly<{ status: 200; state: z.infer<typeof MachineContentRootUpgradeStateV1Schema> }>
@@ -57,9 +58,11 @@ export async function machineContentRootUpgradeInTx(
     const conflict = { status: 409 } as const;
     const accountId = request.userId;
     const legacy = request.authLegacySignIn === true;
-    const holder = !legacy && request.authAuthority === "present_user" && request.authTokenKind === "account";
+    // The app holds the Account's root; this computer's own CLI sign-in (terminal or bound Account sign-in) holds only its Machine.
+    const machineSignIn = isMachineCliSignIn(request);
+    const holder = !legacy && request.authAuthority === "present_user" && request.authTokenKind === "account" && !machineSignIn;
     const direct = operation?.op === "acknowledge" && "ack" in operation ? operation : null;
-    const ownSignIn = !legacy && (holder || request.authTokenKind === "terminal");
+    const ownSignIn = !legacy && (holder || machineSignIn);
     if (legacy ? !["account", "terminal"].includes(request.authTokenKind ?? "") : !ownSignIn) return forbidden;
     if ((direct && legacy) || (operation?.op === "deliver" && !holder) || (operation?.op === "request" && !legacy)) return forbidden;
 

@@ -30,6 +30,20 @@ export function hasVerifiedMachineBinding(machineId: string | null | undefined):
     return typeof machineId === "string";
 }
 
+/**
+ * This computer's own CLI sign-in: a terminal, or the Account sign-in a recovery-key or password
+ * login makes once Home has tied it to a Machine (`Machine.signInId`). Where a terminal has a
+ * capability, a bound Account sign-in has the same. An Account sign-in with no Machine is the app
+ * and gains nothing here. `registering` is the Machine registration that is binding this sign-in now.
+ */
+export function isMachineCliSignIn(
+    credential: Readonly<{ authTokenKind?: unknown; authMachineId?: string | null }>,
+    options: Readonly<{ registering?: true }> = {},
+): boolean {
+    return credential.authTokenKind === "terminal"
+        || credential.authTokenKind === "account" && (options.registering === true || hasVerifiedMachineBinding(credential.authMachineId));
+}
+
 export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
     id?: string;
     accountId: string;

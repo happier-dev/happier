@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { encodeBase64 } from "privacy-kit";
 
 import type {
@@ -104,7 +105,8 @@ export async function admitRestrictedMachineActionRoute(
         if (!installation || !scope || installation.signIn?.machineId !== machineId
             || installation.accountId !== binding.custodianAccountId || scope.homeId !== binding.serverIdentityId
             || scope.machineId !== machineId || scope.installationId !== installationId) return false;
-    } else if (installation && (installation.kind !== "terminal" || installation.signIn?.machineId !== machineId
+    } else if (installation && (!isMachineCliSignIn({ authTokenKind: installation.kind, authMachineId: installation.signIn?.machineId })
+        || installation.signIn?.machineId !== machineId
         || installation.accountId !== binding.custodianAccountId)) return false;
     if (binding.accountEncryptionMode === "e2ee"
         && (binding.restrictedSessionSpawnCodec !== true || binding.restrictedSpawnBeforeActionSelection === undefined)) return false;

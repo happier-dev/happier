@@ -16,6 +16,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -160,7 +161,7 @@ async function readAccessibleMachineProjectionsInTx(
     // The UI repairs through present-user Manage access. Paired terminals use
     // exact snapshots to schedule repair for their own Account's Machines.
     const schedulesAccountRepair = authAuthority === 'present_user' && authTokenKind === 'account';
-    const schedulesTerminalRepair = authTokenKind === 'terminal' && input.discovery === undefined;
+    const schedulesTerminalRepair = isMachineCliSignIn(input.request) && input.discovery === undefined;
     const schedulesRecipientRepair = input.projection !== 'hostFacts'
         && externalActionExecutionAuthorized !== true && (schedulesAccountRepair || schedulesTerminalRepair);
     const preparedBirth = input.projection === 'preparedBirth';
@@ -840,7 +841,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const mayDiscardStaleBinding = (current: NonNullable<typeof machine>): boolean => {
             const identity = installationRegistration.identity;
             return !!bindingHomeId && !!identity && !!accountStorageState.pqSigningPublicKey
-                && request.authTokenKind === 'terminal' && !!request.authSignInId && !request.authLegacySignIn
+                && isMachineCliSignIn(request, { registering: true }) && !!request.authSignInId && !request.authLegacySignIn
                 && !terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment && !identity.replacesMachineId
                 && isPersistentMachine(current) && !current.managedResource && !current.deploymentAppDeploymentId
                 && !current.revokedAt && !current.replacedByMachineId

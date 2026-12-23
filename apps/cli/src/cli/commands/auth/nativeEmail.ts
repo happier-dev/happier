@@ -387,6 +387,8 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
 
 /** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
 type ExistingAccountRecoverySignIn = Readonly<{
+  /** A person who proves their recovery key signs in as the Account. Background sign-ins stay terminals. */
+  credentialKind?: 'account';
   secret: Uint8Array;
   expectedAccountId?: string;
   locator?: Uint8Array;
@@ -415,6 +417,7 @@ async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRe
     });
     return await redeemNativePasswordChallenge({
       captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
+      ...(input.credentialKind ? { credentialKind: input.credentialKind } : {}),
       ...(proofSuite ? { proofSuite } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
@@ -558,6 +561,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         keys.wrapKey.fill(0);
         const token = await redeemNativePasswordChallenge({
           captured,
+          credentialKind: 'account',
           expectedAccountId: unlocked.expectedAccountId,
           challenge: unlocked.challenge,
           ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
@@ -596,7 +600,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
     }
     if (routing.kind !== 'plain_password') throw new NativeEmailCommandError('unsupported');
     await admitPlainPasswordSignIn(captured.serverId);
-    const loginRequest = NativeEmailPasswordLoginRequestV1Schema.parse({ v: 1, email: emailFlag, password, credentialKind: 'terminal' });
+    const loginRequest = NativeEmailPasswordLoginRequestV1Schema.parse({ v: 1, email: emailFlag, password });
     const login = await postNative({
       path: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
       body: loginRequest,
@@ -736,7 +740,6 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (mode === 'plain') {
       provisionRequest = NativeEmailPasswordProvisionRequestV1Schema.parse({
         v: 1,
-        credentialKind: 'terminal',
         email: emailFlag,
         admission,
         account: { mode: 'plain', password },
@@ -771,7 +774,6 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       try {
         provisionRequest = NativeEmailPasswordProvisionRequestV1Schema.parse({
           v: 1,
-          credentialKind: 'terminal',
           email: emailFlag,
           admission,
           account: {
@@ -787,7 +789,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
                   challenge,
                   proofSuite: 'ed25519',
                   purpose: continuation.kind,
-                  credentialKind: 'terminal',
+                  credentialKind: 'account',
                   locator: signingKeyPair.publicKey,
                   continuation: continuation.digest,
                 }),
@@ -1123,6 +1125,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         let authenticated: Awaited<ReturnType<typeof authenticateExistingAccountRecoveryProof>>;
         try {
           authenticated = await authenticateExistingAccountRecoveryProof({
+            credentialKind: 'account',
             secret: parsed.bytes,
             locator: parsed.locator,
             ...(signal ? { signal } : {}),

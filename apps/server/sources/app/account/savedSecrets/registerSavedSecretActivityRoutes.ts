@@ -4,6 +4,7 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { TeamCredentialResourceActivityReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { Fastify } from '@/app/api/types';
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { readSavedSecretDisclosureActivityInTx, recordSavedSecretCopyActivityInTx,
     recordSavedSecretDisclosureActivityInTx } from '@/app/teams/credentials/resourceActivity';
@@ -24,7 +25,7 @@ export function registerSavedSecretActivityRoutes(app: Fastify): void {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { body: SavedSecretDisclosureRecordV1Schema, response: { ...response, 200: SavedSecretDisclosureRecordResultV1Schema } },
     }, async (request, reply) => {
-        if (request.authTokenKind !== 'account') return reply.code(403).send({ error: 'forbidden' });
+        if (request.authTokenKind !== 'account' || isMachineCliSignIn(request)) return reply.code(403).send({ error: 'forbidden' });
         const input = request.body;
         const ref = parseSavedSecretRefV1(input.ref);
         if (ref.kind !== 'shared_resource') return reply.code(400).send({ error: 'invalid_resource' });
@@ -40,7 +41,7 @@ export function registerSavedSecretActivityRoutes(app: Fastify): void {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { body: SavedSecretCopyRecordV1Schema, response: { ...response, 200: SavedSecretDisclosureRecordResultV1Schema } },
     }, async (request, reply) => {
-        if (request.authTokenKind !== 'account') return reply.code(403).send({ error: 'forbidden' });
+        if (request.authTokenKind !== 'account' || isMachineCliSignIn(request)) return reply.code(403).send({ error: 'forbidden' });
         const input = request.body;
         const ref = parseSavedSecretRefV1(input.ref);
         if (ref.kind !== 'shared_resource') return reply.code(400).send({ error: 'invalid_resource' });
@@ -57,7 +58,7 @@ export function registerSavedSecretActivityRoutes(app: Fastify): void {
         // The generalized history retains the existing cursor and paging input contract.
         schema: { body: TeamCredentialResourceActivityReadInputV1Schema, response: { ...response, 200: SavedSecretDisclosureHistoryV1Schema } },
     }, async (request, reply) => {
-        if (request.authTokenKind !== 'account') return reply.code(403).send({ error: 'forbidden' });
+        if (request.authTokenKind !== 'account' || isMachineCliSignIn(request)) return reply.code(403).send({ error: 'forbidden' });
         const result = await inReadSnapshot(tx => readSavedSecretDisclosureActivityInTx(tx, {
             ...request.body, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
         }));

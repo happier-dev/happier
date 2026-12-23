@@ -13,7 +13,7 @@ import {
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { isNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 
@@ -35,6 +35,8 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
         const actor = { accountId: request.userId, presentUserIssuer: isNonMachinePresentUserSignIn(request),
+            ...(request.authMachineId && request.authSignInId && isVerifiedPresentPersonRequest(request)
+                ? { machineSignInId: request.authSignInId } : {}),
             ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
             ...(request.body.operation === "pick" ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}),
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };

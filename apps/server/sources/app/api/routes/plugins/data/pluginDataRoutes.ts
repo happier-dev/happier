@@ -15,6 +15,7 @@ import {
     retirePluginCollectionCandidatePreparation,
     stagePluginCollectionCandidatePreparation,
 } from "@/app/plugins/data/collections/candidatePreparation";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import {
     erasePluginAccountData,
     type PluginAccountDataEraseResult,
@@ -147,7 +148,7 @@ export function pluginDataRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        if (request.authTokenKind !== "account") {
+        if (request.authTokenKind !== "account" || isMachineCliSignIn(request)) {
             return await reply.code(403).send({
                 error: "plugin_account_data_erase_present_user_required",
             });

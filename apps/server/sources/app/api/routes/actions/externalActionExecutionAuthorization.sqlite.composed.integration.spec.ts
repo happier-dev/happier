@@ -4557,7 +4557,11 @@ describe("external Action execution authorization", () => {
                 registerInstallationKey, readMachine, startAgentSession };
         }
 
-        it.each(['plain', 'classic E2EE'] as const)('seals the Session to the registered installation of a %s custodian and lends no Account', async custodianMode => {
+        it.each([
+            ['plain', 'terminal'], ['classic E2EE', 'terminal'],
+            // The owner signed in to this Machine's CLI with their recovery key or password.
+            ['classic E2EE', 'account'],
+        ] as const)('seals the Session to the registered installation of a %s custodian with a %s sign-in and lends no Account', async (custodianMode, installedSignInKind) => {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
             const { deriveRestrictedSpawnSessionCreationTagV1, sealRestrictedSpawnSessionDataKeyV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
@@ -4596,10 +4600,10 @@ describe("external Action execution authorization", () => {
 
                 authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId,
                     requestId: authorization.binding.requestId });
-                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
-                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
-                const installedBearer = await auth.createToken(fixture.account.id, undefined,
-                    { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
+                const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: installedSignInKind } });
+                const installedBearer = await auth.createToken(fixture.account.id, undefined, { signIn: { existing: signIn.id },
+                    ...(installedSignInKind === 'terminal' ? { kind: 'terminal', authority: 'account_automation' } as const
+                        : { kind: 'account', authority: 'present_user' } as const) });
                 const dataKey = randomBytes(32);
                 const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
                     sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
@@ -4608,11 +4612,18 @@ describe("external Action execution authorization", () => {
                         material: { type: 'contentRoot', contentRoot: requester.rotatedRoot } }),
                     dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self',
                         dataKey, contentRoot: requester.rotatedRoot, randomBytes })), encryptionMode: 'e2ee' };
-                const created = await app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
+                const createOnMachine = () => app.inject({ method: 'POST', url: '/v1/sessions', payload: birth,
                     headers: { authorization: `Bearer ${installedBearer}`,
                         [SESSION_LAUNCH_HEADER_V1]: JSON.stringify({ machineId, installationId }),
                         ...machineHeaders({ authorizationToken: authorization.token, effectActionId: spawnAction, method: 'POST',
                             path: '/v1/sessions', body: birth, privateKey: fixture.keyPair.secretKey }) } });
+                if (installedSignInKind === 'account') {
+                    // The owner's app sign-in isn't this Machine: it can't create another person's Session.
+                    const unbound = await createOnMachine();
+                    expect(unbound.statusCode, unbound.body).toBe(403);
+                }
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+                const created = await createOnMachine();
                 expect(created.statusCode, created.body).toBe(200);
                 const sessionId: string = created.json().session.id;
                 // The same key in an ordinary start: that Machine isn't the person's own, so nobody there could open the Session.
@@ -4635,6 +4646,24 @@ describe("external Action execution authorization", () => {
                 const publish = (accountBearer: string, proof?: string) => app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
                     payload: { operation: 'set', sessionId, machineId, installationId, grants: [] },
                     headers: { authorization: `Bearer ${accountBearer}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) } });
+                if (installedSignInKind === 'account') {
+                    // The guest starts from their own computer's CLI, signed in with their recovery key or password.
+                    const bindToOwnMachine = async (token: string) => {
+                        const signInId = (await auth.verifyToken(token))?.signIn?.id;
+                        if (!signInId) throw new Error('Expected a registered sign-in');
+                        await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.accountId, metadata: '{}', signInId } });
+                    };
+                    await bindToOwnMachine(bearer);
+                    const otherSignIn = await auth.createToken(requester.accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                    await bindToOwnMachine(otherSignIn);
+                    expect((await publish(otherSignIn, authorization.token)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                    // An agent or the daemon on that computer isn't the person.
+                    const automation = await app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
+                        payload: { operation: 'set', sessionId, machineId, installationId, grants: [] },
+                        headers: { authorization: `Bearer ${bearer}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation',
+                            [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: authorization.token } });
+                    expect(automation.json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                }
                 expect((await publish(bearer)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
                 const published = await publish(bearer, authorization.token);
                 expect(published.statusCode, published.body).toBe(200);

@@ -30,14 +30,13 @@ import type { ManagedMachineOperationSettlementContext } from '@/machines/manage
 
 import { prepareInstalledWorkflowActionAuthorizationWithEnvelope } from '@/api/installedWorkflowActionAuthorization';
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
-import type { StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import type { ManagedProviderOperationAuthority } from '../connectedServices/purposeBindings/managedProviderOperationAuthority';
 import type { ConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { decodeJwtPayload, readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
-import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 import type { PrepareExternalActionRequesterAccountContext } from '../externalActions/executeExternalAction';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
@@ -796,11 +795,8 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 const observe = params.observeActionExecution;
                 if (!observe) throw new ManagedMachineControllerError('admission_unavailable');
                 const tokenEpochHint = readCredentialEpochFromToken(token);
-                // A background wake must carry provenance that Home also projects as automation.
-                // A paired Account root with no installed origin represents a present user.
-                if (tokenEpochHint === null || readAuthTokenProvenance(decodeJwtPayload(token), {
-                    allowLegacyHome: false,
-                })?.provenance.kind !== 'terminal') throw new ManagedMachineControllerError('admission_unavailable');
+                // Only this computer's own sign-in wakes a Machine. The mint below states automation for it.
+                if (tokenEpochHint === null || !isMachineCliSignIn(boundCredentials)) throw new ManagedMachineControllerError('admission_unavailable');
 
                 const reportFailure = async (error: ManagedMachineControllerError) => {
                     if ('runId' in wake || signal.aborted) return;
@@ -843,7 +839,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                             token, tokenEpochHint, ...(actionCrypto ? { actionCrypto } : {}), serverId: params.serverId,
                             serverIdentityId: host.homeId, serverHttpBaseUrl: params.serverBaseUrl,
                             installationId: installation.installationId, privateKey: installation.privateKey,
-                            isCurrent: async () => host.isCurrent(), signal: lifetime,
+                            isCurrent: async () => host.isCurrent(), signal: lifetime, authorityCeiling: 'account_automation',
                         });
                         if (!('authorization' in issued)) {
                             const code = issued.code ?? 'admission_unavailable';

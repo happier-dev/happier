@@ -33,4 +33,21 @@ describe('forwardManagedInstallationResponse', () => {
             method: `machine:${RPC_METHODS.CAPABILITIES_INVOKE}`, params, timeoutMs: null }))
             .resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
     });
+    it('keeps this computer\'s own Account sign-in to remote-provisioning approval like a terminal, and leaves the app unrestricted', async () => {
+        const io = {} as Server;
+        const respond = (prompt: string) => ({ id: 'tool.systemTasks', method: 'respond', params: {
+            homeId: 'home', managedId: 'managed', requestId: 'request', operationId: 'operation', taskId: 'task',
+            controller: { machineId: 'controller-machine', installationId: 'controller-installation' },
+            expectedIntentRevision: 0, expectedPromptKind: prompt, answer: true } });
+        const call = (data: Record<string, unknown>, prompt: string) => forwardManagedInstallationResponse({ io,
+            socket: { id: 'caller', data: { userId: 'account', authAuthority: 'present_user', clientType: 'user-scoped', ...data } } as Socket,
+            actorAccountId: 'account', inboundAuthorization: undefined,
+            method: `controller-machine:${RPC_METHODS.CAPABILITIES_INVOKE}`, params: respond(prompt), timeoutMs: null });
+        for (const data of [
+            { authTokenKind: 'terminal' },
+            { authTokenKind: 'account', authMachineId: 'machine-bound-by-registration' },
+        ]) {
+            await expect(call(data, 'ssh.trustHost')).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        }
+    });
 });

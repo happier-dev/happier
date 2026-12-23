@@ -119,7 +119,6 @@ describe('trusted auth api-tokens commands', () => {
     const app = fastify();
     const obsoleteSignIn = `fixture.${Buffer.from(JSON.stringify({
       sub: 'account-one', tokenEpoch: 0,
-      provenance: { v: 1, kind: 'account', authority: 'present_user' },
     })).toString('base64url')}.signature`;
     let requests = 0;
     app.addHook('onRequest', async () => { requests += 1; });

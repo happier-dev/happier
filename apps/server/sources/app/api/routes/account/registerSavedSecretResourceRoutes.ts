@@ -9,6 +9,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
 import { type Fastify } from "../../types";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { requirePresentUser, PRESENT_USER_REQUIRED_ERROR, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
@@ -159,7 +160,8 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         try {
             const authentication = readTeamOperationAuthenticationFromRequest(request);
             const selection = request.query;
-            if (selection.requireManage && (request.authTokenKind !== 'account' || request.authAuthority !== 'present_user')) {
+            if (selection.requireManage && (request.authTokenKind !== 'account' || request.authAuthority !== 'present_user'
+                || isMachineCliSignIn(request))) {
                 return reply.code(403).send({ error: 'forbidden' });
             }
             const { headerName, headerValue } = savedSecretMaterialsPredecessorReadV1;

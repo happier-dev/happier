@@ -46,12 +46,12 @@ it('refuses the replay of an allowed managed exec once its guest lost Can manage
     installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), metadata: metadata('guest'),
     dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
   const launch = managedQb56Input.selection.launch;
-  const { memoryGiB, diskGiB, ...identity } = launch.choices;
+  const { memoryGiB, diskGiB, ...identity } = launch.choices as Readonly<{ memoryGiB: number; diskGiB: number }>;
   const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
     controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId, enrolledMachineId: enrolled.id,
     admittedActionRequestId: randomUUID(), admittedInput: {}, launch, allocation: 'bound', creationState: 'active',
     resource: { contributionRef: launch.provider, schemaVersion: 1,
-      value: { ...identity, memoryBytes: Number(memoryGiB) * 1_073_741_824, diskBytes: Number(diskGiB) * 1_073_741_824 } },
+      value: { ...identity, memoryBytes: memoryGiB * 1_073_741_824, diskBytes: diskGiB * 1_073_741_824 } },
     desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
     observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } } });
   const grant = (level: 'view' | 'admin') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,

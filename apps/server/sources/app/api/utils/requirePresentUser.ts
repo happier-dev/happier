@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import { hasFullMachineCustody, readRequestMachineDriveReach, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
-import { hasVerifiedMachineBinding } from "@/app/auth/accountSignIns";
+import { hasVerifiedMachineBinding, isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
 
 export { PRESENT_USER_REQUIRED_ERROR } from "./apiTokenRouteAdmission";
@@ -86,6 +86,24 @@ export async function requireNonMachinePresentUserSignIn(
 ): Promise<unknown> {
     if (isNonMachinePresentUserSignIn(request)) return undefined;
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+}
+
+/**
+ * This computer's own CLI sign-in: a terminal, or the Account sign-in a recovery key or
+ * password login stores once Home has tied it to its Machine (`Machine.signInId`). Both keep
+ * what a terminal has where this is asked; an Account sign-in with no Machine is the app and
+ * gains nothing here.
+ */
+export function isDirectMachineSignIn(request: AuthenticatedRouteRequest & Readonly<{
+    authMachineId?: string | null;
+    authSignInId?: string;
+    authTerminalCredential?: unknown;
+    authTokenLegacy?: unknown;
+    externalActionExecutionAuthorized?: unknown;
+}>): boolean {
+    return isMachineCliSignIn(request)
+        && request.authTokenLegacy === false && request.authSignInId !== undefined
+        && request.authTerminalCredential === undefined && !request.externalActionExecutionAuthorized;
 }
 
 type PairingSignInFacts = AuthenticatedRouteRequest & Readonly<{

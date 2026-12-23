@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
@@ -323,7 +324,8 @@ export function enableAuthentication(app: Fastify) {
             };
             const installedPrincipal = requesterVerification?.status === 'verified'
                 && (requesterVerification.principal.kind === 'restricted_machine' || (restrictedMachineSessionRoute
-                    && requesterVerification.principal.kind === 'terminal')) ? requesterVerification.principal : undefined;
+                    && isMachineCliSignIn({ authTokenKind: requesterVerification.principal.kind,
+                        authMachineId: requesterVerification.principal.signIn?.machineId }))) ? requesterVerification.principal : undefined;
             if (
                 (authHeader !== undefined && !installedPrincipal)
                 || !executionAuthorization

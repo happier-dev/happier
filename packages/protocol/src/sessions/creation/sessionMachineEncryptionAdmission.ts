@@ -13,7 +13,7 @@ export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;
 export const PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE = "This Machine belongs to another person and can't open this Account's post-quantum encrypted data. Start on one of your own Machines.";
 /** The App says the same through errors.machineKeyPending; CLI and agents read this text with the typed recipient_key_pending code. */
 export const RECIPIENT_KEY_PENDING_MESSAGE = "This Machine doesn't have your Account's key yet. If your Account still uses its original encryption key, open Happier where you signed in with your recovery key, or sign in with it again, so it upgrades. The Machine owner's Happier then delivers your key the next time it's online. Start again after that.";
-const PAIRED_TERMINAL_SESSION_START_MESSAGE = "A CLI sign-in can't start an encrypted Session on another person's Machine yet. Start it from the Happier app instead.";
+const PAIRED_TERMINAL_SESSION_START_MESSAGE = "A CLI sign-in made by pairing can't start an encrypted Session on another person's Machine. Sign this CLI in with your recovery key (happier auth recovery-key login) or your email and password (happier auth email login), or start it from the Happier app.";
 
 type RequesterCustodyRpcRequestUnionV1 =
   | SessionRequesterBootstrapRpcRequestV1

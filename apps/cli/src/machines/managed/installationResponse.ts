@@ -15,7 +15,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import { readManagedMachine, readManagedMachineRead, openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -48,12 +48,12 @@ export function createCliManagedInstallationRespond(params: Readonly<{
             ?? { ok: false as const, error: { code: 'managed_response_invalid', message: 'Invalid managed installation response' } };
         const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance;
         const presentUser = isPresentUserHostInvocation(context);
-        const terminalPairingAuthority = provenance?.kind === 'terminal'
-            && hasStoredSessionCredentialProvenance(params.credentials) && presentUser
+        // This computer's own CLI sign-in (a terminal or an Account sign-in) approves remote provisioning only.
+        const approvesRemoteProvisioning = presentUser
             && input.purpose === 'approve' && input.prompt.kind === 'auth.approveRemoteProvisioning';
         return respondToManagedInstallation(input, context, {
             accountId, homeId: params.serverIdentityId,
-            accountAuthority: provenance?.kind === 'account' || terminalPairingAuthority,
+            accountAuthority: isMachineCliSignIn(params.credentials) ? approvesRemoteProvisioning : provenance?.kind === 'account',
             ...(params.admittedAcquire ? { admittedAcquire: params.admittedAcquire } : {}),
             assertCurrent: () => context.signal?.throwIfAborted(),
             readMachine: async (request, signal) => {

@@ -4,9 +4,8 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { randomUUID } from 'node:crypto';
 import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -71,7 +70,7 @@ import {
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
-import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -384,12 +383,6 @@ function resolveSignedStartTarget(session: NonNullable<SendSessionMessageParams[
   const crypto = resolveSessionTransportContextFromMaterial(session);
   return crypto.ok ? { ...crypto, sessionId: session.rawSession.id, rawSession: session.rawSession, accountEncryptionCurrentness: null }
     : { ...crypto, sessionId: session.rawSession.id };
-}
-
-/** The person's own CLI sign-in, as a paired terminal or as the Account: Home admits what they type themselves. */
-function isPersonCliSignIn(credentials: StoredCredentials): boolean {
-  const kind = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
-  return kind === 'terminal' || kind === 'account' && hasStoredSessionCredentialProvenance(credentials);
 }
 
 function rejectedProtectedInputBeforeAdmission(
@@ -1727,7 +1720,7 @@ export async function sendSessionMessage(
     && params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization && !params.targetMachineId
     && supportsAccountPendingForCliSessionInput({
       request: protectedAdmission.request, wait: params.wait, recipient,
-      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isPersonCliSignIn(params.credentials) },
+      cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) },
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';

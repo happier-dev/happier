@@ -5,11 +5,16 @@ import {
   FeaturesResponseSchema,
   TargetActionApprovalRequestV1Schema,
 } from '@happier-dev/protocol';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+
+// The person lets command-line agents answer another Session's approvals, so only the reviewer rule is left to refuse.
+const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'approval.request.decide': ['cli'] } });
+const actionsSettingsProvider = { ...createActionSettingsProvider(), getActionsSettings: () => actionsSettings };
 
 const closers: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -128,9 +133,13 @@ const request = TargetActionApprovalRequestV1Schema.parse({
   summary: 'Change this heartbeat address?',
 });
 
-it('refuses a terminal sign-in approving a daemon-held contributed Ask before minting a decision root', async () => {
+it.each([
+  ['a terminal sign-in', 'terminal', 'present_user'],
+  // An agent on this computer isn't the person whose recovery key or password signed it in.
+  ["an agent on this computer's Account sign-in", 'account', 'account_automation'],
+] as const)('refuses %s approving a daemon-held contributed Ask before minting a decision root', async (_who, kind, authority) => {
   const home = await startHome();
-  const credentials = storedCredentials('terminal');
+  const credentials = storedCredentials(kind);
   await runWithServerHttpBaseUrl(home.url, async () => {
     const store = createCliApprovalsArtifactStore({
       credentials,
@@ -143,7 +152,7 @@ it('refuses a terminal sign-in approving a daemon-held contributed Ask before mi
       credentials,
       serverId: 'server-1',
       serverApiUrl: home.url,
-      actionsSettingsProvider: createActionSettingsProvider(),
+      actionsSettingsProvider,
     });
     // Terminal credentials request Asks but never approve them (docs/actions.md):
     // the person is sent to an Account sign-in, and no root is minted.
@@ -153,7 +162,9 @@ it('refuses a terminal sign-in approving a daemon-held contributed Ask before mi
         { artifactId, decision: 'approve' },
         {
           surface: 'cli',
-          authority: 'present_user',
+          authority,
+          actionsSettings,
+          defaultSessionId: 'deciding-session',
           actionRequestId: 'decide-1',
         },
       ),
@@ -199,8 +210,8 @@ function forwardedGuestBrowserAsk() {
   });
 }
 
-it.each(['terminal', 'account'] as const)(
-  'answers a %s sign-in approving a guest Session\'s forwarded Browser Ask by its reviewer rule', async (kind) => {
+it.each([['terminal', 'present_user'], ['account', 'account_automation'], ['account', 'present_user']] as const)(
+  'answers a %s sign-in with %s approving a guest Session\'s forwarded Browser Ask by its reviewer rule', async (kind, authority) => {
   const home = await startHome();
   const credentials = storedCredentials(kind);
   await runWithServerHttpBaseUrl(home.url, async () => {
@@ -208,10 +219,10 @@ it.each(['terminal', 'account'] as const)(
     const { artifactId } = await store.approvalsCreate({ request: forwardedGuestBrowserAsk(), serverId: 'server-1' });
     home.posts.length = 0;
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'server-1',
-      serverApiUrl: home.url, actionsSettingsProvider: createActionSettingsProvider() });
+      serverApiUrl: home.url, actionsSettingsProvider });
     const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
-      { surface: 'cli', authority: 'present_user', actionRequestId: `decide-${kind}` });
-    if (kind === 'terminal') {
+      { surface: 'cli', authority, actionsSettings, defaultSessionId: 'deciding-session', actionRequestId: `decide-${kind}` });
+    if (kind === 'terminal' || authority === 'account_automation') {
       // The person reads its cause and is sent to the app; Home sees nothing and the Ask stays open.
       expect(decided).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false,
         details: { reason: 'approval_reviewer_required' } });

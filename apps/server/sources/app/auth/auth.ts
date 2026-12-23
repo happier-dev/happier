@@ -650,7 +650,7 @@ type CreateApiTokenParams = Readonly<{
     accountId: string; tokenId: string; label: PrivateLabelStoredV1; expiresAt?: Date | null;
     signedCredential?: Pick<SignedCredentialIdentity, 'tokenEpoch' | 'signInId' | 'legacySignIn'> & Readonly<{
         /** Home verified an ordinary, direct terminal sign-in for token creation. */
-        directTerminalSignIn?: true;
+        directMachineSignIn?: true;
     }>;
     encryption?: AccountApiTokenCreateEncryptionV1;
     authenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
@@ -2092,11 +2092,11 @@ class AuthModule {
                 const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
                 if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
                 // Consume current Machine custody under the mint fence. OAuth exchange also reaches this owner.
-                // A direct terminal is admitted unbound (its CLI Action approval ran first, r976) or on Full custody.
+                // A direct CLI sign-in (terminal, or Account sign-in tied to its Machine) is admitted unbound (its CLI Action approval ran first, r976) or on Full custody.
                 const { signIn } = credential;
                 const machineBound = hasVerifiedMachineBinding(signIn?.machineId);
-                const directTerminal = params.signedCredential.directTerminalSignIn === true;
-                if (directTerminal ? !signIn || (machineBound && !hasFullMachineCustody(signIn.machineDriveReach)) : machineBound) {
+                const directMachine = params.signedCredential.directMachineSignIn === true;
+                if (directMachine ? !signIn || (machineBound && !hasFullMachineCustody(signIn.machineDriveReach)) : machineBound) {
                     throw new ApiTokenOperationError("present_user_required");
                 }
             }

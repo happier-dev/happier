@@ -258,9 +258,11 @@ describe('native email and recovery CLI commands', () => {
     app.post('/v1/auth', async request => {
       const body = request.body as { publicKey: string; signature: string; proofSuite: string };
       expect(body.proofSuite).toBe('ml-dsa-65');
+      // A person proving their recovery key signs in as the Account, as the app does.
+      expect(body).not.toHaveProperty('credentialKind');
       expect(decodeBase64(body.publicKey)).toEqual(locator);
       const proof = createKeyChallengeProofSigningInputV3({
-        proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'terminal', locator,
+        proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'account', locator,
         challenge: { ...challenge, requireExistingAccount: true },
       });
       expect(await verifyAccountMlDsa65(proof, decodeBase64(body.signature), signingPublic)).toBe(true);
@@ -409,7 +411,7 @@ describe('native email and recovery CLI commands', () => {
     const password = '  exact password with surrounding spaces  ';
     app.post('/v1/auth/email/prelogin', async () => ({ v: 1, kind: 'plain_password' }));
     app.post('/v1/auth/email/login', async (request) => {
-      expect(request.body).toEqual({ v: 1, email: 'person@example.test', password, credentialKind: 'terminal' });
+      expect(request.body).toEqual({ v: 1, email: 'person@example.test', password });
       return { token: terminalBearer };
     });
     const restore = installNativeAuthTransport(app);
@@ -568,7 +570,8 @@ describe('native email and recovery CLI commands', () => {
       return next;
     });
     app.post('/v1/auth', async (request, reply) => {
-      expect(request.body).toMatchObject({ requireExistingAccount: true, credentialKind: 'terminal' });
+      expect(request.body).toMatchObject({ requireExistingAccount: true });
+      expect(request.body).not.toHaveProperty('credentialKind');
       const body = request.body as { challengeId: string; proofSuite: 'ed25519' | 'ml-dsa-65'; publicKey: string; signature: string; contentPublicKey?: string; contentPublicKeySig?: string };
       const facts = issued.get(body.challengeId);
       if (!facts || !issued.delete(body.challengeId)) throw new Error('Recovery retried with a consumed challenge');
@@ -576,7 +579,7 @@ describe('native email and recovery CLI commands', () => {
       const locator = decodeBase64(body.publicKey);
       const signature = decodeBase64(body.signature);
       const signingInput = createKeyChallengeProofSigningInputV3({
-        proofSuite: body.proofSuite, purpose: 'account', credentialKind: 'terminal', locator,
+        proofSuite: body.proofSuite, purpose: 'account', credentialKind: 'account', locator,
         challenge: { ...facts, requireExistingAccount: true },
       });
       if (body.proofSuite === 'ml-dsa-65') {
@@ -964,7 +967,6 @@ describe('native email and recovery CLI commands', () => {
     const app = fastify();
     const obsoleteSignIn = `fixture.${Buffer.from(JSON.stringify({
       sub: 'account-1', tokenEpoch: 0,
-      provenance: { v: 1, kind: 'account', authority: 'present_user' },
     })).toString('base64url')}.signature`;
     const verificationToken = 'V'.repeat(43);
     let changes = 0;

@@ -2668,7 +2668,7 @@ export type ActionExecutorDeps = Readonly<{
    * waiter it holds for this Artifact) or refuse a decision it cannot spend. Null keeps
    * the regular replay handoff.
    */
-  admitOpenApprovalDecision?: (args: Readonly<{ artifactId: string; request: StoredApprovalRequestV2 }>) =>
+  admitOpenApprovalDecision?: (args: Readonly<{ artifactId: string; request: StoredApprovalRequestV2; context: ActionExecutorContext }>) =>
     Readonly<{ kind: 'local' }> | ActionExecuteFailure | null;
   /**
    * Host-owned replay for a contributed Action's durable API approval. It

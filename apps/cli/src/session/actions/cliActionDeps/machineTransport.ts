@@ -25,7 +25,7 @@ import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/sock
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { configuration } from '@/configuration';
-import { hasStoredSessionCredentialProvenance } from '@/persistence';
+import { isMachineCliSignIn } from '@/persistence';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
 import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -251,7 +251,7 @@ export function createCliMachineActionTransport(
     const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
     const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true });
     const authentication = provenance?.provenance.kind;
-    if (input.foreignTargetOnly && (authentication !== 'terminal' || !hasStoredSessionCredentialProvenance(params.credentials))) return null;
+    if (input.foreignTargetOnly && !isMachineCliSignIn(params.credentials)) return null;
     const invocation = accountId && serverId && (authentication === 'account' || authentication === 'terminal')
       ? projectExternalActionRequesterInvocationV1({ actionId: input.actionId,
         context: { ...context, actionCaller: caller },

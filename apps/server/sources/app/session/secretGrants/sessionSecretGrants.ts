@@ -10,6 +10,7 @@ import {
     type SessionSecretGrantResultV1,
     type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
@@ -56,6 +57,8 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
     restrictedSpawnPublicationProof?: string;
+    /** A person at this Machine's own CLI Account sign-in: it publishes only what its own signed start proves. */
+    machineSignInId?: string;
     /** The issuer's own sign-in; a `pick` is admitted under it. */
     authentication?: SessionAccessAuthentication;
 }>,
@@ -64,7 +67,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const actorAccountId = actor.accountId;
     const issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
-        if (!actor.presentUserIssuer) return failure('machine_unavailable');
+        if (!actor.presentUserIssuer && !(actor.machineSignInId && actor.restrictedSpawnPublicationProof)) {
+            return failure('machine_unavailable');
+        }
         await acquireAccountAndSessionFencesInTx(tx, {
             accountIds: [actorAccountId], sessionIds: [request.sessionId],
             // Saved Secret revision writes hold the serializing Account fence before retiring old grants.
@@ -94,8 +99,11 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         let credentialGrants = admission.custodianAccountId === actorAccountId;
         if (publicationProof && admission.custodianAccountId !== actorAccountId && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
-            const binding = placement && await auth.verifyExternalActionExecutionAuthorization(publicationProof);
+            const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
+            const binding = claims?.binding;
             if (placement && binding && 'authentication' in binding && binding.authentication.kind === 'account'
+                && (actor.presentUserIssuer || claims.requesterSignInId === actor.machineSignInId
+                    && readExternalActionBindingAuthority(binding) === 'present_user')
                 && (machine?.accessClass === 'restricted' || binding.restrictedTarget === true)
                 && binding.actionId === 'session.spawn_new' && binding.accountId === actorAccountId
                 && binding.custodianAccountId === admission.custodianAccountId && binding.serverIdentityId === placement.homeId
@@ -116,8 +124,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 credentialGrants = signedPublication && binding.sessionCredentialGrants === true;
             }
         }
-        // On a Full Machine only the signed Session birth may receive grants.
-        if (machine?.accessClass !== 'restricted' && !signedPublication) return failure('machine_unavailable');
+        // On a Full Machine only the signed Session birth may receive grants, and a CLI sign-in never publishes without it.
+        if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication) return failure('machine_unavailable');
         // On another person's Machine only a start the Home signed as Full on both sides takes more than Saved Secrets.
         if (!credentialGrants && issued.some(grant => grant.credential.kind !== 'savedSecret')) return failure('grant_invalid');
         if (request.operation === 'pick') {

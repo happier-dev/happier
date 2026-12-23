@@ -43,6 +43,7 @@ import {
 } from '@/api/client/serverHttpBaseUrl';
 import {
   hasStoredSessionCredentialProvenance,
+  isMachineCliSignIn,
   readStoredCredentialsForServerId,
   sameStoredCredentials,
   type StoredCredentials,
@@ -287,13 +288,16 @@ function projectRoutingDispatchException(actionId: string, error: unknown, signa
 
 /**
  * A stored terminal credential can never mint the fresh `approval.request.decide`
- * root a replay needs (Protocol reviewer owner). Refuse approve before any
- * consent write or mint so the person is sent to an Account sign-in.
+ * root a replay needs (Protocol reviewer owner), and this computer's Account sign-in
+ * never mints it for an agent. Refuse approve before any consent write or mint so
+ * the person is sent to an Account sign-in.
  */
-function readTerminalApprovalReviewerRefusal(credentials: StoredCredentials): ActionExecuteFailure | null {
+function readTerminalApprovalReviewerRefusal(credentials: StoredCredentials,
+  authority: ActionExecutorContext['authority']): ActionExecuteFailure | null {
   if (!hasStoredSessionCredentialProvenance(credentials)) return null;
   const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance;
-  if (provenance?.kind !== 'terminal' || isApprovalDecisionReviewerBindingV1({ authentication: { kind: 'terminal' } })) return null;
+  if (provenance?.kind === 'terminal' ? isApprovalDecisionReviewerBindingV1({ authentication: { kind: 'terminal' } })
+    : authority !== 'account_automation' || !isMachineCliSignIn(credentials)) return null;
   return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false,
     details: { reason: 'approval_reviewer_required' } };
 }
@@ -1164,7 +1168,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             if (!origin?.serverIdentityId || !machineId) return actionFailure('approval_origin_unavailable');
             if (signal?.aborted) return actionFailure('cancelled');
             // This branch always mints a fresh decision root; withdrawals stay allowed.
-            const reviewerRefusal = decision === 'approve' ? readTerminalApprovalReviewerRefusal(credentials) : null;
+            const reviewerRefusal = decision === 'approve' ? readTerminalApprovalReviewerRefusal(credentials, context?.authority) : null;
             if (reviewerRefusal) return reviewerRefusal;
             // The requester owns this Account approval, including when its
             // original invocation ran on a shared Machine. Reuse signed Action
@@ -1179,12 +1183,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               ...(signal ? { signal } : {}) });
           }) satisfies NonNullable<ActionExecutorDeps['targetActionApprovalReplay']> }
           : {}),
-      admitOpenApprovalDecision: ({ request }) => {
+      admitOpenApprovalDecision: ({ request, context }) => {
         if (readLiveCliApprovalOriginScope(request) !== null || readApprovalRequesterDecisionV1(request, 'approve')) return null;
         if (resolveApprovalReplayPlacement(request).kind === 'local') return { kind: 'local' };
         // Origin replay with a fresh root requires a person credential before consent.
         return hasStoredSessionCredentialProvenance(credentials) && readApprovalReplayDecisionAdmission(request) === 'fresh'
-          ? readTerminalApprovalReviewerRefusal(credentials) : null;
+          ? readTerminalApprovalReviewerRefusal(credentials, context.authority) : null;
       },
       ...(!machineAdmissionTransport && !params.machineActionDirectTargetTransport
         && params.pluginActionExecutionOwner !== 'current_process'
@@ -1773,7 +1777,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // A paired terminal uses its own daemon ingress when locally placed;
       // another selected Machine uses Home's named Session-start admission.
       // Both retain terminal policy and exact Machine admission.
-      const pairedSessionCreation = actionId === 'session.spawn_new' && provenance?.provenance.kind === 'terminal'
+      const cliSessionCreation = actionId === 'session.spawn_new' && isMachineCliSignIn(credentials)
         ? SessionSpawnNewMachineActionInputV2Schema.safeParse(input) : null;
       // A standalone CLI has no UI reverse-dispatch connection. The own daemon
       // already owns client placement, Account binding and terminal policy.
@@ -1915,7 +1919,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           ...(admittedInput !== input ? { preparedSessionInput: admittedInput } : {}),
         };
       }
-      const pairedTerminal = originalCliCaller && provenance?.provenance.kind === 'terminal';
+      // The Account sign-in of this computer takes the same placement and automation ceiling as a paired terminal.
+      const machineCliSignIn = originalCliCaller && isMachineCliSignIn(credentials);
       let controlControllerTarget: Awaited<ReturnType<typeof resolveManagedControlControllerTarget>> = null;
       try {
         if (originalCliCaller) controlControllerTarget = await resolveManagedControlControllerTarget({
@@ -1929,7 +1934,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         })) };
       }
       const managedMachineDaemonIngress = requiresManagedMachineDaemonIngress(spec.id, executionPlacement, controlControllerTarget,
-        ordinary || pairedTerminal ? admittedInput : undefined);
+        ordinary || machineCliSignIn ? admittedInput : undefined);
       const clientAction = spec.cli !== undefined && (!settingsAction || settingsInput?.success)
         && executionPlacement === 'client';
       const declaredDaemonIngress = hasDeclaredActionDaemonIngress(spec, 'cli');
@@ -2011,12 +2016,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!transport.ok) return { context,
           invocation: createOneShotPatInvocation(async () => actionResolutionFailure(transport)) };
         const request = buildTrustedHostSessionInputAdmissionV1(context.surface, context.actionRequestAttributionV1).request;
-        if (actionId === 'session.message.send' && (ordinary || pairedTerminal && context.authority !== 'account_automation')
+        if (actionId === 'session.message.send' && (ordinary || machineCliSignIn && context.authority !== 'account_automation')
           && !requireDaemonIngress
           && !params.machineId && context.externalActionTarget?.kind !== 'machine') {
           const send = SessionSendMessageInputSchema.safeParse(admittedInput);
           if (send.success && 'message' in send.data && supportsAccountPendingForCliSessionInput({
-            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal: pairedTerminal || ordinary },
+            ...send.data, request, cliSession: { role: readSessionAccessProjectionRoleV1(transport.rawSession), pairedTerminal: machineCliSignIn || ordinary },
           })) {
             // Home Pending admits the Account and exact Session placement before accepting input.
             return { context: { ...context, accountPendingSessionId: transport.sessionId } };
@@ -2039,7 +2044,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
             return { context, invocation: createOneShotPatInvocation(async () => actionFailure('target_unavailable')) };
           }
-          if (pairedTerminal && !requireDaemonIngress && context.authority !== 'account_automation'
+          if (machineCliSignIn && !requireDaemonIngress && context.authority !== 'account_automation'
             && readSessionAccessProjectionRoleV1(transport.rawSession) === 'owner'
             && (actionId === 'session.role.set' || (actionId === 'session.stop'
               && readRecord(admittedInput)?.stopIntent !== 'lifecycle_control'))) {
@@ -2110,7 +2115,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           signal: combineInvocationSignals(invocationSignal, context.signal) }) : null;
       const originalMachineTarget = workspaceMachineId !== undefined || sessionDispatch !== null || selectedOriginalMachine?.kind === 'ready' || (context.externalActionTarget
         ? context.externalActionTarget.kind === 'machine' : Boolean(params.machineId || liveResultMachineId));
-      const ownManagedNativeIngress = (ordinary || pairedTerminal) && managedMachineDaemonIngress && executionPlacement === 'account'
+      const ownManagedNativeIngress = (ordinary || machineCliSignIn) && managedMachineDaemonIngress && executionPlacement === 'account'
         && !controlControllerTarget && !originalMachineTarget;
       if (ownManagedNativeIngress && !ownDaemon) return { context: originalContext,
           invocation: createOneShotPatInvocation(async () => ({ ok: false, errorCode: 'daemon_unavailable',
@@ -2133,7 +2138,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       const originalFiniteProjectAction = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, actionId) && originalCliCaller;
       if (usesDaemonIngress && hasStoredSessionCredentialProvenance(credentials)
         && originalCliCaller && (!settingsAction || clientAction && (ownDaemon || originalMachineTarget))
-        && (((ordinary || pairedTerminal) && ownDaemon) || pairedSessionCreation?.success || originalMachineTarget)
+        && (((ordinary || machineCliSignIn) && ownDaemon) || cliSessionCreation?.success || originalMachineTarget)
         && !mountedFilesystemCopy && !originalFiniteProjectAction) {
         const parsedSignedRootId = await parseSignedRootActionId(actionId);
         if (!parsedSignedRootId) return { context: originalContext,
@@ -2208,7 +2213,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 input: admittedInput,
                 requestId: context.actionRequestId ?? randomUUID(), target, credentials,
                 // Message input keeps the custody its Session already holds on the host.
-                ...((ordinary || pairedTerminal) && (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
+                ...((ordinary || machineCliSignIn) && (spec.originalExecution?.sessionReceiver === 'linked_source_machine'
                   || spec.originalExecution?.machineAdmission === 'requester_own_work' && actionId !== 'session.message.send')
                   ? { sessionMachineId: sessionDispatch.machineId } : {}),
                 serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
@@ -2225,7 +2230,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           }
           const providerHomeId = context.serverIdentityId;
           const providerMachineId = target?.kind === 'machine' ? target.machineId : undefined;
-          const presentRequester = ordinary || (pairedTerminal && context.authority !== 'account_automation');
+          const presentRequester = ordinary || (machineCliSignIn && context.authority !== 'account_automation');
           const providerAccountId = presentRequester && providerHomeId && providerMachineId && isProviderActionIdV1(parsedActionId.data)
             ? readAccountIdFromToken(credentials.token) : undefined;
           const consumeMachineApproval = (result: ActionExecuteResult, requestId: string) => consumeDeferredCliApprovalResult(result, {
@@ -2248,7 +2253,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             const localEndpoint = await resolveLiveDaemonExternalActionEndpoint(resolveActionServerApiUrl()).catch(() => null);
             const accountId = readAccountIdFromToken(credentials.token);
             const localPublication = daemonControlTarget ?? localEndpoint;
-            const ownLocal = (ordinary || pairedTerminal) && accountId && localPublication?.machineId === target.machineId
+            const ownLocal = (ordinary || machineCliSignIn) && accountId && localPublication?.machineId === target.machineId
               && localPublication.accountId === accountId;
             const machineProofRequired = requiresOriginalAccountMachineActionProof(parsedActionId.data, admittedInput, context, executionPlacement, target);
             if (!ownLocal || machineProofRequired) {
@@ -2278,7 +2283,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   context: requester,
                   account: { accountId, serverId: approvalServerId,
                     ...(context.serverIdentityId ? { serverIdentityId: context.serverIdentityId } : {}) },
-                  target: requesterTarget, authentication: { kind: pairedTerminal ? 'terminal' : 'account' },
+                  target: requesterTarget, authentication: { kind: provenance?.provenance.kind === 'terminal' ? 'terminal' : 'account' },
                 }) : null;
                 const requesterPresenter = params.onApprovalRequested;
                 const observesRequesterApproval = Boolean(requesterPresenter && accountId && context.serverIdentityId);
@@ -2322,7 +2327,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                             if (request.actionId !== MANAGED_EXEC_ACTION_ID_V1) return actionFailure('admission_unavailable');
                             const reviewed = projectExternalActionRequesterInvocationV1({ actionId: request.actionId, context: request.context,
                               account: { accountId, serverId: approvalServerId, serverIdentityId: context.serverIdentityId },
-                              target: requesterTarget, authentication: { kind: pairedTerminal ? 'terminal' : 'account' } });
+                              target: requesterTarget, authentication: { kind: provenance?.provenance.kind === 'terminal' ? 'terminal' : 'account' } });
                             if (!reviewed?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
                             const result = await deliver(reviewed, request.signal ?? signal);
                             return result.ok ? result.result : result;
@@ -2338,7 +2343,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
                 if (parsedActionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && originalCliCaller && !ownLocal
-                  && accountId && (ordinary || pairedTerminal) && requesterContext.authority === 'present_user'
+                  && accountId && (ordinary || machineCliSignIn) && requesterContext.authority === 'present_user'
                   && !originalContext.presentUserApproval && !originalContext.presentUserConfirmation) {
                   const access = await createAccountServerActionDeps({ credentials, token: credentials.token,
                     serverId: approvalServerId, serverHttpBaseUrl: resolveActionServerApiUrl(),
@@ -2411,7 +2416,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             requestId,
             ...(daemonControlTarget ? { daemonControlTarget } : {}),
             liveResultCustody,
-            ...(pairedTerminal && context.authority === 'account_automation'
+            ...(machineCliSignIn && context.authority === 'account_automation'
               ? { authorityCeiling: 'account_automation' as const }
               : {}),
             ...(params.onApprovalRequested ? { onApprovalRequested: params.onApprovalRequested } : {}),

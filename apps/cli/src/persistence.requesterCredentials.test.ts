@@ -17,7 +17,7 @@ import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSess
 import { encryptSessionPayload, openSessionEncryptionContextFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials,
-  hasStoredSessionCredentialProvenance, readStoredCredentials, readStoredCredentialsForServerId, sameSessionLaunchCredentials,
+  hasStoredSessionCredentialProvenance, isMachineCliSignIn, readStoredCredentials, readStoredCredentialsForServerId, sameSessionLaunchCredentials,
   sameStoredCredentials, type AccountEncryptionCredentials, type StoredCredentials } from '@/persistence';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createRequesterSessionCredentialCustody, retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -54,24 +54,28 @@ describe('requester Session private credential custody', () => {
     const binding = { happyHomeDir: directory, sessionId: 'bob-session', attribution: {
       serverId: configuration.activeServerId, accountId: 'bob', machineId: 'alice-machine', installationId: 'current-installation',
     } };
-    const custody = await createRequesterSessionCredentialCustody({ ...binding, credentials: { token: 'bob-token', encryption: null } });
+    // The same kind of sign-in a recovery-key login stores: in a guest's custody it's never this computer's own.
+    const bobToken = `hdr.${Buffer.from(JSON.stringify({ sub: 'bob', provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.sig`;
+    const custody = await createRequesterSessionCredentialCustody({ ...binding, credentials: { token: bobToken, encryption: null } });
     vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', custody.path);
     vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', 'another-session');
     expect(await readStoredCredentials()).toBeNull();
     vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', binding.sessionId);
     const child = await readStoredCredentials();
-    expect(child?.token).toBe('bob-token');
+    expect(child?.token).toBe(bobToken);
     expect(hasStoredSessionCredentialProvenance(child)).toBe(false);
+    expect(isMachineCliSignIn(child)).toBe(false);
+    expect(isMachineCliSignIn({ token: bobToken, encryption: null, credentialProvenance: 'stored_session' })).toBe(true);
     expect(hasStoredSessionCredentialProvenance({ token: 'person-token', encryption: null,
       credentialProvenance: 'stored_session' })).toBe(true);
     const selected = await readStoredCredentialsForServerId(configuration.activeServerId);
     expect(selected?.requesterSessionCredentialScope?.requesterSession?.sessionId).toBe(binding.sessionId);
     expect(await readStoredCredentialsForServerId('another-home')).toBeNull();
     vi.stubEnv('HAPPIER_TOKEN', `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`);
-    expect((await readStoredCredentials({ serverId: configuration.activeServerId }))?.token).toBe('bob-token');
+    expect((await readStoredCredentials({ serverId: configuration.activeServerId }))?.token).toBe(bobToken);
     expect(await readStoredCredentials({ serverId: 'another-home' })).toBeNull();
     expect(await retireRequesterSessionCredentialCustody({ ...binding, attribution: { ...binding.attribution, accountId: 'alice' } })).toBe(false);
-    expect((await readStoredCredentials())?.token).toBe('bob-token');
+    expect((await readStoredCredentials())?.token).toBe(bobToken);
     expect(await retireRequesterSessionCredentialCustody(binding)).toBe(true);
     expect(await readStoredCredentials()).toBeNull();
   });

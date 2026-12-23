@@ -37,7 +37,7 @@ import {
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
-import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, type StoredCredentials } from '@/persistence';
 import type { CliApprovalRequestedHandler } from './approvals/deferredResult';
 
 const MANAGED_MACHINE_ACTION_ID_SET: ReadonlySet<string> = new Set(MANAGED_MACHINE_ACTION_IDS_V1);
@@ -287,7 +287,7 @@ export async function executeLiveDaemonSignedRootAction(
  *
  * Fail-closed contract: requires `ownDaemon` (the live local daemon's
  * `accountId` matches the refreshed credential's `accountId`) for ALL callers
- * (`ordinary` and `pairedTerminal`), re-reads credentials before dispatch, and
+ * (`ordinary` and `machineCliSignIn`), re-reads credentials before dispatch, and
  * falls back to `createCliActionExecutorFromCredentials` whenever any check
  * does not qualify.
  */
@@ -355,8 +355,8 @@ export async function tryExecuteLiveDaemonSignedRootAction(
   const ordinary = provenance?.provenance.kind === 'account'
     && provenance.provenance.authority === 'present_user'
     && params.authority !== 'account_automation';
-  const pairedTerminal = provenance?.provenance.kind === 'terminal';
-  if (!ordinary && !pairedTerminal) {
+  const machineCliSignIn = isMachineCliSignIn(current);
+  if (!ordinary && !machineCliSignIn) {
     return { kind: 'fallback' };
   }
 
@@ -377,7 +377,7 @@ export async function tryExecuteLiveDaemonSignedRootAction(
   }
 
   // Require an own-Account daemon for ALL callers (both `ordinary` and
-  // `pairedTerminal`) so a CLI caller can never fast-path dispatch to another
+  // `machineCliSignIn`) so a CLI caller can never fast-path dispatch to another
   // Account's or unattributed legacy daemon.
   const ownDaemon = Boolean(
     daemonControlTarget.accountId
@@ -434,7 +434,7 @@ export async function tryExecuteLiveDaemonSignedRootAction(
       input: admittedInput,
       requestId: params.requestId,
       daemonControlTarget,
-      ...(pairedTerminal && params.authority === 'account_automation'
+      ...(machineCliSignIn && params.authority === 'account_automation'
         ? { authorityCeiling: 'account_automation' as const }
         : {}),
       ...(params.onApprovalRequested ? { onApprovalRequested: params.onApprovalRequested } : {}),

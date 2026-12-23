@@ -1611,8 +1611,8 @@ describe("plugin Account data erasure", () => {
         })).resolves.toEqual({ value: expect.any(Uint8Array) });
     });
 
-    it("rejects a real terminal-auth token through the production auth decorator before mutating plugin data", async () => {
-        const accountId = "account-route-production-terminal-credential";
+    it.each(["terminal", "account"] as const)("rejects a computer's own %s sign-in through the production auth decorator before mutating plugin data", async (kind) => {
+        const accountId = `account-route-production-${kind}-credential`;
         await createPlainAccount(accountId);
         const storageKey = buildPluginAccountStoragePhysicalKey(PLUGIN_ID);
         await db.userKVStore.create({
@@ -1623,19 +1623,20 @@ describe("plugin Account data erasure", () => {
                 version: 1,
             },
         });
-        const terminalToken = await auth.createToken(accountId, {
-            session: "terminal-auth-request",
-        }, { signIn: { none: "readiness" },
-            kind: "terminal",
-            authority: "account_automation",
-        });
+        // A recovery-key or password login ties an Account sign-in to its Machine.
+        const signIn = kind === "account" ? await db.accountSignIn.create({ data: { accountId, kind } }) : null;
+        if (signIn) await db.machine.create({ data: { id: `${accountId}-machine`, accountId, metadata: "{}", signInId: signIn.id } });
+        const machineToken = signIn
+            ? await auth.createToken(accountId, undefined, { signIn: { existing: signIn.id }, kind: "account", authority: "present_user" })
+            : await auth.createToken(accountId, { session: "terminal-auth-request" },
+                { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
 
         await withProductionAuthenticatedPluginDataApp(async (app) => {
             const rejected = await app.inject({
                 method: "POST",
                 url: "/v1/plugins/data/account-erase",
                 headers: {
-                    authorization: `Bearer ${terminalToken}`,
+                    authorization: `Bearer ${machineToken}`,
                     "content-type": "application/json",
                     "x-happier-account-stored-content-protocol": String(
                         ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,

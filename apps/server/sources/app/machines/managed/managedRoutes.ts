@@ -43,7 +43,8 @@ import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerCre
 import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliverySubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { isManagedPresentUser, resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
+import { isNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
+import { resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
@@ -77,8 +78,9 @@ function managedRequestAuthority(request: FastifyRequest): 'creation' | 'intent'
     return request.externalActionEffectActionId === 'machines.managed.acquire' || request.externalActionEffectActionId === 'machines.managed.bootstrap.retry'
         ? 'creation' : 'intent';
 }
+/** A computer's own CLI sign-in needs its controller's signed request here, as a terminal does. */
 function requireManagedPresentUser(request: FastifyRequest): void {
-    if (!isManagedPresentUser(request)) throw new ManagedMachineError('permission_denied');
+    if (!isNonMachinePresentUserSignIn(request)) throw new ManagedMachineError('permission_denied');
 }
 
 type TerminalApprovalFailure = Exclude<Awaited<ReturnType<typeof completeTerminalAuthRequestInTx>>, { status: 'success' }>

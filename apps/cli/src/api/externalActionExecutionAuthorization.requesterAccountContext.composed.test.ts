@@ -2547,7 +2547,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       principal: { kind: 'account', accountId: 'other-person' }, level: 'view' }, requestId: 'request-1',
       target: { kind: 'machine', machineId: 'alice-machine' },
       credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, foreignTargetOnly: true });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user', foreignTargetOnly: true });
     expect(result).toBeNull();
     expect(target.readReceived()).toBeUndefined();
     expect(events).toEqual([]);
@@ -2843,6 +2843,21 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
+  it.each([
+    { stated: undefined, ceiling: 'account_automation' as const },
+    { stated: 'present_user' as const, ceiling: undefined },
+  ])('sends this computer\'s own Account sign-in with the automation ceiling unless a person typed the command (stated authority: $stated)', async ({ stated, ceiling }) => {
+    const events: string[] = [];
+    const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'agents.models.list', authenticationKind: 'account',
+      ...(ceiling ? { authorityCeiling: ceiling } : {}) });
+    const result = await dispatchOriginalAccountAction({ actionId: 'agents.models.list', requestId: 'request-1',
+      input: ownMachineInput, target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token('account'), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, ...(stated ? { authority: stated } : {}) });
+    expect(result, JSON.stringify(result)).not.toMatchObject({ ok: false, errorCode: 'invalid_token' });
+    expect(events, JSON.stringify(result)).toEqual(['home-authorized', 'dispatch']);
+  });
+
   it('retains the original non-person invocation when a Prepare handoff dispatches the ordinary Session Action', async () => {
     const events: string[] = [];
     const target = await home('plain', events, { custodianAccountId: 'bob', originalOwnAction: 'session.spawn_new' });
@@ -2888,7 +2903,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(await dispatchOriginalAccountAction({ actionId, input: {}, requestId: 'request-1',
         target: { kind: 'machine', machineId: 'alice-machine' },
         credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
-        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, foreignTargetOnly: true })).toBeNull();
+        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user', foreignTargetOnly: true })).toBeNull();
       expect(events).toEqual([]);
       expect(target.readReceived()).toBeUndefined();
     });
@@ -3698,7 +3713,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const delivered = actionId === 'machines.agents.install.cancel'
       ? dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
         target: { kind: 'machine', machineId: 'alice-machine' }, credentials,
-        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId })
+        serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' })
       : executor.execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
     await expect(delivered).resolves.toEqual(execution);
     const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());

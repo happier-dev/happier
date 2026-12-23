@@ -1044,6 +1044,16 @@ export function hasStoredSessionCredentialProvenance(
     && !credentials.requesterSessionCredentialScope?.requesterSession;
 }
 
+/**
+ * This computer's own stored CLI sign-in: a paired terminal, or the Account sign-in of a recovery-key or
+ * password login. Home ties it to the Machine when the Machine registers and decides with that binding.
+ */
+export function isMachineCliSignIn(credentials: StoredCredentials | null | undefined): boolean {
+  if (!credentials || !hasStoredSessionCredentialProvenance(credentials)) return false;
+  const signIn = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true });
+  return signIn?.provenance.kind === 'terminal' || signIn?.provenance.kind === 'account' && !signIn.legacy;
+}
+
 /** A running own Machine can use a root durably added to its exact installed credential. */
 export async function readCurrentMachineContentRootCredential(
   serverId: string,
@@ -1212,7 +1222,8 @@ async function readStoredCredentialsFile(path: string, purpose: StoredCredential
       const payload = decodeJwtPayload(credentials.token);
       const provenance = payload && typeof payload.sub === 'string' && payload.sub.trim()
         ? readAuthTokenProvenance(payload, { allowLegacyHome: true }) : null;
-      if (provenance?.provenance.kind === 'account') throw new CliReloginRequiredError();
+      // A login of this version stores an Account sign-in that states its kind. One that doesn't is from an older CLI.
+      if (provenance?.legacy && provenance.provenance.kind === 'account') throw new CliReloginRequiredError();
     }
     return decodeValidatedStoredCredentials(credentials);
   } catch (error) {

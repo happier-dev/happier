@@ -1915,9 +1915,11 @@ describe('daemon managed Machine Action factory', () => {
     });
 
     it.each([
-        { status: 403, code: 'permission_denied', reportsFailure: true },
-        { status: 503, code: 'database_transaction_timeout', reportsFailure: false },
-    ])('reports only a known preset admission refusal ($code)', async ({ status, code, reportsFailure }) => {
+        { signInKind: 'terminal', status: 403, code: 'permission_denied', reportsFailure: true },
+        // A recovery-key or password login wakes Machines too, as automation.
+        { signInKind: 'account', status: 403, code: 'permission_denied', reportsFailure: true },
+        { signInKind: 'terminal', status: 503, code: 'database_transaction_timeout', reportsFailure: false },
+    ] as const)('reports only a known preset admission refusal ($code) with a $signInKind sign-in', async ({ signInKind, status, code, reportsFailure }) => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
             features: {},
             capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
@@ -1925,7 +1927,7 @@ describe('daemon managed Machine Action factory', () => {
         })));
         const accountId = 'account';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
-            provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+            provenance: { v: 1, kind: signInKind, authority: signInKind === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
         const key = nacl.sign.keyPair();
         const native = nativeFixture({ privateNative: true, credentialPurposes: [] });
         const controller = { machineId: 'controller', installationId: 'installation' };
@@ -1939,7 +1941,7 @@ describe('daemon managed Machine Action factory', () => {
                 provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Webhook sandbox', choices: {},
             } } }, recipients: [] });
         const operations = createHostActionOperationRuntime({ machineId: controller.machineId, resolveAccountId: async () => accountId });
-        const managed = adapter(true, undefined, undefined, key.secretKey, { token, encryption: null },
+        const managed = adapter(true, undefined, undefined, key.secretKey, { token, encryption: null, credentialProvenance: 'stored_session' },
             undefined, undefined, operations.observeExecution, native.runtimeRegistry);
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             expect(String(url)).toBe(`${serverUrl}/v1/account/encryption/currentness`);
@@ -1971,7 +1973,7 @@ describe('daemon managed Machine Action factory', () => {
                         input: { selection: { kind: 'preset', homeId: preset.homeId, id: presetId, revision: preset.revision }, controller } },
                 });
                 return { status: 200, data: { v: 1, token: receipt, binding: { accountId, custodianAccountId: accountId,
-                    authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: preset.homeId,
+                    authentication: { kind: signInKind, tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: preset.homeId,
                     ...controller, actionId, requestId: deliveryId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
                 } } };
             }

@@ -6,6 +6,7 @@ import { ManagedInstallationCapabilityRequestV1Schema, readManagedInstallationPu
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { admitManagedInstallationPurpose } from '@/app/machines/managed/managedInstallation';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -22,7 +23,8 @@ const refused = { ok: false as const, error: RPC_ERROR_MESSAGES.FORBIDDEN, error
 function isAccountArmingRequest(input: InstallationCapabilityForward, scope: { accountId: string; machineId: string }): boolean {
     const credential = input.socket.data;
     return scope.accountId === input.actorAccountId && credential?.userId === input.actorAccountId
-        && credential.authAuthority === 'present_user' && credential.authTokenKind === 'account' && credential.clientType === 'user-scoped'
+        && credential.authAuthority === 'present_user' && credential.authTokenKind === 'account' && !isMachineCliSignIn(credential)
+        && credential.clientType === 'user-scoped'
         && input.inboundAuthorization === undefined && input.method === `${scope.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
 }
 
@@ -96,9 +98,11 @@ export async function forwardManagedInstallationResponse(input: InstallationCapa
     const purpose = readManagedInstallationPurposeV1(parsed.data.params);
     const credential = input.socket.data;
     if (credential?.userId !== input.actorAccountId || credential.authAuthority !== 'present_user') return refused;
-    const terminalPairing = credential.authTokenKind === 'terminal'
-        && credential.clientType === 'user-scoped' && purpose.expectedPromptKind === 'auth.approveRemoteProvisioning';
-    if (credential.authTokenKind !== 'account' && !terminalPairing) return refused;
+    // This computer's own CLI sign-in approves remote provisioning only; the app answers any managed prompt.
+    const machineSignIn = isMachineCliSignIn(credential);
+    const approvesRemoteProvisioning = credential.clientType === 'user-scoped'
+        && purpose.expectedPromptKind === 'auth.approveRemoteProvisioning';
+    if (machineSignIn ? !approvesRemoteProvisioning : credential.authTokenKind !== 'account') return refused;
     try {
         const authorization = await admitManagedInstallationPurpose({ actorAccountId: input.actorAccountId, purpose });
         const controller = authorization.purpose.controller;
