@@ -537,11 +537,14 @@ it.each(custodyCases)(
           if (profileFrom === 'Team') {
             // Naming a profile is a choice, even the inherited one: it needs a person, at the first host and at the receiver.
             const inherited = machineCalls.find(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)!;
+            // The first host decided the admitted Start. A changed Start reaches the receiver undecided.
+            const { bypassApprovals: decided, ...undecidedContext } = inherited.localActionContext!;
+            expect(decided).toBe(true);
             for (const [index, chosen] of ['step-profile', 'team-profile'].entries()) {
               const receiver = await invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_START,
                 { ...inherited.request as object, approvalProfileId: chosen },
                 { ...(inherited.rpcContext ? { rpcContext: inherited.rpcContext } : {}),
-                  localActionContext: { ...inherited.localActionContext, actionRequestId: `${runId}/review/${index + 1}` } });
+                  localActionContext: { ...undecidedContext, actionRequestId: `${runId}/review/${index + 1}` } });
               expect(receiver, chosen).toMatchObject({ ok: false, errorCode: 'approvals_not_supported',
                 details: { executionRunStart: { runCreation: 'noRunCreated' } } });
               const asksBefore = asked.length;

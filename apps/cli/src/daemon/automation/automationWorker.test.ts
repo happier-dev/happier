@@ -958,7 +958,7 @@ describe('automationWorker', () => {
         await new Promise<void>(resolve => releaseRefreshes.push(resolve));
       }
       return { data: { assignments: [{ machineId, automationId: 'automation-park',
-        nextClaimAt: now + 60_000, executionRecipeVersion: 2 }], settings: { maxActiveRunsPerMachine: 1 } } };
+        nextClaimAt: now + 60_000, executionRecipeVersion: 2, keepsMachineInUse: false }], settings: { maxActiveRunsPerMachine: 1 } } };
     });
     let availableClaimId: string | undefined = runId;
     mockPost.mockImplementation(async (url: string) => {
@@ -1033,6 +1033,9 @@ describe('automationWorker', () => {
         requesterIdentities: new Map([[accountId, { accountId, displayName: 'Bob' }]]) })).toEqual({ kind: 'current', requesters: [
           { accountId, displayName: 'Bob', sessions: 0, tasks: 1, terminals: 0 },
         ] });
+      // A work reading joins an assignment read under way, so let it finish.
+      holdAssignmentRefresh = false;
+      for (const release of releaseRefreshes) release();
       expect(await worker.liveWorkProducer.read()).toEqual({ coverage: 'complete', items: [] });
       expect(projectMachineWorkSummary({ inventory: await inventory.read(), target, custodianAccountId: 'alice',
         requesterIdentities: new Map([[accountId, { accountId, displayName: 'Bob' }]]) })).toEqual({ kind: 'current', requesters: [] });
@@ -1094,7 +1097,8 @@ describe('automationWorker', () => {
       expect(recipeAtClaim).toBeUndefined();
       expect(row.executionRecipe).toBeUndefined();
       expect(row.templateCiphertext).toBe(kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
-      expect(migrationBoundary.list.mock.calls.filter(([request]) => !request.managedTargetUnindexed && !request.legacySessionLifecycleSelections)).toHaveLength(0);
+      expect(migrationBoundary.list.mock.calls.filter(([request]) => !request.managedTargetUnindexed && !request.legacySessionLifecycleSelections
+        && !request.retainedPreviewEnrollments)).toHaveLength(0);
       expect(migrationBoundary.reconcile).not.toHaveBeenCalled();
       expect(row.id).toBe('automation-unread');
       expect(row.assignments[0]?.machineId).toBe('machine-1');
@@ -1118,9 +1122,10 @@ describe('automationWorker', () => {
     const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
     try {
       await worker.refreshAssignments();
-      await waitForCondition(() => mockPost.mock.calls.length > 0 && migrationBoundary.list.mock.calls.length >= 2);
+      await waitForCondition(() => mockPost.mock.calls.length > 0 && migrationBoundary.list.mock.calls.length >= 3);
       expect(migrationBoundary.list.mock.calls).toEqual([
         [{ token: 'token-1', legacySessionLifecycleSelections: true, signal: expect.any(AbortSignal) }],
+        [{ token: 'token-1', retainedPreviewEnrollments: true, signal: expect.any(AbortSignal) }],
         [{ token: 'token-1', managedTargetUnindexed: true, signal: expect.any(AbortSignal) }],
       ]);
       expect(migrationBoundary.get.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
@@ -2015,7 +2020,7 @@ describe('automationWorker', () => {
         body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
           enabled: true, updatedAt: now, reconcile: 'automation' },
       });
-      resolveOlderAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+      resolveOlderAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS, runLifecycleSources: [] } });
       await settleRequestDispatch();
       expect(assignmentReads).toHaveBeenCalledTimes(2);
       expect(assignmentReads.mock.calls[1]?.[1]?.params?.automationId).toBe('automation-1');
@@ -2586,9 +2591,12 @@ describe('automationWorker', () => {
     });
     try {
       await worker.refreshAssignments();
-      worker.handleServerUpdate({ id: 'wake', seq: 1, createdAt: now, body: { t: 'automation-run-updated',
-        runId: ids[0]!, automationId: 'automation-0', state: 'queued', scheduledAt: now, startedAt: null,
-        finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId } } satisfies Update);
+      // Home pushes every queued Run to its Machine; the worker asks once per known Run.
+      for (const [index, runId] of ids.entries()) {
+        worker.handleServerUpdate({ id: `wake-${index}`, seq: index + 1, createdAt: now, body: { t: 'automation-run-updated',
+          runId, automationId: `automation-${index}`, state: 'queued', scheduledAt: now, startedAt: null,
+          finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId } } satisfies Update);
+      }
       // Await genuine process admission, including first-use source preparation,
       // before timing the capacity behavior. A shorter fixture polling deadline
       // must not race the actual settings/native startup boundary.
