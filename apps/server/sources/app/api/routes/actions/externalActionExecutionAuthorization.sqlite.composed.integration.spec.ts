@@ -4332,7 +4332,9 @@ describe("external Action execution authorization", () => {
             authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                 installationId: installationId!, requestId: authorization.binding.requestId });
             const dataKey = randomBytes(32);
+            const preparedFinalSessionId = crypto.randomUUID();
             const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                preparedFinalSessionId,
                 sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentPolicyAt.getTime() }),
@@ -4347,6 +4349,7 @@ describe("external Action execution authorization", () => {
             expect(created.statusCode, created.body).toBe(200);
             expect(created.json()).toMatchObject({ created: true });
             const sessionId: string = created.json().session.id;
+            expect(sessionId).toBe(preparedFinalSessionId);
             const issuer = await auth.createToken(requester.id, undefined,
                 { signIn: 'new', kind: 'account', authority: 'present_user' });
             const requesterHeaders = { authorization: `Bearer ${issuer}` };
@@ -4605,7 +4608,10 @@ describe("external Action execution authorization", () => {
                     ...(installedSignInKind === 'terminal' ? { kind: 'terminal', authority: 'account_automation' } as const
                         : { kind: 'account', authority: 'present_user' } as const) });
                 const dataKey = randomBytes(32);
+                // The person's device names the Session, because it seals its owner record to that id.
+                const preparedFinalSessionId = crypto.randomUUID();
                 const birth = { tag: deriveRestrictedSpawnSessionCreationTagV1(authorization.binding), metadataLayoutVersion: 1,
+                    preparedFinalSessionId,
                     sharedMetadata: { ciphertext: encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, dataKey)) },
                     ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes,
                         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: shared.currentPolicyAt.getTime() }),
@@ -4626,6 +4632,7 @@ describe("external Action execution authorization", () => {
                 const created = await createOnMachine();
                 expect(created.statusCode, created.body).toBe(200);
                 const sessionId: string = created.json().session.id;
+                expect(sessionId).toBe(preparedFinalSessionId);
                 // The same key in an ordinary start: that Machine isn't the person's own, so nobody there could open the Session.
                 const ordinary = await app.inject({ method: 'POST', url: '/v1/sessions', payload: { ...birth, tag: crypto.randomUUID() },
                     headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}`,
@@ -5678,6 +5685,7 @@ describe("external Action execution authorization", () => {
             expect(wrongGrantSigner.json()).toEqual({ ok: false, error: 'machine_unavailable' });
             for (const refused of [
                 await installed('POST', '/v1/sessions', { ...birth, tag: sibling.tag }),
+                await installed('POST', '/v1/sessions', { ...birth, preparedFinalSessionId: crypto.randomUUID() }),
                 await installed('POST', '/v1/sessions', { ...birth, manager: { sessionId: sibling.id } }),
                 await installed('GET', `/v1/access-keys/${sibling.id}/${machineId}`),
                 await installed('GET', `/v1/access-keys/${sessionId}/${otherMachine.id}`),

@@ -79,8 +79,8 @@ export function readRestrictedMachineSessionSignedRequest(request: Authenticated
         : { method: request.method, path: request.url, body: logicalBody };
 }
 
-// A fresh originless birth can write its own content. Relation, placement and
-// reserved-ID fields require their separately authorized birth paths.
+// A fresh originless birth can write its own content. Relation and placement
+// fields require their separately authorized birth paths.
 const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
     "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth"]);
 
@@ -120,7 +120,9 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
-            || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field))
+            || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field)
+                // The person's device names an encrypted Session: it seals the owner record to that id.
+                || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
             || body.originKind !== undefined && body.originKind !== "none"
             || body.workDepth !== undefined && body.workDepth !== 0
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
