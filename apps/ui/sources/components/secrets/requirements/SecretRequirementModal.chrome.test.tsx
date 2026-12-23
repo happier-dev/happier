@@ -201,9 +201,6 @@ describe('SecretRequirementModal', () => {
             allowManage: true, onResolve: () => {}, onClose: () => {},
         }));
         expect(observedListProps.onSelectId).toBeTypeOf('function');
-        expect(observedListProps.onRenamePersonal).toBeUndefined();
-        expect(observedListProps.onRotatePersonal).toBeUndefined();
-        expect(observedListProps.onDeletePersonal).toBeUndefined();
         expect(renderedItemTitles).toContain('profiles.requirements.manageSavedSecrets');
     });
 

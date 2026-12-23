@@ -72,7 +72,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         { refusal: 'in use', mode: 'plain', status: 400, error: 'resource_in_use' },
         { refusal: 'in use', mode: 'e2ee', status: 400, error: 'resource_in_use' },
         { refusal: 'forbidden', mode: 'plain', status: 403, error: 'forbidden' },
-    ] as const)('says why the secret picker could not delete and keeps the secret ($refusal, $mode)', async ({ refusal, mode, status, error }) => {
+    ] as const)('says why a secret could not be deleted and keeps the secret ($refusal, $mode)', async ({ refusal, mode, status, error }) => {
         const settings = settingsParse({ secrets: [],
             actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.delete': ['ui'] } }),
         });
@@ -84,22 +84,14 @@ describe('useSavedSecretCatalog resource authority', () => {
         home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
             entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
         const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
-        const { SecretsList } = await import('./SecretsList');
         const { Modal } = await import('@/modal');
         const { t } = await import('@/text');
-        const onSelectId = vi.fn();
-        function Picker() {
-            const catalog = useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope });
-            return React.createElement(SecretsList, { secrets: catalog.personalSecrets, selectedId: entry.ref, onSelectId, allowEdit: true,
-                onDeletePersonal: catalog.personalMutations.delete });
-        }
-        const screen = await renderScreen(React.createElement(Picker));
-        const row = `saved-secret:${entry.ref}`;
-        await vi.waitFor(() => expect(screen.findByTestId(`${row}:delete`)).toBeTruthy());
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+        await vi.waitFor(() => expect(hook.getCurrent().personalSecrets).toHaveLength(1));
         vi.mocked(Modal.alert).mockClear();
 
-        await screen.pressByTestIdAsync(`${row}:delete`);
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledTimes(1));
+        await act(async () => { expect(await hook.getCurrent().personalMutations.delete(hook.getCurrent().personalSecrets[0]!)).toBe(false); });
+        expect(Modal.alert).toHaveBeenCalledTimes(1);
         const [title, body] = vi.mocked(Modal.alert).mock.calls[0]!;
         if (refusal === 'in use') {
             expect(title).toBe(t('secrets.catalog.inUseTitle'));
@@ -108,8 +100,7 @@ describe('useSavedSecretCatalog resource authority', () => {
             const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
             expect(body).toBe(resolveActionExecutionErrorMessage({ code: 'forbidden' }, t('secrets.catalog.operationFailed')));
         }
-        expect(screen.findByTestId(`${row}:delete`)).toBeTruthy();
-        expect(onSelectId).not.toHaveBeenCalled();
+        expect(hook.getCurrent().personalSecrets).toHaveLength(1);
     });
 
     it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {

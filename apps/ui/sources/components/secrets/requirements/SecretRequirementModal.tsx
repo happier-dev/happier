@@ -605,7 +605,6 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                             onRetrySharedCatalog={() => { void savedSecretCatalog.reload().catch(() => undefined); }}
                             onCreatePersonal={canManage ? savedSecretCatalog.personalMutations.create : undefined}
                             allowAdd={canManage}
-                            allowEdit={false}
                             title={t('secrets.savedTitle')}
                             footer={null}
                             includeNoneRow={variant === 'defaultForProfile'}

@@ -342,7 +342,6 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'new/pick/server': options.newPickerContentSized,
         'new/pick/profile-edit': options.newPicker,
         'new/pick/preview-machine': options.newPicker,
-        'new/pick/secret': options.newPicker,
         'new/pick/secret-requirement': options.newPickSecretRequirement,
         'zen/index': options.zenIndex,
         'zen/new': options.zenNew,

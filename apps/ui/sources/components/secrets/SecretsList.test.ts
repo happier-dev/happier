@@ -116,9 +116,6 @@ async function renderSecretsList(params?: {
     onCreatePersonal?: () => Promise<string | null>;
 }) {
     const onCreatePersonal = vi.fn(params?.onCreatePersonal ?? (async () => 'uuid-1'));
-    const onRenamePersonal = vi.fn(async () => true);
-    const onRotatePersonal = vi.fn(async () => true);
-    const onDeletePersonal = vi.fn(async () => true);
     const onAfterAddSelectId = vi.fn<(id: string) => void>();
     const onSelectId = vi.fn<(id: string) => void>();
 
@@ -126,9 +123,6 @@ async function renderSecretsList(params?: {
         React.createElement(SecretsList, {
             secrets: params?.secrets ?? [],
             onCreatePersonal,
-            onRenamePersonal,
-            onRotatePersonal,
-            onDeletePersonal,
             onAfterAddSelectId,
             onSelectId,
             defaultId: params?.defaultId,
@@ -423,7 +417,7 @@ describe('SecretsList', () => {
         expect(textContent.indexOf('Secondary')).toBeLessThan(textContent.indexOf('Primary'));
     });
 
-    it('exposes stable automation identities for Saved Secret rows and mutation actions', async () => {
+    it('exposes stable automation identities for Saved Secret rows and adding', async () => {
         const secret: SavedSecret = {
             id: 'secret-a',
             name: 'Primary',
@@ -436,15 +430,6 @@ describe('SecretsList', () => {
 
         expect(screen.findByTestId('saved-secret:secret-a')).toBeTruthy();
         expect(screen.findByTestId('saved-secret-add')).toBeTruthy();
-        const editActions = screen.findAllByType('ItemRowActions')
-            .find((row) => row.props.title === secret.name);
-        expect(editActions?.props.overflowTriggerTestID).toBe('saved-secret:secret-a:more');
-        expect(editActions?.props.actions.map((action: { inlineTestID?: string }) => action.inlineTestID))
-            .toEqual([
-                'saved-secret:secret-a:rename',
-                'saved-secret:secret-a:replace',
-                'saved-secret:secret-a:delete',
-            ]);
     });
 
     it('selects none row when include-none entry is pressed', async () => {

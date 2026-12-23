@@ -419,7 +419,6 @@
     "sources/app/(app)/new/pick/profile-edit.tsx",
     "sources/app/(app)/new/pick/profile.tsx",
     "sources/app/(app)/new/pick/secret-requirement.tsx",
-    "sources/app/(app)/new/pick/secret.tsx",
     "sources/app/(app)/new/pick/server.tsx",
     "sources/app/(app)/oauth/[provider].tsx",
     "sources/app/(app)/oauth/connected-account/callback.tsx",

@@ -33,9 +33,6 @@ import { useModalContentId } from '@/modal/ModalProvider';
 export interface SecretsListProps {
     secrets: readonly SavedSecret[];
     onCreatePersonal?: (input: Readonly<{ name: string; value: string }>) => Promise<string | null>;
-    onRenamePersonal?: (secret: SavedSecret) => Promise<boolean>;
-    onRotatePersonal?: (secret: SavedSecret) => Promise<boolean>;
-    onDeletePersonal?: (secret: SavedSecret) => Promise<boolean>;
 
     title?: string;
     footer?: string | null;
@@ -52,7 +49,6 @@ export interface SecretsListProps {
     onSetDefaultId?: (id: string | null) => void;
 
     allowAdd?: boolean;
-    allowEdit?: boolean;
     onAfterAddSelectId?: (id: string) => void;
 
     /** Shared-resource rows from the canonical Account-scoped catalog; pickers choose among them. */
@@ -79,11 +75,7 @@ export function SecretsList(props: SecretsListProps) {
         onAfterAddSelectId,
         selectedId,
         onSelectId,
-        onSetDefaultId,
         onCreatePersonal,
-        onRenamePersonal,
-        onRotatePersonal,
-        onDeletePersonal,
     } = props;
 
     // A pick list long enough to need it gets the one search field; it narrows rows by name.
@@ -139,16 +131,6 @@ export function SecretsList(props: SecretsListProps) {
         onAfterAddSelectId?.(createdId);
         resetAddDraft();
     }, [draftName, draftValue, mountedRef, onAfterAddSelectId, onCreatePersonal, resetAddDraft]);
-
-    const deleteSecret = React.useCallback(async (secret: SavedSecret) => {
-        if (!await onDeletePersonal?.(secret)) return;
-        if (selectedId === secret.id) {
-            onSelectId?.('');
-        }
-        if (defaultId === secret.id) {
-            onSetDefaultId?.(null);
-        }
-    }, [defaultId, onDeletePersonal, onSelectId, onSetDefaultId, selectedId]);
 
     const groupTitle = props.title ?? ((props.sharedEntries?.length ?? 0) > 0
         ? t('secrets.catalog.relationship.owner')
@@ -341,8 +323,7 @@ export function SecretsList(props: SecretsListProps) {
                                 showChevron={false}
                                 selected={Boolean(props.onSelectId) ? isSelected : false}
                                 showDivider={idx < orderedSecrets.length - 1 || (props.sharedEntries?.length ?? 0) > 0}
-                                // The accessory owns its own buttons (rename/replace/delete,
-                                // set-default), so it must sit beside the row's activation
+                                // The accessory owns its own set-default button, so it must sit beside the row's activation
                                 // owner rather than inside it. Without this the row stops
                                 // being a button on web — `Item` drops the role to keep the
                                 // markup valid — losing its accessible name and keyboard
@@ -365,19 +346,6 @@ export function SecretsList(props: SecretsListProps) {
                                                         color: isDefault ? theme.colors.button.primary.background : theme.colors.text.secondary,
                                                         onPress: () => props.onSetDefaultId?.(isDefault ? null : secret.id),
                                                     },
-                                                ]}
-                                            />
-                                        )}
-
-                                        {props.allowEdit !== false && (onRenamePersonal || onRotatePersonal || onDeletePersonal) && (
-                                            <ItemRowActions
-                                                title={secret.name}
-                                                overflowTriggerTestID={`saved-secret:${secret.id}:more`}
-                                                compactActionIds={['edit']}
-                                                actions={[
-                                                    ...(onRenamePersonal ? [{ id: 'edit', inlineTestID: `saved-secret:${secret.id}:rename`, title: t('common.rename'), icon: 'pencil' as const, onPress: () => { void onRenamePersonal(secret); } }] : []),
-                                                    ...(onRotatePersonal ? [{ id: 'replace', inlineTestID: `saved-secret:${secret.id}:replace`, title: t('secrets.actions.replaceValue'), icon: 'arrow-clockwise' as const, onPress: () => { void onRotatePersonal(secret); } }] : []),
-                                                    ...(onDeletePersonal ? [{ id: 'delete', inlineTestID: `saved-secret:${secret.id}:delete`, title: t('common.delete'), icon: 'trash' as const, destructive: true, onPress: () => { void deleteSecret(secret); } }] : []),
                                                 ]}
                                             />
                                         )}

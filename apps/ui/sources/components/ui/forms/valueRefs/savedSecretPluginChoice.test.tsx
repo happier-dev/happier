@@ -85,7 +85,7 @@ describe('plugin saved-secret choice', () => {
         await refreshSavedSecretCatalog(home!.scope, { includeMaterial: false });
         const onSelectId = vi.fn();
         const screen = await renderMountedCurrentUiContext(<SecretsList secrets={[]} sharedEntries={[]}
-            selectedId={entry.ref} onSelectId={onSelectId} referenceCommands allowEdit={false} allowAdd={false}
+            selectedId={entry.ref} onSelectId={onSelectId} referenceCommands allowAdd={false}
             resolveSharedReference={ref => resolveSavedSecretReference(home!.scope, [], ref)} />);
         const row = screen.findAllByTestId(`saved-secret:${entry.ref}`).find(node => typeof node.props.subtitle === 'string')!;
         const commands = readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
@@ -178,7 +178,7 @@ describe('plugin saved-secret choice', () => {
         const onSelectId = vi.fn();
         const screen = await renderMountedCurrentUiContext(<SecretsList secrets={personal}
             sharedEntries={[entry, { ...entry, ref: `${entry.ref}-removed`, name: 'Removed key', materialStatus: 'access_removed', capabilities: { ...entry.capabilities, use: false } }]}
-            onSelectId={onSelectId} referenceCommands allowEdit={false} allowAdd={false} />);
+            onSelectId={onSelectId} referenceCommands allowAdd={false} />);
         const commands = () => readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands;
         expect(commands().map(command => command.title)).toEqual([...personal.map(row => row.name), entry.name, 'Removed key']);
         expect(JSON.stringify(commands())).not.toContain(secret.encryptedValue.value);
@@ -195,7 +195,7 @@ describe('plugin saved-secret choice', () => {
         expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: command.id },
             { surface: 'agent' })).toMatchObject({ ok: false });
         const filteredCommand = commands()[0]!;
-        await screen.update(<SecretsList secrets={personal} onSelectId={onSelectId} allowEdit={false} allowAdd={false} />);
+        await screen.update(<SecretsList secrets={personal} onSelectId={onSelectId} allowAdd={false} />);
         expect(commands()).toEqual([]);
         expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: filteredCommand.id },
             { surface: 'agent' })).toMatchObject({ ok: false });

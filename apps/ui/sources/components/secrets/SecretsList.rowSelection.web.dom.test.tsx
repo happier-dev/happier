@@ -75,10 +75,8 @@ afterEach(async () => {
 async function renderSecretsList(): Promise<Readonly<{
     container: HTMLElement;
     onSelectId: ReturnType<typeof vi.fn>;
-    onRenamePersonal: ReturnType<typeof vi.fn>;
 }>> {
     const onSelectId = vi.fn();
-    const onRenamePersonal = vi.fn(async () => true);
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -88,7 +86,6 @@ async function renderSecretsList(): Promise<Readonly<{
         root.render(
             <SecretsList
                 secrets={[SECRET]}
-                onRenamePersonal={onRenamePersonal}
                 selectedId=""
                 onSelectId={onSelectId}
                 allowAdd={false}
@@ -96,7 +93,7 @@ async function renderSecretsList(): Promise<Readonly<{
         );
     });
 
-    return { container, onSelectId, onRenamePersonal };
+    return { container, onSelectId };
 }
 
 function requireNode(container: HTMLElement, testID: string): HTMLElement {
@@ -122,7 +119,7 @@ describe('SecretsList saved-secret rows (react-native-web)', () => {
         expect(onSelectId.mock.calls).toEqual([['secret-a']]);
     });
 
-    it('renders each selectable row as a labelled button that does not contain the row actions', async () => {
+    it('renders each selectable row as a labelled button with no nested control', async () => {
         const { container } = await renderSecretsList();
         const row = requireNode(container, 'saved-secret:secret-a');
 
@@ -133,13 +130,7 @@ describe('SecretsList saved-secret rows (react-native-web)', () => {
         expect(row.getAttribute('role')).toBe('button');
         expect(row.getAttribute('aria-label')).toContain('Primary key');
 
-        // One activation owner per control: the row's own actions are siblings of the
-        // row button, never nested interactive elements inside it. (Which actions are
-        // inline and which fall into the overflow menu depends on layout width, so the
-        // contract is asserted through containment rather than a fixed action set.)
         expect(row.querySelector('button')).toBeNull();
-        const rename = requireNode(container, 'saved-secret:secret-a:rename');
-        expect(row.contains(rename)).toBe(false);
     });
 
     it('activates the row from the keyboard', async () => {
@@ -152,16 +143,6 @@ describe('SecretsList saved-secret rows (react-native-web)', () => {
         });
 
         expect(onSelectId).toHaveBeenCalledWith('secret-a');
-    });
-
-    it('runs a row action without selecting the row', async () => {
-        const { container, onSelectId, onRenamePersonal } = await renderSecretsList();
-
-        await act(async () => { pressWithPointer(requireNode(container, 'saved-secret:secret-a:rename')); });
-
-        expect(onRenamePersonal).toHaveBeenCalledTimes(1);
-        expect(modalMock.prompt).not.toHaveBeenCalled();
-        expect(onSelectId).not.toHaveBeenCalled();
     });
 
     it('narrows a long pick list by name and says so when nothing matches', async () => {

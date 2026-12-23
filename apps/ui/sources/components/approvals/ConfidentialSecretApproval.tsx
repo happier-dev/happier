@@ -43,7 +43,7 @@ function SavedChoicePicker(props: Readonly<{ account: Account;
         resolveSharedReference={catalog.resolveReference} sharedCatalogError={catalog.errorCause}
                 sharedCatalogStale={catalog.stale}
         onRetrySharedCatalog={() => { void catalog.reload().catch(() => undefined); }}
-        selectedId={props.selected?.ref} allowAdd={false} allowEdit={false} wrapInItemList={false} footer={null}
+        selectedId={props.selected?.ref} allowAdd={false} wrapInItemList={false} footer={null}
         onSelectId={props.disabled ? undefined : ref => {
             const resolved = catalog.resolveReference(ref);
             if (resolved.status !== 'ready' || !resolved.fingerprint) return;
