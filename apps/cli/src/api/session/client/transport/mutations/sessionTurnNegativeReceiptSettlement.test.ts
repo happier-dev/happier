@@ -10,7 +10,7 @@ import { resetSessionClientDurableMutationOutboxStateForTests } from './createSe
 import { resolveSessionClientDurableMutationJournalPaths } from './sessionClientDurableMutationPersistence';
 
 const { configurationMock } = vi.hoisted(() => ({ configurationMock: {
-    activeServerDir: '', apiServerUrl: 'http://server.example.test',
+    activeServerDir: '', apiServerUrl: 'http://server.example.test', organizationPolicy: { status: 'absent' },
 } }));
 vi.mock('@/configuration', () => ({ configuration: configurationMock }));
 // Only the HTTP boundary is replaced; receipt admission, retries and disk custody are real.

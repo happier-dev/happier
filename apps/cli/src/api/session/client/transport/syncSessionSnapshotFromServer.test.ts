@@ -31,9 +31,11 @@ describe('syncSessionSnapshotFromServer', () => {
             agentState: null,
             agentStateVersion: 1,
         };
+        const ownerTupleBasis = { current: 'basis-of-this-tuple' };
         mocks.fetchSessionSnapshotUpdateFromServer.mockResolvedValueOnce({
             metadataLayoutVersion: 1,
             metadataTuple,
+            ownerTupleBasis,
         });
         const setMetadataSnapshot = vi.fn();
         const setAgentStateSnapshot = vi.fn();
@@ -77,7 +79,7 @@ describe('syncSessionSnapshotFromServer', () => {
                 currentAgentStateVersion: 8,
             }),
         );
-        expect(setMetadataEnvelopeTupleSnapshot).toHaveBeenCalledWith(metadataTuple);
+        expect(setMetadataEnvelopeTupleSnapshot).toHaveBeenCalledWith(metadataTuple, ownerTupleBasis);
         expect(setMetadataSnapshot).not.toHaveBeenCalled();
         expect(setAgentStateSnapshot).not.toHaveBeenCalled();
     });

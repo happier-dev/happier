@@ -5,9 +5,10 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import {
     SessionTurnMutationReceiptV1Schema,
     SessionTurnMutationV1Schema,
@@ -70,6 +71,11 @@ function serverContract() {
 function createConnectedTranscriptSocket() {
     let seq = 0;
     const deliveredLocalIds: string[] = [];
+    const observe = (localId: string) => {
+        seq += 1;
+        deliveredLocalIds.push(localId);
+        return { ok: true, status: 'observed', id: `msg-${seq}`, seq, localId, didWrite: true, ingestedAt: 1_000 + seq };
+    };
     const socket = {
         connected: true,
         emit: vi.fn(),
@@ -78,18 +84,12 @@ function createConnectedTranscriptSocket() {
                 return { ok: true, supported: true };
             }
             if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 && payload && typeof payload === 'object' && 'localId' in payload) {
-                const localId = String((payload as { localId: unknown }).localId);
-                seq += 1;
-                deliveredLocalIds.push(localId);
-                return {
-                    ok: true,
-                    status: 'observed',
-                    id: `msg-${seq}`,
-                    seq,
-                    localId,
-                    didWrite: true,
-                    ingestedAt: 1_000 + seq,
-                };
+                return observe(String((payload as { localId: unknown }).localId));
+            }
+            // Rows that wait together arrive in one frame, and each one gets its own receipt.
+            if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+                return { ok: true, acks: (payload as { observations: readonly { localId: string }[] }).observations
+                    .map(({ localId }) => observe(localId)) };
             }
             return { ok: true };
         }),

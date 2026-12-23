@@ -20,7 +20,7 @@ import type { StoredCredentials } from '@/persistence';
 const { configurationMock } = vi.hoisted(() => ({
     configurationMock: {
         activeServerDir: '',
-        apiServerUrl: 'http://server.example.test',
+        apiServerUrl: 'http://server.example.test', organizationPolicy: { status: 'absent' },
     },
 }));
 
@@ -140,16 +140,20 @@ describe('daemon session client durable mutation outbox', () => {
         const diagnostics = vi.spyOn(logger, 'debug');
         // Only HTTP is replaced; custody, journal, field codecs and metadata CAS are real.
         vi.mocked(axios.get).mockResolvedValue({ status: 200, data: createAccountEncryptionCurrentnessFixture() });
+        // The writer first moves this older record to the current layout, then writes the Goal.
         vi.mocked(axios.patch).mockImplementation(async (_url, body) => {
-            started();
-            await patchAcknowledged;
-            const patch = SessionMetadataOwnerMigrationPatchV1Schema.parse(body);
-            if (patch.target.ownerMetadata.t !== 'plain') throw new Error('Expected keyless Plain owner metadata');
-            committedMetadata = projectSessionOwnerCompatibilityViewV1({
-                sharedMetadata: JSON.parse(patch.target.sharedMetadata.ciphertext), ownerMetadata: patch.target.ownerMetadata.v,
-            });
+            const migration = SessionMetadataOwnerMigrationPatchV1Schema.safeParse(body);
+            if (!migration.success) {
+                started();
+                await patchAcknowledged;
+                const patch = SessionMetadataTuplePatchV1Schema.parse(body);
+                if (patch.mode !== 'owner' || patch.ownerMetadata.t !== 'plain') throw new Error('Expected keyless Plain owner metadata');
+                committedMetadata = projectSessionOwnerCompatibilityViewV1({
+                    sharedMetadata: JSON.parse(patch.sharedMetadata.ciphertext), ownerMetadata: patch.ownerMetadata.v,
+                });
+            }
             return { status: 200, data: SessionMetadataTuplePatchSuccessV1Schema.parse({
-                success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 1 },
+                success: true, metadataLayoutVersion: 1, sharedMetadata: { version: migration.success ? 2 : 3 }, agentState: { version: 1 },
             }) };
         });
         const mutation = createRegisteredSessionStateFieldMutation({
@@ -161,7 +165,7 @@ describe('daemon session client durable mutation outbox', () => {
         try {
             await vi.waitFor(() => expect({ patches: vi.mocked(axios.patch).mock.calls.length,
                 failures: diagnostics.mock.calls.filter(call => String(call[0]).includes('delivery failed')) })
-                .toEqual({ patches: 1, failures: [] }));
+                .toEqual({ patches: 2, failures: [] }));
             await patchStarted;
             expect(settled).toBe(false);
             acknowledge();
