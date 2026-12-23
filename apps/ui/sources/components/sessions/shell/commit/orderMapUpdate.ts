@@ -60,8 +60,9 @@ export function changedOrderScopes(
  * The LATEST current-map order is the baseline (it carries the user's most
  * recent intent, including background reorders). `directKeys` is the set of
  * keys currently present in the (latest) tree scope; it only contributes keys
- * that are NOT already in the current map — newly visible siblings — appended
- * after the current-map entries. It must never re-order keys the current map
+ * that are NOT already in the current map — newly visible siblings — placed
+ * where the list draws them: after the current-map entries, or before them
+ * (`unplacedFirst`), as a Session group does. It must never re-order keys the current map
  * already places, otherwise a stale tree snapshot could bias concurrent order.
  *
  * See `.project/plans/session-list-drag-geometry-performance-unification.md`
@@ -74,6 +75,7 @@ export function buildOrderMapAfterMove(params: Readonly<{
     sourceScopeKey?: string;
     movedKey: string;
     directKeys: ReadonlyArray<string>;
+    unplacedFirst?: boolean;
     beforeKey?: string | null;
     afterKey?: string | null;
 }>): Record<string, string[]> {
@@ -81,7 +83,9 @@ export function buildOrderMapAfterMove(params: Readonly<{
     const existingKeySet = new Set(dedupeOrderKeys(existingKeys));
     const newlyVisibleKeys = dedupeOrderKeys(params.directKeys)
         .filter((key) => key !== params.movedKey && !existingKeySet.has(key));
-    const baseKeys = dedupeOrderKeys([...existingKeys, ...newlyVisibleKeys, params.movedKey]);
+    const baseKeys = dedupeOrderKeys(params.unplacedFirst
+        ? [...newlyVisibleKeys, ...existingKeys, params.movedKey]
+        : [...existingKeys, ...newlyVisibleKeys, params.movedKey]);
     const nextKeys = insertOrderKey({
         keys: baseKeys,
         movedKey: params.movedKey,

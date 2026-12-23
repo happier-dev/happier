@@ -60,6 +60,32 @@ describe('Session order inside a Project drawn by the folder list', () => {
     });
 });
 
+describe('Session order when a newer Session has no saved place', () => {
+    it('leaves it where the list shows it while another Session moves', async () => {
+        const items = ['fresh', 'first', 'second'].map((sessionId): SessionListIndexItem => ({ type: 'session', serverId, sessionId,
+            groupKind: 'project', groupKey, projectKey, workspace }));
+        const source: SessionListIndexItem[] = [
+            { type: 'header', headerKind: 'project', title: 'garden', serverId, groupKey, projectKey, workspace }, ...items];
+        const list = (order: Record<string, string[]>) => computeVisibleSessionListIndex({ source, hideInactiveSessions: false,
+            resolveSessionRow: (_home, id) => createSessionListRenderableSessionFixture({ id }),
+            pinnedSessionKeysV1: [], sessionListGroupOrderV1: order, nowMs: 20,
+            sessionListAttentionPlacementV1: 'inPlace', presentation: { enabled: false, presentation: 'grouped' } }) ?? [];
+        const names = (listed: readonly SessionListIndexItem[]) => listed.flatMap(item => item.type === 'session' ? [item.sessionId] : []);
+        const saved = { [groupKey]: [itemKey('first'), itemKey('second')] };
+        const shown = list(saved);
+        expect(names(shown)).toEqual(['fresh', 'first', 'second']);
+
+        const tree = buildSessionListTreeRows({ items: shown });
+        const row = (sessionId: string) => [...tree.rowMetadataById.values()].find(metadata => metadata.sessionId === sessionId)!;
+        let written: Record<string, string[]> = {};
+        await applyGroupOrderUpdate({ tree, currentMap: saved, movedRowId: row('second').rowId,
+            containerId: row('first').containerId, beforeRowId: row('first').rowId,
+            setSessionListGroupOrderV1: async next => { written = next; } });
+
+        expect(names(list(written))).toEqual(['fresh', 'second', 'first']);
+    });
+});
+
 describe('Project order below a group that spans every Home', () => {
     it('keeps a Project moved above another one while Pinned opens the list', async () => {
         const project = (key: string): SessionListIndexItem[] => {

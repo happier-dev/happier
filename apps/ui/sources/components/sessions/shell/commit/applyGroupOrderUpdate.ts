@@ -53,6 +53,7 @@ export function buildSessionListGroupOrderAfterTreeDrop(params: Readonly<{
         sourceScopeKey: params.tree.containerMetadataById.get(moved.containerId)?.groupKey,
         movedKey: moved.orderKey,
         directKeys: directChildKeys,
+        unplacedFirst: true,
         beforeKey,
         afterKey,
     });
