@@ -94,7 +94,8 @@ export function createTestTempDirectory(prefix, parentDirectory = tmpdir()) {
   };
   if (!roots.size) process.once('exit', cleanupOnExit);
   roots.add(fixture);
-  if (process.platform === 'linux' && !inheritedRoots.length && !reapParents.has(parentDirectory)) {
+  // The launcher of a direct test reclaims abandoned roots beside the test, one pass at a time.
+  if (process.platform === 'linux' && !process.env.HAPPIER_TEST_PROCESS_SCOPE && !inheritedRoots.length && !reapParents.has(parentDirectory)) {
     if (!reapParents.size) process.once('exit', reapAbandonedRoots);
     reapParents.add(parentDirectory);
   }

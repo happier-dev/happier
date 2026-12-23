@@ -466,7 +466,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     try {
       // Reuse the native custody census. The observer is born after this
       // snapshot and never becomes a consumer merely by inheriting bindings.
-      const processIds = process.argv.includes('--census') ? readProcessCensus() : undefined;
+      // A direct test names its own cgroup. Every process that can hold the run's bindings is in it.
+      const scope = process.env.HAPPIER_TEST_PROCESS_SCOPE;
+      const processIds = process.argv.includes('--census') ? readProcessCensus()
+        : scope ? readFileSync(join('/sys/fs/cgroup', scope, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean) : undefined;
       const references = processReferences('/proc', process.getuid(), { bindingsOnly: !process.argv.includes('--references'), processIds });
       const users = new Set();
       for (const path of references.paths) {

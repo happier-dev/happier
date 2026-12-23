@@ -2704,7 +2704,7 @@ The message is a Conventional Commit with a `Lane:` line. The command pushes to 
 
 **Take the latest origin.** Every landing does it. Without landing: `node scripts/git/commitFromPrivateIndex.mjs --catch-up`. Open edits stay. If an open edit and a landed change touch the same lines, the file keeps the open edit and the output names it. Landing that file is refused while it would undo the landed lines. Put both changes in the file, then add `--merged <file>`. Never use `git pull`, `stash`, `reset`, `restore` or `checkout` there.
 
-**Type check your files before landing.** The check runs on a worker, so name the Stack that has the workers:
+**Type check.** Don't wait for one before landing. The complete program is checked after landing, and you repair forward. To check your files beforehand anyway, name the Stack that has the workers:
 
 ```bash
 export GIT_INDEX_FILE=$(mktemp -u); git read-tree HEAD; git add -- <your files>; tree=$(git write-tree); unset GIT_INDEX_FILE

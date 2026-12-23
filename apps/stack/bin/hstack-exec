@@ -662,9 +662,19 @@ wait_for_direct_test_turn() {
     done
   fi
   exec 9>"$direct_test_state/running/$direct_test_ticket" && flock 9 || return 1
-  sed -n 's/^0:://p' /proc/self/cgroup >&9 2>/dev/null
+  HAPPIER_TEST_PROCESS_SCOPE=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+  printf '%s\n' "$HAPPIER_TEST_PROCESS_SCOPE" >&9
   rm -f "$direct_test_state/waiting/$direct_test_ticket"
   exec 8>&-
+  # Test workers end by signal and leave their folders behind. Removing those reads every process
+  # of the host, so one pass at a time does it for all runs, and no test waits for it.
+  case "$HAPPIER_TEST_PROCESS_SCOPE" in
+    *.scope)
+      export HAPPIER_TEST_PROCESS_SCOPE
+      ( exec 9>&-; exec flock -n "$direct_test_state/reclaim.lock" /bin/bash "$script_dir/../scripts/utils/dev_targets/remote_execution_custody.sh" \
+        reap-test-temp-roots - - ) </dev/null >/dev/null 2>&1 & ;;
+    *) unset HAPPIER_TEST_PROCESS_SCOPE ;;
+  esac
 }
 
 run_direct_test() {
@@ -704,6 +714,9 @@ run_direct_test() {
   # Vitest's native transformers start a thread per CPU core in several pools. On a many-core
   # host that is over 500 threads per run, which cost more system time than the test itself.
   export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
+  # pnpm asks for huge pages. With fragmented memory the kernel then moves pages around for up to
+  # 20 CPU seconds per run. Switching them off in pnpm covers everything it starts.
+  export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}"
   direct_test=1
   run_local "$@"
 }

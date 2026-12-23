@@ -3,13 +3,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { access, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const helper = new URL('./temporaryDirectories.mjs', import.meta.url).href;
 
-test('normal creator exit preserves a temporary root inherited by a detached child', { skip: process.platform !== 'linux' }, async t => {
+const ownCgroup = () => readFileSync('/proc/self/cgroup', 'utf8').match(/^0::(.*)$/m)?.[1];
+
+// A direct test looks for users of its folders in its own cgroup only.
+for (const scoped of [false, true]) test(`normal creator exit preserves a temporary root inherited by a detached child${scoped ? ' in a direct test' : ''}`, { skip: process.platform !== 'linux' || scoped && !ownCgroup() }, async t => {
   const parent = await mkdtemp(join(tmpdir(), 'temporary-directories-child-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -25,7 +29,8 @@ test('normal creator exit preserves a temporary root inherited by a detached chi
     const descendant = spawn('/bin/sleep', ['300'], { detached: true, stdio: 'ignore' });
     descendant.unref();
     console.log(JSON.stringify({ root: fixture.root, descendant: descendant.pid, marker }));
-  `], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  `], { detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HAPPIER_TEST_PROCESS_SCOPE: scoped ? ownCgroup() : '' } });
   let output = '', error = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { error += chunk; });
@@ -47,6 +52,7 @@ test('a later run reclaims roots its signal-terminated workers abandoned, counti
   const run = async source => {
     const env = { ...process.env };
     delete env.HAPPIER_TEST_TEMP_ROOTS;
+    delete env.HAPPIER_TEST_PROCESS_SCOPE;
     // Each run is its own top-level producer in its own process group.
     const child = spawn(process.execPath, ['--input-type=module', '-e', source], { detached: true, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let error = '';
