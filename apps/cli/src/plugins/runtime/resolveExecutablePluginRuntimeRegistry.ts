@@ -3795,7 +3795,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
             && await canUseLocalRuntimeAccount({ ...request.approvalContext, signal: request.signal },
                 readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId)
             ? sessionCredentials : null;
-        const accountCredentials = requester?.credentials ?? localAccountCredentials;
+        // An admitted API-token root carries no Account credential; ask the same Account executor that direct
+        // ingress uses and let it admit or refuse (host Account, Home identity and current projection), so the
+        // installed credentials are offered only to that owner and never used for the token's own Home effects.
+        const tokenRootAuthorization = accountTarget && !requester && !localAccountCredentials && !params?.accountExecution && sessionCredentials
+            ? readPluginInvocationRequester(request.approvalContext).authorization : undefined;
+        const tokenRootAdmitted = tokenRootAuthorization !== undefined && 'credentialId' in tokenRootAuthorization.binding
+            && tokenRootAuthorization.requesterHttpProjection !== undefined;
+        const accountCredentials = requester?.credentials ?? localAccountCredentials ?? (tokenRootAdmitted ? sessionCredentials : null);
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
         if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
@@ -3828,6 +3835,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 actionId: formatQualifiedPluginActionId(request.action),
                 input: request.input,
                 context: { ...request.approvalContext, serverId: accountServerId, surface: 'plugin', authority: 'account_automation',
+                    ...(tokenRootAdmitted && tokenRootAuthorization ? { externalActionExecutionAuthorization: tokenRootAuthorization } : {}),
                     expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId,
                     actionCaller: request.initiatingActionCaller,
                     ...(request.sessionId ? { defaultSessionId: request.sessionId } : {}), signal: request.signal },

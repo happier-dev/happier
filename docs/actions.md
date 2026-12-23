@@ -2024,6 +2024,10 @@ watch, attachments, messages and mutations stay unavailable. Home applies the to
 Session and Machine ceiling and its current revocation to each signed read; no Account credential
 is invented for the token and the installed Account's credentials are not used.
 
+An Account-target plugin operation called from an admitted API-token root runs through the same Account
+executor as direct ingress, which admits it only when the token's Account is the runtime's own Account on the
+same Home and its signed projection is current; otherwise it is refused, and the host's saved secrets stay withheld.
+
 In 0.3 development, the shared daemon Action execution owner projects a verified
 root's `admittedMachineRole` into the ordinary Machine admission context when the
 receiving transport has no separate admission carrier. Identity, installation

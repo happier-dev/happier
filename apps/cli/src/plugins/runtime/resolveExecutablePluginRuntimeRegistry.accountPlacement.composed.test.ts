@@ -283,7 +283,8 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
     const socket = await createRequesterCurrentnessSocketHarness();
     const app = fastify();
     const requests: string[] = [];
-    app.addHook('onRequest', async request => { requests.push(`${request.method} ${request.url}`); });
+    const bearers: string[] = [];
+    app.addHook('onRequest', async request => { requests.push(`${request.method} ${request.url}`); bearers.push(`${request.url} ${String(request.headers.authorization ?? '')}`); });
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'placement-home' });
     app.get('/v2/changes', async () => ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
@@ -318,6 +319,7 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
           actions: {
             start: { title: 'Start', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
             link: { title: 'Link', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
+            scope: { title: 'Scope', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
             'read-set': { title: 'Read Sessions', surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
                 sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
                 inputSchema: defineProtocolObject({ sessionIds: defineProtocolArray(defineProtocolString()) }, { policy: 'closed' }),
@@ -333,6 +335,7 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
             plugins: [{ manifest: parent.manifest, files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('start', (input, context) => context.services.actions.execute({ pluginId: 'acme.machine-placement-parent', localId: 'link' }, input));
                 api.actions.register('link', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-only' }, input));
+                api.actions.register('scope', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-scope' }, {}));
                 api.actions.register('read-set', input => input.sessionIds);
                 api.actions.register('watch', async (_input, context) => {
                     const observation = context.services.targetedContributions.observeForSelf(
@@ -486,6 +489,61 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
             pluginId: parent.manifest.id, localId: 'read-set', surface: 'plugin', input: { sessionIds: ['spawned-on-machine'] },
             approvalContext: { ...attributedWork(requesterAccountId), authority: 'account_automation' },
         }));
+        // An API-token root of this runtime's own Account runs the Account-target child through the same owner as direct
+        // ingress (real token projection); another Account's token, a revoked token and a missing projection are refused,
+        // and the installed Account's bearer is never sent on the token's behalf.
+        const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+        const { prepareApiTokenDeploymentAccountProjection } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+        const tokenDisposers: Array<() => void> = [];
+        const tokenRoot = async (tokenAccountId: string, options: { projection?: boolean; current?: () => boolean } = {}) => {
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `token-root-${tokenAccountId}`, binding: {
+                serverIdentityId: 'placement-home', accountId: tokenAccountId, principalId: tokenAccountId, credentialId: 'token-credential',
+                grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: accountId, accountEncryptionMode: 'plain',
+                machineId: 'session-machine', installationId: 'installation', actionId: 'action.invoke',
+                requestId: `token-${tokenAccountId}`, requestEnvelopeDigest: 'A'.repeat(43),
+                target: { kind: 'machine', machineId: 'session-machine' },
+            } });
+            if (options.projection !== false) {
+                Object.defineProperty(root, 'requesterHttpProjection', { enumerable: false, value: {
+                    accountId: tokenAccountId, serverId: 'placement-home', serverIdentityId: 'placement-home', serverHttpBaseUrl: origin,
+                    accountEncryptionMode: 'plain', isCurrent: async () => options.current?.() ?? true,
+                    createRequestHeaders: async () => ({ 'x-token-signed': 'proof' }),
+                } });
+                const prepared = await prepareApiTokenDeploymentAccountProjection(root);
+                if (prepared) tokenDisposers.push(prepared.dispose);
+            }
+            return root;
+        };
+        const startAs = (root: Awaited<ReturnType<typeof tokenRoot>>) => runWithServerHttpBaseUrl(origin, () => executeContributedAction({
+            runtimeRegistry: runtime!.registry,
+            actionId: buildQualifiedPluginContributionKey({ pluginId: parent.manifest.id, localId: 'scope' }),
+            input: {}, context: { surface: 'cli' },
+            approvalContext: { externalActionExecutionAuthorization: root, authority: 'account_automation', serverId: 'placement-home',
+                serverIdentityId: 'placement-home', actionRequestId: root.binding.requestId, externalActionTarget: root.binding.target,
+                externalActionCredential: { accountId: root.binding.accountId, principalId: root.binding.accountId, credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1 },
+                signExternalActionApprovalInput: async () => ({ v: 1 as const, machineId: 'session-machine', installationId: 'installation', signature: 'fixture' }) as never },
+        }));
+        // Control: the runtime's own Account activation reads the Account's plugin availability with its own bearer, with no token involved.
+        const bearersBeforeControl = bearers.length;
+        expect(await runWithServerHttpBaseUrl(origin, () => executeContributedAction({
+            runtimeRegistry: runtime!.registry,
+            actionId: buildQualifiedPluginContributionKey({ pluginId: parent.manifest.id, localId: 'scope' }),
+            input: {}, context: { surface: 'cli' }, approvalContext: { serverId: 'placement-home', runtimeAccountId: accountId },
+        }))).toMatchObject({ matched: true, result: { ok: true } });
+        const ownAccountPaths = new Set(bearers.slice(bearersBeforeControl).filter(value => value.endsWith(` Bearer ${credentials.token}`))
+            .map(value => value.split(' ')[0]));
+        const bearersBeforeTokens = bearers.length;
+        expect(await startAs(await tokenRoot(accountId))).toEqual({ matched: true, result: { ok: true, result: { scope: { serverId: 'placement-home', accountId } } } });
+        expect(await startAs(await tokenRoot('other-token-account'))).toMatchObject({ matched: true, result: { ok: false } });
+        let live = true;
+        const revocable = await tokenRoot(accountId, { current: () => live });
+        live = false;
+        expect(await startAs(revocable)).toMatchObject({ matched: true, result: { ok: false } });
+        expect(await startAs(await tokenRoot(accountId, { projection: false }))).toMatchObject({ matched: true, result: { ok: false } });
+        // Whatever the installed bearer was sent during the token cases is that same runtime-owned activation work.
+        expect(bearers.slice(bearersBeforeTokens).filter(value => value.endsWith(` Bearer ${credentials.token}`))
+            .map(value => value.split(' ')[0]).filter(path => !ownAccountPaths.has(path))).toEqual([]);
+        for (const dispose of tokenDisposers) dispose();
         expect(await automation('requester-b')).toMatchObject({ matched: true, result: { ok: false,
             errorCode: 'plugin_action_execution_placement_unavailable' } });
         expect(await automation(accountId)).toEqual({ matched: true, result: { ok: true, result: { value: 'account-only' } } });
