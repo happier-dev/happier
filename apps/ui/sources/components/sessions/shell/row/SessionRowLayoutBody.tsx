@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { SessionRowCustomLayout, SessionRowLayoutSlot } from '@happier-dev/protocol/account/settings/accountSettings';
-import { CollectionRowContent } from '@/components/ui/lists/collection/CollectionRowContent';
+import { CollectionRowBadges, CollectionRowContent } from '@/components/ui/lists/collection/CollectionRowContent';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 
 export function projectSessionRowStatus(
@@ -54,6 +54,8 @@ export function SessionRowLayoutBody({
     const countAlone = (lane: 'middle' | 'bottom') => !layout.keepLines && parts?.progress != null && lane !== detailEndLane
         && layout[lane].every((slot) => slot === 'spacer' || slot === 'progress' || renderSlot(slot, 0) === null)
         && layout[lane].includes('progress');
+    // At larger text a count on the title line gives way whole, before it squeezes the title until a word breaks.
+    const countYields = (chrome.textScale ?? 1) > 1.1;
     const liftedCount = countAlone('middle') || countAlone('bottom') ? parts?.progress : null;
     // A spacer only aligns the parts beside it; a line with no other part present stays empty.
     const renderLine = (lane: 'middle' | 'bottom') => {
@@ -75,8 +77,13 @@ export function SessionRowLayoutBody({
     return <CollectionRowContent
         {...chrome}
         sidebar={sidebar && lines.length === 0}
-        title={layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null : renderSlot(slot, index))}
-        trailing={<>{liftedCount}{statusAtEnd ? status : null}{trailing}</>}
+        title={<>
+            {layout.top.map((slot, index) => statusAtEnd && slot === 'status' ? null
+                : countYields && slot === 'progress' && parts?.progress ? <CollectionRowBadges key={slot}>{parts.progress}</CollectionRowBadges>
+                : renderSlot(slot, index))}
+            {countYields && liftedCount ? <CollectionRowBadges>{liftedCount}</CollectionRowBadges> : null}
+        </>}
+        trailing={<>{countYields ? null : liftedCount}{statusAtEnd ? status : null}{trailing}</>}
         lines={lines}
     />;
 }

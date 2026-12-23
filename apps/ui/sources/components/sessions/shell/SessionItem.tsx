@@ -1999,7 +1999,8 @@ const SessionItemContent = React.memo(
                         ) : null}
                         {/* One line (lab ideas-1118-shell scene 7, Lines 1): the title, then its one count; the Project's name
                             only where the leading mark cannot show the Project (owner 11-19). */}
-                        {!rowLayout && rowLines === 1 ? progressChip : null}
+                        {!rowLayout && rowLines === 1 && progressChip ? (lineTextScale ?? 1) > 1.1
+                            ? <CollectionRowBadges>{progressChip}</CollectionRowBadges> : progressChip : null}
                         {homeQualifier || (!rowLayout && rowLines === 1 && contextProjectLabel) ? (
                             <CollectionRowBadges>
                                 {homeQualifier ? <CollectionRowBadge

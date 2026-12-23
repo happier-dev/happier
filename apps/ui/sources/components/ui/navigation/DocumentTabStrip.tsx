@@ -3,6 +3,7 @@ import { I18nManager, Image, Platform, Pressable, ScrollView, View, type LayoutC
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Typography } from '@/constants/Typography';
@@ -757,7 +758,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                     />
                 ) : presentation?.mark ?? props.renderLeadingIcon(tab, isActive)}
                 <View style={styles.tabCopy}>
-                    <Text
+                    <TitleText
                         style={[
                             styles.tabLabel,
                             isActive ? styles.tabLabelActive : null,
@@ -765,7 +766,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         numberOfLines={1}
                     >
                         {tab.title}
-                    </Text>
+                    </TitleText>
                     {typeof tab.subtitle === 'string' && tab.subtitle.trim().length > 0 ? (
                         <Text style={styles.tabSubtitle} numberOfLines={1}>
                             {tab.subtitle}
@@ -1354,7 +1355,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                     ) : null}
                 </View>
                 {pinned ? null : (
-                    <Text
+                    <TitleText
                         style={[
                             styles.tabLabel,
                             // A pane that is not focused keeps its open tab's name in secondary ink.
@@ -1366,7 +1367,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                         numberOfLines={1}
                     >
                         {tab.title}
-                    </Text>
+                    </TitleText>
                 )}
                 {props.rail && !pinned && typeof tab.subtitle === 'string' && tab.subtitle.length > 0 ? (
                     <Text style={styles.railCount}>{tab.subtitle}</Text>

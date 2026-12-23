@@ -23,6 +23,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
@@ -249,10 +250,10 @@ function SessionHeaderTitle(props: Readonly<{
     const { theme } = useUnistyles();
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const titleText = (hovered: boolean) => (
-        <Text dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
+        <TitleText dataSet={themeSurfaceDataSet('chat-header', 'title', 'default')}
             numberOfLines={1} ellipsizeMode="tail"
             style={[styles.title, hovered ? styles.titleHovered : null,
-                themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}>{props.title}</Text>
+                themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'title' } : undefined)]}>{props.title}</TitleText>
     );
     return (
         <View style={styles.titleRow} testID="session-header-title-row" onLayout={props.onRowWidth ? (event: LayoutChangeEvent) => {

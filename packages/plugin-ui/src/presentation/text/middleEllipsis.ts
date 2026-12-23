@@ -7,11 +7,20 @@
  * A path whose last segment is short beside it (under a quarter: "…/claude", "…/codex") is told apart from its
  * siblings by its parents, so it keeps its root whole ("/tmp", "~/.gemini") and the rest, drawn right to left
  * between bidi marks, gives up its start behind one ellipsis: "/tmp…20261030/claude" (sweep #18).
+ *
+ * A name that closes with a short bracket ("Project handoff (fork 1)") is told apart by it, so that is its tail. With
+ * `keep: 'ending'` only such a name splits: an ordinary title keeps its plain tail ellipsis.
  */
-export function splitForWebMiddleEllipsis(value: string): Readonly<{ head: string; tail: string; headStyle: MiddleEllipsisHeadStyle; tailStyle: MiddleEllipsisTailStyle }> | null {
-  const split = splitAtMiddle(value);
+export function splitForWebMiddleEllipsis(value: string, keep: 'middle' | 'ending' = 'middle'): Readonly<{ head: string; tail: string; headStyle: MiddleEllipsisHeadStyle; tailStyle: MiddleEllipsisTailStyle }> | null {
+  const split = splitBeforeClosingBracket(value) ?? (keep === 'middle' ? splitAtMiddle(value) : null);
   // A word space at either edge of a run is dropped by the browser ("POST/checkout", "youcan’t"): it stays, unbreakable.
   return split && { ...split, head: split.head.replace(/ $/u, '\u00a0'), tail: split.tail.replace(/^(\u200e?) /u, '$1\u00a0') };
+}
+
+/** "…handoff (fork 1)": the closing bracket of up to twelve characters, with something before it. */
+function splitBeforeClosingBracket(value: string): Readonly<{ head: string; tail: string; headStyle: MiddleEllipsisHeadStyle; tailStyle: MiddleEllipsisTailStyle }> | null {
+  const ending = /\S(\s\([^()]{1,12}\))$/u.exec(value)?.[1];
+  return ending === undefined ? null : { head: value.slice(0, -ending.length), tail: ending, headStyle: HEAD, tailStyle: TAIL };
 }
 
 function splitAtMiddle(value: string): Readonly<{ head: string; tail: string; headStyle: MiddleEllipsisHeadStyle; tailStyle: MiddleEllipsisTailStyle }> | null {

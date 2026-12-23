@@ -11,6 +11,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { invokeNextPendingRequest, usePendingNavigationLanding, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
 import { SessionNavigationPill } from '@/components/navigation/SessionNavigationPill';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -238,7 +239,7 @@ export function NextComposerPill(props: Readonly<{
                         accessibilityLabel={goLabel} onPress={go} style={styles.phoneGo}>
                         <StatusDot color={ink} size={8} />
                         <View style={styles.phoneText}>
-                            <Text style={styles.title} numberOfLines={1}>{`${t('pendingNavigation.next')} · ${target.title}`}</Text>
+                            <TitleText style={styles.title} numberOfLines={1}>{`${t('pendingNavigation.next')} · ${target.title}`}</TitleText>
                             {target.reason ? <Text style={styles.reasonPhone} numberOfLines={1}>{target.reason}</Text> : null}
                         </View>
                         <View style={[styles.go, styles.goPhone, { backgroundColor: ink }]}>
@@ -251,7 +252,7 @@ export function NextComposerPill(props: Readonly<{
                 <SessionNavigationPill radius={22} shadowLevel={3} rowStyle={styles.row} frameStyle={styles.frame}>
                     <StatusDot color={ink} size={8} />
                     <Text style={styles.kicker}>{t('pendingNavigation.next')}</Text>
-                    <Text style={[styles.title, target.reason ? styles.titleBesideReason : null]} numberOfLines={1}>{target.title}</Text>
+                    <TitleText style={[styles.title, target.reason ? styles.titleBesideReason : null]} numberOfLines={1}>{target.title}</TitleText>
                     {target.reason ? <Text style={styles.reason} numberOfLines={1}>{target.reason}</Text> : null}
                     <HappierPressable
                         testID={leaving ? undefined : 'pending-navigation-composer'}

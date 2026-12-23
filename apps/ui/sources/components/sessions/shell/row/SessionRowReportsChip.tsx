@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, resolveHappierIconBesideLabelPx } from '@happier-dev/plugin-ui/presentation';
 
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -10,6 +10,8 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useIconLabelScale } from '@/components/ui/icons/iconLabelScale';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionManagedSessionsPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionAwarenessProjectionV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
@@ -72,6 +74,12 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 const PROGRESS_RING_PX = 12;
 const PROGRESS_STROKE_PX = 2;
+
+/** The count's ring, beside its number: it grows with the number as the check it turns into does. */
+function ProgressRing(props: Omit<React.ComponentProps<typeof CapacityRing>, 'size' | 'strokeWidth'>) {
+    const size = resolveHappierIconBesideLabelPx(PROGRESS_RING_PX, useIconLabelScale());
+    return <CapacityRing {...props} size={size} strokeWidth={PROGRESS_STROKE_PX * size / PROGRESS_RING_PX} />;
+}
 
 /** A Session's progress as the awareness owner projected it: explicit count > task list > managed Sessions. */
 export type SessionRowProgress = NonNullable<SessionAwarenessProjectionV1['progress']>;
@@ -142,18 +150,18 @@ export const SessionRowProgressChip = React.memo((props: Readonly<{
         >
             {progress ? (
                 <>
+                    <IconsBesideLabel>
                     {/* A finished list reads as done: a full ring looks like an empty one, so it becomes the check. */}
                     {progress.total > 0 && progress.done >= progress.total ? (
                         <Icon name="check" size={PROGRESS_RING_PX} color={theme.colors.text.tertiary} />
                     ) : (
-                        <CapacityRing
-                            size={PROGRESS_RING_PX}
-                            strokeWidth={PROGRESS_STROKE_PX}
+                        <ProgressRing
                             ratio={progress.total > 0 ? Math.min(1, progress.done / progress.total) : 0}
                             color={progress.dim ? theme.colors.text.tertiary : theme.colors.text.secondary}
                             trackColor={theme.colors.border.default}
                         />
                     )}
+                    </IconsBesideLabel>
                     {progress.label ? <Text numberOfLines={1} style={styles.total}>{progress.label}</Text> : null}
                     <Text numberOfLines={1} style={styles.total}>
                         {`${progress.done}/${progress.total}`}

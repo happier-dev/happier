@@ -56,6 +56,7 @@ import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
 import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../presentation/text/middleEllipsis.js';
 import { useCollectionScrollView } from '../presentation/collection/collectionScrollView.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
@@ -1839,13 +1840,36 @@ function CollectionPendingTitle<Item>(props: Readonly<{ item: Item; anatomy: Col
     {...(props.anatomy.testID === undefined ? {} : { testID: `${props.anatomy.testID(props.item)}:title-pending` })} />;
 }
 
+function readCollectionTitle<Item>(item: Item, anatomy: CollectionAnatomy<Item>, list: boolean | undefined): string {
+  return (list ? anatomy.listTitle?.(item) : undefined) ?? anatomy.title(item);
+}
+
+/** A copy's closing bracket ("… (fork 1)") stays when its line is too short for the whole title (the web cuts only an end). */
+function splitTitleEnding(title: string) {
+  return Platform.OS === 'web' ? splitForWebMiddleEllipsis(title, 'ending') : null;
+}
+
+/** The title line's text props: one line with a tail ellipsis, or the two runs' row when its ending stays. */
+function resolveCollectionTitleLine<Item>(item: Item, anatomy: CollectionAnatomy<Item>, list?: boolean) {
+  return splitTitleEnding(readCollectionTitle(item, anatomy, list)) === null
+    ? { numberOfLines: 1 } : { baseStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.row };
+}
+
 /**
  * The title's words: its quiet lead (`titleLead`), then the title, inheriting the title line's face. A list row reads
  * the anatomy's `listTitle` where it has one.
  */
-function CollectionTitleText<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; list?: boolean }>): ReactElement {
+function CollectionTitleText<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; list?: boolean; oneLine?: boolean }>): ReactElement {
   const lead = props.anatomy.titleLead?.(props.item) ?? null;
-  const title = (props.list ? props.anatomy.listTitle?.(props.item) : undefined) ?? props.anatomy.title(props.item);
+  const title = readCollectionTitle(props.item, props.anatomy, props.list);
+  const ending = props.oneLine ? splitTitleEnding(title) : null;
+  if (ending) return (
+    <>
+      {lead ? <HappierText tone="secondary" style={ending.tailStyle}>{`${lead}\u00a0`}</HappierText> : null}
+      <HappierText style={ending.headStyle} numberOfLines={1}>{ending.head}</HappierText>
+      <HappierText style={ending.tailStyle} numberOfLines={1}>{ending.tail}</HappierText>
+    </>
+  );
   if (lead === null || lead === '') return <>{title}</>;
   return <><HappierText tone="secondary">{`${lead} `}</HappierText>{title}</>;
 }
@@ -1869,7 +1893,8 @@ function TableTitle<Item>(props: Readonly<{
   const stepStyle = identifier
     ? [props.titleStyle ?? null, { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT }]
     : props.titleStyle ?? null;
-  const titleText = <CollectionTitleText item={item} anatomy={anatomy} list={props.list === true} />;
+  const titleText = <CollectionTitleText item={item} anatomy={anatomy} list={props.list === true} oneLine />;
+  const titleLine = resolveCollectionTitleLine(item, anatomy, props.list);
   // The title starts beside the row's mark whatever its first word's script (`useHappierLayoutTextAlign`).
   const align = useHappierLayoutTextAlign();
   const suffix = anatomy.titleSuffix?.(item) ?? null;
@@ -1883,7 +1908,7 @@ function TableTitle<Item>(props: Readonly<{
       <View pointerEvents={layer?.content} style={titleWithLineStyle}>
         <View pointerEvents={layer?.leaf} style={empty ? titleTextStyle : titleBeforeLineStyle}>
           {pending ? <CollectionPendingTitle item={item} anatomy={anatomy} />
-            : <HappierText variant="label" tone="neutral" numberOfLines={1} style={[stepStyle, align]}>{titleText}</HappierText>}
+            : <HappierText variant="label" tone="neutral" {...titleLine} style={[stepStyle, align]}>{titleText}</HappierText>}
         </View>
         {empty ? null : (
           <View pointerEvents={layer?.leaf} style={titleLineStyle}>
@@ -1898,7 +1923,7 @@ function TableTitle<Item>(props: Readonly<{
   }
   const inline = suffix !== null && suffix !== false && typeof suffix !== 'string' && typeof suffix !== 'number';
   const title = pending ? <CollectionPendingTitle item={item} anatomy={anatomy} /> : (
-    <HappierText variant="label" tone="neutral" numberOfLines={1} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
+    <HappierText variant="label" tone="neutral" {...titleLine} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
       {titleText}
     </HappierText>
   );
@@ -2101,6 +2126,7 @@ function ListCells<Item>(props: Readonly<{
   const listTitleStep = HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
   const titleIdentifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
   const titleTruncates = typeof anatomy.titleTruncates === 'function' ? anatomy.titleTruncates(item) : anatomy.titleTruncates === true;
+  const titleWraps = (catalog || props.wrapTitle === true) && !titleIdentifier && !titleTruncates;
   const suffixOnTitle = !catalog && anatomy.titleSuffixOnTitleLine?.(item) === true;
   const kindWord = kindLabel === undefined || kindLabel === null || kindLabel === '' ? null : (
     <HappierText variant="meta" tone="secondary" style={catalogKindWordStyle}>{`\u2002${kindLabel}`}</HappierText>
@@ -2195,10 +2221,10 @@ function ListCells<Item>(props: Readonly<{
               <TableTitle item={item} anatomy={anatomy} list hideControls titleStyle={resolveHappierTextStepStyle(listTitleStep, typography)} />
             </View>
           ) : anatomy.titlePending?.(item) === true ? <CollectionPendingTitle item={item} anatomy={anatomy} lineHeight={listTitleStep.lineHeight} /> : (
-          <HappierText variant="label" tone="neutral" {...((catalog || props.wrapTitle) && !titleIdentifier && !titleTruncates ? {} : { numberOfLines: 1 })}
+          <HappierText variant="label" tone="neutral" {...(titleWraps ? {} : resolveCollectionTitleLine(item, anatomy, true))}
             style={[titleTextStyle, catalog ? null : controlsOnTitle ? titleBesideControlsStyle : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
               titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
-            <CollectionTitleText item={item} anatomy={anatomy} list />
+            <CollectionTitleText item={item} anatomy={anatomy} list oneLine={!titleWraps} />
             {kindWord}
           </HappierText>)}
           {controlsOnTitle && controls !== null && controls !== false && layer !== null ? (

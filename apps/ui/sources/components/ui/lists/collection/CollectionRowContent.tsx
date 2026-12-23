@@ -13,9 +13,11 @@ import {
   type HappierCollectionRowDensity,
 } from '@happier-dev/plugin-ui/presentation';
 
+import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text, type AppTextProps } from '@/components/ui/text/Text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
+import { IconsBesideLabel } from '@/components/ui/icons/IconsBesideLabel';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -135,26 +137,25 @@ export function CollectionRowTitle({
   color,
   style,
   numberOfLines,
+  children,
   ...props
 }: RowTextProps &
   Readonly<{ emphasis?: 'medium' | 'semiBold'; color?: string }>): React.ReactElement {
-  return (
-    <Text
-      {...props}
-      numberOfLines={numberOfLines ?? (textScale && textScale > 1.1 ? 2 : 1)}
-      style={[
-        styles.title,
-        resolveHappierCollectionRowTitleMetrics(
-          density,
-          Platform.OS,
-          touchCompact === true,
-        ),
-        emphasis ? styles[emphasis] : null,
-        color ? { color } : null,
-        style,
-      ]}
-    />
-  );
+  const lines = numberOfLines ?? (textScale && textScale > 1.1 ? 2 : 1);
+  const titleStyle = [
+    styles.title,
+    resolveHappierCollectionRowTitleMetrics(
+      density,
+      Platform.OS,
+      touchCompact === true,
+    ),
+    emphasis ? styles[emphasis] : null,
+    color ? { color } : null,
+    style,
+  ];
+  return typeof children === 'string'
+    ? <TitleText {...props} numberOfLines={lines} style={titleStyle}>{children}</TitleText>
+    : <Text {...props} numberOfLines={lines} style={titleStyle}>{children}</Text>;
 }
 
 /** A row's quiet line (its context, a status word) at its density. */
@@ -207,7 +208,7 @@ export function CollectionRowBadge(props: Readonly<{ icon?: IconName; label: str
   const { theme } = useUnistyles();
   return (
     <View testID={props.testID} style={badgeStyles.badge}>
-      {props.icon ? <Icon name={props.icon} size={11} color={theme.colors.text.tertiary} /> : null}
+      {props.icon ? <IconsBesideLabel><Icon name={props.icon} size={11} color={theme.colors.text.tertiary} /></IconsBesideLabel> : null}
       <Text variant="micro" numberOfLines={1} style={badgeStyles.label}>{props.label}</Text>
     </View>
   );

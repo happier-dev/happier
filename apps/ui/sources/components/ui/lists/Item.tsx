@@ -25,7 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { metaFigureStyle } from '@/components/ui/text/metaFigures';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { queryRanges } from '@/components/ui/text/queryRanges';
-import { MiddleEllipsisText, splitForWebMiddleEllipsis } from '@/components/ui/text/MiddleEllipsisText';
+import { MiddleEllipsisText, TitleText, splitForWebMiddleEllipsis } from '@/components/ui/text/MiddleEllipsisText';
 import {
     WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
     WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
@@ -2029,6 +2029,8 @@ function ItemRow(props: ItemProps & Readonly<{
         testID?: string;
         highlightQuery?: string;
         dataSet?: ItemProps['titleDataSet'];
+        /** The row's name: a copy's closing bracket ("… (fork 1)") stays when the line is too short for it. */
+        title?: boolean;
         ref?: React.Ref<React.ComponentRef<typeof Text>>;
         /** Inline text that flows after the value's last word (a wrapping title's qualifier). */
         trailing?: React.ReactNode;
@@ -2038,10 +2040,11 @@ function ItemRow(props: ItemProps & Readonly<{
         const useWebStartEllipsis = isWeb && params.ellipsizeMode === 'head';
         // The web draws only a tail ellipsis, so a one-line middle ellipsis is two runs: the head
         // shrinks with its own ellipsis and the end (a path's last segment) stays whole.
-        const webMiddle = isWeb && params.ellipsizeMode === 'middle' && params.numberOfLines === 1
-            ? splitForWebMiddleEllipsis(value)
-            : null;
-        if (webMiddle) return <MiddleEllipsisText testID={params.testID} dataSet={params.dataSet} style={params.style} value={value} />;
+        if (isWeb && params.ellipsizeMode === 'middle' && params.numberOfLines === 1 && splitForWebMiddleEllipsis(value))
+            return <MiddleEllipsisText testID={params.testID} dataSet={params.dataSet} style={params.style} value={value} />;
+        if (params.title && params.ellipsizeMode !== 'head' && params.trailing == null)
+            return <TitleText ref={params.ref} testID={params.testID} dataSet={params.dataSet} style={params.style}
+                numberOfLines={params.numberOfLines} ellipsizeMode={params.ellipsizeMode} highlightRanges={highlightRanges}>{value}</TitleText>;
         const content = highlightRanges?.length ? <FindHighlightedText text={value} ranges={highlightRanges} /> : useWebStartEllipsis ? (
             <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{value}</Text>
         ) : value;
@@ -2140,6 +2143,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             <View style={styles.inlineMarkText}>
                                 {renderPrimitiveText({
                                     value: title,
+                                    title: true,
                                     ref: titleRef,
                                     dataSet: titleDataSet,
                                     style: [styles.title, titleSizeStyle, titleColor, titleStyle],
@@ -2172,6 +2176,7 @@ function ItemRow(props: ItemProps & Readonly<{
                         <View style={[styles.inlineMarkText, titleQualifier && qualifiedTitleLines === 1 ? qualifiedTitleStyle : null]}>
                             {renderPrimitiveText({
                                 value: title,
+                                title: true,
                                 ref: titleRef,
                                 dataSet: titleDataSet,
                                 style: [styles.title, titleSizeStyle, titleColor, titleStyle],
@@ -2188,6 +2193,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 ) : typeof title === 'string' || typeof title === 'number' ? (
                     renderPrimitiveText({
                         value: title,
+                        title: true,
                         ref: titleRef,
                         dataSet: titleDataSet,
                         style: [styles.title, titleSizeStyle, titleColor, titleStyle],

@@ -20,6 +20,14 @@ describe('splitForWebMiddleEllipsis', () => {
     expect(split!.tail.replace(/\u200e/g, '').startsWith(' ')).toBe(false);
   });
 
+  it('keeps a copy’s closing bracket whole, and leaves every other title alone when only an ending is asked for', () => {
+    for (const keep of ['middle', 'ending'] as const)
+      expect(splitForWebMiddleEllipsis('Project handoff for the release (fork 12)', keep)).toMatchObject({
+        head: 'Project handoff for the release', tail: '\u00a0(fork 12)', tailStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.tail });
+    for (const title of ['Project handoff for the release', '(fork 1)', 'Compare the two (one that was measured before the change)'])
+      expect(splitForWebMiddleEllipsis(title, 'ending')).toBeNull();
+  });
+
   it('keeps a name’s distinguishing suffix whole', () => {
     expect(splitForWebMiddleEllipsis('customer-portal · Production')).toMatchObject({ head: 'customer-portal', tail: ' · Production',
       tailStyle: HAPPIER_MIDDLE_ELLIPSIS_STYLE.tail });
