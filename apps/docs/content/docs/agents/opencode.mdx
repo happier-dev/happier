@@ -128,6 +128,7 @@ Happier uses the same Agent-agnostic permission picker for OpenCode as for other
 
 - In **Auto**, Happier allows OpenCode's read and edit tool categories while keeping **Bash** (including read-only shell commands) as an approval category. Direct read, list, glob, and grep tools use the read policy.
 - OpenCode can also expose Agent-native session modes and model choices, which Happier surfaces in the session UI. Exact model, mode, and permission behavior depends on the installed OpenCode runtime.
+- In 0.3 development, **Allow for this session** lasts for the current session and its folder, and **Read only** and **Plan** ask again. Earlier versions, including 0.2, saved that answer in OpenCode for the whole project. Those saved answers still apply, also in **Read only** and **Plan**, until you remove them in OpenCode.
 - Tool events are normalized into Happier’s canonical tool timeline.
 
 For full guides, see [Permissions](/sessions/permissions), [Agent and model selection](/agents/model-and-engine-selection), and [MCP servers](/extending/mcp-servers).

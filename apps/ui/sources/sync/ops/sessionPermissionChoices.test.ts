@@ -116,7 +116,7 @@ describe('Session permission offered choices', () => {
         const offers = {
             codex: buildCodexPermissionChoices('codex-1', ['accept', 'acceptForSession',
                 { acceptWithExecpolicyAmendment: { execpolicy_amendment: ['git', 'push'] } }, 'decline', 'cancel'], ['Patch(/repo/a.txt)']),
-            openCode: buildOpenCodePermissionApprovalRequest({ requestId: 'open-1', providerSessionId: null, permission: 'bash', patterns: ['*'] }).nativeChoices!,
+            openCode: buildOpenCodePermissionApprovalRequest({ requestId: 'open-1', providerSessionId: null, permission: 'bash', patterns: ['*'] }, '/repo').nativeChoices!,
             pi: piChoices,
             muse: { ...museChoices, choices: [
                 { ...museChoices.choices[0]!, label: 'Run git once (1/3)' }, { ...museChoices.choices[0]!, id: 'network', label: 'Allow network once' },
@@ -159,7 +159,7 @@ describe('Session permission offered choices', () => {
     it.each([
         [buildCodexPermissionChoices('codex-approval', undefined, ['Patch(/repo/a.txt)']), 'acceptForSession', ['accept', 'acceptForSession', 'mcp_always_allow', 'decline', 'cancel']],
         [buildOpenCodePermissionApprovalRequest({ requestId: 'native-permission/opaque', providerSessionId: null, permission: toolName,
-            patterns: ['*'] }).nativeChoices!, 'allow_session', ['allow', 'allow_session', 'mcp_always_allow', 'deny', 'stop']],
+            patterns: ['*'] }, '/repo').nativeChoices!, 'allow_session', ['allow', 'allow_session', 'mcp_always_allow', 'deny', 'stop']],
         [piChoices, 'allow_session', ['allow', 'allow_session', 'mcp_always_allow', 'deny', 'stop']],
         [museChoices, 'allow_once', ['allow_once', 'allow_session', 'allow_local_mcp_tool', 'mcp_always_allow', 'abort']],
     ] satisfies [NativePermissionChoicesV1, string, string[]][])('keeps the session grant and puts refusals last (%#)', (native, grantId, expectedIds) => {

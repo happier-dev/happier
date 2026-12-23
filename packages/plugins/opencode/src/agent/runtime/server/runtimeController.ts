@@ -1758,7 +1758,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       : null;
     try {
       try {
-        const approvalRequest = buildOpenCodePermissionApprovalRequest(ask, params.mcpProjection, params.mcpToolPolicy,
+        const approvalRequest = buildOpenCodePermissionApprovalRequest(ask, params.directory, params.mcpProjection, params.mcpToolPolicy,
           await resolveOpenCodeProjectedMcpToolName(ask.permission, params.mcpProjection, params.mcpToolPolicy));
         const decision = await params.ctx.sessions.current.permissions.requestDecision(
           approvalRequest,

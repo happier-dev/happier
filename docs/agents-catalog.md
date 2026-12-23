@@ -1428,10 +1428,12 @@ Only the host remembers a Session answer. The Agent hears a single yes, because 
 stops asking and would go on in Read only and Plan. For prompts other than MCP tools, the Agent's plugin names what
 the Session answer covers in that choice's `allowedTools`, and the host repeats the answer only for an offer whose
 names were all answered before. Codex file changes name each file; OpenCode requests name the patterns OpenCode
-itself would keep. A choice that names nothing asks again. Where a repeat can't be recognised, no Session answer is
+itself would keep and the working folder, because a Run of the same Session may work in another one. A choice that
+names nothing asks again. An answer also decides equal requests that are already waiting. Where a repeat can't be recognised, no Session answer is
 offered: Codex commands, network access and extra permissions get "Allow once" and the refusals. Lasting choices the
-Agent offers in its own words, such as an ACP "always" option or a Codex command rule, stay with the Agent. Answers
-that earlier 0.3 development versions stored in OpenCode for the whole project stay there until removed in OpenCode.
+Agent offers in its own words, such as an ACP "always" option or a Codex command rule, stay with the Agent. Older
+versions, 0.2 included, stored OpenCode Session answers in OpenCode for the whole project; those apply until removed
+in OpenCode.
 
 A successful capability response acknowledges a supplied descriptor with
 `runtimeDescriptorV1Accepted: true` after validating and using that context. The shared app

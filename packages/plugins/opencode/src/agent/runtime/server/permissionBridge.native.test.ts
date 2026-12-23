@@ -25,7 +25,7 @@ const ASK = {
 
 describe('OpenCode native tool approval bridge', () => {
   it('presents native tool operands through the shared permission summary', () => {
-    const request = buildOpenCodePermissionApprovalRequest(ASK);
+    const request = buildOpenCodePermissionApprovalRequest(ASK, '/work/a');
     if (request.subject.kind !== 'tool') throw new Error('Expected a tool approval subject');
     expect(formatPermissionRequestSummary({ toolName: request.subject.name, toolInput: request.subject.input }))
       .toBe('Run: git status');
@@ -35,7 +35,7 @@ describe('OpenCode native tool approval bridge', () => {
       'docs.team__prod': { command: '/fixture/mcp' },
     });
     const alias = projection.registrations[0]!.projectedName;
-    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: `${alias}_search` }, projection).subject)
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: `${alias}_search` }, '/work/a', projection).subject)
       .toMatchObject({ kind: 'tool', name: 'mcp__docs.team__prod__search' });
   });
   it('does not turn a host MCP session grant into a vendor grant that bypasses future policy edits', () => {
@@ -44,13 +44,13 @@ describe('OpenCode native tool approval bridge', () => {
   it('recovers named MCP tools from native sanitized spellings and refuses ambiguous aliases', () => {
     const projection = buildOpenCodeSessionMcpProjection('session-a', { docs: { command: '/fixture/mcp' } });
     const ask = { ...ASK, permission: `${projection.registrations[0]!.projectedName}_file_read` };
-    expect(buildOpenCodePermissionApprovalRequest(ask, projection, { docs: { unlisted: 'ask', tools: { 'file.read': 'off' } } }).subject)
+    expect(buildOpenCodePermissionApprovalRequest(ask, '/work/a', projection, { docs: { unlisted: 'ask', tools: { 'file.read': 'off' } } }).subject)
       .toMatchObject({ name: 'mcp__docs__file.read' });
-    expect(buildOpenCodePermissionApprovalRequest(ask, projection, { docs: { unlisted: 'ask', tools: { 'file.read': 'off', 'file/read': 'allow' } } }).subject)
+    expect(buildOpenCodePermissionApprovalRequest(ask, '/work/a', projection, { docs: { unlisted: 'ask', tools: { 'file.read': 'off', 'file/read': 'allow' } } }).subject)
       .toMatchObject({ name: ask.permission });
   });
   it('offers the supported native replies with occurrence-owned canonical payloads', () => {
-    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, sessionPatterns: ['git status *'] })).toEqual({
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, sessionPatterns: ['git status *'] }, '/work/a')).toEqual({
       kind: 'approval',
       title: 'Allow OpenCode to use bash?',
       description: 'OpenCode requested permission to use bash.',
@@ -66,7 +66,7 @@ describe('OpenCode native tool approval bridge', () => {
         choices: [
           { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
           { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
-            response: { approved: true, decision: 'approved_for_session', allowedTools: ['bash(git status *)'] } },
+            response: { approved: true, decision: 'approved_for_session', allowedTools: ['bash(git status *) in /work/a'] } },
           { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
           { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
         ],
@@ -78,7 +78,7 @@ describe('OpenCode native tool approval bridge', () => {
     ['nothing to keep', ['git status'], undefined],
     ['a pattern that misses one of the resources', ['git status', 'npm  publish'], ['git status *', 'npm publish *']],
   ])('names no extent for a Session answer with %s', (_case, patterns, sessionPatterns) => {
-    const { nativeChoices } = buildOpenCodePermissionApprovalRequest({ ...ASK, patterns, ...(sessionPatterns ? { sessionPatterns } : {}) });
+    const { nativeChoices } = buildOpenCodePermissionApprovalRequest({ ...ASK, patterns, ...(sessionPatterns ? { sessionPatterns } : {}) }, '/work/a');
     expect(nativeChoices?.choices.find(choice => choice.id === 'allow_session')?.response)
       .toEqual({ approved: true, decision: 'approved_for_session' });
   });

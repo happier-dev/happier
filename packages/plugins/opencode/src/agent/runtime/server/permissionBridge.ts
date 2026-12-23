@@ -140,17 +140,19 @@ function coversOpenCodeResource(pattern: string, resource: string): boolean {
 
 export function buildOpenCodePermissionApprovalRequest(
   ask: OpenCodePermissionAsk,
+  directory: string,
   mcpProjection?: OpenCodeSessionMcpProjection,
   policy?: AgentSessionOpenRequest['mcpToolPolicy'],
   resolvedToolName?: string,
 ): InteractionTransientApprovalAuthorRequestV1 {
   const toolName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
   // An MCP tool is its own extent. Otherwise it is what OpenCode would keep, when that covers this very request;
-  // OpenCode asks again for anything its patterns miss.
+  // OpenCode asks again for anything its patterns miss. Its patterns count from the working folder, and a Run of
+  // the same Session may work in another one.
   const kept = ask.sessionPatterns ?? [];
   const sessionExtent = toolName.startsWith('mcp__') ? [toolName]
     : kept.length > 0 && ask.patterns.every((resource) => kept.some((pattern) => coversOpenCodeResource(pattern, resource)))
-      ? kept.map((pattern) => `${toolName}(${pattern})`) : undefined;
+      ? kept.map((pattern) => `${toolName}(${pattern}) in ${directory}`) : undefined;
   return {
     kind: 'approval',
     title: `Allow OpenCode to use ${toolName}?`,
