@@ -152,7 +152,7 @@ async function isAuthenticatedSessionHomeVisible(page: CreateAccountAndReachConn
   const selectSession = page.getByTestId('session-getting-started-kind-select_session');
   if (await isVisible(selectSession)) return true;
 
-  const openSetup = page.getByTestId('sessions-empty-state-open-setup');
+  const openSetup = page.getByTestId('sessions-empty-state-first-run-action');
   if (await isVisible(openSetup)) return true;
 
   const startNewSession = page.getByTestId('tabbar-start-new-session');

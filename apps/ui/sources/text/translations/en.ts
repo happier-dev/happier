@@ -12690,8 +12690,6 @@ const enSessionsList = {
     descriptionPrefix: 'Start a session on one of your machines using ',
     descriptionSuffix: ' in your terminal, or using the buttons below.',
     firstRunLine: "Sessions you start appear here.",
-    reconnectMachineActionSubtitle:
-      'Reconnect the background service so this machine can start sessions again.',
     startDaemonActionSubtitle:
       'Install or restart the background service needed to launch sessions.',
   },

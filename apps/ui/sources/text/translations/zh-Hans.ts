@@ -11435,7 +11435,6 @@ export const zhHans: TranslationStructure = {
       descriptionPrefix: "使用 ",
       descriptionSuffix: " 在终端中启动，或使用下方按钮在你的某台机器上启动会话。",
       firstRunLine: "你开始的会话会显示在这里。",
-      reconnectMachineActionSubtitle: "重新连接后台服务，让这台机器可以再次启动会话。",
       startDaemonActionSubtitle: "安装或重启启动会话所需的后台服务。",
     },
     openProject: '打开项目',

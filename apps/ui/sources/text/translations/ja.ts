@@ -12067,7 +12067,6 @@ localTailscale: {
       description: "オンラインのマシンのいずれかでセッションを開始します。",
       descriptionPrefix: "お使いのマシンのいずれかで ",
       descriptionSuffix: " をターミナルで使うか、下のボタンから開始してください。",
-      reconnectMachineActionSubtitle: "このマシンで再びセッションを開始できるように、バックグラウンドサービスを再接続します。",
       startDaemonActionSubtitle: "セッション開始に必要なバックグラウンドサービスをインストールまたは再起動します。",
       firstRunLine: "開始したセッションはここに表示されます。",
     },

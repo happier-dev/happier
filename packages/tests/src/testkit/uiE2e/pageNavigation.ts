@@ -356,7 +356,7 @@ async function waitForHomeUi(params: Readonly<{
       const createSessionVisible = await params.page.getByTestId('session-getting-started-kind-create_session').count();
       const selectSessionVisible = await params.page.getByTestId('session-getting-started-kind-select_session').count();
       const startNewSessionVisible = await params.page.getByTestId('tabbar-start-new-session').count();
-      const setupReentryVisible = await params.page.getByTestId('sessions-empty-state-open-setup').count();
+      const setupReentryVisible = await params.page.getByTestId('sessions-empty-state-first-run-action').count();
       const machineDraftVisible = await params.page.getByTestId('settings.machines.draft.form').count();
       const authenticatedHomeVisible = params.requireSessionActions
         ? createSessionVisible > 0 || selectSessionVisible > 0

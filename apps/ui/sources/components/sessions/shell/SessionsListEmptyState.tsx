@@ -1,16 +1,12 @@
 import * as React from 'react';
-import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useOpenUnscopedExternalSessionsBrowse } from '@/components/appShell/destinations/useCompactAppDestinations';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SessionGettingStartedSummary } from '@/components/sessions/guidance/SessionGettingStartedSummary';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 
 import type { SessionGettingStartedDecisionKind } from '@/components/sessions/guidance/gettingStartedModel';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -31,12 +27,8 @@ type SessionsListEmptyStateProps = Readonly<{
 
 export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     const { theme } = useUnistyles();
-    const router = useRouter();
     const startNewSession = useTabBarNewSessionPress();
 
-    const handleOpenSetup = React.useCallback(() => {
-        router.push(buildMachineAddHref({ path: 'thisComputer' }) as never);
-    }, [router]);
     const handleBrowse = useOpenUnscopedExternalSessionsBrowse();
     // The empty list's two ways forward (lab A-empty): one bordered New session, and under it the quiet Browse link
     // with its destination's glyph. A ghost or bare primary on the column's plane draws no button at all (U10 D8).
@@ -45,7 +37,8 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
             leading={<Icon name="folder-open" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
             title={t('externalSessions.browseOpenExisting')} onPress={handleBrowse} />
     ) : null;
-    if (props.kind === 'connect_machine') {
+    // A computer that is joining or switched off is Home's to explain; this list only says that it is empty.
+    if (props.kind === 'connect_machine' || props.kind === 'start_daemon') {
         return (
             <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
                 <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
@@ -88,18 +81,6 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
                 <RoundButton testID="sessions-empty-state-new-session" size="small" display="secondary" title={t('commandPalette.commands.newSessionTitle')} onPress={startNewSession} />
                 {browseLink}
             </View>
-
-            {props.kind === 'start_daemon' ? (
-                <ItemGroup>
-                    <Item
-                        testID="sessions-empty-state-open-setup"
-                        title={t('setupOnboarding.openSetupAction')}
-                        subtitle={t('sessionsList.emptyState.reconnectMachineActionSubtitle')}
-                        icon={<Icon name="desktop" size={20} color={theme.colors.text.secondary} />}
-                        onPress={handleOpenSetup}
-                    />
-                </ItemGroup>
-            ) : null}
         </View>
     );
 }

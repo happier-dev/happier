@@ -557,7 +557,7 @@ describe('waitForAuthenticatedHomeUi', () => {
 
     const page = {
       getByTestId: (testId: string) => ({
-        count: async () => testId === 'sessions-empty-state-open-setup' ? 1 : 0,
+        count: async () => testId === 'sessions-empty-state-first-run-action' ? 1 : 0,
         click: async () => {},
       }),
       waitForTimeout: vi.fn(async (delayMs: number) => {

@@ -322,7 +322,7 @@ describe('createAccountAndReachConnectMachineState', () => {
     const page = createFakePage({
       testIdCounts: {
         'welcome-create-account': [1, 0, 0, 0],
-        'sessions-empty-state-open-setup': [0, 1, 1, 1],
+        'sessions-empty-state-first-run-action': [0, 1, 1, 1],
         'settings.machines.draft.form': [0, 0, 0, 0],
       },
       evaluateResults: Array.from({ length: 128 }, () => false),

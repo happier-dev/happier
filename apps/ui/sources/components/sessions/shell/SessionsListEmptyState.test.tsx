@@ -5,15 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { act } from 'react-test-renderer';
-import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { resolveCliInvokerNameForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
 import { storage } from '@/sync/domains/state/storage';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
 const account = createProviderSettingsAccountHarness();
@@ -54,7 +50,6 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({
         router: {
-            push: routerPushSpy,
             navigate: routerNavigateSpy,
         },
     }).module;
@@ -156,30 +151,9 @@ describe('SessionsListEmptyState', () => {
     });
     beforeEach(async () => {
         standardCleanup();
-        routerPushSpy.mockReset();
         routerNavigateSpy.mockReset();
         machinesMock = [];
         await account.restore({ accountId: 'account-1' });
-    });
-
-    it('opens machine setup through the Home tab that owns the pressed empty state', async () => {
-        const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const pushes = [vi.fn(), vi.fn()];
-        const screen = await renderSessions(<>
-            {pushes.map((push, index) => <DestinationInstanceHost key={index}
-                tabId={`home-${index}`} ref={{ kind: 'sessions', params: {} }} pathname="/"
-                focused={index === 0} visible navigation={{ push, replace: () => {}, back: () => {} }}>
-                <SessionsListEmptyState kind="start_daemon" targetLabel="Computer" />
-            </DestinationInstanceHost>)}
-        </>);
-        const actions = screen.root.findAll((node) => typeof node.type === 'string'
-            && node.props.testID === 'sessions-empty-state-open-setup'
-            && typeof node.props.onPress === 'function');
-        expect(actions).toHaveLength(2);
-        await act(async () => { actions.forEach((node) => node.props.onPress()); });
-        expect(pushes[0].mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
-        expect(pushes[1].mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
-        expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
     // U10 D8: the empty column drew New session as ghost text and Browse as bold bare text, then repeated New session
@@ -230,26 +204,16 @@ describe('SessionsListEmptyState', () => {
         expect(screen.findByProps({ testID: 'sessions-empty-state-first-run-scene' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'sessions-empty-state-first-run-action' })).toBeTruthy();
         expect(() => screen.findByProps({ testID: 'sessions-empty-state-summary' })).toThrow();
-        expect(() => screen.findByProps({ testID: 'sessions-empty-state-open-setup' })).toThrow();
     });
 
-    it('renders the reconnect action below the tile when a machine exists but is offline', async () => {
-        machinesMock = [
-            createMachine({ id: 'm-offline', host: 'leeroy-mbp', active: false, activeAt: Date.now() - (10 * 60_000) }),
-        ];
-
+    it('leaves a joining or switched-off computer to Home and only says the list is empty', async () => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
-        const screen = await renderSessions(<SessionsListEmptyState kind="start_daemon" targetLabel="leeroy-mbp" />);
+        const screen = await renderSessions(<SessionsListEmptyState kind="start_daemon" targetLabel="leeroy-mbp" surface="sidebar" />);
+        const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
 
-        expect(screen.findByProps({ testID: 'session-getting-started-kind-start_daemon' })).toBeTruthy();
-        expect(
-            screen.findAllByType('Text' as never)
-                .some((node) => flattenTextValue(node.props.children) === 'sessionsList.emptyState.reconnectMachineActionSubtitle'),
-        ).toBe(true);
-
-        await screen.pressByTestIdAsync('sessions-empty-state-open-setup');
-
-        expect(routerPushSpy.mock.lastCall?.[0]).toBe(buildMachineAddHref({ path: 'thisComputer' }));
+        expect(texts).toContain('sessionsList.emptyState.title');
+        expect(texts).not.toContain('sessionGettingStarted.title.startDaemon');
+        expect(screen.findByTestId('sessions-empty-state-first-run-action')).not.toBeNull();
     });
 
     it('describes the empty My work list without asking to select a Session', async () => {

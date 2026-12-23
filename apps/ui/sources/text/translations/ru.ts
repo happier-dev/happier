@@ -9848,7 +9848,6 @@ export const ru: TranslationStructure = {
       description: "Запустите сессию на одной из ваших машин в сети.",
       descriptionPrefix: "Запустите сессию на одной из ваших машин с помощью ",
       descriptionSuffix: " в терминале или с помощью кнопок ниже.",
-      reconnectMachineActionSubtitle: "Повторно подключите фоновую службу, чтобы эта машина снова могла запускать сессии.",
       startDaemonActionSubtitle: "Установите или перезапустите фоновую службу, необходимую для запуска сессий.",
     },
     openProject: 'Открыть проект',
