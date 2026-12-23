@@ -26,6 +26,7 @@ import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFa
 import { resolveTestDbProvider } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -180,12 +181,17 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     })).toMatchObject({ ok: false });
   });
 
-  it.fails('saves an authored branch and refuses a stale change without overwriting it (Presets and Crews U3, F5)', async () => {
+  it('saves an authored branch and refuses a stale change without overwriting it (Presets and Crews U3, F5)', async () => {
     const child = { ...check, parentRowId: builder.rowId };
     const crew = { name: 'Release editor', lead, members: [builder, child] };
     const crewId = await createCrew(crew);
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
     const requesterId = readAccountIdFromToken(requester.credentials.token);
-    if (!requesterId) throw new Error('The second editor must be a signed Account');
+    if (!ownerId || !requesterId) throw new Error('Both Crew editors must be signed Accounts');
+    await setUsername(fixture.server.baseUrl, owner.credentials.token, 'crew_owner');
+    await setUsername(fixture.server.baseUrl, requester.credentials.token, 'crew_editor');
+    await addFriend(fixture.server.baseUrl, owner.credentials.token, requesterId);
+    await addFriend(fixture.server.baseUrl, requester.credentials.token, ownerId);
     succeeded(await owner.executeReviewed('artifact.access.grants.set', {
       artifactId: crewId, principal: { kind: 'account', accountId: requesterId }, accessLevel: 'edit',
     }), 'artifact.access.grants.set');
@@ -220,7 +226,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const stale = editSavedChild('Check the unsigned release notes');
     expect(await requester.executeReviewed('crews.update' as ActionId, {
       crewId, crew: stale, expectedRevision: revision,
-    })).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
+    })).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
     expect(await read(owner)).toEqual(committed);
     expect(await read(requester)).toMatchObject({ crew: edited, revision: committed.revision });
   });
