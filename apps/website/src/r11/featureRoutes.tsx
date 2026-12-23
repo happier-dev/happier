@@ -357,10 +357,10 @@ const NEW_FEATURES: FeatureMeta[] = [
         slug: 'growth',
         title: 'Growth — SEO checks after deploys, approved posts | Happier',
         description:
-            'Crawl your site after each deploy, line Search Console history up with releases, and publish agent-drafted posts only after you approve them.',
-        ogTitle: 'Catch SEO regressions after every deploy and publish with approval',
+            'Crawl your site after supported deploys, line Search Console history up with releases, and publish agent-drafted posts only after you approve them.',
+        ogTitle: 'Catch SEO regressions after deploys and publish with approval',
         ogDescription:
-            'A crawl after each release compared with the last, Search Console history with deploy markers, draft fixes from your agent, and social posts that wait for your yes.',
+            'Compare post-deploy crawls, see Search Console history with deploy markers, and review draft fixes and social posts from your agent.',
         data: growthData,
     },
     {
