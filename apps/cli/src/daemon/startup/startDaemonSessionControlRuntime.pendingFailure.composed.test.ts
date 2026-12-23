@@ -40,13 +40,16 @@ import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import { listHappierProcessRoots } from '@/daemon/processes/roots/listHappierProcessRoots';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
+import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createLeftBehindPass } from '@/daemon/processes/leftBehind/leftBehindPass';
 import { createMachineProcessesView } from '@/daemon/processes/view/createMachineProcessesView';
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
@@ -64,7 +67,7 @@ import { buildGuardStopWarningPushDataV1, readGuardStopWarningPushActionV1 } fro
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { requesterActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { MachineProcessesActionResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesActionResultV1Schema, MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 vi.mock('@/utils/spawnHappyCLI', async importOriginal => {
@@ -545,6 +548,10 @@ it.each([
 }), 120_000);
 
 it.each([
+  { name: 'ends an approved Session tree', actor: 'requester', caller: 'lead-session', readable: true, tree: 'stable',
+    settled: { status: 'ended', outcomes: [{ outcome: 'ended' }] } },
+  { name: 'ends an approved Session tree after a child joins', actor: 'requester', caller: 'lead-session', readable: true, tree: 'growing',
+    settled: { status: 'ended', outcomes: [{ outcome: 'ended' }] } },
   { name: 'stops the runner another of their Sessions selected', actor: 'requester', caller: 'lead-session', readable: true,
     settled: { status: 'ended', outcomes: [{ outcome: 'ended' }] } },
   { name: 'refuses a person who does not own the Session', actor: 'stranger', caller: 'lead-session', readable: false,
@@ -553,20 +560,40 @@ it.each([
     settled: { status: 'refused', outcomes: [{ outcome: 'refused', reasonCode: 'runner_signal_incomplete' }] } },
   { name: 'refuses a Session that stops itself', actor: 'requester', caller: 'project-session', readable: true,
     settled: { status: 'refused', outcomes: [{ outcome: 'refused', reasonCode: 'runner_signal_incomplete' }] } },
-])('Session MCP process Stop on a shared Machine $name', async scenario => withTempHappyCliEntrypoint(async runner => {
+])('Session MCP process control on a shared Machine $name', async scenario => withTempHappyCliEntrypoint(async runner => {
   vi.stubEnv('HAPPIER_CLI_SUBPROCESS_ENTRYPOINT', runner);
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', false, undefined, pluginReloadController,
     { processEnv: { HAPPIER_CLAUDE_PATH: process.execPath },
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_requester_home', machineId: 'machine' }),
       agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
-  const child = childProcesses.spawn(process.execPath, ['-e', "process.send('ready'); setInterval(() => {}, 1000)"],
-    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const child = childProcesses.spawn(process.execPath, ['-e', `
+    const { spawn } = require('node:child_process');
+    process.on('message', () => {
+      const member = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      member.once('spawn', () => process.send(member.pid));
+    });
+    process.send('ready');
+  `], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const members: number[] = [];
+  const addMember = async () => {
+    const message = once(child, 'message');
+    child.send('add');
+    const [pid] = await message;
+    if (typeof pid !== 'number') throw new Error('Missing fixture child PID');
+    members.push(pid);
+  };
   const exited = once(child, 'exit');
   onTestFinished(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
+    for (const pid of members) {
+      try { process.kill(pid, 'SIGKILL'); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      }
+    }
   });
   await once(child, 'message');
+  if (scenario.tree) await addMember();
   const identity = await readProcessIdentityByPid(child.pid!);
   if (!identity) throw new Error('Missing owned runner identity');
   const tracked = { ...h.tracked, pid: child.pid!, sessionRunnerPid: child.pid!, childProcess: child,
@@ -602,10 +629,11 @@ it.each([
     role: 'manage', encryptionMode: 'plain' } as const;
   const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: scenario.caller, starterDepth: 0, turnDepth: 0 },
     sourceTurnId: 'turn', requestId: 'stop', callerPermissionMode: 'default' } as const;
+  const actionId = scenario.tree ? 'machines.processes.kill' : 'machines.processes.stop';
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-stop', binding: {
     accountId: scenario.actor, custodianAccountId: 'custodian', serverIdentityId: 'srv_requester_home', machineId: 'machine', installationId,
     admittedMachineRole: 'manage', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
-    actionId: 'machines.processes.stop', requestId: 'stop', requestEnvelopeDigest: 'a'.repeat(43),
+    actionId, requestId: 'stop', requestEnvelopeDigest: 'a'.repeat(43),
     target: { kind: 'machine', machineId: 'machine' }, sessionActionOrigin,
     sessionActionSource: { machineId: 'machine', installationId } } });
   // Ingress retains the admitted person's own Account custody beside the signed Action.
@@ -620,6 +648,7 @@ it.each([
   const requesterForOwner = () => ({ accountId: 'requester' });
   const actions = createProcessActionExecutor({ ownership, leftBehind, allProcessesVisible: () => false, requesterForOwner,
     prepareKill: h.daemon.processActionLifecycle.prepareKill,
+    ...createProcessActionOwnerAdapters({}),
     stopOwner: (root, execution) => root.owner.kind === 'session'
       ? h.daemon.processActionLifecycle.stopExactSession({ sessionId: root.owner.sessionId,
         pid: root.pid, start: root.start, ...execution }) : Promise.resolve(false) });
@@ -633,14 +662,63 @@ it.each([
   registerDaemonProcessesRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, { view, actions,
     target: () => ({ serverId: 'session-home', machineId: 'machine', installationId, custodianAccountId: 'custodian' }) });
   const ref = processRef(tracked.pid, { startTimeMs: tracked.processStartTimeMs });
-  const result = MachineProcessesActionResultV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_PROCESSES_STOP)!({
-    machineId: 'machine', targets: [{ ref, expect: { level: 'proven', owner: { kind: 'session', sessionId: h.sessionId } } }],
-  }, { signal: h.signal, machineAdmission, sessionActionOrigin, callerInputAuthorization: authorization,
-    verifyMachineAdmissionCurrent: async () => true }));
+  const rpcContext = { signal: h.signal, machineAdmission, sessionActionOrigin, callerInputAuthorization: authorization,
+    verifyMachineAdmissionCurrent: async () => true };
+  const owner = { kind: 'session' as const, sessionId: h.sessionId };
+  let result;
+  if (scenario.tree) {
+    let saved: ApprovalRequest | null = null;
+    const executor = createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {
+        'machines.processes.kill': { approvalRequiredSurfaces: ['agent'] },
+      } }),
+      approvalsCreate: async ({ request }) => { saved = ApprovalRequestV2Schema.parse(request); return { artifactId: 'kill-approval' }; },
+      approvalsGet: async () => saved,
+      approvalsUpdate: async ({ request }) => {
+        if (!saved) throw new Error('Missing approval');
+        const transition = decideApprovalRequestTransition(saved, request);
+        if (!transition.ok) return transition;
+        saved = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      machineProcessesAction: async ({ actionId, input }) => handlers.get(actionId === 'machines.processes.list'
+        ? RPC_METHODS.MACHINES_PROCESSES_LIST : RPC_METHODS.MACHINES_PROCESSES_KILL)!(input, rpcContext),
+    });
+    const accountContext = { serverId: 'session-home', serverIdentityId: 'session-home',
+      runtimeAccountId: scenario.actor, defaultSessionMachineId: 'machine' } as const;
+    const agentContext = { ...accountContext, surface: 'agent', authority: 'account_automation',
+      actionRequestId: 'stop', defaultSessionId: scenario.caller, actionCaller: sessionActionOrigin.caller } as const;
+    const read = await executor.execute('machines.processes.list', { machineId: 'machine', sessionId: h.sessionId }, agentContext);
+    if (!read.ok) throw new Error(read.error);
+    const listed = MachineProcessesAnswerV1Schema.parse(read.result);
+    const root = listed.owners.find(entry => entry.owner.kind === 'session' && entry.owner.sessionId === h.sessionId)
+      ?.members.find(member => member.pid === tracked.pid);
+    expect(root).toMatchObject({ level: 'proven' });
+    if (!root) throw new Error('Session runner missing from list');
+    const proposed = await executor.execute('machines.processes.kill', {
+      machineId: 'machine', targets: [{ ref: root.ref, expect: { level: root.level, owner } }], tree: true,
+    }, agentContext);
+    expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'kill-approval' } });
+    expect(child.exitCode).toBeNull();
+    if (scenario.tree === 'growing') await addMember();
+    const accepted = await executor.execute('approval.request.decide', { artifactId: 'kill-approval', decision: 'approve' },
+      { ...accountContext, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    if (!accepted.ok) throw new Error('Approval replay failed');
+    result = MachineProcessesActionResultV1Schema.parse(
+      (accepted.result as { execution: { result: unknown } }).execution.result);
+  } else {
+    result = MachineProcessesActionResultV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_PROCESSES_STOP)!({
+      machineId: 'machine', targets: [{ ref, expect: { level: 'proven', owner } }],
+    }, rpcContext));
+  }
 
   expect(result, `Home Session reads: ${sessionReads.join(', ') || 'none'}`).toMatchObject(scenario.settled);
   if (result.status === 'ended') {
     await exited;
+    for (const pid of members) expect(await readProcessIdentityByPid(pid)).toBeNull();
     expect(new Set(sessionReads), 'Every Session read uses the requester\'s own Account').toEqual(new Set(['requester']));
     // The ended runner still publishes its ordinary exit; only an explicit Stop would add a hold.
     expect(JSON.stringify(patch.mock.calls)).not.toContain(SESSION_EXPLICIT_STOP_METADATA_KEY);

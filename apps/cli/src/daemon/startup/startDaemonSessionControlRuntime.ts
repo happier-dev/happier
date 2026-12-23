@@ -17585,8 +17585,8 @@ export async function startDaemonSessionControlRuntime(
         if (actionContext?.externalActionExecutionAuthorization && !requesterAction) {
           throw new Error('Process Stop requester custody unavailable');
         }
-        const lifecycleControl = stopIntent === 'lifecycle_control';
-        const readWithRequesterCustody = lifecycleControl && requesterAction !== null;
+        // A Machine Action admits the native effect, while a Session hold requires Session mutation authority.
+        const lifecycleControl = stopIntent === 'lifecycle_control' || requesterAction !== null;
         await withSessionAccountContext(sessionId, async requester => {
           const credentials = requesterAction?.credentials ?? requester?.bootstrap.credentials ?? params.credentials;
           const serverHttpBaseUrl = requesterAction?.serverHttpBaseUrl ?? requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
@@ -17597,7 +17597,7 @@ export async function startDaemonSessionControlRuntime(
           };
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
             if (!await verifyCurrent()) throw new Error('Process Stop requester retired');
-            const installation = readWithRequesterCustody ? undefined : readInstallationIdentityIfExistsSync();
+            const installation = requesterAction ? undefined : readInstallationIdentityIfExistsSync();
             const resolveAuthorizationHeaders = (request: Parameters<NonNullable<Parameters<typeof updateSessionMetadataWithRetry>[0]['resolveAuthorizationHeaders']>>[0]) => {
               const result = resolveExternalActionServerRequestHeaders({ context: actionContext,
                 effectActionId: actionContext?.externalActionExecutionAuthorization?.binding.actionId ?? 'machines.processes.kill',
@@ -17611,7 +17611,7 @@ export async function startDaemonSessionControlRuntime(
             // The process root selects an exact Session inside a Machine Action. Read that Session
             // with the admitted requester's Account custody when no Stop metadata will be written.
             const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId,
-              ...(readWithRequesterCustody ? {} : { resolveAuthorizationHeaders }), ...(execution.signal ? { signal: execution.signal } : {}),
+              ...(requesterAction ? {} : { resolveAuthorizationHeaders }), ...(execution.signal ? { signal: execution.signal } : {}),
             });
             if (!rawSession || rawSession.id !== sessionId) throw new Error('Exact process Stop Session unavailable');
             const intent = resolveSessionExplicitControlIntent({ rawSession, actionContext,
@@ -17620,7 +17620,7 @@ export async function startDaemonSessionControlRuntime(
             if (intent === 'unauthorized' || intent === 'self_stop_forbidden') throw new Error('Process Stop caller is not the admitted Session manager');
             const accountEncryptionCurrentness = rawSession.metadataLayoutVersion === 1 || !lifecycleControl
               ? await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token,
-                  ...(readWithRequesterCustody ? {} : { authorizationHeaders: resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }) }),
+                  ...(requesterAction ? {} : { authorizationHeaders: resolveAuthorizationHeaders({ method: 'GET', path: '/v1/account/encryption/currentness' }) }),
                   ...(execution.signal ? { signal: execution.signal } : {}),
                 })
               : undefined;
