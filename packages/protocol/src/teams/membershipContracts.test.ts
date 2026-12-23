@@ -8,7 +8,6 @@ import {
   encodeTeamGroupsCursorV1,
   encodeTeamMembersCursorV1,
   teamGroupMembersQueryKeyV1,
-  teamGroupNameKeyV1,
   teamGroupsQueryKeyV1,
   teamMembersQueryKeyV1,
   validateTeamGroupNameV1,
@@ -141,10 +140,8 @@ describe('Team member admission inputs', () => {
 });
 
 describe('Team Group contracts', () => {
-  it('normalizes a Group name through the shared Team name owner and folds case for its key', () => {
+  it('normalizes a Group name through the shared Team name owner', () => {
     expect(validateTeamGroupNameV1('  Platform   Design ')).toEqual({ status: 'ok', name: 'Platform Design' });
-    expect(teamGroupNameKeyV1('Platform   Design')).toBe(teamGroupNameKeyV1('platform design'));
-    expect(teamGroupNameKeyV1('Design')).not.toBe(teamGroupNameKeyV1('Designers'));
     expect(validateTeamGroupNameV1('   ')).toEqual({ status: 'invalid', reason: 'empty' });
   });
 
@@ -181,7 +178,7 @@ describe('Team Group contracts', () => {
       v: 1 as const,
       id: 'grp_1',
       teamId: 'team_1',
-      name: 'Developers',
+      name: { kind: 'available' as const, label: { content: { t: 'plain' as const, v: 'Developers' }, recipientEnvelope: null } },
       description: null,
       archivedAt: null,
       memberCount: 42,
@@ -245,12 +242,12 @@ describe('Team page cursors', () => {
     expect(decodeTeamGroupMembersCursorV1('not-a-cursor', key)).toEqual({ status: 'invalid' });
   });
 
-  it('orders Groups by their normalized key and then id', () => {
+  it('orders Groups by id, without a label-derived key', () => {
     const key = teamGroupsQueryKeyV1({ v: 1, teamId: 't', archived: 'active' });
-    const cursor = encodeTeamGroupsCursorV1({ queryKey: key, nameKey: 'design', id: 'grp_1' });
+    const cursor = encodeTeamGroupsCursorV1({ queryKey: key, id: 'grp_1' });
     expect(decodeTeamGroupsCursorV1(cursor, key)).toEqual({
       status: 'ok',
-      cursor: { nameKey: 'design', id: 'grp_1' },
+      cursor: { id: 'grp_1' },
     });
     const archivedKey = teamGroupsQueryKeyV1({ v: 1, teamId: 't', archived: 'archived' });
     expect(decodeTeamGroupsCursorV1(cursor, archivedKey)).toEqual({ status: 'invalid' });

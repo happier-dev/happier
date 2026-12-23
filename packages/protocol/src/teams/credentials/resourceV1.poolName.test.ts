@@ -10,7 +10,7 @@ describe('TeamCredentialBrokerPresentationV1Schema', () => {
       eligibleTargets: [],
       selectedPool: {
         poolId: 'pool-1',
-        displayName,
+        displayName: { kind: 'available', label: { content: { t: 'plain', v: displayName }, recipientEnvelope: null } },
         availability: 'not_verified',
         availableMachineCount: null,
       },
