@@ -163,24 +163,9 @@ async function projectPages() {
     return resolveProjectPageCatalog({ target: { kind: 'project', workspaceRefId: 'workspace-a', serverId: 'home' } });
 }
 
-vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-    DropdownMenu: (props: Record<string, any>) => React.createElement(
-        'DropdownMenu',
-        props,
-        typeof props.trigger === 'function'
-            ? props.trigger({ open: props.open, toggle: () => props.onOpenChange(!props.open) })
-            : props.trigger,
-        ...(props.items ?? []).map((item: Record<string, any>) => item.rightElement),
-    ),
-}));
-
 vi.mock('expo-blur', () => ({
     BlurView: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) =>
         React.createElement('BlurView', props, children),
-}));
-
-vi.mock('@/agents/registry/AgentIcon', () => ({
-    AgentIcon: (props: Record<string, unknown>) => React.createElement('AgentIcon', props),
 }));
 
 vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', () => ({
@@ -191,20 +176,6 @@ vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', ()
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
     useSessionCollaborationDestinationAvailabilityState: () => collaborationAdmissionState.state,
     useSessionCollaborationDestinationEntryAdmitted: () => collaborationAdmissionState.state === 'available',
-}));
-
-vi.mock('@/components/sessions/board/useSessionBoardFeatureEnabled', () => ({
-    useSessionBoardFeatureEnabled: () => false,
-}));
-
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
-    usePreferredServerIdForSession: (target: { serverId?: string | null }) => target.serverId ?? null,
-}));
-
-vi.mock('@/components/ui/layout/layout', () => ({
-    layout: { maxWidth: 960 },
-    useLayoutMaxWidth: () => 960,
-    useLayoutMaxWidthStyle: () => ({ maxWidth: 960 }),
 }));
 
 // Prepare the module after the canonical boundary options are installed. Module transformation
@@ -225,6 +196,8 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 /** Press the bar's More: its rows exist only while it is open. */
 async function openMore(screen: Awaited<ReturnType<typeof renderScreen>>, pageKind: 'session' | 'project' | 'discussion') {
     await act(async () => { screen.pressByTestId(`${pageKind}-cockpit-tab-more`); });
+    // The menu opens after the press that asked for it has settled.
+    await vi.waitFor(() => expect(screen.tree.findByType(DropdownMenu).props.open).toBe(true));
     return screen.tree.findByType(DropdownMenu);
 }
 
@@ -1348,8 +1321,7 @@ it('projects addressed Discussion phone choices without reading shared desktop c
     expect(screen.findHostByTestId('discussion-cockpit-tab-participants')).not.toBeNull();
     expect(screen.findHostByTestId('discussion-cockpit-tab-agents')).toBeNull();
     expect(screen.findHostByTestId('discussion-cockpit-tab-details')).toBeNull();
-    await act(async () => { screen.pressByTestId('discussion-cockpit-tab-more'); });
-    expect(screen.tree.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
+    expect((await openMore(screen, 'discussion')).props.items).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: 'discussionDetails' }),
     ]));
     await act(async () => { screen.tree.findByType(DropdownMenu).props.onSelect('discussionDetails'); });
