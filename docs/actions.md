@@ -11384,6 +11384,19 @@ explicit `null`, asks under `session.approval_profile.set`. Run profile
 controls use this same preference; a broad `execution.run.action` or child-start
 waiver does not waive profile changes. No waiver answers an Agent (owner
 2026-11-20); a person can deliberately waive the profile control for external MCP. Direct UI and CLI selection keeps its existing policy.
+The routing owner reads the choice wherever the accepted input carries it: reviewers,
+review steps, Discussion participants, Crew rows, Workflow steps, nested Session
+starts and triggers, and what a Preset, Role or Crew row filled in. A request an
+Agent files with `approval.request.create` needs the same person as its direct call.
+`APPROVAL_PROFILE_CHOICE_FIELDS_V1` names the two fields that choose a profile; a
+test walks every Action input schema and fails when another field appears.
+Work an outside event starts (a pull request, a failed check, a plugin event) runs
+under External / Restricted unless a person chose otherwise. For such a trigger any
+other choice asks, including the Agent's own profile and explicit `null`, also inside
+an inline Workflow and when a saved trigger starts reacting to outside events.
+Known limit: a trigger that points at a saved Workflow by reference is admitted
+without reading that Workflow's profile, so an Agent's own profile saved there is
+not asked about.
 Workflow selected-reference changes use the same routing owner at their existing
 child Action admission, including stored defaults, nested steps and replayed leaves.
 Deferred approval retains the original invocation's profile reference in
