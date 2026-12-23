@@ -17,7 +17,7 @@ import { Text, TextSelectabilityScope } from '@/components/ui/text/Text';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
-import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
+import { resolveToolPermissionTerminalOutcome } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalOutcome';
 import { useSetting } from '@/sync/domains/state/storage';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -241,18 +241,18 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
         minimal = true;
     }
 
-    const permissionTerminalErrorMessage = resolveToolPermissionTerminalErrorMessage({
+    const permissionTerminalOutcome = resolveToolPermissionTerminalOutcome({
         tool,
         metadata: props.metadata ?? null,
         permissionDisabledReason: props.interaction?.permissionDisabledReason,
         historicalAgentId,
     });
-    if (permissionTerminalErrorMessage) {
+    if (permissionTerminalOutcome) {
         // When a permission is denied/canceled, the tool body often has no result payload.
-        // Render an explicit status so the user understands why the tool did not run.
+        // Render an explicit status so the user understands how the request ended.
         return (
             <TextSelectabilityScope selectable>
-                <ToolError message={permissionTerminalErrorMessage} />
+                <ToolError message={permissionTerminalOutcome.message} tone={permissionTerminalOutcome.tone} />
             </TextSelectabilityScope>
         );
     }
