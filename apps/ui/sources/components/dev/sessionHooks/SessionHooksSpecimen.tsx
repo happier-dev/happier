@@ -53,7 +53,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
 };
 
 /** Dev-only: Session Info › Setup › Hooks, open, in each state (`?state=`, `?theme=dark`), drawn by its real owners. */
-export default function SessionHooksSpecimen() {
+export function SessionHooksSpecimen() {
     const params = useLocalSearchParams<{ state?: string; theme?: string }>();
     const scene = SCENES[params.state ?? 'rows'] ?? SCENES.rows!;
     const [hooks, setHooks] = React.useState(scene.hooks ?? null);
