@@ -1,3 +1,4 @@
+import { RequestError } from '@agentclientprotocol/sdk';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describe, expect, it, vi } from 'vitest';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from './classifyPrimarySessionRuntimeIssue';
@@ -84,6 +85,18 @@ describe('native startup failure cause retention', () => {
     const replay = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: {
       code: issue.code, details: { v: 1, source: issue.source, failureCause: issue.failureCause } } });
     expect(replay.failureCause).toEqual(issue.failureCause);
+  });
+
+  it('says why the Agent refused when its JSON-RPC internal error keeps the reason in data', async () => {
+    const native = new RequestError(-32603, 'Internal error',
+      'Configuration value not found: GOOSE_PROVIDER token=synthetic-private-token\nPRIVATE_STDERR');
+    let error: unknown;
+    try { await withRetry(async () => { throw native; }, { operationName: 'NewSession', maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 }); }
+    catch (caught) { error = sanitizeNativeAgentSessionBoundaryError(caught, true); }
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+    expect(issue.failureCause).toMatchObject({ providerErrorCode: -32603,
+      providerErrorMessage: expect.stringContaining('Configuration value not found: GOOSE_PROVIDER') });
+    expect(JSON.stringify(issue)).not.toMatch(/synthetic-private-token|PRIVATE_STDERR/);
   });
 
   it('retains a native string rejection without serializing surrounding context', async () => {

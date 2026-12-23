@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
+import { RequestError } from '@agentclientprotocol/sdk';
 import { describe, expect, it } from 'vitest';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -22,7 +23,7 @@ import { createExternalContributionFixtures, createLease, createNativeAgentRunti
 const holderExecutable = resolveSessionHolderExecutablePath();
 
 describe.skipIf(process.platform === 'win32')('placed client-start failure cause', () => {
-    it.each(['ENOENT', 'EACCES', 'exit'] as const)('retains a real holder %s through native open, observation and retirement', async errno => {
+    it.each(['ENOENT', 'EACCES', 'exit', 'refusal'] as const)('retains a real holder %s through native open, observation and retirement', async errno => {
         // A missing artifact must fail this fixture, rather than silently skip its proof.
         expect(holderExecutable).toBeTruthy();
         const directory = await mkdtemp('/tmp/mach04-');
@@ -60,6 +61,12 @@ describe.skipIf(process.platform === 'win32')('placed client-start failure cause
         let nativeFailure: unknown;
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
             runtime: { sessions: { open: async () => {
+                if (errno === 'refusal') {
+                    // What an ACP Agent without a model provider answers to session/new.
+                    nativeFailure = new RequestError(-32603, 'Internal error',
+                        'Configuration value not found: GOOSE_PROVIDER token=mach04-private-env-value');
+                    throw nativeFailure;
+                }
                 if (errno === 'exit') {
                     const launch = prepareTargetAgentLaunch({ executables: { 'fixture-agent': process.execPath },
                         env: { MACH04_SECRET: 'mach04-private-env-value' },
@@ -116,6 +123,11 @@ describe.skipIf(process.platform === 'win32')('placed client-start failure cause
                 stopSession: async () => { retired = true; sessions = []; return true; },
             });
             const result = await start({ directory, existingSessionId: sessionId });
+            if (errno === 'refusal') {
+                expect(result).toMatchObject({ type: 'error', errorMessage: expect.stringContaining('Configuration value not found: GOOSE_PROVIDER') });
+                expect(JSON.stringify(result)).not.toContain('mach04-private-env-value');
+                return;
+            }
             expect(nativeFailure).toMatchObject(errno === 'exit'
                 ? { code: 'PLUGIN_EXEC_CLIENT_EXITED' } : { code: errno, syscall: 'spawn' });
             expect(retired).toBe(true);

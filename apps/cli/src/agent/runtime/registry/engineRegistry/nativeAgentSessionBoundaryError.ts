@@ -1,6 +1,6 @@
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { projectNativeStartupFailureMessage, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeStartupFailureMessage, readNativeInternalErrorReason, readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { AgentRuntimeDiagnosticDataV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -112,7 +112,8 @@ export function sanitizeNativeAgentSessionBoundaryError(
     const name =
         redactBugReportSensitiveText(error.name).trim()
         || 'Error';
-    const message = projectNativeStartupFailureMessage(readOwnDataProperty(error, 'message'))
+    const refusalReason = projectNativeStartupFailureMessage(readNativeInternalErrorReason(error));
+    const message = refusalReason ?? projectNativeStartupFailureMessage(readOwnDataProperty(error, 'message'))
         ?? projectPluginFailureText(undefined);
     const stack = projectNativeAgentSessionBoundaryStack(error);
     const diagnosticProperty = readOwnDataProperty(error, 'diagnostic');
@@ -160,7 +161,8 @@ export function sanitizeNativeAgentSessionBoundaryError(
         })
         : Object.assign(new Error(message), { name, ...(code !== undefined ? { code }
             : typeof readOwnDataProperty(error, 'code') === 'number' && nativeDetail.providerErrorCode !== undefined
-                ? { code: nativeDetail.providerErrorCode } : {}) });
+                ? { code: nativeDetail.providerErrorCode } : {}),
+            ...(refusalReason === undefined ? {} : { data: refusalReason }) });
     if (stack !== undefined) {
         sanitized.stack = stack;
     }

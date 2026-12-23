@@ -17,15 +17,23 @@ export function projectNativeStartupFailureCauseMessage(cause: SessionRuntimeIss
     ?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
 }
 
-/** Native diagnostic projection only: never read data, stderr, stack or accessors. */
+function readOwnValue(value: object, key: string): unknown {
+  try { const property = Object.getOwnPropertyDescriptor(value, key); return property && 'value' in property ? property.value : undefined; }
+  catch { return undefined; }
+}
+
+/** JSON-RPC's internal error has a fixed message; an Agent puts its own sentence in `data`, as text. */
+export function readNativeInternalErrorReason(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || readOwnValue(error, 'code') !== -32603) return undefined;
+  const data = readOwnValue(error, 'data');
+  return typeof data === 'string' && data.trim() ? data : undefined;
+}
+
+/** Native diagnostic projection only: never read structured data, stderr, stack or accessors. */
 export function readNativeStartupFailureDetail(error: unknown): Readonly<{
   providerErrorCode?: string | number;
   providerErrorMessage?: string;
 }> {
-  const read = (value: object, key: string): unknown => {
-    try { const property = Object.getOwnPropertyDescriptor(value, key); return property && 'value' in property ? property.value : undefined; }
-    catch { return undefined; }
-  };
   const text = (value: unknown): string | undefined =>
     projectNativeStartupFailureMessage(value)?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
   const seen = new Set<object>();
@@ -34,14 +42,14 @@ export function readNativeStartupFailureDetail(error: unknown): Readonly<{
   if (typeof current === 'string') return { providerErrorMessage: text(current) };
   while (current && typeof current === 'object' && !seen.has(current)) {
     seen.add(current);
-    const code = read(current, 'code');
-    const message = text(read(current, 'message'));
+    const code = readOwnValue(current, 'code');
+    const message = text(readNativeInternalErrorReason(current) ?? readOwnValue(current, 'message'));
     const nativeCode = typeof code === 'number' && Number.isSafeInteger(code) ? code : text(code);
     if (message || nativeCode !== undefined) detail = {
       ...(nativeCode === undefined ? {} : { providerErrorCode: nativeCode }),
       ...(message ? { providerErrorMessage: message } : {}),
     };
-    current = read(current, 'cause');
+    current = readOwnValue(current, 'cause');
     if (typeof current === 'string') {
       const message = text(current);
       if (message) detail = { providerErrorMessage: message };

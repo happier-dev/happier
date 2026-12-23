@@ -177,6 +177,8 @@ import {
     type RunnerManagedServicesCustodyPortV1,
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { readNativeInternalErrorReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -4048,10 +4050,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         const nativeProcessFailure = (typedCause?.code === 'agent_startup_transport_failed' && typedCause.providerErrorMessage !== undefined)
                             || failure instanceof PluginExecClientError
                             || (failure instanceof Error && 'syscall' in failure && failure.syscall === 'spawn');
+                        // The Agent's own redacted answer to opening the Session says what it needs.
+                        const refusal = readNativeInternalErrorReason(failure);
+                        const refusalReason = refusal && redactBugReportSensitiveText(redactTranscriptSecrets(refusal));
                         const failureCause = issue.failureCause && {
                             ...projectedCause, ...issue.failureCause,
                             // Launch owners can supply a bounded process diagnostic as a typed cause.
-                            providerErrorMessage: exceptionDiagnostic ?? (nativeProcessFailure
+                            providerErrorMessage: refusalReason ?? exceptionDiagnostic ?? (nativeProcessFailure
                                 ? issue.failureCause.providerErrorMessage : undefined),
                             ...(internalException ? { actionCause: {
                                 ...internalException, phase: 'session.launch.client_start', errorCode: issue.code,
