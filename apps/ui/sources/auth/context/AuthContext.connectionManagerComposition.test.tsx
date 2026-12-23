@@ -22,13 +22,13 @@ import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/
 const nativeStorage = vi.hoisted(() => ({
     values: new Map<string, string>(),
     beforeRead: undefined as ((key: string) => Promise<void>) | undefined,
-    beforeDelete: undefined as ((key: string) => void) | undefined,
+    beforeDelete: undefined as ((key: string) => void | Promise<void>) | undefined,
     beforeWrite: undefined as ((key: string) => Promise<void>) | undefined,
 }));
 const nativeStorageBoundary = {
     getItemAsync: async (key: string) => { await nativeStorage.beforeRead?.(key); return nativeStorage.values.get(key) ?? null; },
     setItemAsync: async (key: string, value: string) => { await nativeStorage.beforeWrite?.(key); nativeStorage.values.set(key, value); },
-    deleteItemAsync: async (key: string) => { nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
+    deleteItemAsync: async (key: string) => { await nativeStorage.beforeDelete?.(key); nativeStorage.values.delete(key); },
 };
 installTokenStorageWebPlatformMocks({ secureStore: () => nativeStorageBoundary });
 // Install storage and transport boundaries before runtime-bearing helpers load their consumers.
@@ -87,18 +87,19 @@ describe('AuthContext with the production connection manager', () => {
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
         const credentials = { token: 'e30.eyJzdWIiOiJ3aXRoZHJhd24tbG9naW4ifQ.login' };
-        nativeStorage.beforeWrite = async key => {
-            if (!key.includes('auth_auto_redirect_suppressed_until')) return;
+        // An explicit sign-in forgets the Home's deliberate sign-out before it is presented.
+        nativeStorage.beforeDelete = async key => {
+            if (!key.includes('home_deliberate_sign_out')) return;
             entered.resolve();
             await release.promise;
         };
         let login: ReturnType<NonNullable<ReturnType<typeof getCurrentAuth>>['loginWithCredentials']> | undefined;
         try {
             await act(async () => {
-                login = getCurrentAuth()!.loginWithCredentials(credentials);
+                login = getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' });
                 await Promise.race([
                     entered.promise,
-                    login.then(() => { throw new Error('Login completed before the native preference write'); }),
+                    login.then(() => { throw new Error('Login completed before the native preference changed'); }),
                 ]);
                 expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual(credentials);
                 expect(await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBe(true);
