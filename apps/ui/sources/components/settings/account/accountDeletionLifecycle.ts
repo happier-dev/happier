@@ -8,6 +8,8 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AccountErasureManagedResourcesReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
 import { accountErasureReviewLead, reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
+import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
+import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
 
 export type AccountDeletionLifecycleResult = AuthCredentialLifecycleResult & Readonly<{
@@ -129,6 +131,9 @@ export async function completeAccountDeletion(params: Readonly<{
                 },
             });
             if (erasure && lifecycle.kind === 'completed') {
+                const { serverId, accountId } = params.target.scope;
+                await forgetStoredAccounts({ homeIds: storedHomeIds(serverId), accountId });
+                forgetLastSignInMethod();
                 await TokenStorage.forgetNativeConfirmedAccountErasure(params.target.scope);
             }
             return { ...lifecycle, erasure, ...(manualRevokeRequired ? { manualRevokeRequired: true as const } : {}) };

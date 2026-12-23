@@ -8662,6 +8662,12 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     requesterReadmissionRequired: "Vuelve a solicitar la aprobación desde tu dispositivo para actualizar las credenciales de tu cuenta.",
     requesterSettingsChanged: "Tus ajustes cambiaron mientras se enviaba, así que no se ejecutó nada. Vuelve a enviarlo para usar tus reglas de aprobación actuales.",
     heartbeatPluginWebhooksDisabled: "Los webhooks de los complementos están desactivados en este Home. Un propietario del Home puede activarlos en Funciones, en la configuración del Home.",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "Esta máquina no pudo confirmar que tu Home aprobó esta solicitud, así que no se ejecutó nada.",
+        requester: "Esta máquina no pudo preparar el acceso de tu cuenta para esta solicitud, así que no se ejecutó nada.",
+        open: "Esta máquina no pudo abrir la solicitud cifrada, así que no se ejecutó nada.",
+    },
     sessionHeldByPerson: "Una persona detuvo esta sesión. El mensaje espera hasta que alguien la reanude.",
     sessionHeldByManager: "La sesión que gestiona esta la detuvo. El mensaje espera hasta que esa sesión la reanude.",
     custodianOnly: "Solo el propietario de esta máquina puede hacer esto aquí.",
@@ -11299,7 +11305,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     cannotRenameCloud: "No puedes renombrar el Home en la nube.",
     removeServer: "Eliminar Home",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `¿Eliminar "${name}" de este dispositivo? Esto elimina de este dispositivo las credenciales guardadas de este Home.`,
+      `¿Eliminar "${name}" de este dispositivo? Se cerrará tu sesión y este dispositivo eliminará lo que conserva de este Home, incluidos los borradores y los mensajes no enviados.`,
     removeServerGroup: "Eliminar conjunto de Homes",
     removeServerGroupConfirm: ({ name }: { name: string }) => `¿Eliminar "${name}" de los conjuntos de Homes guardados?`,
     cannotRemoveCloud: "No puedes eliminar el Home en la nube.",
@@ -16747,9 +16753,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "Elige TTS del dispositivo, un endpoint compatible con OpenAI o Kokoro (web/escritorio)",
 
-      autoSpeak: "Auto-reproducir respuestas",
-      autoSpeakSubtitle:
-        "Reproduce la siguiente respuesta del asistente después de enviar tu mensaje de voz",
       bargeIn: "Interrupción (barge-in)",
       speaking: "Hablando…",
 
@@ -17268,7 +17271,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `Cerrar sesión en ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Cierra sesión en ${home} en este dispositivo. Los demás Homes guardados y el servicio de inicio de sesión seguirán conectados.`,
     forgetAllCredentials: "Olvidar todas las credenciales",
-    forgetAllCredentialsSubtitle: "Cerrar sesión en todos los Homes y servicios de inicio de sesión de este dispositivo",
+    forgetAllCredentialsSubtitle: "Cerrar sesión en todos los Homes y servicios de inicio de sesión y eliminar lo que este dispositivo conserva de ellos, incluidos los borradores y los mensajes no enviados",
     deleteAccount: "Eliminar cuenta",
     deleteAccountSubtitle: "Eliminar permanentemente esta cuenta y sus datos de este Home",
     deleteAccountConfirmTitle: "¿Eliminar esta cuenta?",

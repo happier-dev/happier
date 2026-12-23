@@ -8483,6 +8483,12 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     requesterReadmissionRequired: "Demandez à nouveau l’approbation depuis votre appareil pour actualiser les identifiants de votre compte.",
     requesterSettingsChanged: "Vos réglages ont changé pendant l’envoi, donc rien n’a été exécuté. Renvoyez la demande pour appliquer vos règles d’approbation actuelles.",
     heartbeatPluginWebhooksDisabled: "Les webhooks des extensions sont désactivés sur ce Home. Un propriétaire du Home peut les activer dans la section Fonctionnalités des paramètres du Home.",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "Cette machine n’a pas pu confirmer que votre Home a approuvé cette demande, donc rien n’a été exécuté.",
+        requester: "Cette machine n’a pas pu préparer l’accès de votre compte pour cette demande, donc rien n’a été exécuté.",
+        open: "Cette machine n’a pas pu ouvrir la demande chiffrée, donc rien n’a été exécuté.",
+    },
     sessionHeldByPerson: "Une personne a arrêté cette session. Le message attend que quelqu’un la reprenne.",
     sessionHeldByManager: "La session qui gère celle-ci l’a arrêtée. Le message attend que cette session la reprenne.",
     custodianOnly: "Seul le propriétaire de cette machine peut faire cela ici.",
@@ -11139,7 +11145,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     cannotRenameCloud: "Tu ne peux pas renommer le Home cloud.",
     removeServer: "Retirer le Home",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `Retirer « ${name} » de cet appareil ? Les identifiants enregistrés pour ce Home seront supprimés de cet appareil.`,
+      `Retirer « ${name} » de cet appareil ? Vous serez déconnecté et cet appareil supprimera ce qu’il conserve pour ce Home, y compris les brouillons et les messages non envoyés.`,
     removeServerGroup: "Retirer l’ensemble de Homes",
     removeServerGroupConfirm: ({ name }: { name: string }) => `Retirer « ${name} » des ensembles de Homes enregistrés ?`,
     cannotRemoveCloud: "Tu ne peux pas retirer le Home cloud.",
@@ -16621,9 +16627,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "Choisis le TTS de l’appareil, un endpoint compatible OpenAI, ou Kokoro (web/desktop)",
 
-      autoSpeak: "Énoncer les réponses",
-      autoSpeakSubtitle:
-        "Énoncer la prochaine réponse de l’assistant après l’envoi de ton message vocal",
       bargeIn: "Interruption",
       speaking: "Parole en cours…",
 
@@ -17122,7 +17125,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `Se déconnecter de ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Se déconnecter de ${home} sur cet appareil. Les autres Homes enregistrés et le service de connexion resteront connectés.`,
     forgetAllCredentials: "Oublier tous les identifiants",
-    forgetAllCredentialsSubtitle: "Se déconnecter de tous les Homes et services de connexion sur cet appareil",
+    forgetAllCredentialsSubtitle: "Se déconnecter de tous les Homes et services de connexion, et supprimer ce que cet appareil conserve pour eux, y compris les brouillons et les messages non envoyés",
     deleteAccount: "Supprimer le compte",
     deleteAccountSubtitle: "Supprimer définitivement ce compte et ses données de ce Home",
     deleteAccountConfirmTitle: "Supprimer ce compte ?",

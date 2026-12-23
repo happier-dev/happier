@@ -1,9 +1,10 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 
@@ -13,7 +14,8 @@ import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@
 import { transferMachine } from '@/components/sessions/files/sessionFileTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { useFilePreviewSource } from './useFilePreviewSource';
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useFilePreviewSource, type FilePreviewSource } from './useFilePreviewSource';
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import { buildImageCompareModel, projectImageComparePreview } from '@/components/workspaces/scm/review/imageCompare/imageCompareModel';
 import { useImageCompare } from '@/components/workspaces/scm/review/imageCompare/useImageCompare';
@@ -225,6 +227,119 @@ describe('useFilePreviewSource', () => {
         for (const callback of retire) callback();
         await vi.waitFor(() => expect(files.get(uri)?.exists).toBe(false));
         expect(retire.size).toBe(0);
+    });
+
+    describe('a private preview and its Account', () => {
+        const cachedSource = (kind: 'workspace' | 'session' | 'attachment' | 'composerStage' | 'bytes', content = [1, 2, 3]): FilePreviewSource => {
+            const filePath = '.happier/uploads/messages/m1/private.png';
+            switch (kind) {
+                case 'workspace': return { kind, scope: fixture.scope, filePath };
+                case 'session': return { kind, sessionId: fixture.session.id, filePath };
+                case 'attachment': return { kind, handle: { v: 1, sessionId: fixture.session.id, id: 'private-attachment' }, fileName: 'private.png' };
+                case 'composerStage': return { kind, handle: {
+                    v: 1, id: 'private_stage', executionTarget: { serverId: fixture.scope.serverId, machineId: fixture.scope.machineId },
+                    owner: { pluginId: 'acme.images', localId: 'image' }, mediaKind: 'image',
+                    mimeType: 'image/png', name: 'private.png', sizeBytes: 3, sha256: 'c'.repeat(64),
+                } };
+                case 'bytes': return { kind, bytes: new Uint8Array(content), name: 'private.png' };
+            }
+        };
+        const open = async (source: FilePreviewSource) => {
+            const preview = await renderHook(() => useFilePreviewSource({ source, enabled: true, cacheKey: 'private-revision',
+                cacheScopeId: 'private-previews', mimeType: 'image/png', sizeBytes: 3 }));
+            await vi.waitFor(() => expect(preview.getCurrent()).toMatchObject({ status: 'loaded' }));
+            return { preview, uri: preview.getCurrent().uri! };
+        };
+
+        /** The hosting daemon's Session RPC answers an attachment download; encryption and the file sink stay real. */
+        const answerSessionAttachment = async () => {
+            const { sync } = await import('@/sync/sync');
+            const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+            let recipientPublicKeyBase64 = '';
+            const call = async <T,>(method: string, request: unknown): Promise<T> => {
+                if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT) {
+                    recipientPublicKeyBase64 = (request as { recipientPublicKeyBase64: string }).recipientPublicKeyBase64;
+                    return { success: true, downloadId: 'private-download', chunkSizeBytes: 3, sizeBytes: 3, name: 'private.png' } as T;
+                }
+                if (method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK) return { success: true, isLast: true,
+                    ...await createEncryptedTransferChunkEnvelope({ transferId: 'private-download', sequence: 0,
+                        payload: new Uint8Array([1, 2, 3]), recipientPublicKeyBase64 }) } as T;
+                return { success: true } as T;
+            };
+            const context = vi.spyOn(sync, 'getSessionAttachmentTransferContext')
+                .mockImplementation(sessionId => ({ kind: 'sessionBound', sessionId, call }));
+            onTestFinished(() => context.mockRestore());
+        };
+
+        it.each(['workspace', 'session', 'attachment', 'composerStage', 'bytes'] as const)('removes the retained copy of a %s preview when its Account leaves', async kind => {
+            // Composer inspection uses the direct Machine carrier. This test exercises its native host.
+            if (kind === 'composerStage') Platform.OS = 'macos';
+            if (kind === 'attachment') await answerSessionAttachment();
+            const { preview, uri } = await open(cachedSource(kind));
+            await preview.unmount();
+            expect(files.get(uri)?.exists).toBe(true);
+            retireActiveServerAccountScopeLifetime();
+            await vi.waitFor(() => expect(files.get(uri)?.exists).toBe(false));
+        });
+
+        it('reads again when another Account opens the same preview', async () => {
+            const first = await open(cachedSource('bytes', [1, 2, 3]));
+            await first.preview.unmount();
+            await act(async () => {
+                retireActiveServerAccountScopeLifetime();
+                fixture.storage.setState({ profileScope: { serverId: fixture.scope.serverId, accountId: 'bob' } });
+            });
+            const second = await open(cachedSource('bytes', [7, 8, 9]));
+            expect(second.uri).not.toBe(first.uri);
+            expect(files.get(second.uri)?.chunks.flatMap(chunk => [...chunk])).toEqual([7, 8, 9]);
+            expect(files.get(first.uri)?.exists).toBe(false);
+            await second.preview.unmount();
+        });
+
+        it('loads an open preview again after a Home switch instead of staying unavailable', async () => {
+            const source = cachedSource('bytes');
+            const { preview, uri } = await open(source);
+            await act(async () => {
+                retireActiveServerAccountScopeLifetime();
+                fixture.storage.setState({ profileScope: { serverId: 'another-home', accountId: 'alice' } });
+            });
+            await vi.waitFor(() => {
+                expect(preview.getCurrent()).toMatchObject({ status: 'loaded' });
+                expect(preview.getCurrent().uri).not.toBe(uri);
+            });
+            expect(files.get(uri)?.exists).toBe(false);
+            expect(files.get(preview.getCurrent().uri!)?.exists).toBe(true);
+            await preview.unmount();
+        });
+
+        it('follows a changed revision while nobody is signed in', async () => {
+            await act(async () => {
+                retireActiveServerAccountScopeLifetime();
+                fixture.storage.setState({ profileScope: null });
+            });
+            const bytes = new Uint8Array([1, 2, 3]);
+            const preview = await renderHook(({ revision }: { revision: string }) => useFilePreviewSource({ enabled: true,
+                source: { kind: 'bytes', bytes, name: 'private.png' }, cacheKey: revision, mimeType: 'image/png' }),
+            { initialProps: { revision: 'first' } });
+            await vi.waitFor(() => expect(preview.getCurrent()).toMatchObject({ status: 'loaded' }));
+            const uri = preview.getCurrent().uri;
+            await preview.rerender({ revision: 'second' });
+            await vi.waitFor(() => {
+                expect(preview.getCurrent()).toMatchObject({ status: 'loaded' });
+                expect(preview.getCurrent().uri).not.toBe(uri);
+            });
+            await preview.unmount();
+        });
+
+        it('keeps no copy while nobody is signed in', async () => {
+            await act(async () => {
+                retireActiveServerAccountScopeLifetime();
+                fixture.storage.setState({ profileScope: null });
+            });
+            const { preview, uri } = await open(cachedSource('bytes'));
+            await preview.unmount();
+            await vi.waitFor(() => expect(files.get(uri)?.exists).toBe(false));
+        });
     });
 
     it('cancels a resource Save after native availability yields to retirement', async () => {

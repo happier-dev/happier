@@ -195,6 +195,18 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
             })().finally(() => { flushing = undefined; });
             await flushing;
         },
+        /** Drops what this tab holds of the matching records; the caller removes the records themselves. */
+        forget: async (matches: (key: string) => boolean) => {
+            await preparation?.catch(() => {});
+            const drop = () => {
+                for (const held of [values, dirty, previousRequested]) {
+                    for (const key of held.keys()) if (matches(key)) held.delete(key);
+                }
+            };
+            drop();
+            await flushing?.catch(() => {});
+            drop();
+        },
         discardPendingWrites: async () => {
             // Explicit local-data clearing may discard failed writes, unlike normal autosave.
             await preparation?.catch(() => {});
@@ -229,4 +241,8 @@ export async function prepareSessionDraftPersistenceStorage(): Promise<void> {
 
 export async function discardSessionDraftPersistenceWrites(): Promise<void> {
     await browserStorage?.discardPendingWrites();
+}
+
+export async function forgetSessionDraftPersistence(matches: (key: string) => boolean): Promise<void> {
+    await browserStorage?.forget(matches);
 }

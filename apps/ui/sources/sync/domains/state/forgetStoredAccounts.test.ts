@@ -1,0 +1,72 @@
+import { IDBFactory } from 'fake-indexeddb';
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const a = { serverId: 'srv_a', accountId: 'account-a' };
+const b = { serverId: 'srv_a', accountId: 'account-b' };
+const elsewhere = { serverId: 'srv_ab', accountId: 'account-a' };
+const session = { kind: 'session', sessionId: 'session' } as const;
+type Scope = typeof a;
+
+afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+async function openDevice(os: 'web' | 'ios') {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.resetModules();
+    Object.defineProperty((await import('react-native')).Platform, 'OS', { configurable: true, value: os });
+    const storage = (await import('./persistenceStorage')).getPersistenceStorage();
+    storage.clearAll();
+    const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const outbox = await import('./pendingOutboxPersistence');
+    const attachments = await import('@/components/sessions/attachments/attachmentDraftPersistence');
+    const pins = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+    const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+    const { forgetStoredAccounts } = await import('./forgetStoredAccounts');
+    const workflowKey = (scope: Scope) => `workflow-device-draft:${encodeURIComponent(JSON.stringify([serverAccountScopeKeySuffix(scope), 'new']))}`;
+    const file = { kind: 'memory', name: 'a.txt', mimeType: 'text/plain', bytes: new Uint8Array([1]) } as const;
+    await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+    for (const scope of [a, b, elsewhere]) {
+        drafts.writeExistingSessionDraft({ scope, sessionId: 'session', patch: { text: 'a draft' } });
+        await drafts.flushSessionDraftLocally({ scope });
+        await outbox.savePendingOutboxMessage({
+            sessionId: 'session', localId: 'message', createdAt: 1, text: 'not sent', rawRecord: {},
+            request: { v: 1, body: JSON.stringify({ localId: 'message', messageRole: 'user', content: { t: 'plain', v: {} } }) },
+        }, scope);
+        await attachments.writeAttachmentDraftRecord('session', scope, [{ id: 'file', source: file, status: 'pending' }]);
+        storage.set(workflowKey(scope), '{}');
+        pins.pinWorkflowOutput(scope, 'workflow', { occurrencePath: [], output: 'a result' });
+    }
+    storage.set('local-settings', '{}');
+    return {
+        storage, forgetStoredAccounts,
+        held: async (scope: Scope) => ({
+            draft: drafts.getSessionComposerDraftSnapshot(scope, session)?.composer.text.value ?? null,
+            unsent: (await outbox.loadPendingOutboxForSession('session', scope)).length,
+            attachments: (await attachments.readAttachmentDraftRecord('session', scope)).length,
+            workflow: storage.getString(workflowKey(scope)) ?? null,
+            pins: pins.readWorkflowPinnedOutputs(scope, 'workflow').length,
+        }),
+    };
+}
+const everything = { draft: 'a draft', unsent: 1, attachments: 1, workflow: '{}', pins: 1 };
+const nothing = { draft: null, unsent: 0, attachments: 0, workflow: null, pins: 0 };
+
+describe.each(['web', 'ios'] as const)('forgetting on %s', (os) => {
+    it('removes what waits for one erased Account and nothing of its neighbours', async () => {
+        const device = await openDevice(os);
+        expect(await device.held(a)).toEqual(everything);
+        await device.forgetStoredAccounts({ homeIds: ['srv_a'], accountId: 'account-a' });
+        expect(await device.held(a)).toEqual(nothing);
+        expect(await device.held(b)).toEqual(everything);
+        expect(await device.held(elsewhere)).toEqual(everything);
+        expect(device.storage.getString('local-settings')).toBe('{}');
+    });
+
+    it('removes what waits for every Account of a forgotten Home', async () => {
+        const device = await openDevice(os);
+        await device.forgetStoredAccounts({ homeIds: ['srv_a'] });
+        expect(await device.held(a)).toEqual(nothing);
+        expect(await device.held(b)).toEqual(nothing);
+        expect(await device.held(elsewhere)).toEqual(everything);
+    });
+});

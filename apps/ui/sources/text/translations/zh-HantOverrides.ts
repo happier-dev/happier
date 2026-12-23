@@ -7410,6 +7410,12 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
         requesterSettingsChanged: "傳送過程中你的設定已變更，因此沒有執行任何內容。請重新傳送，以使用你目前的核准規則。",
         heartbeatPluginWebhooksDisabled: "此 Home 已關閉外掛 Webhook。Home 擁有者可以在 Home 設定的「功能」中開啟它們。",
+        /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+        envelopeRefusal: {
+            authorization: "這台機器無法確認你的 Home 已核准此請求，因此沒有執行任何內容。",
+            requester: "這台機器無法為此請求準備你帳戶的存取權限，因此沒有執行任何內容。",
+            open: "這台機器無法開啟加密的請求，因此沒有執行任何內容。",
+        },
         sessionHeldByPerson: "有人停止了此工作階段。訊息會等待，直到有人繼續它。",
         sessionHeldByManager: "管理此工作階段的工作階段停止了它。訊息會等待，直到該工作階段繼續它。",
         custodianOnly: "只有這台機器的擁有者才能在這裡執行此操作。",
@@ -9293,7 +9299,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         serverNamePlaceholder: 'Home 名稱',
         cannotRenameCloud: '無法重新命名雲端 Home。',
         removeServer: '移除 Home',
-        removeServerConfirm: ({ name }: { name: string }) => `從此裝置移除「${name}」？這會刪除此裝置上為該 Home 儲存的憑證。`,
+        removeServerConfirm: ({ name }: { name: string }) => `從此裝置移除「${name}」？這會將你登出，並刪除此裝置為該 Home 儲存的內容，包括草稿和未傳送的訊息。`,
         removeServerGroup: '移除 Home 集合',
         removeServerGroupConfirm: ({ name }: { name: string }) => `從已儲存的 Home 集合中移除「${name}」？`,
         cannotRemoveCloud: '無法移除雲端 Home。',
@@ -13661,8 +13667,6 @@ settingsSession: {
             testTtsSample: '你好，這裡是 Happier。這是你本機 TTS 的測試。',
             testTtsMissingBaseUrl: '請先設定 TTS 基礎 URL。',
             testTtsFailed: "無法播放範例。請檢查上方的語音引擎，然後重試。",
-            autoSpeak: '自動朗讀回覆',
-            autoSpeakSubtitle: '送出語音訊息後朗讀下一則助理回覆',
 
             localNeuralTts: {
                 provider: {
@@ -14185,7 +14189,7 @@ settingsSession: {
         logoutHome: ({ home }: { home: string }) => `登出 ${home}`,
         logoutHomeSubtitle: ({ home }: { home: string }) => `在此裝置上登出 ${home}。其他已儲存的 Home 與登入服務將保持登入。`,
         forgetAllCredentials: '忘記所有憑證',
-        forgetAllCredentialsSubtitle: '在此裝置上登出所有 Home 與登入服務',
+        forgetAllCredentialsSubtitle: '登出所有 Home 和登入服務，並刪除此裝置為它們儲存的內容，包括草稿和未傳送的訊息',
         deleteAccount: "刪除帳戶",
         deleteAccountSubtitle: "從此Home永久刪除此帳戶及其資料",
         deleteAccountConfirmTitle: "刪除此帳戶？",

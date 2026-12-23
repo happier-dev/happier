@@ -345,6 +345,18 @@ export function forgetAccountWarmCache(serverId: string, accountId: string): voi
     }
 }
 
+/** Everything saved here for the Accounts whose keys match; the caller removes the browser's own records. */
+export function forgetWarmCacheWhere(matches: (key: string) => boolean): void {
+    for (const [key, { serverId, accountId }] of pendingMachineDisplayWarmCacheSaves) {
+        if (matches(`${serverId}:${accountId}`)) pendingMachineDisplayWarmCacheSaves.delete(key);
+    }
+    const storage = getWarmCacheStorage();
+    const stored = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
+    for (const key of new Set([...warmCacheSavedValueByKey.keys(), ...(stored.ok ? stored.value : [])])) {
+        if (matches(key)) forgetScopedRecord(key);
+    }
+}
+
 subscribeHomeCredentialMutations(event => {
     if (event.kind === 'credentials_set') {
         const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);

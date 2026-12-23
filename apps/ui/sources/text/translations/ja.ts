@@ -8977,6 +8977,12 @@ localTailscale: {
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
     requesterSettingsChanged: "送信中に設定が変更されたため、何も実行されていません。現在の承認ルールを使うには、もう一度送信してください。",
     heartbeatPluginWebhooksDisabled: "この Home ではプラグインの Webhook が無効です。Home の所有者は、Home 設定の「機能」で有効にできます。",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "このマシンは、あなたの Home がこのリクエストを承認したことを確認できなかったため、何も実行されていません。",
+        requester: "このマシンは、このリクエストのためにあなたのアカウントのアクセスを準備できなかったため、何も実行されていません。",
+        open: "このマシンは暗号化されたリクエストを開けなかったため、何も実行されていません。",
+    },
     sessionHeldByPerson: "このセッションは人によって停止されました。誰かが再開するまでメッセージは待機します。",
     sessionHeldByManager: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまでメッセージは待機します。",
     custodianOnly: "ここでこれを行えるのはこのマシンの所有者だけです。",
@@ -11600,7 +11606,7 @@ localTailscale: {
     cannotRenameCloud: "クラウド Home の名前は変更できません。",
     removeServer: "Home を削除",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `「${name}」をこのデバイスから削除しますか？このHome用にこのデバイスに保存された認証情報も削除されます。`,
+      `「${name}」をこのデバイスから削除しますか？サインアウトされ、下書きや未送信メッセージを含め、このデバイスがこのHome用に保存している内容が削除されます。`,
     removeServerGroup: "Home セットを削除",
     removeServerGroupConfirm: ({ name }: { name: string }) => `保存済みの Home セットから「${name}」を削除しますか？`,
     cannotRemoveCloud: "クラウド Home は削除できません。",
@@ -17031,9 +17037,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "デバイスTTS、OpenAI互換エンドポイント、またはKokoro（Web/デスクトップ）を選択",
 
-      autoSpeak: "返信を自動読み上げ",
-      autoSpeakSubtitle:
-        "音声メッセージ送信後、次のアシスタント返信を読み上げます",
       bargeIn: "バージイン",
       speaking: "発話中…",
 
@@ -17549,7 +17552,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `${home} からサインアウト`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `この端末上の ${home} からサインアウトします。他の保存済み Home とサインインサービスはサインインしたままです。`,
     forgetAllCredentials: "すべての認証情報を消去",
-    forgetAllCredentialsSubtitle: "この端末上のすべての Home とサインインサービスからサインアウト",
+    forgetAllCredentialsSubtitle: "すべてのHomeとサインインサービスからサインアウトし、下書きや未送信メッセージを含め、このデバイスに保存された内容を削除します",
     deleteAccount: "アカウントを削除",
     deleteAccountSubtitle: "このアカウントとHome上のデータを完全に削除します",
     deleteAccountConfirmTitle: "このアカウントを削除しますか？",

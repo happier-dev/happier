@@ -89,6 +89,28 @@ describe('AuthContext archive operation retirement', () => {
         }
     });
 
+    it.each([['focused-home', true], ['all-credentials', false]] as const)('after a %s logout this device still holds the saved settings: %s', async (scope, kept) => {
+        const { homeA, homeB, credentialsA } = await prepareHomes();
+        await setActiveServerId(homeA.serverId);
+        const { createAccountSettingsScope } = await import('@/sync/domains/settings/scope/accountSettingsScope');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { loadAccountSettings, loadPendingAccountSettings, saveAccountSettings, savePendingAccountSettings } =
+            await import('@/sync/domains/state/accountSettingsPersistence');
+        const scopes = [createAccountSettingsScope(homeA.serverId, 'account-a')!, createAccountSettingsScope(homeB.serverId, 'account-b')!];
+        const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+        try {
+            for (const account of scopes) {
+                saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
+                savePendingAccountSettings(account, { useProfiles: true });
+            }
+            await act(async () => { await getCurrentAuth()!.logout({ scope }); });
+            for (const account of scopes) {
+                expect(loadAccountSettings(account).version).toBe(kept ? 3 : null);
+                expect(loadPendingAccountSettings(account)).toEqual(kept ? { useProfiles: true } : {});
+            }
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps login persistence and archive retirement on the initiating Home when focus changes during a credential guard read', async () => {
         const { homeA, homeB, credentialsA, credentialsB, archivesB } = await prepareHomes();
         await setActiveServerId(homeA.serverId);

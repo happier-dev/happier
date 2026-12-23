@@ -503,4 +503,56 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         expect(modalSpies.confirms).toBe(1);
         t.restore();
     });
+
+    it('removes the saved settings of every Account of the forgotten Home and keeps those of the others', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorageHandle = installLocalStorageMock();
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const [forgotten, retained] = [await profiles.upsertServerProfile({ serverUrl: 'https://forgotten.example.test', name: 'Forgotten' }),
+            await profiles.upsertServerProfile({ serverUrl: 'https://kept.example.test', name: 'Kept' })];
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const persistence = await import('@/sync/domains/state/accountSettingsPersistence');
+        const accounts = [forgotten, forgotten, retained].map((profile, index) => (
+            { serverId: profiles.resolveServerProfileScopeId(profile), accountId: `account-${index}` }));
+        for (const account of accounts) {
+            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
+            persistence.savePendingAccountSettings(account, { useProfiles: true });
+        }
+
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+        await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
+
+        expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }]);
+        localStorageHandle.restore();
+    });
+
+    it('removes saved settings filed under an earlier id of the forgotten Home, and none of another Home', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorageHandle = installLocalStorageMock();
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const earlier = [await profiles.upsertServerProfile({ serverUrl: 'https://renamed.example.test', name: 'Renamed' }),
+            await profiles.upsertServerProfile({ serverUrl: 'https://neighbour.example.test', name: 'Neighbour' })];
+        await profiles.setServerProfileIdentityForUrl(earlier[0]!.serverUrl, 'srv_renamed_home');
+        await profiles.setServerProfileIdentityForUrl(earlier[1]!.serverUrl, 'srv_neighbour_home');
+        const forgotten = profiles.getServerProfileById('srv_renamed_home')!;
+        // Otherwise the case below would only repeat the current id.
+        expect(profiles.resolveServerProfileScopeId(forgotten)).toBe('srv_renamed_home');
+        expect(earlier[0]!.id).not.toBe('srv_renamed_home');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const persistence = await import('@/sync/domains/state/accountSettingsPersistence');
+        const accounts = [earlier[0]!.id, 'srv_renamed_home', earlier[1]!.id, 'srv_neighbour_home']
+            .map(serverId => ({ serverId, accountId: 'account-a' }));
+        for (const account of accounts) {
+            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
+            persistence.savePendingAccountSettings(account, { useProfiles: true });
+        }
+
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+        await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
+
+        expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3, 3]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }, { useProfiles: true }]);
+        localStorageHandle.restore();
+    });
 });

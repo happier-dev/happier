@@ -1027,17 +1027,18 @@ export async function disconnectActiveServerConnectionIfCurrent(target: Readonly
     serverUrl: string;
     generation?: number;
 }>): Promise<boolean> {
+    const isTarget = () => {
+        const snapshot = getActiveServerSnapshot();
+        return snapshot.serverId === target.serverId
+            && createServerUrlComparableKey(snapshot.serverUrl) === createServerUrlComparableKey(target.serverUrl)
+            && (target.generation === undefined || snapshot.generation === target.generation);
+    };
+    // Another Home's pending switch may never settle and has nothing to do with this one.
+    if (!isTarget()) return false;
     if (activeSwitchPromise) {
         await activeSwitchPromise.catch(() => null);
     }
-    const snapshot = getActiveServerSnapshot();
-    if (
-        snapshot.serverId !== target.serverId
-        || createServerUrlComparableKey(snapshot.serverUrl) !== createServerUrlComparableKey(target.serverUrl)
-        || (target.generation !== undefined && snapshot.generation !== target.generation)
-    ) {
-        return false;
-    }
+    if (!isTarget()) return false;
     await disconnectActiveServerConnection();
     return true;
 }

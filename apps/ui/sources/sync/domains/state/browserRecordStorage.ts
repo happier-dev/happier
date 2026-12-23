@@ -280,6 +280,25 @@ export async function deleteBrowserRecordsByPrefix(prefix: string): Promise<void
     });
 }
 
+export async function deleteBrowserRecordsWhere(matches: (key: string) => boolean): Promise<void> {
+    if (isEmbedWindowContext()) {
+        for (const key of memoryRecords.keys()) if (matches(key)) memoryRecords.delete(key);
+        return;
+    }
+    const database = await openBrowserRecordDatabase();
+    return new Promise((resolve, reject) => {
+        const transaction = database.transaction(STORE, 'readwrite', { durability: 'strict' });
+        const store = transaction.objectStore(STORE);
+        const keys = store.getAllKeys();
+        keys.onsuccess = () => {
+            for (const key of keys.result) if (typeof key === 'string' && matches(key)) store.delete(key);
+        };
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error ?? new Error('Browser record deletion aborted.'));
+        transaction.onerror = () => reject(transaction.error);
+    });
+}
+
 export async function listBrowserRecords(prefix: string): Promise<Map<string, string>> {
     if (isEmbedWindowContext()) return new Map(Array.from(memoryRecords).filter(([key]) => key.startsWith(prefix)));
     const database = await openBrowserRecordDatabase();

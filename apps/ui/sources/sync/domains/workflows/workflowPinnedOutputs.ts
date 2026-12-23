@@ -135,6 +135,17 @@ function write(
   for (const listener of listeners) listener();
 }
 
+/** Removes the pins of an erased Account or a forgotten Home. */
+export function forgetWorkflowPinnedOutputs(matches: (key: string) => boolean): void {
+  for (const key of getStorage().getAllKeys()) {
+    if (!matches(key)) continue;
+    getStorage().delete(key);
+    snapshots.delete(key);
+  }
+  teardownCredentialSubscriptionIfEmpty();
+  for (const listener of listeners) listener();
+}
+
 const samePath = (a: WorkflowInvocationPathV1, b: WorkflowInvocationPathV1) =>
   sameStrictJsonValue(a as JsonValue, b as JsonValue);
 

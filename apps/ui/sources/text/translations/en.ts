@@ -2643,7 +2643,7 @@ const enRuns = {
     title: 'Delivery',
     cardDelivery: ({ label }: { label: string }) => `Delivery: ${label}`,
     steerLabel: 'Steer',
-    steerHelp: 'Send a steering message while the run is busy (if supported).',
+    steerHelp: 'Steer the active turn when supported. Otherwise, wait for the turn to finish.',
     interruptLabel: 'Interrupt',
     interruptHelp:
       'Cancel the current turn, then send your message as a new turn.',
@@ -9194,6 +9194,12 @@ const enErrors = {
   requesterReadmissionRequired: "Request approval again from your device to refresh your Account credentials.",
   requesterSettingsChanged: "Your Settings changed while this was being sent, so nothing ran. Send it again to use your current approval rules.",
   heartbeatPluginWebhooksDisabled: "Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.",
+  /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+  envelopeRefusal: {
+      authorization: "This machine couldn’t confirm that your Home approved this request, so nothing ran.",
+      requester: "This machine couldn’t prepare your account’s access for this request, so nothing ran.",
+      open: "This machine couldn’t open the encrypted request, so nothing ran.",
+  },
   sessionHeldByPerson: "A person stopped this Session. The message waits until someone resumes it.",
   sessionHeldByManager: "The Session that manages this one stopped it. The message waits until that Session resumes it.",
   custodianOnly: "Only this machine’s owner can do this here.",
@@ -12279,7 +12285,7 @@ const enServer = {
   cannotRenameCloud: 'You can’t rename the cloud Home.',
   removeServer: 'Remove Home',
   removeServerConfirm: ({ name }: { name: string }) =>
-    `Remove "${name}" from this device? This deletes this Home’s saved credentials from this device.`,
+    `Remove "${name}" from this device? This signs you out and deletes what this device keeps for this Home, including drafts and unsent messages.`,
   removeServerGroup: 'Remove Home set',
   removeServerGroupConfirm: ({ name }: { name: string }) =>
     `Remove "${name}" from saved Home sets?`,
@@ -18887,9 +18893,6 @@ const enSettingsVoice = {
     testTtsMissingBaseUrl: 'Set a TTS Base URL first.',
     testTtsFailed:
       "The sample couldn’t be played. Check the voice engine above, then try again.",
-    autoSpeak: 'Auto-speak replies',
-    autoSpeakSubtitle:
-      'Speak the next assistant reply after sending your voice message',
     bargeIn: 'Barge-in',
     speaking: 'Speaking…',
 
@@ -19628,7 +19631,7 @@ const enSettingsAccount = {
     `Sign out of ${home} on this device. Other saved Homes and your sign-in service stay signed in.`,
   forgetAllCredentials: 'Forget all credentials',
   forgetAllCredentialsSubtitle:
-    'Sign out of every Home and sign-in service on this device',
+    'Sign out of every Home and sign-in service, and delete what this device keeps for them, including drafts and unsent messages',
   deleteAccount: 'Delete account',
   deleteAccountSubtitle:
     'Permanently delete this account and its data from this Home',

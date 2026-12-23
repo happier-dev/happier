@@ -8512,6 +8512,12 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     requesterReadmissionRequired: "Poproś ponownie o zatwierdzenie ze swojego urządzenia, aby odświeżyć dane uwierzytelniające konta.",
     requesterSettingsChanged: "Twoje ustawienia zmieniły się podczas wysyłania, więc nic nie zostało uruchomione. Wyślij ponownie, aby użyć aktualnych reguł zatwierdzania.",
     heartbeatPluginWebhooksDisabled: "Webhooki wtyczek są wyłączone w tym Home. Właściciel Home może je włączyć w sekcji Funkcje w ustawieniach Home.",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "Ta maszyna nie mogła potwierdzić, że Twój Home zatwierdził to żądanie, więc nic nie zostało uruchomione.",
+        requester: "Ta maszyna nie mogła przygotować dostępu Twojego konta do tego żądania, więc nic nie zostało uruchomione.",
+        open: "Ta maszyna nie mogła otworzyć zaszyfrowanego żądania, więc nic nie zostało uruchomione.",
+    },
     sessionHeldByPerson: "Ktoś zatrzymał tę sesję. Wiadomość czeka, aż ktoś ją wznowi.",
     sessionHeldByManager: "Sesja zarządzająca zatrzymała tę sesję. Wiadomość czeka, aż tamta sesja ją wznowi.",
     custodianOnly: "Tylko właściciel tej maszyny może to tutaj zrobić.",
@@ -11138,7 +11144,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     cannotRenameCloud: "Nie możesz zmienić nazwy Home w chmurze.",
     removeServer: "Usuń Home",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `Usunąć „${name}” z tego urządzenia? Spowoduje to usunięcie z tego urządzenia zapisanych danych logowania do tego Home.`,
+      `Usunąć „${name}” z tego urządzenia? Nastąpi wylogowanie, a to urządzenie usunie wszystko, co przechowuje dla tego Home, w tym wersje robocze i niewysłane wiadomości.`,
     removeServerGroup: "Usuń zestaw Home",
     removeServerGroupConfirm: ({ name }: { name: string }) => `Usunąć "${name}" z zapisanych grup Home?`,
     cannotRemoveCloud: "Nie możesz usunąć Home w chmurze.",
@@ -16582,9 +16588,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "Wybierz TTS urządzenia, endpoint zgodny z OpenAI lub Kokoro (web/desktop)",
 
-      autoSpeak: "Automatycznie odtwarzaj odpowiedzi",
-      autoSpeakSubtitle:
-        "Odtwarzaj następną odpowiedź asystenta po wysłaniu wiadomości głosowej",
       bargeIn: "Przerywanie",
       speaking: "Mówi…",
 
@@ -17102,7 +17105,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `Wyloguj się z ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Wyloguj się z ${home} na tym urządzeniu. Inne zapisane Home i usługa logowania pozostaną zalogowane.`,
     forgetAllCredentials: "Zapomnij wszystkie dane logowania",
-    forgetAllCredentialsSubtitle: "Wyloguj się ze wszystkich Home i usług logowania na tym urządzeniu",
+    forgetAllCredentialsSubtitle: "Wyloguj się ze wszystkich Home i usług logowania oraz usuń to, co przechowuje dla nich to urządzenie, w tym wersje robocze i niewysłane wiadomości",
     deleteAccount: "Usuń konto",
     deleteAccountSubtitle: "Trwale usuń to konto i jego dane z tego Home",
     deleteAccountConfirmTitle: "Usunąć to konto?",

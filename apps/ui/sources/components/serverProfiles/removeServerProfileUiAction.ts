@@ -1,4 +1,4 @@
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, TokenStorage } from '@/auth/storage/tokenStorage';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import {
@@ -8,10 +8,13 @@ import {
     resolveServerProfileScopeId,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
 import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { forgetUnusedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
 import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
+import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -84,10 +87,36 @@ async function forgetServerProfile(
         if (!mayForget) return { kind: 'kept' };
     }
 
+    // Copies from before this Home had its own identity are filed under its earlier ids, known only while the profile exists.
+    const homeIds = [...new Set([profileScopeId, ...storedHomeIds(profileId)])];
+    // A running Account writes its waiting changes down when it stops, so it stops before anything is removed. Only this
+    // Home's connection is awaited: the next Home may not answer, and that must not undo a Forget. A Home that was never
+    // reached runs no Account here; removing its credential below ends the attempt.
+    const { disconnectActiveServerConnectionIfCurrent, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const disconnected = getAppliedActiveServerSnapshot().serverId === profileScopeId && isAppliedActiveServerRuntimeAvailable()
+        && await disconnectActiveServerConnectionIfCurrent({ serverId: profileScopeId, serverUrl: profile?.serverUrl ?? serverUrl });
+    try {
+        return await removeStoppedServerProfile({ profileId, serverUrl }, profile, profileScopeId, homeIds);
+    } catch (error) {
+        // The person is still signed in, so the Home they kept connects again.
+        if (disconnected) fireAndForget(switchConnectionToActiveServer(), { tag: 'removeServerProfileUiAction.reconnect' });
+        throw error;
+    }
+}
+
+async function removeStoppedServerProfile(
+    { profileId, serverUrl }: ServerProfileRemovalInput,
+    profile: ServerProfile | null,
+    profileScopeId: string,
+    homeIds: readonly string[],
+): Promise<ServerProfileRemovalResult> {
+
     const pushCleanupTargets: Array<Parameters<typeof unregisterPushTokenForHomeBestEffort>[0]> = [];
     if (serverUrl) {
         const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: profileScopeId });
         if (credentials) {
+            const scope = homeAccountCredentialScope(profileScopeId, credentials.token);
+            if (scope) await removeRunnerCreatorCustodyForAccount(scope);
             for (const pushToken of loadExpoPushTokensToUnregister()) {
                 pushCleanupTargets.push({
                     credentials,
@@ -118,6 +147,7 @@ async function forgetServerProfile(
     if (getServerProfileById(profileId)) {
         await removeServerProfile(profileId);
     }
+    await forgetStoredAccounts({ homeIds });
     const addresses = profile ? resolveRetainedHomeAddresses(profile) : [serverUrl];
     const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
     if (origins.size > 0) {

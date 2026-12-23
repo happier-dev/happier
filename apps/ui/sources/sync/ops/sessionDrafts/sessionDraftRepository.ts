@@ -24,7 +24,7 @@ import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { getSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
+import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
 import { isSessionDraftEpochUnavailableError } from './sessionDraftEpochError';
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
@@ -1121,6 +1121,13 @@ export class SessionDraftRepository {
 
     private isSyncEnabledForScope(scope: SessionDraftRepositoryScope): boolean {
         return this.syncRuntime(scope) !== null;
+    }
+
+    /** Drops the drafts held in memory for the Accounts whose scope matches. */
+    forgetScopes(matches: (scopeKey: string) => boolean): void {
+        for (const scopeKey of this.scopeStates.keys()) if (matches(scopeKey)) this.scopeStates.delete(scopeKey);
+        this.newListProjectionCache.clear();
+        this.lastNewListProjection.clear();
     }
 
     resetForTests(): void {
@@ -3438,6 +3445,12 @@ export function configureSessionDraftRepository(options: Readonly<{
     onDraftRemoved?: RepositoryOptions['onDraftRemoved'];
 }>): void {
     singleton.configure(options);
+}
+
+/** For a forgotten Home or an erased Account; the caller removes the stored records. */
+export async function forgetSessionDrafts(matches: (key: string) => boolean): Promise<void> {
+    singleton.forgetScopes(matches);
+    await forgetSessionDraftPersistence(matches);
 }
 
 export const getSessionDraftSnapshot = singleton.getSessionDraftSnapshot.bind(singleton);

@@ -2,6 +2,8 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
 import { forgetPluginAccountAvailabilityArtifacts } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
+import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
 export async function finishNativeConfirmedAccountErasure(scope: ServerAccountScope, serverUrl: string): Promise<void> {
@@ -13,6 +15,8 @@ export async function finishNativeConfirmedAccountErasure(scope: ServerAccountSc
             confirmedErasureAccountId: scope.accountId,
         });
         if (removed) {
+            await forgetStoredAccounts({ homeIds: storedHomeIds(scope.serverId), accountId: scope.accountId });
+            forgetLastSignInMethod();
             getStorage().getState().clearSessionArchiveOperations(scope.serverId);
             await TokenStorage.forgetNativeConfirmedAccountErasure(scope);
         }

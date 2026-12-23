@@ -8385,6 +8385,12 @@ export const zhHans: TranslationStructure = {
     requesterReadmissionRequired: "请从您的设备重新请求批准，以刷新账户凭据。",
     requesterSettingsChanged: "发送过程中你的设置发生了变化，因此没有运行任何内容。请重新发送，以使用你当前的批准规则。",
     heartbeatPluginWebhooksDisabled: "此 Home 已关闭插件 Webhook。Home 所有者可以在 Home 设置的「功能」中开启它们。",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "这台机器无法确认你的 Home 已批准此请求，因此没有运行任何内容。",
+        requester: "这台机器无法为此请求准备你账户的访问权限，因此没有运行任何内容。",
+        open: "这台机器无法打开加密的请求，因此没有运行任何内容。",
+    },
     sessionHeldByPerson: "有人停止了此会话。消息会等待，直到有人恢复它。",
     sessionHeldByManager: "管理此会话的会话停止了它。消息会等待，直到该会话恢复它。",
     custodianOnly: "只有这台机器的所有者才能在这里执行此操作。",
@@ -10966,7 +10972,7 @@ export const zhHans: TranslationStructure = {
     cannotRenameCloud: "无法重命名云端 Home。",
     removeServer: "移除 Home",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `从此设备移除“${name}”？这会删除此设备上为该 Home 保存的凭据。`,
+      `从此设备移除“${name}”？这会让你退出登录，并删除此设备为该 Home 保存的内容，包括草稿和未发送的消息。`,
     removeServerGroup: "移除 Home 集合",
     removeServerGroupConfirm: ({ name }: { name: string }) => `从已保存的 Home 集合中移除“${name}”？`,
     cannotRemoveCloud: "无法移除云端 Home。",
@@ -16265,8 +16271,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "选择设备 TTS、OpenAI 兼容端点或 Kokoro（Web/桌面）",
 
-      autoSpeak: "自动朗读回复",
-      autoSpeakSubtitle: "发送语音消息后朗读下一条助手回复",
       bargeIn: "打断",
       speaking: "正在说话…",
 
@@ -16777,7 +16781,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `退出 ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `在此设备上退出 ${home}。其他已保存的 Home 和登录服务将保持登录。`,
     forgetAllCredentials: "忘记所有凭据",
-    forgetAllCredentialsSubtitle: "在此设备上退出所有 Home 和登录服务",
+    forgetAllCredentialsSubtitle: "退出所有 Home 和登录服务，并删除此设备为它们保存的内容，包括草稿和未发送的消息",
     deleteAccount: "删除账户",
     deleteAccountSubtitle: "从此Home永久删除该账户及其数据",
     deleteAccountConfirmTitle: "删除此账户？",

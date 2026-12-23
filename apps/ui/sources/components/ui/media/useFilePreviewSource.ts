@@ -17,6 +17,7 @@ import {
 import { ImagePreviewCache, resolveImagePreviewCacheKey, type ImagePreviewCacheProgress, type ImagePreviewCacheValue } from './imagePreviewCache';
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
 export type ResourceFilePreviewSource = Readonly<{
     kind: 'resource';
@@ -60,11 +61,14 @@ export type FilePreviewSourceState =
     | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string }>
     | Readonly<{ status: 'error'; uri: null; error: string; errorCode: string | null }>;
 
-const imagePreviewCache = new ImagePreviewCache({
-    maxEntries: 32,
-    maxTotalBytes: 96 * 1024 * 1024,
-    now: () => Date.now(),
-});
+const PREVIEW_CACHE_LIMITS = { maxEntries: 32, maxTotalBytes: 96 * 1024 * 1024 } as const;
+const imagePreviewCache = new ImagePreviewCache({ ...PREVIEW_CACHE_LIMITS, now: () => Date.now() });
+// Process-global: the test setup empties it before each test, like other module state.
+(globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
+    ?.set('filePreviewCache', () => {
+        imagePreviewCache.setLimits({ maxEntries: 0, maxTotalBytes: 0 });
+        imagePreviewCache.setLimits(PREVIEW_CACHE_LIMITS);
+    });
 
 /** Progress re-renders only when what it shows moves: a tenth of a megabyte or half a percent of the bar. */
 function sameShownProgress(previous: FilePreviewProgress, next: FilePreviewProgress): boolean {
@@ -101,7 +105,10 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const attachment = source.kind === 'attachment' ? source.handle : null;
     const bytes = source.kind === 'bytes' ? source.bytes : null;
     const directUri = source.kind === 'uri' ? source.uri : null;
-    const resourceLifetime = source.kind === 'resource' ? source.lifetime : null;
+    // A retained preview is private to the Account that opened it and leaves the shared cache with it. A resource
+    // names its own lifetime; without an Account (signed out, or not signed in yet) nothing is retained.
+    const accountLifetime = useActiveServerAccountScopeLifetime(enabled && kind !== 'resource' && kind !== 'uri');
+    const lifetime = source.kind === 'resource' ? source.lifetime : accountLifetime;
     const filePath = source.kind === 'workspace' || source.kind === 'session' ? source.filePath
         : source.kind === 'attachment' ? source.fileName
         : source.kind === 'composerStage' ? source.handle.name
@@ -117,20 +124,21 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         : stage ? JSON.stringify(['composer-stage', stage.executionTarget.serverId, stage.executionTarget.machineId, stage.owner.pluginId, stage.owner.localId, stage.id])
         : scope ? buildWorkspacePreviewIdentity(scope, filePath, sizeBytes, null).cacheScopeId
         : source.kind === 'session' ? source.sessionId : source.kind === 'resource' ? source.id : source.kind === 'bytes' ? 'bytes' : '');
-    const cacheKey = enabled ? resolveImagePreviewCacheKey({ cacheScopeId, filePath,
+    const revisionKey = enabled ? resolveImagePreviewCacheKey({ cacheScopeId, filePath,
         cacheKey: input.cacheKey ?? stage?.sha256, acquisitionKey: input.acquisitionKey, retryCount })?.signature ?? null : null;
+    const cacheKey = lifetime ? revisionKey : null;
     const stageIdentity = enabled && stage ? JSON.stringify(stage) : null;
     const attachmentIdentity = enabled && attachment ? JSON.stringify(attachment) : null;
     // Disabled previews have no acquisition identity. A Review text row may carry a repository-sized
     // revision; only a consumer of preview bytes needs to prepare or serialize it.
-    const identity = enabled ? JSON.stringify([kind, cacheScopeId, cacheKey, retryCount, filePath, mimeType, sizeBytes, normalizedMaxBytes, stageIdentity, attachmentIdentity]) : '';
+    const identity = enabled ? JSON.stringify([kind, cacheScopeId, revisionKey, retryCount, filePath, mimeType, sizeBytes, normalizedMaxBytes, stageIdentity, attachmentIdentity]) : '';
     const [resource, setResource] = React.useState<Readonly<{ identity: string; bytes: Uint8Array | null; state: FilePreviewSourceState }> | null>(null);
     const [progress, setProgress] = React.useState<Readonly<{ identity: string; value: FilePreviewProgress }> | null>(null);
     const [, bumpCacheSync] = React.useReducer((value: number) => value + 1, 0);
     const sourceRef = React.useRef(source);
     sourceRef.current = source;
 
-    const canServeFromCache = enabled && directUri === null && resourceLifetime?.isCurrent() !== false
+    const canServeFromCache = enabled && directUri === null && lifetime?.isCurrent() !== false
         && cacheKey !== null && !((kind === 'workspace' || kind === 'session') && !scope);
     const peekedCacheValue = canServeFromCache
         ? imagePreviewCache.peek({ sessionId: cacheScopeId, signature: cacheKey, filePath })
@@ -146,14 +154,14 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             return;
         }
         let active = true;
-        let retired = resourceLifetime?.isCurrent() === false;
+        let retired = lifetime?.isCurrent() === false;
         const controller = new AbortController();
         const key = cacheKey ? { sessionId: cacheScopeId, signature: cacheKey, filePath } : null;
         let uncached: ImagePreviewCacheValue | null = null;
         const publish = (value: ImagePreviewCacheValue) => {
-            if (active && !retired && resourceLifetime?.isCurrent() !== false) setResource({ identity, bytes, state: previewState(value) });
+            if (active && !retired && lifetime?.isCurrent() !== false) setResource({ identity, bytes, state: previewState(value) });
         };
-        const retirement = resourceLifetime?.onRetire(() => {
+        const retirement = lifetime?.onRetire(() => {
             retired = true;
             controller.abort();
             imagePreviewCache.invalidateSession(cacheScopeId);
@@ -219,7 +227,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
         };
         const stopObserving = key ? imagePreviewCache.observeProgress(key, report) : null;
         const tooLarge = viewer.previewable && normalizedMaxBytes !== null && sizeBytes !== null && sizeBytes > normalizedMaxBytes;
-        const pending = tooLarge ? Promise.resolve<ImagePreviewCacheValue>({ status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' }) : key ? imagePreviewCache.load(key, load, resourceLifetime ?? undefined) : load(controller.signal, report).then(value => {
+        const pending = tooLarge ? Promise.resolve<ImagePreviewCacheValue>({ status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' }) : key ? imagePreviewCache.load(key, load, lifetime ?? undefined) : load(controller.signal, report).then(value => {
             uncached = value;
             if (!active && value.status === 'loaded') void Promise.resolve(value.cleanup?.()).catch(() => undefined);
             return value;
@@ -233,10 +241,10 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             if (key) imagePreviewCache.release(key);
             else if (uncached?.status === 'loaded') void Promise.resolve(uncached.cleanup?.()).catch(() => undefined);
         };
-    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, scope, bytes, viewer.previewable, resourceLifetime]);
+    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, scope, bytes, viewer.previewable, lifetime]);
 
     if (!enabled) return { status: 'disabled', uri: null, error: null };
-    if (resourceLifetime?.isCurrent() === false) return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };
+    if (lifetime?.isCurrent() === false) return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };
     if (directUri !== null) return { status: 'loaded', uri: directUri, error: null };
     if (resource?.identity === identity && resource.bytes === bytes) return resource.state;
     if (peekedPreviewState) return peekedPreviewState;

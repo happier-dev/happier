@@ -135,6 +135,8 @@ export async function syncRestore(...args: Parameters<SyncRuntime['syncRestore']
 }
 
 export async function syncSwitchServer(...args: Parameters<SyncRuntime['syncSwitchServer']>): Promise<Awaited<ReturnType<SyncRuntime['syncSwitchServer']>>> {
+    // Without a loaded Sync no Account is running here, so there is none to leave.
+    if (args[0] === null && !runtime && !syncRuntimeLoading) return;
     return (await resolveAsyncRuntime()).syncSwitchServer(...args);
 }
 

@@ -48,6 +48,37 @@ describe('completeAccountDeletion', () => {
     expect(remote).toHaveBeenCalledOnce();
     expect(local).toHaveBeenCalledOnce();
   });
+  it.each([['is deleted', false], ['could not be deleted', true]] as const)('when the Account %s, this device still holds its saved settings: %s', async (_name, kept) => {
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { loadAccountSettings, loadPendingAccountSettings, saveAccountSettings, savePendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const other = { ...target.scope, accountId: 'account-b' };
+    // Filed before this Home had its own identity.
+    const { getServerProfileLegacyServerIds, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+    await setServerProfileIdentityForUrl(connection!.home.serverUrl, 'srv_erased_home');
+    const [earlierId] = getServerProfileLegacyServerIds('srv_erased_home');
+    if (!earlierId) throw new Error('Expected an earlier id of the Home');
+    const earlier = { ...target.scope, serverId: earlierId };
+    const own = { ...target.scope, serverId: 'srv_erased_home' };
+    for (const scope of [own, earlier, other]) {
+      saveAccountSettings(scope, settingsParse({ useProfiles: true }), 3);
+      savePendingAccountSettings(scope, { useProfiles: true });
+    }
+    await completeAccountDeletion({ target: { ...target, scope: own }, replace: vi.fn(),
+      deleteCurrentAccount: async () => { if (kept) throw new Error('failed'); return { status: 'deleted', unconfirmedExternalSteps: [] }; },
+      logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } }).catch(() => undefined);
+    for (const scope of [own, earlier]) {
+      expect([loadAccountSettings(scope).version, loadPendingAccountSettings(scope)]).toEqual(kept ? [3, { useProfiles: true }] : [null, {}]);
+    }
+    expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { useProfiles: true }]);
+  });
+  it.each([['is deleted', undefined], ['could not be deleted', 'key_challenge']] as const)('when the Account %s, the next sign-in here is offered as last time: %s', async (_name, method) => {
+    const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
+    lastSignInMethodState.set('method', 'key_challenge');
+    await completeAccountDeletion({ target, replace: vi.fn(),
+      deleteCurrentAccount: async () => { if (method) throw new Error('failed'); return { status: 'disabled_pending_completion' }; },
+      logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } }).catch(() => undefined);
+    expect(lastSignInMethodState.read('method') ?? undefined).toBe(method);
+  });
   it('retains local state when remote deletion fails', async () => { const replace = vi.fn(); await expect(completeAccountDeletion({ target, deleteCurrentAccount: async () => { throw new Error('failed'); }, replace, logout: async (o) => { await o?.beforeMutation?.(); return { kind: 'completed' }; } })).rejects.toThrow('failed'); expect(replace).not.toHaveBeenCalled(); expect(await deviceLocalStorage.readDeviceLocalStorageString(custody.keyHandle)).not.toBeNull(); });
   it('continues erasure and reports manual revocation when upstream OAuth revoke is unavailable', async () => {
     const order: string[] = [];

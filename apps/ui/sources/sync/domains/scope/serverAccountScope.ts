@@ -57,6 +57,22 @@ function encodeScopePart(value: string): string {
     return `${value.length}:${value}`;
 }
 
+/**
+ * Whether a key of any device store belongs to this Home, and to this Account when one is named. Stores embed the scope
+ * suffix above or the bare ids, sometimes URI-encoded.
+ */
+export function storedKeyNamesAccount(key: string, serverId: string, accountId?: string): boolean {
+    const suffix = encodeScopePart(serverId) + (accountId === undefined ? '' : encodeScopePart(accountId));
+    let decoded = key;
+    try { decoded = decodeURIComponent(key); } catch { /* Not an encoded key. */ }
+    return [key, decoded].some(text => {
+        // A digit before it would make this the end of a longer id's length.
+        for (let at = text.indexOf(suffix); at >= 0; at = text.indexOf(suffix, at + 1)) if (!/\d/.test(text[at - 1] ?? '')) return true;
+        const parts = text.split(/[:"\0]/);
+        return parts.includes(serverId) && (accountId === undefined || parts.includes(accountId));
+    });
+}
+
 export function serverAccountScopeKeySuffix(scope: ServerAccountScope): string {
     return `${encodeScopePart(scope.serverId)}${encodeScopePart(scope.accountId)}`;
 }

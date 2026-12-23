@@ -8413,6 +8413,12 @@ export const ru: TranslationStructure = {
     requesterReadmissionRequired: "Запросите одобрение ещё раз со своего устройства, чтобы обновить данные для входа в аккаунт.",
     requesterSettingsChanged: "Ваши настройки изменились во время отправки, поэтому ничего не запущено. Отправьте ещё раз, чтобы применить текущие правила подтверждения.",
     heartbeatPluginWebhooksDisabled: "Вебхуки плагинов отключены на этом Home. Владелец Home может включить их в разделе «Функции» в настройках Home.",
+    /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
+    envelopeRefusal: {
+        authorization: "Эта машина не смогла подтвердить, что ваш Home одобрил этот запрос, поэтому ничего не запущено.",
+        requester: "Эта машина не смогла подготовить доступ вашего аккаунта для этого запроса, поэтому ничего не запущено.",
+        open: "Эта машина не смогла открыть зашифрованный запрос, поэтому ничего не запущено.",
+    },
     sessionHeldByPerson: "Человек остановил этот сеанс. Сообщение ждёт, пока кто-нибудь его не возобновит.",
     sessionHeldByManager: "Управляющий сеанс остановил этот сеанс. Сообщение ждёт, пока тот сеанс его не возобновит.",
     custodianOnly: "Здесь это может сделать только владелец этой машины.",
@@ -9391,7 +9397,7 @@ export const ru: TranslationStructure = {
     cannotRenameCloud: "Облачный Home нельзя переименовать.",
     removeServer: "Удалить Home",
     removeServerConfirm: ({ name }: { name: string }) =>
-      `Удалить «${name}» с этого устройства? Сохранённые на этом устройстве учётные данные для этого Home будут удалены.`,
+      `Удалить «${name}» с этого устройства? Вы выйдете из аккаунта, и это устройство удалит всё, что хранит для этого Home, включая черновики и неотправленные сообщения.`,
     removeServerGroup: "Удалить набор Home",
     removeServerGroupConfirm: ({ name }: { name: string }) => `Удалить "${name}" из сохранённых групп Home?`,
     cannotRemoveCloud: "Облачный Home нельзя удалить.",
@@ -16591,9 +16597,6 @@ settingsSession: {
       ttsProviderSubtitle:
         "Выберите TTS на устройстве, OpenAI-совместимый эндпоинт или Kokoro (веб/десктоп)",
 
-      autoSpeak: "Авто-озвучивание ответов",
-      autoSpeakSubtitle:
-        "Озвучивать следующий ответ ассистента после отправки голосового сообщения",
       bargeIn: "Перебивание",
       speaking: "Говорит…",
 
@@ -17111,7 +17114,7 @@ settingsSession: {
     logoutHome: ({ home }: { home: string }) => `Выйти из ${home}`,
     logoutHomeSubtitle: ({ home }: { home: string }) => `Выйти из ${home} на этом устройстве. Другие сохранённые Home и служба входа останутся авторизованы.`,
     forgetAllCredentials: "Забыть все учётные данные",
-    forgetAllCredentialsSubtitle: "Выйти из всех Home и служб входа на этом устройстве",
+    forgetAllCredentialsSubtitle: "Выйти из всех Home и служб входа и удалить всё, что это устройство хранит для них, включая черновики и неотправленные сообщения",
     deleteAccount: "Удалить аккаунт",
     deleteAccountSubtitle: "Навсегда удалить этот аккаунт и его данные с Home",
     deleteAccountConfirmTitle: "Удалить этот аккаунт?",

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { getCurrentAuth, setCurrentAuth } from './currentAuth';
 export { getCurrentAuth, setCurrentAuth } from './currentAuth';
 import { readCredentialAuthorityKind, type CredentialAuthorityKind } from './credentialAuthority';
-import { TokenStorage, areCredentialsEqual, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, areCredentialsEqual, homeAccountCredentialScope, replayHomeCredentialMutation, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { lastSignInMethodState, onboardingAuthHistoryState } from '@/sync/domains/state/onboardingUiState';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -354,6 +354,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             { revokeCurrentHomeSignIn },
             { unregisterPushTokenForHomeBestEffort },
             { switchConnectionToActiveServer },
+            { forgetStoredAccounts, storedHomeIds },
+            { removeRunnerCreatorCustodyForAccount },
         ] = await Promise.all([
             import('@/sync/domains/state/storageStore'),
             import('@/track'),
@@ -362,6 +364,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             import('@/sync/api/account/revokeCurrentHomeSignIn'),
             import('@/sync/engine/account/syncAccount'),
             import('@/sync/runtime/orchestration/connectionManager'),
+            import('@/sync/domains/state/forgetStoredAccounts'),
+            import('@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval'),
         ]);
         const { options, activeServer, forgottenScope, archiveServerId } = admission;
         const logoutTarget = options?.target;
@@ -415,6 +419,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             setCredentials(null);
             setIsAuthenticated(false);
             await switchConnectionToActiveServer();
+            // This device is signed out already; what it could not remove must not keep the Homes from hearing it.
+            await Promise.all([
+                forgetStoredAccounts({ homeIds: listServerProfiles().flatMap(profile => storedHomeIds(resolveServerProfileScopeId(profile))) }),
+                ...signedInHomes.map(async home => {
+                    const scope = homeAccountCredentialScope(home.serverId, home.credentials.token);
+                    if (scope) await removeRunnerCreatorCustodyForAccount(scope);
+                }),
+            ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause));
             if (options?.localOnly) {
                 fireAndForget(Promise.allSettled(signedInHomes.flatMap(pushTargetsFor).map(unregisterPushTokenForHomeBestEffort)),
                     { tag: 'AuthContext.logout.unregisterAllPushTokens' });
