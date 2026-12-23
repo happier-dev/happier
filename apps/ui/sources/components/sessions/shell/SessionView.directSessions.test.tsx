@@ -6159,6 +6159,34 @@ describe('SessionView (direct sessions)', () => {
     },
   );
 
+  it('lists the Team model a Session runs on only under its Team', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const modelId = 'team-model';
+    const native = { agentTargetKey, providerConnectionId: null, modelId };
+    const team = { teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 7,
+      deliveryMode: 'brokered' as const, agentTargetKey, modelId };
+    const runtimeState = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' });
+    const runner = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity: runner });
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, metadata: { ...metadata, flavor: 'codex',
+      modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: native },
+      modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'team_resource', ...team } },
+      sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11, currentModelId: modelId, availableModels: [{ id: 'own-model', name: 'Own model' }],
+        activeSelectionV1: { v: 2, source: 'runtime_apply', runner, selection: native,
+          teamCredentialModel: { kind: 'team_credential_provider_model', ...team } },
+      },
+    } };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const picker = await mountSessionModelPicker(screen);
+
+    expect(picker.props.selectedTeamCredentialModel).toMatchObject({ resourceId: 'resource-1', modelId });
+    const nativeIds = (picker.props.nativeModels as readonly { value: string }[]).map((model) => model.value);
+    expect(nativeIds).toContain('own-model');
+    expect(nativeIds).not.toContain(modelId);
+  });
+
   it('restores the arm after remount from the durable V2 Team model intent', async () => {
     const state = (await import('@/sync/domains/state/storage')).storage.getState();
     const session = state.sessions.s1;

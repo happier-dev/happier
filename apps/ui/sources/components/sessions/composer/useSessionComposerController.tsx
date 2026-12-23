@@ -4610,7 +4610,7 @@ export function useSessionComposerController({
             accountScope={sessionAccountScope}
             composerOptionsInput={composerOptionsInput}
             discovery={resolveSessionModelDiscoveryContext}
-            selectedModelId={selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId
+            selectedModelId={pickerTeamCredentialModel || selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId
                 ? null : existingSessionSelectedModelRef?.modelId ?? 'default'}
             renderDetail={({ modelOptions: existingSessionNativeModels, modelOptionsContext, canEnterCustomModel, probe, connectedServices }) => {
                 const existingSessionSelectedModelOptionControls = (() => {
