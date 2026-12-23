@@ -3,6 +3,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { randomUUID } from 'node:crypto';
 
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
     AgentCliAuthContributionV1,
     AgentAccountSettingsContributionV1,
@@ -506,9 +507,7 @@ export function assertValidAgentRuntime(
         throw new Error('Agent declaration is execution-run primary but the factory returned no execution-run runtime');
     }
     const hasExecutionRunContextV1 = hasSessions
-        && typeof sessions.executionRunContextV1 === 'object'
-        && sessions.executionRunContextV1 !== null
-        && typeof sessions.executionRunContextV1.openConversation === 'function';
+        && readAgentExecutionRunConversationFactory(sessions) !== undefined;
     if (declaresExecutionRunContextV1 && !hasExecutionRunContextV1) {
         throw new Error('Agent declaration declares detached execution-run context v1 but returned no matching runtime facet');
     }

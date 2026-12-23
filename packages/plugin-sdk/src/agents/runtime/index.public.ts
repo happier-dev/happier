@@ -96,6 +96,7 @@ export type { AgentAuthorRestoreCheckpointResult } from '../../agentRuntime/proj
 export type { AgentConfigurationScalar } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunEvent } from '../../agentRuntime/projections.js';
 export { AgentExecutionRunEventSchema } from '../../agentRuntime/projections.js';
+export type { AgentConversationOpener } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationAdapterOptionsV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationEventV1 } from '../../agentRuntime/projections.js';
 export type { AgentExecutionRunConversationRuntimeV1 } from '../../agentRuntime/projections.js';
@@ -485,6 +486,7 @@ export { createAcpToolNameInferencePreset } from '../../agentRuntime/projections
 export { createAgentSessionPreAdmissionBuffer } from '../../agentRuntime/projections.js';
 export { createAgentSessionPreAdmissionOutput } from '../../agentRuntime/projections.js';
 export { createFiniteExecutionRunHostRuntime } from '../../agentRuntime/projections.js';
+export { readAgentExecutionRunConversationFactory } from '../../agentRuntime/projections.js';
 export { createExecutionRunHostBackendFromConversationRuntime } from '../../agentRuntime/projections.js';
 export { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '../../agentRuntime/projections.js';
 export { normalizeAcpPermissionIntent } from '../../agentRuntime/projections.js';

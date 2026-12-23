@@ -619,7 +619,7 @@ describe('createClaudeNativeRuntime', () => {
     } finally { await session.dispose('session_closed'); }
   });
 
-  it('opens detached execution through the Claude conversation facet without fabricating a Session', async () => {
+  it('opens a Claude Run without a Session identity', async () => {
     const openSession = vi.fn<ClaudeNativeSessionFactory>();
     const openExecutionRunConversation = vi.fn(async () => {
       const listeners = new Set<Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0]>();
@@ -668,7 +668,7 @@ describe('createClaudeNativeRuntime', () => {
       signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
 
-    const execution = await openFiniteAgentConversation(runtime.sessions!.executionRunContextV1!, request, runContext);
+    const execution = await openFiniteAgentConversation({ openConversation: runtime.sessions.open }, request, runContext);
     const events: AgentExecutionRunEvent[] = [];
     execution.watch((event) => { events.push(event); });
 
@@ -759,7 +759,7 @@ describe('createClaudeNativeRuntime', () => {
         interactions: { requestApproval } },
       protocols: {}, signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    const facet = runtime.sessions.executionRunContextV1!;
+    const facet = { openConversation: runtime.sessions.open };
     const execution = retained
       ? await facet.openConversation!(request, runContext)
       : await openFiniteAgentConversation(facet, request, runContext);
@@ -872,13 +872,13 @@ describe('createClaudeNativeRuntime', () => {
       openExecutionRunConversation,
     });
 
-    await expect(openFiniteAgentConversation(runtime.sessions!.executionRunContextV1!, {
+    await expect(openFiniteAgentConversation({ openConversation: runtime.sessions.open }, {
       kind: 'fork',
       runId: 'claude-run-fork',
       cwd: '/repo',
       profile: { pluginId: 'happier.agent.claude', localId: 'default' },
       sourceRunId: 'source-run',
-    }, {} as AgentExecutionRunRuntimeContextV1)).rejects.toThrow(
+    }, { executionRun: { id: 'claude-run-fork', services: {} } } as AgentExecutionRunRuntimeContextV1)).rejects.toThrow(
       'Claude does not support native execution-run fork',
     );
     expect(openExecutionRunConversation).not.toHaveBeenCalled();

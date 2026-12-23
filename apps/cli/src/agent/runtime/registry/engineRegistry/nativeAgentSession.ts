@@ -11,7 +11,7 @@ import {
     type NativeAgentToolExecutionLifecycleObserver,
 } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { isProviderAttachTerminalHost } from '@happier-dev/agents';
-import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
+import { agentSessionMcpStreamableHttp, readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
@@ -3815,7 +3815,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     readExecutionRunRolePolicy: request => decideExecutionRunRolePolicy({
                         ...request, hasParentSessionCustody: false,
                         agentExposesSessionRuntime: Boolean(runtime.sessions),
-                        agentExposesDetachedConversation: typeof runtime.sessions?.executionRunContextV1?.openConversation === 'function',
+                        agentExposesDetachedConversation: readAgentExecutionRunConversationFactory(runtime.sessions) !== undefined,
                         sessionCapabilities: sessionCapabilities ?? null,
                         executionRunCapabilities: readAgentExecutionRunCapabilities(params.agent.richDefinition?.definition),
                     }),

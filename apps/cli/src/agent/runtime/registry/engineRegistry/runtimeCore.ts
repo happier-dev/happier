@@ -1,4 +1,4 @@
-import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readAgentExecutionRunConversationFactory, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type {
@@ -664,7 +664,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                         const detachedSessionPrimary = options.scope === 'detached'
                             && nativeAgentRuntime.sessions !== undefined;
                         const executionRunContextV1 = detachedSessionPrimary
-                            ? nativeAgentRuntime.sessions?.executionRunContextV1
+                            ? readAgentExecutionRunConversationFactory(nativeAgentRuntime.sessions)
                             : undefined;
                         const rolePolicy = decideExecutionRunRolePolicy({
                                 executionRunCapabilities,

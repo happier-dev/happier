@@ -79,7 +79,7 @@ describe('Gemini native environment at the factory boundary', () => {
       executionRun: { id: 'run', services: {} },
       protocols: { acp: { ...io.context.protocols.acp, openExecutionRunConversationV1: open } },
     } as unknown as AgentExecutionRunRuntimeContextV1;
-    const conversation = await runtime.sessions.executionRunContextV1!.openConversation({
+    const conversation = await runtime.sessions.open({
       kind: 'create', cwd: home, runId: 'run', profile: { pluginId: 'happier.agent.gemini', localId: 'agent' },
       input: { text: 'Start a turn' },
       ...(retention ? { nativeStateRetention: retention } : {}),

@@ -125,6 +125,7 @@ export type {
   AgentSessionVendorPluginCatalogItem,
 } from './controls.js';
 export type {
+  AgentConversationOpener,
   AgentExecutionRunConversationAdapterOptionsV1,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
@@ -145,6 +146,7 @@ export type {
 export {
   createExecutionRunHostBackendFromConversationRuntime,
   createFiniteExecutionRunHostRuntime,
+  readAgentExecutionRunConversationFactory,
 } from './executionRun.js';
 export type { AgentRuntime, AgentRuntimeBase, AgentToolExecutionLifecycle } from './runtime.js';
 export type {

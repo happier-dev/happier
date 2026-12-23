@@ -1,7 +1,10 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { readAgentExecutionRunConversationFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { GEMINI_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
@@ -43,7 +46,9 @@ describe('Gemini native runtime migration', () => {
     const open = vi.fn(async (_request: AgentExecutionRunOpenRequest) => ({
       send: vi.fn(), stop: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn(),
     }));
-    const session = await runtime.sessions.executionRunContextV1!.openConversation({
+    const conversation = readAgentExecutionRunConversationFactory(runtime.sessions);
+    if (!conversation) throw new Error('Gemini cannot open an execution run');
+    const session = await conversation.openConversation({
       kind: 'create', runId: 'gemini-tools', cwd: '/workspace', input: { text: 'answer' },
       profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -51,7 +56,7 @@ describe('Gemini native runtime migration', () => {
         ...(restricted ? { allowedTools: [], unlistedTools: 'deny' as const } : {}) },
       mcpServers: { docs: { command: 'docs-server' } },
       launchEnvironment: { values: { GEMINI_API_KEY: 'fixture-key' }, unset: [] },
-    }, { signal: new AbortController().signal, services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
+    }, { signal: new AbortController().signal, services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
       protocols: { acp: { openExecutionRunConversationV1: open } } } as unknown as AgentExecutionRunRuntimeContextV1);
     const prepared = open.mock.calls[0]![0];
     const systemSettingsPath = prepared.launchEnvironment?.values.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
@@ -133,7 +138,8 @@ describe('Gemini native runtime migration', () => {
       expect(requests.map(request => request.method)).toEqual(['initialize', 'session/load']);
       expect(requests[1]?.params).toMatchObject({ sessionId: 'native-session', cwd: '/real/gemini/workspace' });
       expect(launch?.stateSharingDescriptor).toEqual({
-        nativeHome: { environmentKey: 'GEMINI_CLI_HOME', defaultRelativePath: '.' },
+        nativeHome: { environmentKey: 'GEMINI_CLI_HOME', defaultRelativePath: '.',
+          sourceEnvironmentKey: 'HAPPIER_GEMINI_NATIVE_CONFIG_SOURCE' },
         providerSupportStatus: 'supported',
         config: {
           supported: false,
@@ -187,7 +193,7 @@ describe('Gemini native runtime migration', () => {
         launchEnvironment: { values: { GEMINI_API_KEY: 'AIzaPluginScopedKey' }, unset: [] },
       }, {
         signal: new AbortController().signal,
-        services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
+        services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
         protocols: { acp: { open } },
       } as unknown as AgentSessionRuntimeContext);
       await session.dispose();
@@ -214,35 +220,40 @@ describe('Gemini native runtime migration', () => {
       send: vi.fn(), watch: () => ({ dispose: () => undefined }), dispose: vi.fn(),
     }));
 
-    const session = await runtime.sessions.open({
-      kind: 'create',
-      sessionId: 'gemini-isolated-home',
-      cwd: '/workspace',
-      launchEnvironment: {
-        values: {
-          GEMINI_API_KEY: 'AIzaPluginScopedKey',
-          GEMINI_CLI_HOME: '/caller/gemini-home',
-          HOME: '/caller/home',
-          XDG_CONFIG_HOME: '/caller/xdg',
+    const callerHome = mkdtempSync(join(tmpdir(), 'happier-gemini-caller-'));
+    try {
+      const session = await runtime.sessions.open({
+        kind: 'create',
+        sessionId: 'gemini-isolated-home',
+        cwd: '/workspace',
+        launchEnvironment: {
+          values: {
+            GEMINI_API_KEY: 'AIzaPluginScopedKey',
+            GEMINI_CLI_HOME: callerHome,
+            HOME: join(callerHome, 'home'),
+            XDG_CONFIG_HOME: join(callerHome, 'xdg'),
+          },
+          unset: [],
         },
-        unset: [],
-      },
-    }, {
-      signal: new AbortController().signal,
-      services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
-      protocols: { acp: { open } },
-    } as unknown as AgentSessionRuntimeContext);
+      }, {
+        signal: new AbortController().signal,
+        services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
+        protocols: { acp: { open } },
+      } as unknown as AgentSessionRuntimeContext);
 
-    const probeEnvironment = run.mock.calls[0]?.[0].env;
-    const childEnvironment = open.mock.calls[0]?.[0].launchEnvironment?.values;
-    await session.dispose();
+      const probeEnvironment = run.mock.calls[0]?.[0].env;
+      const childEnvironment = open.mock.calls[0]?.[0].launchEnvironment?.values;
+      await session.dispose();
 
-    expect(probeEnvironment?.GEMINI_CLI_HOME).toContain('happier-gemini-mcp-home-');
-    expect(childEnvironment).toMatchObject({
-      GEMINI_CLI_HOME: probeEnvironment?.GEMINI_CLI_HOME,
-      HOME: probeEnvironment?.HOME,
-      XDG_CONFIG_HOME: probeEnvironment?.XDG_CONFIG_HOME,
-    });
+      expect(probeEnvironment?.GEMINI_CLI_HOME).toContain('happier-gemini-mcp-home-');
+      expect(childEnvironment).toMatchObject({
+        GEMINI_CLI_HOME: probeEnvironment?.GEMINI_CLI_HOME,
+        HOME: probeEnvironment?.HOME,
+        XDG_CONFIG_HOME: probeEnvironment?.XDG_CONFIG_HOME,
+      });
+    } finally {
+      rmSync(callerHome, { recursive: true, force: true });
+    }
   });
 
   it('opens Gemini through the native ACP composer instead of the V1 compatibility envelope', async () => {
@@ -275,7 +286,7 @@ describe('Gemini native runtime migration', () => {
       },
     }, {
       signal: new AbortController().signal,
-      services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
+      services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
       protocols: { acp: { open } },
     } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({ dispose: expect.any(Function) });
 
@@ -337,7 +348,7 @@ describe('Gemini native runtime migration', () => {
       },
     }, {
       signal: new AbortController().signal,
-      services: { exec: { run }, connectedAccounts: disconnectedConnectedAccounts() },
+      services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts: disconnectedConnectedAccounts() },
       protocols: { acp: { open } },
     } as unknown as AgentSessionRuntimeContext);
 
@@ -392,7 +403,7 @@ describe('Gemini native runtime migration', () => {
     const open = vi.fn(async () => ({ send: vi.fn(), watch: () => ({ dispose: () => undefined }), dispose }));
     const context = {
       signal: new AbortController().signal,
-      services: { exec: { run: vi.fn(async () => ({
+      services: { exec: { readEnvironment: () => ({}), run: vi.fn(async () => ({
         termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } },
         stdout: new TextEncoder().encode('--acp'), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
       })) }, connectedAccounts: disconnectedConnectedAccounts() },
@@ -459,7 +470,7 @@ describe('Gemini native runtime migration', () => {
       },
     }, {
       signal: new AbortController().signal,
-      services: { exec: { run }, connectedAccounts },
+      services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts },
       protocols: { acp: { open } },
     } as unknown as AgentSessionRuntimeContext);
 
@@ -536,7 +547,7 @@ describe('Gemini native runtime migration', () => {
       },
     }, {
       signal: new AbortController().signal,
-      services: { exec: { run }, connectedAccounts },
+      services: { exec: { run, readEnvironment: () => ({}) }, connectedAccounts },
       protocols: { acp: { open } },
     } as unknown as AgentSessionRuntimeContext);
 

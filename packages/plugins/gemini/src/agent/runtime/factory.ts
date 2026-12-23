@@ -1,11 +1,11 @@
 import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
+  type AgentConversationOpener,
   type AgentRuntimeContext,
   type AgentRuntimeFactory,
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunConversationRuntimeV1,
-  type AgentExecutionRunRuntimeContextV1,
   type AgentSessionOpenRequest,
   type AgentSessionRuntime,
   type AgentSessionRuntimeEvent,
@@ -62,22 +62,30 @@ function ignoredGeminiAcpAuthControlEnv(env: Readonly<Record<string, string | un
   return overlay;
 }
 
-async function openGeminiSession(
+function openGeminiConversation(
   request: AgentSessionOpenRequest,
-  context: AgentRuntimeContext,
-): Promise<AgentSessionRuntime> {
-  const runtime = await openGeminiAcpRuntime(request, context, 'retained',
-    (preparedRequest, options) => context.protocols.acp.open(preparedRequest, options));
-  return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
-}
-
-async function openGeminiExecutionRunConversation(
+  host: AgentRuntimeContext,
+): Promise<AgentSessionRuntime>;
+function openGeminiConversation(
   request: AgentExecutionRunOpenRequest,
-  context: AgentExecutionRunRuntimeContextV1,
-): Promise<AgentExecutionRunConversationRuntimeV1> {
-  const open = requireAcpExecutionRunConversation(context.protocols.acp);
-  const runtime = await openGeminiAcpRuntime(request, context, request.nativeStateRetention, open);
-  return { ...runtime, watch(listener) { return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event))); } };
+  host: AgentRuntimeContext,
+): Promise<AgentExecutionRunConversationRuntimeV1>;
+async function openGeminiConversation(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  host: AgentRuntimeContext,
+): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
+  if ('runId' in request) {
+    const open = requireAcpExecutionRunConversation(host.protocols.acp);
+    const runtime = await openGeminiAcpRuntime(request, host, request.nativeStateRetention, open);
+    return { ...runtime, watch(listener: Parameters<typeof runtime.watch>[0]) {
+      return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event)));
+    } };
+  }
+  const runtime = await openGeminiAcpRuntime(request, host, 'retained',
+    (preparedRequest, options) => host.protocols.acp.open(preparedRequest, options));
+  return { ...runtime, watch(listener: Parameters<typeof runtime.watch>[0]) {
+    return runtime.watch(event => listener(projectGeminiRuntimeAuthFailure(event)));
+  } };
 }
 
 async function openGeminiAcpRuntime<
@@ -196,9 +204,8 @@ async function openGeminiAcpRuntime<
   }
 }
 
-export const createGeminiAgentRuntime: AgentRuntimeFactory = () => ({
+export const createGeminiAgentRuntime = ((_context?: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
-    open: openGeminiSession,
-    executionRunContextV1: { openConversation: openGeminiExecutionRunConversation },
+    open: Object.assign(openGeminiConversation, { acceptsExecutionRunContextV1: true as const }) satisfies AgentConversationOpener,
   },
-});
+})) satisfies AgentRuntimeFactory;

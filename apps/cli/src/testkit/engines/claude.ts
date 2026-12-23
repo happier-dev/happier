@@ -84,8 +84,7 @@ export const withClaudeEngine: WithSimulatedEngine = run => withTempDir('happier
     sessionHooks: { ...owners.sessionHooks, startServer: async request => { startHook = request.onSessionHook; return await owners.sessionHooks.startServer(request); } },
     transcripts: { ...owners.transcripts, fileFollow: { follow: async input => { followed = input; return await owners.transcripts.fileFollow.follow(input); } } },
   }, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
-    // Claude offers a lasting answer only for the tools of a connected server, and none is connected here.
-    grantableTool: null, vendor: {
+    grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; },
     say: text => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
       message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }] } }),

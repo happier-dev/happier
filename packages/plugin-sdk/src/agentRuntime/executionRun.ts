@@ -8,7 +8,8 @@ import type { AgentExecutionTargetV1, ProviderBoundModelRef } from '@happier-dev
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime';
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
-import type { AgentExecutionRunHostServicesV1, AgentRuntimeContext } from './context.js';
+import type { AgentExecutionRunHostServicesV1, AgentRuntimeContext, AgentSessionRuntimeContext } from './context.js';
+import type { AgentSessionRuntimeFactory } from './controls.js';
 import type {
   AgentLaunchEnvironment,
   AgentPermissionIntent,
@@ -16,6 +17,7 @@ import type {
   AgentSessionInput,
   AgentSessionOpenRequest,
   AgentSessionProviderBinding,
+  AgentSessionRuntime,
   AgentSessionRuntimeEvent,
   AgentSessionSendRequest,
 } from './session.js';
@@ -167,6 +169,30 @@ export interface AgentSessionExecutionRunRuntimeFactoryV1 {
     request: AgentExecutionRunOpenRequest,
     context: AgentExecutionRunRuntimeContextV1,
   ): AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
+}
+
+/** A Session-primary Agent's opener when it accepts both host-owned scopes. */
+export interface AgentConversationOpener {
+  readonly acceptsExecutionRunContextV1: true;
+  (request: AgentSessionOpenRequest, host: AgentSessionRuntimeContext): AgentSessionRuntime | Promise<AgentSessionRuntime>;
+  (request: AgentExecutionRunOpenRequest, host: AgentExecutionRunRuntimeContextV1):
+    AgentExecutionRunConversationRuntimeV1 | Promise<AgentExecutionRunConversationRuntimeV1>;
+}
+
+function acceptsExecutionRunContext(open: AgentSessionRuntimeFactory['open']): open is AgentConversationOpener {
+  return typeof open === 'function' && 'acceptsExecutionRunContextV1' in open && open.acceptsExecutionRunContextV1 === true;
+}
+
+export function readAgentExecutionRunConversationFactory(
+  factory: AgentSessionRuntimeFactory | undefined,
+): AgentSessionExecutionRunRuntimeFactoryV1 | undefined {
+  if (!factory) return undefined;
+  const { open } = factory;
+  if (acceptsExecutionRunContext(open)) {
+    return { openConversation: (request, host) => open.call(factory, request, host) };
+  }
+  const separate = factory.executionRunContextV1;
+  return typeof separate?.openConversation === 'function' ? separate : undefined;
 }
 
 export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent extends infer Event

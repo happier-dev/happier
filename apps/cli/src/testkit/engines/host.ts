@@ -398,7 +398,11 @@ export function withFailingClose(engine: SimulatedEngine): SimulatedEngine {
   const sessions = engine.runtime.sessions!;
   const runs = sessions.executionRunContextV1;
   return { ...engine, runtime: { ...engine.runtime, sessions: { ...sessions,
-    open: async (...input) => failing(await sessions.open(...input)),
+    open: new Proxy(sessions.open, {
+      async apply(open, _receiver, input) {
+        return failing(await Reflect.apply(open, sessions, input));
+      },
+    }),
     ...(runs ? { executionRunContextV1: { ...runs, openConversation: async (...input) => failing(await runs.openConversation(...input)) } } : {}),
   } } as AgentRuntime };
 }

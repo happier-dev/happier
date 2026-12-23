@@ -21,6 +21,9 @@ for (const root of ['.gemini/skills', '.agents/skills']) {
   writeFileSync(join(home, root, 'retained-native', 'SKILL.md'), 'Native skill bytes stay unchanged.');
 }
 afterAll(() => rmSync(home, { recursive: true, force: true }));
+// The selected home's journal already exists. This contract checks that skill
+// preparation leaves the existing native files and directories alone.
+mkdirSync(join(home, '.gemini', 'tmp'), { recursive: true });
 const observer = createAgentLaunchObserver({ home });
 const boundaries = observer.boundaries as AgentLaunchObserverBoundaries;
 
@@ -60,7 +63,7 @@ async function openSession(request: AgentSessionOpenRequest): Promise<AgentSessi
 
 async function openRun(request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> {
   boundaries.reset();
-  const run = await createGeminiAgentRuntime().sessions.executionRunContextV1!.openConversation({
+  const run = await createGeminiAgentRuntime().sessions.open({
     kind: 'resume', checkpointId: 'gemini-checkpoint', runId: 'gemini-skill-run', cwd: request.cwd,
     profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' }, skills: request.skills,
     launchEnvironment: { values: { HOME: home, GEMINI_API_KEY: 'fixture-gemini-api-key' }, unset: [] },
@@ -122,7 +125,7 @@ it.each(['session', 'run'] as const)('preserves a nonretryable native policy ref
   const runtime = createGeminiAgentRuntime();
   const pending = surface === 'session'
     ? runtime.sessions.open(request, context() as unknown as AgentSessionRuntimeContext)
-    : runtime.sessions.executionRunContextV1!.openConversation({
+    : runtime.sessions.open({
       ...request, kind: 'create', runId: `refused-${surface}`,
       profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' }, input: { text: 'Review.' },
     }, context() as unknown as AgentExecutionRunRuntimeContextV1);
