@@ -3,10 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { z } from 'zod/mini';
 import tweetnacl from 'tweetnacl';
+import { x25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
-import { decodeBase64, decryptWithDataKey, encryptWithDataKey, encodeBase64, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
   API_TOKEN_FULL_GRANT_V1,
@@ -15,7 +16,6 @@ import {
   TargetActionApprovalRequestV1Schema,
   encodePlainArtifactStoredContent,
   decodePlainArtifactStoredContent,
-  openEncryptedDataKeyEnvelopeV1,
   updatePromptDocInLibrary,
   createPromptDocInLibrary,
   setPromptDocFavorite,
@@ -33,6 +33,8 @@ import { finiteActionExitCode } from '@/cli/actions/finiteOutcome';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionExecutorHarness } from '../createCliActionExecutorHarness';
 import { createCliApprovalsArtifactStore } from './artifactStore';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodeAccountArtifactListCursor } from '@/api/artifacts/accountArtifactStore';
 import { ArtifactHttpReadV1Schema, ArtifactHttpHeaderReadV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema,
@@ -51,19 +53,28 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
-const { mockGet, mockPost } = vi.hoisted(() => ({
+const { mockGet, mockPost, sealingHome } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
+  sealingHome: { currentness: undefined as undefined | (() => Promise<unknown>) },
 }));
+const HOME_ID = 'srv_artifact_home';
+const ACCOUNT_TOKEN = `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
 
 const fixtureArtifacts = vi.hoisted(() => new Map<string, Record<string, unknown>>());
 
 /** Opaque HTTP storage for the creation owner's exact-id read/create/rejoin. */
 function createdArtifactResponse(input: Readonly<Record<string, unknown>>, encryptionMode: 'plain' | 'e2ee', ownerAccountId = 'acc_1') {
   if (typeof input.id !== 'string') throw new Error('fixture_artifact_id_required');
-  fixtureArtifacts.set(input.id, { ...input, ownerAccountId, access: 'owner', encryptionMode, publicAudience: 'none',
+  // The key check belongs to the write; Home never returns it.
+  const { expectedOwnerContentPublicKeyFingerprint: _writeCheck, ...content } = input;
+  fixtureArtifacts.set(input.id, { ...content, ownerAccountId, access: 'owner', encryptionMode, publicAudience: 'none',
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
   return { status: 200, data: { id: input.id, headerVersion: 1, bodyVersion: 1 } };
 }
@@ -84,6 +95,10 @@ vi.mock('axios', async importOriginal => {
     getUri: actual.default.getUri,
     interceptors: { request: { use: vi.fn() } },
     get: vi.fn(async (url: string, config?: unknown) => {
+      // The signed-in Account's own sealing key, served by the Home it writes to.
+      if (sealingHome.currentness && `${new URL(url).pathname}${new URL(url).search}` === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) {
+        return { status: 200, data: await sealingHome.currentness() };
+      }
       if (url.endsWith('/recipients')) {
         const artifactId = decodeURIComponent(url.split('/').at(-3) ?? '');
         const artifact = fixtureArtifacts.get(artifactId);
@@ -212,8 +227,7 @@ describe('createCliApprovalsArtifactStore', () => {
       },
     });
     const tokenFor = (accountId: string) => `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-    mockPost.mockImplementation(async (_url: string, body: Readonly<{ id: string }>) =>
-      createdArtifactResponse(body, 'plain', request.executionOriginV1.accountId));
+    answerCreate(body => createdArtifactResponse(body, 'plain', request.executionOriginV1.accountId));
     const custodianCredentials: StoredCredentials = { token: tokenFor('company'),
       encryption: mode === 'plain' ? null : createCredentials().encryption };
     const custodian = createStore(custodianCredentials, mode);
@@ -247,10 +261,10 @@ describe('createCliApprovalsArtifactStore', () => {
     const executor = executorFor(custodian, custodianCredentials);
     const prepared = await executor.prepare(actionId, envelope.input, context);
     expect(prepared, JSON.stringify(prepared)).toMatchObject({
-      kind: 'settled', result: { ok: false, errorCode: 'credential_scope_denied' },
+      kind: 'settled', result: { ok: false, errorCode: 'requester_context_unavailable' },
     });
     await expect(executor.execute(actionId, envelope.input, context)).resolves.toMatchObject({
-      ok: false, errorCode: 'credential_scope_denied',
+      ok: false, errorCode: 'requester_context_unavailable',
     });
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(45) };
     const binding = { serverIdentityId: 'srv_home', accountId: 'requester',
@@ -280,28 +294,35 @@ describe('createCliApprovalsArtifactStore', () => {
     const execution = wireEnvelope.v === 2 ? openExternalActionResponseV2({
       envelope: received.response, binding, material, request: wireEnvelope,
     }) : received.response.v === 1 ? received.response.execution : null;
-    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
-      error: 'credential_scope_denied', requestId: envelope.requestId,
-      failureCause: { errorClass: 'Error', errorCode: 'credential_scope_denied' } });
+    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: false, errorCode: 'requester_context_unavailable',
+      error: 'requester_context_unavailable', requestId: envelope.requestId });
     if (!execution || execution.ok) throw new Error('Expected typed custody refusal');
     const cliFailure = normalizeActionExecuteResult(execution);
     if (cliFailure.ok) throw new Error('Expected CLI failure projection');
-    expect(projectCliActionFailure(cliFailure)).toMatchObject({ code: 'credential_scope_denied', requestId: envelope.requestId });
+    expect(projectCliActionFailure(cliFailure)).toMatchObject({ code: 'requester_context_unavailable', requestId: envelope.requestId });
     expect(finiteActionExitCode(cliFailure.errorCode)).toBe(1);
-    // Missing dispatch evidence stays absent; it does not turn a known refusal
-    // into uncertainty at the CLI projection. Native and persistence effects
-    // are asserted independently below.
-    expect(execution.effectAttempted).toBeUndefined();
-    expect(cliFailure.effectAttempted).toBeUndefined();
+    // The missing requester Account is known before any dispatch. Native and
+    // persistence effects are asserted independently below.
+    expect(execution.effectAttempted).toBe(false);
+    expect(cliFailure.effectAttempted).toBe(false);
     expect(deliveries).toEqual([]);
     expect(mockPost).not.toHaveBeenCalled();
+    // With the requester's own Account custody, the same computer files the Ask in that Account.
     const requesterCredentials = { token: tokenFor('requester'), encryption: null };
-    const requester = createStore(requesterCredentials, 'plain');
-    await expect(executorFor(requester, requesterCredentials).prepare(actionId, envelope.input, context)).resolves.toMatchObject({
+    const admitted = request.executionOriginV1.externalActionExecutionAuthorization!;
+    // Machine ingress carries this private custody outside the signed authorization's fields.
+    const carried = Object.defineProperty({ ...admitted }, 'requesterAccountProjection', { value: {
+      [requesterActionContext]: { authorization: admitted, credentials: requesterCredentials,
+        serverHttpBaseUrl: 'http://127.0.0.1:24599', isCurrent: async () => true },
+    } });
+    const filed = await executor.prepare(actionId, envelope.input, { ...context, externalActionExecutionAuthorization: carried });
+    expect(filed, JSON.stringify(filed)).toMatchObject({
       kind: 'settled', result: { ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } },
     });
     expect(deliveries).toEqual([]);
-    expect(mockPost).toHaveBeenCalledTimes(1);
+    const creates = mockPost.mock.calls.filter(([url]) => new URL(url).pathname === '/v1/artifacts');
+    expect(creates).toHaveLength(1);
+    expect(creates[0]![2]?.headers).toMatchObject({ Authorization: `Bearer ${requesterCredentials.token}` });
   });
   it('places a received Artifact through the real private row transport and refuses stale, cancelled and retired-Home writes', async () => {
     const credentials: StoredCredentials = { token: 'folder-account-token', encryption: null };
@@ -411,8 +432,12 @@ describe('createCliApprovalsArtifactStore', () => {
   });
   beforeEach(() => {
     fixtureArtifacts.clear();
+    sealingHome.currentness = undefined;
     mockGet.mockReset();
     mockPost.mockReset();
+    // The Home names itself to the credential that asks.
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } })));
     // Model the existing selected-body HTTP endpoint as well as legacy exact
     // reads. Domain admission, decryption and correspondence remain real.
     mockPost.mockImplementation(async (url: string, input: unknown) => {
@@ -420,9 +445,11 @@ describe('createCliApprovalsArtifactStore', () => {
       const request = ArtifactReadBatchInputV1Schema.parse(input);
       const items = await Promise.all(request.artifactIds.map(async artifactId => {
         const retained = fixtureArtifacts.get(artifactId);
-        const artifact = retained && typeof retained.body === 'string' ? retained
-          : (await mockGet(`http://127.0.0.1:24599/v1/artifacts/${encodeURIComponent(artifactId)}`)).data;
-        return batchFixtureItem(artifactId, artifact);
+        const response = retained && typeof retained.body === 'string' ? { data: retained }
+          : await mockGet(`http://127.0.0.1:24599/v1/artifacts/${encodeURIComponent(artifactId)}`);
+        // Nothing is stored under this identity yet.
+        if (response === undefined) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+        return batchFixtureItem(artifactId, response.data);
       }));
       return { status: 200, data: ArtifactReadBatchResponseV1Schema.parse({ items }) };
     });
@@ -441,15 +468,23 @@ describe('createCliApprovalsArtifactStore', () => {
 
   function createCredentials(): DataKeyCredentials {
     const machineKey = new Uint8Array(32).fill(7);
-    const publicKey = libsodiumPublicKeyFromSecretKey(machineKey);
-    return {
-      token: 'token-1',
-      encryption: {
-        type: 'dataKey',
-        publicKey,
-        machineKey,
-      },
-    };
+    const publicKey = x25519.getPublicKey(machineKey);
+    const credentials = { token: ACCOUNT_TOKEN, encryption: { type: 'dataKey' as const, publicKey, machineKey,
+      contentRoot: deriveAccountContentRootV2(machineKey) } };
+    let reply: Promise<unknown> | undefined;
+    sealingHome.currentness = () => (reply ??= createAccountSealCurrentnessFixture(credentials, HOME_ID));
+    return credentials;
+  }
+
+  /** The Home stores a create; its other writes and selected reads keep their own answers. */
+  function answerCreate(create: (body: any) => unknown) {
+    const others = mockPost.getMockImplementation()!;
+    mockPost.mockImplementation(async (url: string, body: unknown, config: unknown) =>
+      new URL(url).pathname === '/v1/artifacts' ? create(body) : others(url, body, config));
+  }
+
+  async function openDataKey(credentials: DataKeyCredentials, dataEncryptionKey: string) {
+    return (await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: 'artifact' }))!;
   }
 
   function createStore(
@@ -532,10 +567,7 @@ describe('createCliApprovalsArtifactStore', () => {
     expect(typeof createPayload?.body).toBe('string');
     expect(typeof createPayload?.dataEncryptionKey).toBe('string');
 
-    const dataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(createPayload.dataEncryptionKey),
-      recipientSecretKeyOrSeed: (credentials.encryption as any).machineKey,
-    });
+    const dataKey = await openDataKey(credentials, createPayload.dataEncryptionKey);
     expect(dataKey).not.toBeNull();
     expect(dataKey?.length).toBe(32);
 
@@ -601,16 +633,13 @@ describe('createCliApprovalsArtifactStore', () => {
       actionArgs: { sessionId: 's1', message: 'hello' },
     });
     let capturedCreateBody: any = null;
-    mockPost.mockImplementationOnce(async (_url: string, body: any) => {
+    answerCreate(body => {
       capturedCreateBody = body;
       return createdArtifactResponse(body, 'e2ee');
     });
 
     await store.approvalsCreate({ request, serverId: 'server-1' });
-    const dataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(capturedCreateBody.dataEncryptionKey),
-      recipientSecretKeyOrSeed: (credentials.encryption as any).machineKey,
-    });
+    const dataKey = await openDataKey(credentials, capturedCreateBody.dataEncryptionKey);
     const header = decryptWithDataKey(decodeBase64(capturedCreateBody.header), dataKey!);
     const body = decryptWithDataKey(decodeBase64(capturedCreateBody.body), dataKey!);
     expect(header).toMatchObject({
@@ -716,11 +745,12 @@ describe('createCliApprovalsArtifactStore', () => {
       actionArgs: { sessionId: 'session-1', title: 'Legacy' },
       decision: { kind: 'approve', decidedAtMs: 2 },
     });
+    const staleExecution = { executedAtMs: 3, ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
     const terminal = ApprovalRequestV1Schema.parse({
-      ...approved,
+      ...settleApprovalRequestReplayInputs(approved, staleExecution),
       status: 'failed',
       updatedAtMs: 3,
-      execution: { executedAtMs: 3, ok: false, errorCode: 'approval_stale', error: 'approval_stale' },
+      execution: staleExecution,
     });
     let createdPayload: EncryptedArtifactPayload | null = null;
     mockPost.mockImplementationOnce(async (_url: string, body: EncryptedArtifactPayload) => {
@@ -747,11 +777,12 @@ describe('createCliApprovalsArtifactStore', () => {
       .resolves.toEqual({ ok: true });
     expect(mockPost).toHaveBeenCalledOnce();
 
+    const disabledExecution = { executedAtMs: 3, ok: false as const, errorCode: 'action_disabled', error: 'action_disabled' };
     const nonStaleFailure = ApprovalRequestV1Schema.parse({
-      ...approved,
+      ...settleApprovalRequestReplayInputs(approved, disabledExecution),
       status: 'failed',
       updatedAtMs: 3,
-      execution: { executedAtMs: 3, ok: false, errorCode: 'action_disabled', error: 'action_disabled' },
+      execution: disabledExecution,
     });
     await expect(store.approvalsUpdate({ artifactId: created.artifactId, request: nonStaleFailure, serverId: null }))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_transition' });
@@ -803,7 +834,7 @@ describe('createCliApprovalsArtifactStore', () => {
       updatedAt: version,
     });
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption')
-      ? { mode: 'plain', updatedAt: 1 }
+      ? { mode: 'plain', updatedAt: 1 } : url.endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture()
       : new URL(url).pathname === '/v1/artifacts' ? [record(createdPayload.header, createdPayload.body, 1)]
         : record(createdPayload.header, createdPayload.body, 1) }));
     await expect(store.approvalsGet({ artifactId: created.artifactId, serverId: 'server-1' }))
@@ -898,7 +929,7 @@ describe('createCliApprovalsArtifactStore', () => {
     });
     const store = createStore({ token: 'token-only', encryption: null }, 'plain');
     let createdPayload: any = null;
-    mockPost.mockImplementationOnce(async (_url: string, body: any) => {
+    answerCreate(body => {
       createdPayload = body;
       return createdArtifactResponse(body, 'plain');
     });
@@ -914,9 +945,11 @@ describe('createCliApprovalsArtifactStore', () => {
   it.each(['plain', 'e2ee'] as const)('creates and favourites prompts through the real %s Artifact adapter', async (mode) => {
     const currentAccountKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9));
     const credentials = mode === 'plain' ? { token: 'token-only', encryption: null } : {
-      token: 'token-current-e2ee', encryption: { type: 'dataKey' as const,
-        publicKey: currentAccountKeyPair.publicKey, machineKey: currentAccountKeyPair.secretKey },
+      token: ACCOUNT_TOKEN, encryption: { type: 'dataKey' as const,
+        publicKey: currentAccountKeyPair.publicKey, machineKey: currentAccountKeyPair.secretKey,
+        contentRoot: deriveAccountContentRootV2(currentAccountKeyPair.secretKey) },
     };
+    if (mode === 'e2ee') sealingHome.currentness = () => createAccountSealCurrentnessFixture(credentials, HOME_ID);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     const store = createStore(credentials, mode);
@@ -965,7 +998,8 @@ describe('createCliApprovalsArtifactStore', () => {
       if (!body || typeof body !== 'object') throw new Error('Invalid Artifact write');
       expect(config.signal).toBe(signal);
       if (path === '/v1/artifacts') {
-        record = { ...body, headerVersion: 1, bodyVersion: 1, ownerAccountId: 'account-1', access: 'owner', encryptionMode: mode,
+        const { expectedOwnerContentPublicKeyFingerprint: _writeCheck, ...content } = body as Record<string, unknown>;
+        record = { ...content, headerVersion: 1, bodyVersion: 1, ownerAccountId: 'account-1', access: 'owner', encryptionMode: mode,
           seq: 1, createdAt: 1, updatedAt: 1 };
         return { status: 200, data: { id: Reflect.get(body, 'id'), headerVersion: 1, bodyVersion: 1 } };
       }
@@ -1030,7 +1064,7 @@ describe('createCliApprovalsArtifactStore', () => {
       policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Approve run',
     });
     let payload: any;
-    mockPost.mockImplementationOnce(async (_url: string, body: any) => { payload = body; return createdArtifactResponse(body, 'e2ee'); });
+    answerCreate(body => { payload = body; return createdArtifactResponse(body, 'e2ee'); });
     const created = await store.targetActionApprovalsCreate({ request });
     const serializedTransport = JSON.stringify(payload);
     expect(serializedTransport).not.toContain(request.qualifiedActionId);
@@ -1066,7 +1100,7 @@ describe('createCliApprovalsArtifactStore', () => {
     }, read: async () => disclosed.ok ? disclosed.result : null })).resolves.toEqual({ kind: 'unresolved', code: 'approval_unavailable' });
     expect(await executor.execute('approval.request.list', { status: 'open' }, { surface: 'cli' }))
       .toMatchObject({ ok: true, result: { items: [{ artifactId: created.artifactId, actionId: 'action.invoke', status: 'open' }] } });
-    const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(payload.dataEncryptionKey), recipientSecretKeyOrSeed: (credentials.encryption as any).machineKey });
+    const key = await openDataKey(credentials, payload.dataEncryptionKey);
     expect(decryptWithDataKey(decodeBase64(payload.header), key!)).toMatchObject({
       kind: 'target_action_approval.v1', qualifiedActionId: request.qualifiedActionId,
       subjectFingerprint: request.subjectFingerprint,
@@ -2002,10 +2036,7 @@ describe('createCliApprovalsArtifactStore', () => {
       expectedBodyVersion: 4,
     });
 
-    const dataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(createPayload.dataEncryptionKey),
-      recipientSecretKeyOrSeed: (credentials.encryption as any).machineKey,
-    });
+    const dataKey = await openDataKey(credentials, createPayload.dataEncryptionKey);
     expect(dataKey).not.toBeNull();
 
     const decryptedHeader = decryptWithDataKey(decodeBase64(capturedUpdateBody.header), dataKey!);
@@ -2050,24 +2081,22 @@ describe('createCliApprovalsArtifactStore', () => {
       ...open, status: 'approved', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 },
     });
     const executing = ApprovalRequestV2Schema.parse({ ...approved, status: 'executing', updatedAtMs: 3 });
+    const execution = { executedAtMs: 4, ok: true as const, result: { status: 'accepted', localId: 'local-1' } };
     const executed = ApprovalRequestV2Schema.parse({
-      ...approved,
+      ...settleApprovalRequestReplayInputs(executing, execution),
       status: 'executed',
       updatedAtMs: 4,
-      execution: { executedAtMs: 4, ok: true, result: { status: 'accepted', localId: 'local-1' } },
+      execution,
     });
 
     let createPayload: any = null;
-    mockPost.mockImplementationOnce(async (_url: string, body: any) => {
+    answerCreate(body => {
       createPayload = body;
       return createdArtifactResponse(body, 'e2ee');
     });
     const created = await store.approvalsCreate({ request: open, serverId: 'server-1' });
 
-    const dataKey = openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(createPayload.dataEncryptionKey),
-      recipientSecretKeyOrSeed: (credentials.encryption as any).machineKey,
-    });
+    const dataKey = await openDataKey(credentials, createPayload.dataEncryptionKey);
     const recordFor = (request: unknown, headerVersion: number, bodyVersion: number) => {
       const header = { ...(decryptWithDataKey(decodeBase64(createPayload.header), dataKey!) as any) };
       header.approvalStatus = (request as { status: string }).status;
