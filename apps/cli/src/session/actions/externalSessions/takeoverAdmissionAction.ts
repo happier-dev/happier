@@ -539,6 +539,10 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
             spawnResult,
           );
         }
+        if (admissionOutcome?.status === 'failed') {
+          // The spawn result is generic; the admission owner's code names the cause.
+          logExternalSessionsInternalError(`external_session.takeover_admission.outcome.${admissionOutcome.errorCode}`, new Error());
+        }
         cancelAdmissionWait();
         admissionStage = 'reconcile_runtime';
         const reconciled = await dependencies.reconcileRuntimeBindingFailure?.({

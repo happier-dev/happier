@@ -1817,6 +1817,7 @@ describe('external-session persisted takeover admission action', () => {
       tmpdir(),
       'happier-takeover-admission-precommit-rejection-',
     ));
+    const debugLog = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
     const release = vi.fn(async () => undefined);
     const admission = deferredAdmissionOutcome();
     const initial = admissionReadyRecord();
@@ -1907,6 +1908,9 @@ describe('external-session persisted takeover admission action', () => {
           error: { code: 'admission_failed', retryable: true },
         },
       });
+      expect(debugLog).toHaveBeenCalledWith('[externalSessions][internal_error]', expect.objectContaining({
+        context: 'external_session.takeover_admission.outcome.persisted_takeover_admission_storage_mode_conflict',
+      }));
       const recovered = await readExternalSessionOperationRecord(
         activeServerDir,
         initial.operationId,
@@ -1926,6 +1930,7 @@ describe('external-session persisted takeover admission action', () => {
       expect(isExternalSessionPersistedTakeoverAdmissionReady(recovered!))
         .toBe(true);
     } finally {
+      debugLog.mockRestore();
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });
