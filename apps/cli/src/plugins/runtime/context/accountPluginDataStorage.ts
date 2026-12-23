@@ -106,6 +106,7 @@ import { observeAccountChangeRows } from '@/api/observeAccountChanges';
 import {
     subscribePluginAccountCollectionWatchInvalidation,
     readPluginAccountAvailabilityChangeKey,
+    readPluginAccountCollectionChangeKey,
     readPluginAccountCollectionWatchInvalidations,
     readPluginAccountKvChangeKey,
     type PluginAccountCollectionWatchInvalidation,
@@ -1377,7 +1378,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 && claim.accountLifetimeToken === lifecycle.accountLifetimeToken
                 && isPluginError(claim.result) && (isTransientRefusal(claim.result)
                     || (trigger === 'mutation' && (claim.result.code === 'database_transaction_timeout'
-                        || (claim.result.code === 'collection_quota_incompatible' && claim.result.retryable))))) {
+                        || (claim.result.code === 'collection_quota_incompatible'
+                            && claim.storedRowsKey !== readPluginAccountCollectionChangeKey(scopeKey, lifecycle.pluginId)))))) {
                 writerClaimsByScope.delete(key);
                 claim = undefined;
             }
@@ -1443,6 +1445,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 }) };
                 claim = { manifest, occurrenceId: lifecycle.occurrenceId,
                     accountLifetimeToken: lifecycle.accountLifetimeToken, availabilityChangeKey, result,
+                    storedRowsKey: readPluginAccountCollectionChangeKey(scopeKey, lifecycle.pluginId),
                     ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}) };
                 writerClaimsByScope.set(key, claim);
             } else if (claim.result !== null && !isPluginError(claim.result)) {
@@ -1471,9 +1474,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             return () => {
                 if (!claim || currentWriterClaim() !== claim || !isPluginError(claim.result)
                     || claim.result.code !== 'collection_quota_incompatible') return;
-                // The committed delete changed the quota input of this exact claim.
-                // Keep the reason settled until the next real save consumes it.
-                claim.result = new PluginError({ ...claim.result.data, retryable: true });
+                // The committed delete changed the quota input of this exact claim, before its
+                // change notice arrives. Keep the reason settled until the next real save consumes it.
+                claim.storedRowsKey = null;
             };
         };
         const request = async (input: Readonly<{

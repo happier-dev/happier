@@ -14,7 +14,11 @@ export type AccountPluginWriterClaim = Readonly<{
     accountLifetimeToken: number;
     availabilityChangeKey: string;
     diagnosticClaimAttemptId?: string;
-}> & { result: PendingAccountPluginWriterClaim | PluginError | null };
+}> & {
+    result: PendingAccountPluginWriterClaim | PluginError | null;
+    /** The stored rows a quota refusal was decided on. Another key lets the next save claim again. */
+    storedRowsKey: string | null;
+};
 
 export type AccountPluginWriterClaims = Map<string, AccountPluginWriterClaim>;
 

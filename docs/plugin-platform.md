@@ -4314,8 +4314,10 @@ availability hints. Transient failures are retained across unchanged background
 publication and retry on real Collection demand or changed recovery inputs.
 Quota incompatibility settles the writer claim until those recovery inputs
 change. A newer compatible reader can delete a readable row from the active
-layout. After such a delete commits through the plugin, its next save can claim
-the new layout again and rebuild any retired stages. With the same inputs, a rolled-back database transaction waits for the
+layout. After such a delete commits through the plugin, or a change notice reports
+that the plugin's rows changed elsewhere (its own App page, another machine), the
+next save on this host can claim the new layout again and rebuild any retired
+stages. A save made only from the App page doesn't start that attempt. With the same inputs, a rolled-back database transaction waits for the
 next Collection write, which makes one new claim attempt using any retained
 staged rows. Reads and background publication leave the claim settled. The
 daemon records one warning per settled attempt with the plugin, affected
@@ -9560,6 +9562,12 @@ explicit Cloud access to its source. Publishing a saved database query requires 
 Verified revision and approval for its existing login. Publishing a cloud-hosted
 Product Analytics chart uses the chart's saved analytics operation with source consent.
 Views pinned to a Machine collector are unavailable for hosted enrollment.
+
+Visits and bounce rate use the Overview visit buckets, with bounce rate left
+unknown for a bucket without visits. Collector conversion uses the selected
+named funnel and the comparison bucket size. Hosted conversion uses the saved
+steps and bucket size from that same Product selection. The mounted Collector
+Views observe those reads through the existing daemon Action watch.
 
 On the 0.3 development path, saving an executable change to a Workbench query
 marks the exact predecessor in the same Account collection write as the new

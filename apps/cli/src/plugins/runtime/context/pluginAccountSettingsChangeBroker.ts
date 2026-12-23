@@ -510,6 +510,14 @@ export function readPluginAccountKvChangeKey(accountScopeKey: string, pluginId: 
     return `${state?.latestResetCursor ?? ''}\u0000${state?.latestKvCursors.get(pluginId) ?? ''}`;
 }
 
+/** The newest stored-row change of one plugin this host has heard of, from any writer. */
+export function readPluginAccountCollectionChangeKey(accountScopeKey: string, pluginId: string): string {
+    const state = collectionWatchStateByAccountScopeKey.get(accountScopeKey);
+    const cursors = [...(state?.latestInvalidations.values() ?? []), ...(state?.latestFullInvalidations.values() ?? [])]
+        .filter(change => change.pluginId === pluginId).map(change => change.changeCursor);
+    return `${state?.latestResetCursor ?? ''}\u0000${cursors.length === 0 ? '' : Math.max(...cursors)}`;
+}
+
 /** Parse only the strict Data Collection AccountChange arm for local wake-ups. */
 export function readPluginAccountCollectionWatchInvalidations(
     changes: readonly ChangeEntry[],

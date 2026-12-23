@@ -175,8 +175,8 @@ A few rules keep that claim predictable:
   The plugin's page shows the same reason. Writes that need the newer layout
   receive it, and so do reads of rows the newer schema can't accept yet. Going
   back to the earlier plugin version keeps every row usable. After a quota refusal,
-  a compatible newer plugin can delete rows it can already read. Its next save
-  tries the layout change again. Reloading the plugin or restarting the daemon
+  a compatible newer plugin can delete rows it can already read, also from its
+  own page. The next save on the daemon tries the layout change again. Reloading the plugin or restarting the daemon
   allows another attempt once it fits. After a
   database transaction timeout, the next write makes one attempt using any
   retained staged rows. Changes to the declaration, Account, or plugin

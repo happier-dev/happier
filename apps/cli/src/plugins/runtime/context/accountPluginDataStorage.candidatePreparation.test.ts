@@ -44,6 +44,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { logger } from '@/ui/logger';
 
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
+import { publishPluginAccountCollectionWatchInvalidation, retirePluginAccountCollectionWatchScope } from './pluginAccountSettingsChangeBroker';
 import { PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { loadPluginModule } from '../loadPluginModule';
@@ -833,9 +834,11 @@ describe('Account Data Collection candidate preparation', () => {
     });
 
     it.each([
-        { status: 409, data: { error: 'collection_quota_incompatible', dimension: 'maxAccountBytes', effectiveMaximum: 1024 } },
-        { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } },
-    ])('retains a final writer claim refusal ($data.error) while reading and publishing', async refusal => {
+        { deletedBy: 'plugin', refusal: { status: 409, data: { error: 'collection_quota_incompatible', dimension: 'maxAccountBytes', effectiveMaximum: 1024 } } },
+        // The plugin's own page and other machines delete at Home; this host only hears that the Collection changed.
+        { deletedBy: 'elsewhere', refusal: { status: 409, data: { error: 'collection_quota_incompatible', dimension: 'maxAccountBytes', effectiveMaximum: 1024 } } },
+        { deletedBy: 'plugin', refusal: { status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } } },
+    ])('retains a final writer claim refusal ($refusal.data.error) until rows deleted by $deletedBy allow a save', async ({ deletedBy, refusal }) => {
         const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         try {
             const manifest = PluginManifestV2Schema.parse({
@@ -952,10 +955,18 @@ describe('Account Data Collection candidate preparation', () => {
                 expect(finalClaims).toBe(1);
             }
             const claimsBeforeDelete = finalClaims;
-            await expect(collection.delete('task-other', { expectedRevision: 1 })).resolves.toEqual({
-                rowId: 'task-other', revision: 2, deleted: true,
-            });
-            expect(deleted).toBe(true);
+            if (deletedBy === 'elsewhere') {
+                await expect(save()).rejects.toMatchObject(cause);
+                expect(finalClaims).toBe(claimsBeforeDelete);
+                homeAcceptsClaim = true;
+                publishPluginAccountCollectionWatchInvalidation({ kind: 'collection', accountScopeKey: 'refused-writer-claim',
+                    pluginId, collectionId, contractDigest: sourceContract.contractDigest, rowIds: ['task-other'], changeCursor: 1 });
+            } else {
+                await expect(collection.delete('task-other', { expectedRevision: 1 })).resolves.toEqual({
+                    rowId: 'task-other', revision: 2, deleted: true,
+                });
+                expect(deleted).toBe(true);
+            }
             expect.soft(finalClaims).toBe(claimsBeforeDelete);
             for (let read = 0; read < 10; read += 1) {
                 await expect(collection.get('task-other')).resolves.toBeNull();
@@ -969,6 +980,7 @@ describe('Account Data Collection candidate preparation', () => {
             expect(preparations).toBe(expectedPreparations);
             expect(stageWrites).toBe(expectedPreparations);
         } finally {
+            retirePluginAccountCollectionWatchScope('refused-writer-claim');
             warning.mockRestore();
         }
     });
