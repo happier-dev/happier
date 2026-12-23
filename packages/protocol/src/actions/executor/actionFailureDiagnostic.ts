@@ -1,4 +1,4 @@
-import { core } from 'zod/mini';
+import { core } from '../../zodRuntimePolicy.js';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { redactBugReportSensitiveText } from '../../bugs/reports/redaction.js';
 

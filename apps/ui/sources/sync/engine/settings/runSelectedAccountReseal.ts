@@ -1,5 +1,5 @@
 import { AccountScopedResealCompletionResponseSchema, type AccountScopedResealCompletionRequest } from '@happier-dev/protocol/account/encryptionMode';
-import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { prepareAccountSettingsReseal } from '@happier-dev/protocol/account/settings/accountSettingsReseal';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { admitAccountWritePolicy, openAccountScopedPredecessorCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';

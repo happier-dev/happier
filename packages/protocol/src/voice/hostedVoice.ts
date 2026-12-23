@@ -1,4 +1,4 @@
-import { z } from "zod/mini";
+import { z } from "../zodRuntimePolicy.js";
 
 export const happierVoicePersonas = {
     clara: { displayName: "Clara", description: "Clear and steady" },

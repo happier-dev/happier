@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../listing/query.js';
 import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';

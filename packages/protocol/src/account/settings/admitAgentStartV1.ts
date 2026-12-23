@@ -1,4 +1,6 @@
 import { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
+import type { AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
+export { AgentStartSessionCallerV1Schema, type AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
 export { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -16,8 +18,6 @@ import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.j
 import { readSessionStartTargetChoiceV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { MachineReachV1Schema, readMachineReachDenialDetailsV1, type MachineReachV1, type SessionAgentSpawnPolicyV1, type SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
-import { SessionIdSchema } from '../../sessions/idsV1.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
 
 /** Private field check; admitAgentStartV1 is the single public admission owner. */
@@ -112,14 +112,6 @@ export type AgentStartRequestV1 =
   | Readonly<{ kind: 'trigger_write'; permissionCeiling: AgentPermissionIntentV1; scope: 'session' | 'workflow'; targetSessionId?: string; leaves: readonly MaterializedWorkflowLeafV1[] }>
   // Role writes consume subtree scope only; drives also supply resolved placement.
   | Readonly<{ kind: 'session_target'; targetSessionId: string; targetMachineId?: AgentStartFactsV1['machineId'] }>;
-
-export const AgentStartSessionCallerV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('session'),
-  sessionId: asProtocolZod(SessionIdSchema),
-  starterDepth: z.number().check(z.int(), z.nonnegative(), z.int()),
-  turnDepth: z.number().check(z.int(), z.nonnegative(), z.int()),
-}));
-export type AgentStartSessionCallerV1 = Readonly<z.infer<typeof AgentStartSessionCallerV1Schema>>;
 
 export type AgentStartCallerV1 =
   | AgentStartSessionCallerV1

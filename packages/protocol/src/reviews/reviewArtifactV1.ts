@@ -15,7 +15,7 @@ import {
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
-import { ExternalActionTargetV1Schema } from '../actions/externalActionApi.js';
+import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';

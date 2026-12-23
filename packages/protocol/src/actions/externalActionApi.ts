@@ -109,6 +109,8 @@ import { ActionOperationListActionInputV1Schema, ActionOperationGetActionInputV1
 import { AccountEncryptionModeSchema, type AccountEncryptionMode } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { readDeferredDeclarationDescriptor } from '../plugins/contributions/deferredDeclarationFields.js';
 import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
+export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
 import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
@@ -116,7 +118,7 @@ import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionI
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineInstallationBindingV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
-import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionFamily.js';
+import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
 import type { ExternalActionRequesterAccountContextPurposeV1, InstallationKeyPinV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ProjectTrustContentV1, ProjectTrustValueV1, ProjectWorkflowTrustContentV1, ProjectWorkflowTrustValueV1, QualifiedProjectTrustProjectV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
@@ -672,8 +674,6 @@ export function serializeExternalActionResponseEnvelopeV1(value: unknown): Reado
   };
 }
 
-const ExternalActionTargetIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(256), z.refine((value) => value.trim() === value, 'target id must not have outer whitespace')));
-
 /**
  * Closed Account-server bootstrap projection used only to select an exact
  * Machine for a subsequent external Action request.
@@ -725,32 +725,6 @@ export const ExternalActionMachineBootstrapListV1Schema = lazyZodSchema(() => z.
 export type ExternalActionMachineBootstrapListV1 = z.infer<
   typeof ExternalActionMachineBootstrapListV1Schema
 >;
-
-/**
- * Target selection is transport metadata only. It never becomes Action input,
- * caller provenance, approval state, or a contributor-generation assertion.
- */
-export const ExternalActionTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    kind: z.literal('machine'),
-    machineId: ExternalActionTargetIdV1Schema,
-    /** Optional machine-local project target, cryptographically bound as transport metadata. */
-    project: z.optional(WorkflowProjectTargetV1Schema),
-  }).check(z.superRefine((value, context) => {
-    if (value.project && value.project.machineId !== value.machineId) {
-      context.addIssue({
-        code: "custom",
-        path: ['project', 'machineId'],
-        message: 'project target must match machineId',
-      });
-    }
-  })),
-  z.strictObject({
-    kind: z.literal('session'),
-    sessionId: ExternalActionTargetIdV1Schema,
-  }),
-]));
-export type ExternalActionTargetV1 = z.infer<typeof ExternalActionTargetV1Schema>;
 
 /** One strict equality owner for cryptographically bound external Action targets. */
 export function externalActionTargetsEqualV1(

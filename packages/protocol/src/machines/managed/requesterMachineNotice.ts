@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { ACCOUNT_JSON_KV_PREFIXES } from '../../account/accountJsonKv.js';
 

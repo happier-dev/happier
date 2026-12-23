@@ -1,4 +1,4 @@
-import type { core } from 'zod/mini';
+import type { core } from '../../zodRuntimePolicy.js';
 import { readRecord, hasOwn, isRecord } from '../../inputs/inputRecords.js';
 import { ActionOperationAcceptedResultSchema, readActionAutomationNoticesV1, withActionAutomationNoticesV1,
   projectActionExecuteFailure } from '../actionExecutionResult.js';

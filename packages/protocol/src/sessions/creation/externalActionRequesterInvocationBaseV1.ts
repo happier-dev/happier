@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
+import { AgentStartSessionCallerV1Schema } from '../../account/settings/agentStartSessionCallerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkflowRunStartedByV1Schema } from '../../workflows/workflowRunStateV1.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
