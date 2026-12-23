@@ -9271,7 +9271,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             signInAgainTitle: ({ name }: { name: string }) => `重新登入以使用 ${name}`,
             signInAgainDescription: '此裝置已登出此 Home，因此無法在此載入它的工作階段和機器。',
             accountModeDowngradeUnverifiedTitle: '此帳號在此 Home 上未加密',
-            accountModeDowngradeUnverifiedDescription: '此裝置仍保留該帳號的加密金鑰。如果這符合你的預期，請繼續：金鑰會保留在此裝置上，用於以前的加密歷史。如果你認為該帳號應已加密，請就此停止。',
+            accountModeDowngradeUnverifiedDescription: '此裝置仍保留該帳號的加密金鑰。如果這符合你的預期，請繼續：以前的提示詞、技能和待辦事項將可在此 Home 上讀取，金鑰會保留在此裝置上，用於以前的加密歷史。如果你認為該帳號應已加密，請就此停止。',
             unavailableTitle: ({ name }: { name: string }) => `無法連線到 ${name}`,
             unavailableDescription: '此 Home 沒有回應。請確認它正在執行，且可從此裝置連線。',
             connectionDetails: '連線詳細資料',

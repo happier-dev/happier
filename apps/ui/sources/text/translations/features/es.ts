@@ -3062,7 +3062,7 @@ const es: Copy = {
     forgetEncryptionKeyComplete: 'Se olvidó la clave anterior en este dispositivo.',
     forgetEncryptionKeyFailed: 'No se pudo olvidar la clave. Vuelve a conectarte e inténtalo de nuevo; primero hay que listar el historial cifrado.',
     keepEncryptionKeyTitle: 'Cambiado a sin cifrar en otro dispositivo',
-    keepEncryptionKeyDescription: 'Conserva las claves de este dispositivo para tu historial cifrado anterior y continúa sin cifrar. Si nadie en tu cuenta hizo este cambio, no continúes.',
+    keepEncryptionKeyDescription: 'Conserva las claves de este dispositivo para tu historial cifrado anterior y continúa sin cifrar. Los prompts, las habilidades y las tareas anteriores se podrán leer en este Home. Si nadie en tu cuenta hizo este cambio, no continúes.',
     keepEncryptionKeyAction: 'Conservar claves y continuar',
     keepEncryptionKeyFailed: 'No se pudo actualizar este dispositivo. Inténtalo de nuevo.',
     rotateRecoveryKey: "Reemplazar clave",

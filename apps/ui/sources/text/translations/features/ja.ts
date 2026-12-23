@@ -3125,7 +3125,7 @@ const ja: Copy = {
     forgetEncryptionKeyComplete: 'この端末から古い鍵を削除しました。',
     forgetEncryptionKeyFailed: '鍵を削除できませんでした。再接続してやり直してください。先に暗号化された履歴の一覧を取得する必要があります。',
     keepEncryptionKeyTitle: '別のデバイスで暗号化なしに切り替えられました',
-    keepEncryptionKeyDescription: '以前の暗号化された履歴のためにこのデバイスの鍵を保持し、暗号化なしで続行します。アカウントの誰もこの変更を行っていない場合は、続行しないでください。',
+    keepEncryptionKeyDescription: '以前の暗号化された履歴のためにこのデバイスの鍵を保持し、暗号化なしで続行します。以前のプロンプト、スキル、ToDo がこの Home で読めるようになります。アカウントの誰もこの変更を行っていない場合は、続行しないでください。',
     keepEncryptionKeyAction: '鍵を保持して続行',
     keepEncryptionKeyFailed: 'このデバイスを更新できませんでした。もう一度お試しください。',
     rotateRecoveryKey: "キーを置き換える",

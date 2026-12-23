@@ -82,6 +82,7 @@ import {
     areCredentialsEqual,
     isLegacyAuthCredentials,
     isTokenOnlyAuthCredentials,
+    readAccountE2eeCustody,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
@@ -12376,6 +12377,22 @@ class Sync {
         fireAndForget(job, { tag: 'Sync.selectedAccountReseal' });
     }
 
+    /** The Home names released encrypted content once, when the App opens a Plain Account. */
+    private startReleasedContentConversion(target: SyncServerTarget, credentials: AuthCredentials, isCurrent: () => boolean): void {
+        const scope = this.pendingSettingsScope;
+        if (!scope || readAccountE2eeCustody(credentials) !== 'historical' || this.embedSessionScope || isEmbedWindowContext()) return;
+        fireAndForget(whenLaunchUsable().then(async () => {
+            if (!isCurrent()) return;
+            const { convertReleasedEncryptedContent } = await import('@/sync/ops/account/convertReleasedEncryptedContent');
+            const converted = await convertReleasedEncryptedContent({ credentials,
+                request: this.createAppliedTransportRequest(target), scope: { scope, isCurrent } });
+            if (!converted || !isCurrent()) return;
+            this.selectArtifactRefresh();
+            this.artifactsSync.invalidate();
+            this.todosSync.invalidate();
+        }), { tag: 'Sync.releasedContentConversion' });
+    }
+
     /** One background entry for a live change and for requests that were waiting when the App opened. */
     private startMachineContentRootDelivery(
         target: SyncServerTarget, request: Readonly<{ accountId: string; machineIds: readonly string[]; isCurrent: () => boolean }>,
@@ -12430,6 +12447,7 @@ class Sync {
                         accountId: profile.id, machineIds: profile.pendingMachineContentRootIds, isCurrent: shouldContinue,
                     });
                 }
+                if (profile.repairCandidates?.releasedContent) this.startReleasedContentConversion(target, credentials, shouldContinue);
                 this.wakeSelectedAccountReseal(profile);
                 if (profileScope) {
                     storage.getState().applyProfileForScope(profileScope, profile);

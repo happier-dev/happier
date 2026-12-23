@@ -3167,7 +3167,7 @@ const ca: Copy = {
     forgetEncryptionKeyComplete: 'La clau antiga s’ha oblidat en aquest dispositiu.',
     forgetEncryptionKeyFailed: 'No s’ha pogut oblidar la clau. Torna a connectar i prova-ho de nou; primer cal llistar l’historial xifrat.',
     keepEncryptionKeyTitle: 'Canviat a sense xifratge en un altre dispositiu',
-    keepEncryptionKeyDescription: 'Conserva les claus d\'aquest dispositiu per al teu historial xifrat anterior i continua sense xifratge. Si ningú del teu compte ha fet aquest canvi, no continuïs.',
+    keepEncryptionKeyDescription: 'Conserva les claus d\'aquest dispositiu per al teu historial xifrat anterior i continua sense xifratge. Els prompts, les habilitats i les tasques anteriors es podran llegir en aquest Home. Si ningú del teu compte ha fet aquest canvi, no continuïs.',
     keepEncryptionKeyAction: 'Conserva les claus i continua',
     keepEncryptionKeyFailed: 'No s\'ha pogut actualitzar aquest dispositiu. Torna-ho a provar.',
     rotateRecoveryKey: "Substitueix la clau",

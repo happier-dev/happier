@@ -1,9 +1,12 @@
-import { type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective } from '@happier-dev/protocol/account/encryptionMigrate';
+import { type AccountReleasedContentConversionRequestV1, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from "privacy-kit";
 
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { readAccountScopedTargetWritesRejectionInTx, type AccountScopedWrite } from '@/app/encryption/accountScopedWritePolicy';
 import { readTaskAccountEncryptionMigrationRowsInTx, validateTaskAccountEncryptionMigrationKeysInTx,
     applyTaskAccountEncryptionMigrationKeysInTx, matchTaskAccountEncryptionMigrationKeysInTx,
@@ -181,6 +184,32 @@ export async function matchAccountJsonKvEncryptionMigrationPostStateInTx(
     }
     const managedTasks = new Set(rows.flatMap(row => row.task?.hasDiscussion ? [row.task.id] : []));
     return { status: "matched", ...(managedTasks.size ? { managedTasks } : {}) };
+}
+
+export function isReleasedEncryptedAccountJsonKv(row: Readonly<{ key: string; value: Uint8Array | null }> | null): boolean {
+    if (!row?.value) return false;
+    const stored = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value });
+    return stored.domain !== 'generic' && stored.representation === 'legacy_encrypted';
+}
+
+/** Store the owner's opened copies of released encrypted rows in the Plain form. A row that has moved on stays as it is. */
+export async function convertReleasedAccountJsonKvToPlainInTx(tx: Tx, accountId: string,
+    items: AccountReleasedContentConversionRequestV1['todos']): Promise<'applied' | 'account_not_plain'> {
+    await acquireAccountChangePublicationLocksInTx(tx, [accountId], { includeSingleAccount: true });
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
+    if (fence.status !== 'ready' || fence.account.currentness.encryptionMode !== 'plain') return 'account_not_plain';
+    const pending = new Map<string, number>();
+    for (const keys of portableQueryChunks({ values: items.map(item => item.key), bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...keys] } }, select: { key: true, version: true, value: true } });
+        for (const row of rows) if (isReleasedEncryptedAccountJsonKv(row)) pending.set(row.key, row.version);
+    }
+    const mutations = items.filter(item => pending.get(item.key) === item.expectedVersion
+        && classifyModeMatchingValue(item.key, privacyKit.decodeBase64(item.value), 'plain') !== null)
+        .map(item => ({ key: item.key, version: item.expectedVersion, value: item.value }));
+    if (mutations.length > 0 && !(await kvMutateAccountJsonKvEncryptionTransitionInTx(tx, { uid: accountId }, mutations, 'e2ee', 'plain')).success) {
+        throw new AccountJsonKvEncryptionMigrationConflictError();
+    }
+    return 'applied';
 }
 
 export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{

@@ -213,6 +213,8 @@ const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
   machinePresets: z.boolean(),
   teamLabels: z.boolean(),
   sessionMetadataUpgrades: z.optional(z.boolean()),
+  /** A Plain Account still holds content 0.2 stored under the Account key. */
+  releasedContent: z.optional(z.boolean()),
 }));
 export type AccountEnvelopeRepairCandidatesV1 = z.infer<typeof AccountEnvelopeRepairCandidatesV1Schema>;
 

@@ -4,7 +4,7 @@ import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/account
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema } from '@happier-dev/protocol/account/encryptionMigrate';
-import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountReleasedContentConversionRequestV1Schema, AccountReleasedContentConversionResponseV1Schema, AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncryptionMigration';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import { readDiscussionAccountEncryptionInventoryInTx, migrateDiscussionAccountEncryptionInTx,
@@ -75,6 +75,7 @@ import {
     ArtifactAccountEncryptionMigrationConflictError,
     ArtifactAccountEncryptionMigrationQuotaExceededError,
     matchArtifactAccountEncryptionMigrationPostStateInTx,
+    convertReleasedArtifactsToPlainInTx,
     migrateArtifactAccountEncryptionInTx,
 } from "@/app/artifacts/artifactWriteService";
 import { prepareArtifactAccountEncryptionConversionBlobs } from '@/app/artifacts/artifactEncryptionConversionBlobService';
@@ -84,6 +85,7 @@ import { cleanupRejectedDiscussionAttachmentUploads } from '@/app/discussions/at
 import {
     matchAccountJsonKvEncryptionMigrationPostStateInTx,
     AccountJsonKvEncryptionMigrationConflictError,
+    convertReleasedAccountJsonKvToPlainInTx,
     migrateAccountJsonKvEncryptionInTx,
 } from "@/app/kv/migrateAccountJsonKvEncryptionInTx";
 import {
@@ -584,6 +586,22 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { response: { 200: AccountEncryptionMigrateTodosInventoryResponseSchema, 403: PresentUserRequiredResponseSchema } },
     }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTaskAccountEncryptionInventoryInTx(tx, request.userId))));
+    app.post('/v1/account/encryption/released-content', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { body: AccountReleasedContentConversionRequestV1Schema, response: { 200: AccountReleasedContentConversionResponseV1Schema,
+            403: PresentUserRequiredResponseSchema,
+            409: z.strictObject({ error: z.literal('account_not_plain') }) } },
+    }, async (request, reply) => {
+        const { artifacts, todos } = request.body;
+        for (const convert of [
+            (tx: Tx) => convertReleasedArtifactsToPlainInTx(tx, request.userId, artifacts),
+            (tx: Tx) => convertReleasedAccountJsonKvToPlainInTx(tx, request.userId, todos),
+        ]) {
+            const outcome = await inTx(convert);
+            if (outcome !== 'applied') return reply.code(409).send({ error: outcome });
+        }
+        return reply.send({ success: true });
+    });
     app.get('/v1/account/encryption/migrate/settings-history/inventory', {
         preHandler: [app.authenticate, requirePresentUser],
         schema: {

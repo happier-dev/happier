@@ -3091,7 +3091,7 @@ const zhHant: Copy = {
     forgetEncryptionKeyComplete: '已在此裝置上忘記舊金鑰。',
     forgetEncryptionKeyFailed: '無法忘記金鑰。請重新連線後重試；必須先列出加密歷史。',
     keepEncryptionKeyTitle: '已在另一台裝置上切換為不加密',
-    keepEncryptionKeyDescription: '保留此裝置上的金鑰以存取先前的加密歷史，並以不加密方式繼續。如果你的帳戶中沒有人做過此變更，請不要繼續。',
+    keepEncryptionKeyDescription: '保留此裝置上的金鑰以存取先前的加密歷史，並以不加密方式繼續。以前的提示詞、技能和待辦事項將可在此 Home 上讀取。如果你的帳戶中沒有人做過此變更，請不要繼續。',
     keepEncryptionKeyAction: '保留金鑰並繼續',
     keepEncryptionKeyFailed: '無法更新此裝置。請再試一次。',
     rotateRecoveryKey: "更換金鑰",

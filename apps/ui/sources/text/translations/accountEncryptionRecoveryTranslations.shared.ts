@@ -31,7 +31,7 @@ export const en = {
     forgetEncryptionKeyComplete: 'The old encryption key was forgotten on this device.',
     forgetEncryptionKeyFailed: 'Could not forget the key. Reconnect and try again; encrypted history must be listed before the key can be forgotten.',
     keepEncryptionKeyTitle: 'Switched to unencrypted on another device',
-    keepEncryptionKeyDescription: 'Keep this device\'s keys for your older encrypted history and continue unencrypted. If no one on your account made this change, don\'t continue.',
+    keepEncryptionKeyDescription: 'Keep this device\'s keys for your older encrypted history and continue unencrypted. Older prompts, Skills and to-dos become readable on this Home. If no one on your account made this change, don\'t continue.',
     keepEncryptionKeyAction: 'Keep keys and continue',
     keepEncryptionKeyFailed: 'Could not update this device. Try again.',
     rotateRecoveryKey: "Replace key",

@@ -3180,7 +3180,7 @@ const de: Copy = {
     forgetEncryptionKeyComplete: 'Der alte Schlüssel wurde auf diesem Gerät vergessen.',
     forgetEncryptionKeyFailed: 'Der Schlüssel konnte nicht vergessen werden. Verbinde dich erneut und versuche es noch einmal. Der verschlüsselte Verlauf muss zuerst aufgelistet werden.',
     keepEncryptionKeyTitle: 'Auf einem anderen Gerät auf unverschlüsselt umgestellt',
-    keepEncryptionKeyDescription: 'Behalte die Schlüssel dieses Geräts für deinen älteren verschlüsselten Verlauf und fahre unverschlüsselt fort. Wenn niemand in deinem Konto diese Änderung vorgenommen hat, fahre nicht fort.',
+    keepEncryptionKeyDescription: 'Behalte die Schlüssel dieses Geräts für deinen älteren verschlüsselten Verlauf und fahre unverschlüsselt fort. Ältere Prompts, Skills und To-dos werden auf diesem Home lesbar. Wenn niemand in deinem Konto diese Änderung vorgenommen hat, fahre nicht fort.',
     keepEncryptionKeyAction: 'Schlüssel behalten und fortfahren',
     keepEncryptionKeyFailed: 'Dieses Gerät konnte nicht aktualisiert werden. Versuche es erneut.',
     rotateRecoveryKey: "Schlüssel ersetzen",

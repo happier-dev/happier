@@ -3204,7 +3204,7 @@ const fr: Copy = {
     forgetEncryptionKeyComplete: 'L’ancienne clé a été oubliée sur cet appareil.',
     forgetEncryptionKeyFailed: 'Impossible d’oublier la clé. Reconnecte-toi et réessaie ; l’historique chiffré doit d’abord être listé.',
     keepEncryptionKeyTitle: 'Passé en non chiffré sur un autre appareil',
-    keepEncryptionKeyDescription: 'Conservez les clés de cet appareil pour votre ancien historique chiffré et continuez sans chiffrement. Si personne sur votre compte n\'a fait ce changement, ne continuez pas.',
+    keepEncryptionKeyDescription: 'Conservez les clés de cet appareil pour votre ancien historique chiffré et continuez sans chiffrement. Les anciens prompts, compétences et tâches deviennent lisibles sur ce Home. Si personne sur votre compte n\'a fait ce changement, ne continuez pas.',
     keepEncryptionKeyAction: 'Conserver les clés et continuer',
     keepEncryptionKeyFailed: 'Impossible de mettre à jour cet appareil. Réessayez.',
     rotateRecoveryKey: "Remplacer la clé",

@@ -190,7 +190,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
                 ...(recoveryHomeId ? { usage: 'fresh-authority' as const, includeIdentity: true as const } : {}),
             });
-            if (mode === 'plain' && !input.createAccount) {
+            if (mode === 'plain') {
                 // This device holds nothing of the Account to compare with, but a typed key is a reason to ask.
                 // Active keys are asked about where the sign-in is saved; historical keys were already answered.
                 const held = await TokenStorage.getCredentialsForServerUrl(home, { serverId: persistenceTarget.serverId });

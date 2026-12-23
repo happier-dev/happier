@@ -3161,7 +3161,7 @@ const pt: Copy = {
     forgetEncryptionKeyComplete: 'A chave antiga foi esquecida neste dispositivo.',
     forgetEncryptionKeyFailed: 'Não foi possível esquecer a chave. Reconecte e tente novamente; o histórico criptografado precisa ser listado primeiro.',
     keepEncryptionKeyTitle: 'Alterado para não criptografado em outro dispositivo',
-    keepEncryptionKeyDescription: 'Mantenha as chaves deste dispositivo para o seu histórico criptografado anterior e continue sem criptografia. Se ninguém na sua conta fez esta alteração, não continue.',
+    keepEncryptionKeyDescription: 'Mantenha as chaves deste dispositivo para o seu histórico criptografado anterior e continue sem criptografia. Os prompts, as habilidades e as tarefas anteriores ficam legíveis neste Home. Se ninguém na sua conta fez esta alteração, não continue.',
     keepEncryptionKeyAction: 'Manter chaves e continuar',
     keepEncryptionKeyFailed: 'Não foi possível atualizar este dispositivo. Tente novamente.',
     rotateRecoveryKey: "Substituir chave",

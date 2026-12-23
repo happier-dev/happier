@@ -3070,7 +3070,7 @@ const zhHans: Copy = {
     forgetEncryptionKeyComplete: '已在此设备上忘记旧密钥。',
     forgetEncryptionKeyFailed: '无法忘记密钥。请重新连接后重试；必须先列出加密历史。',
     keepEncryptionKeyTitle: '已在另一台设备上切换为不加密',
-    keepEncryptionKeyDescription: '保留此设备上的密钥以访问之前的加密历史，并以不加密方式继续。如果你的账户中没有人做过此更改，请不要继续。',
+    keepEncryptionKeyDescription: '保留此设备上的密钥以访问之前的加密历史，并以不加密方式继续。以前的提示词、技能和待办事项将可在此 Home 上读取。如果你的账户中没有人做过此更改，请不要继续。',
     keepEncryptionKeyAction: '保留密钥并继续',
     keepEncryptionKeyFailed: '无法更新此设备。请重试。',
     rotateRecoveryKey: "更换密钥",

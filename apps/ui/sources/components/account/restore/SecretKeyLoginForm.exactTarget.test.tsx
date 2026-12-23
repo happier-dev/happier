@@ -513,11 +513,17 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toEqual(previous);
     expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('A'.repeat(43));
 
-    await screen.pressByTestIdAsync('restore-manual-create-account');
-    await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
+    // The typed key becomes an earlier key only after the person accepts an unencrypted Account.
+    const answer = createDeferred<boolean>();
+    modal.confirm.mockImplementation(() => answer.promise);
+    let creation!: Promise<unknown>;
+    act(() => { creation = screen!.findByTestId('restore-manual-create-account')!.props.onPress(); });
+    await act(async () => { await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1)); });
     expect(provisioned).toHaveLength(1);
-    // A new Account has nothing that was ever encrypted.
-    expect(modal.confirm).not.toHaveBeenCalled();
+    expect(onAuthenticated).not.toHaveBeenCalled();
+    expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toEqual(previous);
+    await act(async () => { answer.resolve(true); await creation; });
+    await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith({ token: fixture.token, secret: 'A'.repeat(43), custody: 'historical' }));
 });
 
 it.each([

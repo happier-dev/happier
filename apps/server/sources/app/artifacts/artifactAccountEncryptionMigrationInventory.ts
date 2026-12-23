@@ -3,58 +3,85 @@ import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncr
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
-import { artifactClassificationFromRelations } from './artifactClassification';
-import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountEncryptionMigrationRowsInTx } from './artifactWriteService';
+import { artifactClassificationFromRelations, artifactVisibleWhere } from './artifactClassification';
+import { projectArtifactAccountEncryptionMigrationAudience, readArtifactAccountEncryptionMigrationRowsInTx,
+    type ArtifactAccountEncryptionMigrationRow } from './artifactWriteService';
+import { isReleasedEncryptedAccountJsonKv } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
+
+const releasedEncryptedArtifactWhere = {
+    ...artifactVisibleWhere, dataEncryptionKey: { not: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) },
+};
+
+/** What 0.2 stored under the Account key whatever the Account mode: Artifacts, and the To-dos written with their index. */
+export async function hasReleasedEncryptedContentInTx(tx: Tx, accountId: string): Promise<boolean> {
+    const index = await tx.userKVStore.findUnique({ where: { accountId_key: { accountId, key: 'todo.index' } }, select: { key: true, value: true } });
+    return isReleasedEncryptedAccountJsonKv(index)
+        || await tx.artifact.findFirst({ where: { accountId, ...releasedEncryptedArtifactWhere }, select: { id: true } }) !== null;
+}
 
 /** The transition census also owns pagination; ordinary Artifact readers remain unchanged. */
 export async function readArtifactAccountEncryptionMigrationInventoryInTx(params: Readonly<{
     tx: Tx; accountId: string; afterId?: string; limit: number;
+    /** Only what 0.2 left encrypted in a Plain Account. A row that isn't intact is left out. */
+    released?: true;
 }>): Promise<ArtifactAccountEncryptionMigrationInventoryV1 | null> {
     const account = await params.tx.account.findUnique({ where: { id: params.accountId }, select: { encryptionMode: true } });
     const mode = account && resolveEffectiveAccountEncryptionModeFromAccountRow(account);
     if (!mode || mode.status !== 'ready') return null;
-    const census = await readArtifactAccountEncryptionMigrationRowsInTx(params.tx, params.accountId, { afterId: params.afterId, take: params.limit + 1 });
+    if (params.released && mode.mode !== 'plain') return { ownerAccountId: params.accountId, encryptionMode: 'e2ee', items: [], nextCursor: null };
+    const contentMode = params.released ? 'e2ee' : mode.mode;
+    const census = await readArtifactAccountEncryptionMigrationRowsInTx(params.tx, params.accountId,
+        { afterId: params.afterId, take: params.limit + 1 }, params.released ? releasedEncryptedArtifactWhere : undefined);
+    const page = census.slice(0, params.limit);
     const items: ArtifactAccountEncryptionMigrationInventoryV1['items'] = [];
-    for (const row of census.slice(0, params.limit)) {
-        const classification = artifactClassificationFromRelations(row, params.accountId);
-        if (classification.kind === 'invalid') return null;
-        const content = { accountId: params.accountId, artifactId: row.id, mode: mode.mode, dataEncryptionKey: row.dataEncryptionKey };
-        const opened = openArtifactStoredContentPair({ ...content, header: row.header, body: row.body });
-        if (!opened) return null;
-        const provenance = row.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: row.bodyVersion,
-            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance }) : null;
-        if (row.provenance && !provenance) return null;
-        if (!artifactStoredProvenanceMatchesAccountMode({ mode: mode.mode, artifactId: row.id, bodyVersion: row.bodyVersion,
-            provenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return null;
-        const revisions: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['revisions'] = [];
-        const envelopes = [{ ...opened, dataEncryptionKey: row.dataEncryptionKey }];
-        for (const revision of row.revisions) {
-            const body = openArtifactStoredContentBytes({ ...content, field: 'body', content: revision.body });
-            if (!body) return null;
-            const privateMetadata = revision.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: revision.bodyVersion,
-                provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-            if (revision.provenance && !privateMetadata) return null;
-            revisions.push({ bodyVersion: revision.bodyVersion, body: Buffer.from(body).toString('base64'),
-                provenance: privateMetadata ? privacyKit.encodeBase64(privateMetadata) : null });
-            envelopes.push({ header: opened.header, body, dataEncryptionKey: row.dataEncryptionKey });
-        }
-        const ownership: ArtifactAccountEncryptionMigrationOwnershipV1 | null = classification.kind === 'ordinary'
-            ? { kind: 'ordinary' }
-            : await qualifyPluginArtifactAccountEncryptionMigrationInTx({ tx: params.tx, accountId: params.accountId,
-                artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
-        if (!ownership) return null;
-        items.push({ id: row.id, ownership, publicAudience: projectArtifactAccountEncryptionMigrationAudience(row),
-            ...({ dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) }),
-            header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
-            body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,
-            dataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'), revisions,
-            provenance: provenance ? privacyKit.encodeBase64(provenance) : null,
-            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ? privacyKit.encodeBase64(new Uint8Array(row.provenanceDataEncryptionKey)) : null,
-            ...(row.reviewGraph ? { reviewGraph: row.reviewGraph } : {}),
-            ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: row.actionTriggerDefinitions } : {}) });
+    for (const row of page) {
+        const item = await projectArtifactAccountEncryptionMigrationRowInTx(params.tx, params.accountId, contentMode, row);
+        if (item) items.push(item);
+        else if (!params.released) return null;
     }
-    return { ownerAccountId: params.accountId, encryptionMode: mode.mode, items,
-        nextCursor: census.length > params.limit ? items.at(-1)!.id : null };
+    return { ownerAccountId: params.accountId, encryptionMode: contentMode, items,
+        nextCursor: census.length > params.limit ? page.at(-1)!.id : null };
+}
+
+async function projectArtifactAccountEncryptionMigrationRowInTx(tx: Tx, accountId: string, mode: 'plain' | 'e2ee',
+    row: ArtifactAccountEncryptionMigrationRow): Promise<ArtifactAccountEncryptionMigrationInventoryV1['items'][number] | null> {
+    const classification = artifactClassificationFromRelations(row, accountId);
+    if (classification.kind === 'invalid') return null;
+    const content = { accountId, artifactId: row.id, mode, dataEncryptionKey: row.dataEncryptionKey };
+    const opened = openArtifactStoredContentPair({ ...content, header: row.header, body: row.body });
+    if (!opened) return null;
+    const provenance = row.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: row.bodyVersion,
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance }) : null;
+    if (row.provenance && !provenance) return null;
+    if (!artifactStoredProvenanceMatchesAccountMode({ mode, artifactId: row.id, bodyVersion: row.bodyVersion,
+        provenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return null;
+    const revisions: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['revisions'] = [];
+    const envelopes = [{ ...opened, dataEncryptionKey: row.dataEncryptionKey }];
+    for (const revision of row.revisions) {
+        const body = openArtifactStoredContentBytes({ ...content, field: 'body', content: revision.body });
+        if (!body) return null;
+        const privateMetadata = revision.provenance ? openArtifactProvenanceBytes({ ...content, bodyVersion: revision.bodyVersion,
+            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
+        if (revision.provenance && !privateMetadata) return null;
+        revisions.push({ bodyVersion: revision.bodyVersion, body: Buffer.from(body).toString('base64'),
+            provenance: privateMetadata ? privacyKit.encodeBase64(privateMetadata) : null });
+        envelopes.push({ header: opened.header, body, dataEncryptionKey: row.dataEncryptionKey });
+    }
+    const ownership: ArtifactAccountEncryptionMigrationOwnershipV1 | null = classification.kind === 'ordinary'
+        ? { kind: 'ordinary' }
+        : await qualifyPluginArtifactAccountEncryptionMigrationInTx({ tx, accountId,
+            artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
+    if (!ownership) return null;
+    return { id: row.id, ownership, publicAudience: projectArtifactAccountEncryptionMigrationAudience(row),
+        ...({ dataKeyPurpose: resolveArtifactDataKeyPurposeV1(decodeArtifactKindV1(row.kind).kindHint) }),
+        header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
+        body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,
+        dataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'), revisions,
+        provenance: provenance ? privacyKit.encodeBase64(provenance) : null,
+        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ? privacyKit.encodeBase64(new Uint8Array(row.provenanceDataEncryptionKey)) : null,
+        ...(row.reviewGraph ? { reviewGraph: row.reviewGraph } : {}),
+        ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: row.actionTriggerDefinitions } : {}) };
 }

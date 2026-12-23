@@ -408,7 +408,7 @@ async function openArtifactRow(params: Readonly<{
     return { header, body, provenance, revisions, encryption: artifactEncryption };
 }
 
-async function buildArtifactDirective(params: Readonly<{
+export async function buildArtifactDirective(params: Readonly<{
     fromMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
     rows: readonly AccountEncryptionMigrationArtifactRow[];

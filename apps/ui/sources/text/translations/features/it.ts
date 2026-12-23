@@ -3174,7 +3174,7 @@ const it: Copy = {
     forgetEncryptionKeyComplete: 'La vecchia chiave è stata dimenticata su questo dispositivo.',
     forgetEncryptionKeyFailed: 'Impossibile dimenticare la chiave. Riconnettiti e riprova; prima occorre elencare la cronologia crittografata.',
     keepEncryptionKeyTitle: 'Passato a non crittografato su un altro dispositivo',
-    keepEncryptionKeyDescription: 'Conserva le chiavi di questo dispositivo per la cronologia crittografata precedente e continua senza crittografia. Se nessuno nel tuo account ha fatto questa modifica, non continuare.',
+    keepEncryptionKeyDescription: 'Conserva le chiavi di questo dispositivo per la cronologia crittografata precedente e continua senza crittografia. I prompt, le competenze e le attività precedenti diventano leggibili su questo Home. Se nessuno nel tuo account ha fatto questa modifica, non continuare.',
     keepEncryptionKeyAction: 'Conserva le chiavi e continua',
     keepEncryptionKeyFailed: 'Impossibile aggiornare questo dispositivo. Riprova.',
     rotateRecoveryKey: "Sostituisci la chiave",

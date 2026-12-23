@@ -23,6 +23,7 @@ import { readDeploymentArrivalInTx } from "@/app/deployments/deploymentReadServi
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 
 import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
+import { hasReleasedEncryptedContentInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
@@ -31,7 +32,7 @@ import { hasTeamLabelEnvelopeRepairCandidatesInTx } from "@/app/teams/labelEnvel
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { resolveSupporterDisplay } from "@/app/account/profile/accountDisplayProfile";
 
-async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<AccountEnvelopeRepairCandidatesV1> {
+async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string, plainAccount: boolean): Promise<AccountEnvelopeRepairCandidatesV1> {
     const membership = { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE };
     const artifacts = await hasArtifactEnvelopeRepairCandidatesInTx(tx, accountId);
     const tasks = await hasTaskEnvelopeRepairCandidatesInTx(tx, accountId);
@@ -41,7 +42,8 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Prom
         managedMachinePresets: { some: { archivedAt: null } },
     } }, select: { id: true } });
     const sessionMetadataUpgrades = await hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId);
-    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades };
+    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades,
+        ...(plainAccount ? { releasedContent: await hasReleasedEncryptedContentInTx(tx, accountId) } : {}) };
 }
 
 const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT_V1 = 'application/json;happier-account-profile-projection=connected-accounts-v1';
@@ -344,7 +346,7 @@ export function registerAccountProfileRoute(app: Fastify): void {
             const deploymentArrival = request.query.includeDeploymentArrival === '1'
                 ? await readDeploymentArrivalInTx(tx, userId, readTeamOperationAuthenticationFromRequest(request)) : undefined;
             const repairCandidates = request.query.includeRepairCandidates === '1'
-                ? await readEnvelopeRepairCandidatesInTx(tx, userId) : undefined;
+                ? await readEnvelopeRepairCandidatesInTx(tx, userId, user.encryptionMode === 'plain') : undefined;
             const pendingMachineContentRootIds = repairCandidates && user.encryptionMode === 'e2ee'
                 ? await listPendingMachineContentRootIdsInTx(tx, userId) : [];
             return {

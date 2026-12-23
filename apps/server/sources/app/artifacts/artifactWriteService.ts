@@ -37,10 +37,10 @@ import {
     deriveAccountEncryptionCurrentnessFromRow,
     readCurrentAccountResourceRecipientsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
-import type { AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
+import type { AccountEncryptionMigrateArtifactsDirective, AccountReleasedContentConversionRequestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { ArtifactRecipientKeyEnvelopesV1Schema, canWriteArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -251,9 +251,10 @@ export async function readArtifactAccountEncryptionMigrationRowsInTx(
     tx: Tx,
     accountId: string,
     page?: Readonly<{ afterId?: string; take: number }>,
+    selection: Prisma.ArtifactWhereInput = {},
 ): Promise<readonly ArtifactAccountEncryptionMigrationRow[]> {
     const rows = await tx.artifact.findMany({
-        where: { accountId, ...(page?.afterId ? { id: { gt: page.afterId } } : {}) },
+        where: { ...selection, accountId, ...(page?.afterId ? { id: { gt: page.afterId } } : {}) },
         ...(page ? { orderBy: { id: 'asc' as const }, take: page.take } : {}),
         select: {
             id: true,
@@ -1612,6 +1613,7 @@ type AdmittedArtifactHint = Readonly<{
     next: Readonly<{ kind: string | null } & ApprovalArtifactQueryHintsV1>;
     approvalSessionId: string | null;
     legacySocketPublication: boolean;
+    contentChanged?: true;
 }>;
 type ArtifactHintBatchCapture = Readonly<{
     access: ReadonlyMap<string, ArtifactAccess | null>;
@@ -1697,8 +1699,73 @@ async function persistArtifactHintsInTx(tx: Tx, writes: readonly AdmittedArtifac
     }
 }
 
+type ReleasedArtifactReplacement = AdmittedArtifactHint & Readonly<{
+    bodyVersion: number; header: Uint8Array<ArrayBuffer>; body: Uint8Array<ArrayBuffer>;
+}>;
+
+/**
+ * Store the owner's opened copies of released encrypted Artifacts in the form a Plain Account reads.
+ * A row that has moved on since the owner read it, or whose copy isn't Plain, stays as it is; dates, grants and identity never change.
+ */
+export async function convertReleasedArtifactsToPlainInTx(tx: Tx, accountId: string,
+    items: AccountReleasedContentConversionRequestV1['artifacts']): Promise<'applied' | 'account_not_plain'> {
+    const readRows = async () => {
+        const rows = [];
+        for (const chunk of portableQueryChunks({ values: items.map(item => item.artifactId), bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await tx.artifact.findMany({ where: { id: { in: [...chunk] }, ...artifactVisibleWhere }, select: {
+                id: true, accountId: true, ownerTeamId: true, sharedFolderId: true, kind: true, approvalSessionId: true,
+                headerVersion: true, bodyVersion: true, dataEncryptionKey: true, currentBlobId: true, provenance: true,
+                _count: { select: { grants: true, revisions: true } },
+            } }));
+        }
+        return rows;
+    };
+    const admission = await admitArtifactHintBatchInTx(tx, accountId, items.map(item => item.artifactId), 'content', readRows);
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: artifactUpdateEncryptionSelect });
+    const currentness = account && deriveAccountEncryptionCurrentnessFromRow(account);
+    if (currentness?.status !== 'ready' || currentness.currentness.encryptionMode !== 'plain') return 'account_not_plain';
+    const rows = new Map(admission.rows.map(row => [row.id, row]));
+    const plainKey = privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+    const writes: ReleasedArtifactReplacement[] = [];
+    for (const item of items) {
+        const row = rows.get(item.artifactId);
+        if (row?.accountId !== accountId || row.headerVersion !== item.expectedHeaderVersion || row.bodyVersion !== item.expectedBodyVersion
+            || row.currentBlobId !== null || row.provenance !== null || row._count.revisions > 0 || isPlainArtifactDataKeyBytes(row.dataEncryptionKey)
+            || !artifactBytesEqual(row.dataEncryptionKey, privacyKit.decodeBase64(item.expectedDataEncryptionKey))) continue;
+        const header = privacyKit.decodeBase64(item.header);
+        const body = privacyKit.decodeBase64(item.body);
+        const storedHeader = storePlainArtifactDbBytes({ accountId, artifactId: item.artifactId, field: 'header', content: header });
+        const storedBody = storePlainArtifactDbBytes({ accountId, artifactId: item.artifactId, field: 'body', content: body });
+        const next = artifactWriteKind(header, true);
+        if (!storedHeader || !storedBody || !next) continue;
+        writes.push({ artifactId: row.id, owner: { kind: 'account', accountId }, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion,
+            currentKind: row.kind, next, approvalSessionId: row.approvalSessionId, legacySocketPublication: false, contentChanged: true,
+            header: storedHeader, body: storedBody });
+    }
+    const { sql, raw, join } = prismaRuntime;
+    const mysql = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'mysql';
+    const column = (name: string) => raw(mysql ? '`' + name + '`' : '"' + name + '"');
+    for (const chunk of portableQueryChunks({ values: writes, bindingsPerValue: 14, fixedBindings: 1 })) {
+        const setColumn = (name: string, read: (write: ReleasedArtifactReplacement) => Uint8Array<ArrayBuffer> | string | null) =>
+            sql`${column(name)} = CASE ${column('id')} ${join(chunk.map(write => sql`WHEN ${write.artifactId} THEN ${read(write)}`), ' ')}
+                ELSE ${column(name)} END`;
+        const increment = (name: string) => sql`${column(name)} = ${column(name)} + 1`;
+        const rowKeys = chunk.map(write => sql`(${write.artifactId}, ${accountId}, ${write.headerVersion}, ${write.bodyVersion})`);
+        const count = await tx.$executeRaw(sql`UPDATE ${column('Artifact')} SET
+            ${setColumn('header', write => write.header)}, ${setColumn('body', write => write.body)},
+            ${column('dataEncryptionKey')} = ${plainKey}, ${column('lastUpdateOperation')} = NULL,
+            ${setColumn('kind', write => write.next.kind)}, ${setColumn('approvalState', write => write.next.approvalState)},
+            ${setColumn('approvalSessionId', write => write.next.approvalSessionId)},
+            ${increment('headerVersion')}, ${increment('bodyVersion')}, ${increment('seq')}
+            WHERE (${column('id')}, ${column('accountId')}, ${column('headerVersion')}, ${column('bodyVersion')}) IN (${join(rowKeys)})`);
+        if (count !== chunk.length) throw new TransactionReplayRequiredError('artifact-hint-revision-changed');
+    }
+    await publishArtifactHintBatchInTx(tx, accountId, writes);
+    return 'applied';
+}
+
 async function publishArtifactHintBatchInTx(tx: Tx, actorAccountId: string, writes: readonly AdmittedArtifactHint[]): Promise<void> {
-    const classified = writes.filter(write => decodeArtifactKindV1(write.currentKind).classified);
+    const classified = writes.filter(write => write.contentChanged || decodeArtifactKindV1(write.currentKind).classified);
     const legacy = await readArtifactHintPublicationsInTx(tx,
         classified.filter(write => write.legacySocketPublication).map(write => write.artifactId));
     const audiences = await resolveArtifactAudiencesInTx(tx,

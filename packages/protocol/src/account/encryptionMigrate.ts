@@ -587,6 +587,21 @@ export type AccountEncryptionMigrateArtifactsDirective = z.infer<
   typeof AccountEncryptionMigrateArtifactsDirectiveSchema
 >;
 
+/** Items 0.2 stored under the Account key of a Plain Account, opened by the owner's App. The Account mode stays Plain. */
+export const AccountReleasedContentConversionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  artifacts: z.array(z.strictObject({
+    artifactId: z.string().check(z.uuid()),
+    expectedHeaderVersion: NonNegativeSafeIntegerSchema,
+    expectedBodyVersion: NonNegativeSafeIntegerSchema,
+    expectedDataEncryptionKey: z.string().check(z.minLength(1), z.maxLength(16_384)),
+    header: z.string().check(z.minLength(1)),
+    body: z.string().check(z.minLength(1)),
+  })),
+  todos: z.array(AccountEncryptionMigrateJsonKvItemSchema),
+}));
+export type AccountReleasedContentConversionRequestV1 = z.infer<typeof AccountReleasedContentConversionRequestV1Schema>;
+export const AccountReleasedContentConversionResponseV1Schema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
+
 export const AccountEncryptionMigrateSessionItemSchema = lazyZodSchema(() => z.strictObject({
     sessionId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedMetadataLayoutVersion:

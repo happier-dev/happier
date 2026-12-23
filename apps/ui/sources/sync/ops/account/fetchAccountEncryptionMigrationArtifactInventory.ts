@@ -11,6 +11,8 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
     request: ServerFetch;
     scope: AccountEncryptionMigrationScope;
     encryptionMode: 'plain' | 'e2ee';
+    /** Only what 0.2 left encrypted in a Plain Account; the Home leaves out a row that isn't intact. */
+    released?: true;
 }>): Promise<readonly AccountEncryptionMigrationArtifactRow[]> {
     const rows: AccountEncryptionMigrationArtifactRow[] = [];
     const ids = new Set<string>();
@@ -19,7 +21,7 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
     while (true) {
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
         // The existing Artifact list boundary sizes a page; it never caps the census.
-        const query = new URLSearchParams({ limit: '500' });
+        const query = new URLSearchParams({ limit: '500', ...(params.released ? { released: 'true' } : {}) });
         if (afterId !== null) query.set('afterId', afterId);
         const response = await params.request(`/v1/account/encryption/artifacts?${query}`, {
             method: 'GET', headers: { Authorization: `Bearer ${params.credentials.token}` },
@@ -46,7 +48,7 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
             rows.push(row);
         }
         if (page.nextCursor === null) return rows;
-        if (cursors.has(page.nextCursor) || page.items.at(-1)?.id !== page.nextCursor) {
+        if (cursors.has(page.nextCursor) || (!params.released && page.items.at(-1)?.id !== page.nextCursor)) {
             throw new Error('Account Artifact migration inventory cursor did not advance');
         }
         cursors.add(page.nextCursor);

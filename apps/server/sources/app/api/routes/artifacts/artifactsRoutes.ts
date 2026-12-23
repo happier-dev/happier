@@ -253,12 +253,14 @@ export function artifactsRoutes(app: Fastify) {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
         schema: { querystring: z.strictObject({ afterId: z.optional(z.string().check(z.minLength(1))),
-            limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(DEFAULT_ARTIFACT_LIST_LIMIT))) }),
+            limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(DEFAULT_ARTIFACT_LIST_LIMIT))),
+            released: z.optional(z.literal('true')) }),
             response: { 200: ArtifactAccountEncryptionMigrationInventoryV1Schema,
                 503: z.strictObject({ error: z.literal('artifact_content_unavailable') }) } },
     }, async (request, reply) => {
         const inventory = await inReadSnapshot(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: request.userId,
-            afterId: request.query.afterId, limit: request.query.limit ?? DEFAULT_ARTIFACT_LIST_LIMIT }));
+            afterId: request.query.afterId, limit: request.query.limit ?? DEFAULT_ARTIFACT_LIST_LIMIT,
+            ...(request.query.released ? { released: true as const } : {}) }));
         return inventory ? reply.send(inventory) : reply.code(503).send({ error: 'artifact_content_unavailable' });
     });
     app.get('/v1/artifacts/:id/blobs/:blobId', {

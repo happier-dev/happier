@@ -3179,7 +3179,7 @@ const pl: Copy = {
     forgetEncryptionKeyComplete: 'Stary klucz został zapomniany na tym urządzeniu.',
     forgetEncryptionKeyFailed: 'Nie udało się zapomnieć klucza. Połącz się ponownie i spróbuj jeszcze raz; najpierw trzeba wyświetlić zaszyfrowaną historię.',
     keepEncryptionKeyTitle: 'Przełączono na niezaszyfrowane na innym urządzeniu',
-    keepEncryptionKeyDescription: 'Zachowaj klucze tego urządzenia dla starszej zaszyfrowanej historii i kontynuuj bez szyfrowania. Jeśli nikt na Twoim koncie nie wprowadził tej zmiany, nie kontynuuj.',
+    keepEncryptionKeyDescription: 'Zachowaj klucze tego urządzenia dla starszej zaszyfrowanej historii i kontynuuj bez szyfrowania. Starsze prompty, umiejętności i zadania będzie można odczytać na tym Home. Jeśli nikt na Twoim koncie nie wprowadził tej zmiany, nie kontynuuj.',
     keepEncryptionKeyAction: 'Zachowaj klucze i kontynuuj',
     keepEncryptionKeyFailed: 'Nie udało się zaktualizować tego urządzenia. Spróbuj ponownie.',
     rotateRecoveryKey: "Zastąp klucz",

@@ -10941,7 +10941,7 @@ export const zhHans: TranslationStructure = {
       signInAgainTitle: ({ name }: { name: string }) => `重新登录以使用 ${name}`,
       signInAgainDescription: '此设备已退出此 Home，因此无法在此加载它的会话和机器。',
       accountModeDowngradeUnverifiedTitle: '此账户在此 Home 上未加密',
-      accountModeDowngradeUnverifiedDescription: '此设备仍保留该账户的加密密钥。如果这符合你的预期，请继续：密钥会保留在此设备上，用于以前的加密历史。如果你认为该账户应已加密，请就此停止。',
+      accountModeDowngradeUnverifiedDescription: '此设备仍保留该账户的加密密钥。如果这符合你的预期，请继续：以前的提示词、技能和待办事项将可在此 Home 上读取，密钥会保留在此设备上，用于以前的加密历史。如果你认为该账户应已加密，请就此停止。',
       unavailableTitle: ({ name }: { name: string }) => `无法连接 ${name}`,
       unavailableDescription: '此 Home 没有响应。请检查它是否正在运行，以及能否从此设备访问。',
       connectionDetails: '连接详情',
