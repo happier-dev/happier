@@ -421,12 +421,12 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .filter(({ method }) => method === 'thread/start' || method === 'turn/start')).toEqual([]);
   }, 480_000);
 
-  it.fails('attaches the member Role automation with its own Session birth (Presets and Crews U7 and U3, F10)', async () => {
+  it('attaches the member Role automation with its own Session birth (Presets and Crews U7 and U3, F10)', async () => {
     const ref = 'builtin:review-and-converge';
     const habit = SessionInitialTriggerV1Schema.parse({ target: { kind: 'workflow', ref },
       trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } });
     const role = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await owner.executeReviewed('roles.create', {
-      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder with review', habits: [habit] },
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Release Builder with review', automations: [habit] },
     }), 'roles.create'));
     const crewId = await createCrew({ name: 'Release and review', lead, members: [{ ...builder, roleId: role.roleId }] });
     const leadId = await spawn(crewId);
