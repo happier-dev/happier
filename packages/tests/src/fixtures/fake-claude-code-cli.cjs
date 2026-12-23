@@ -846,7 +846,9 @@ async function runSdkStreamUntilEof() {
     }
 
     const reportDelegateEvidence = scenario === 'delegate-evidence-json' && submittedPrompt.includes('Work Loop delegate:');
-    if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || reportDelegateEvidence) {
+    const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
+    const continueAfterQuestion = reportDelegateEvidence || reviewQuestion;
+    if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || continueAfterQuestion) {
       const toolUseId = `tool_question_${turn}`;
       const input = { questions: [{
         question: 'Which path should the worker take?', header: 'Path', multiSelect: false,
