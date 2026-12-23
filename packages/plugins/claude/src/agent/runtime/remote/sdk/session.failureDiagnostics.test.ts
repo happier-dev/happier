@@ -123,7 +123,8 @@ describe('Claude SDK turn failure diagnostics', () => {
         try {
             await native.send({ inputIds: ['input'], input: { text: 'prompt' }, delivery: { kind: 'newTurn', turnId } });
             await exec.emit({ type: 'assistant', error: 'oauth_org_not_allowed',
-                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth is disabled for this organization' }] } });
+                api_error_status: 403, api_error_type: 'permission_error',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth authentication is currently not allowed for this organization.' }] } });
             const failedTurn = () => events.find(event => event.kind === 'turn-failed');
             await vi.waitFor(() => expect(failedTurn()).toBeDefined());
             expect(failedTurn()).toMatchObject({
@@ -132,6 +133,11 @@ describe('Claude SDK turn failure diagnostics', () => {
                     details: { runtimeAuthClassification: { kind: 'plan', limitCategory: 'plan_invalid' } },
                 },
             });
+            // Claude follows the typed assistant refusal with an idless generic error result.
+            await exec.emit({ type: 'result', subtype: 'success', is_error: true,
+                api_error_status: 403, api_error_type: 'permission_error' });
+            await native.dispose();
+            expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toEqual([failedTurn()]);
         } finally { await native.dispose(); }
     });
 
@@ -526,7 +532,8 @@ describe('Claude SDK turn failure diagnostics', () => {
         },
         {
             failure: { type: 'assistant', error: 'oauth_org_not_allowed',
-                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth is disabled for this organization' }] } },
+                api_error_status: 403, api_error_type: 'permission_error',
+                message: { role: 'assistant', content: [{ type: 'text', text: 'OAuth authentication is currently not allowed for this organization.' }] } },
             expected: { kind: 'plan', limitCategory: 'plan_invalid' },
         },
         {

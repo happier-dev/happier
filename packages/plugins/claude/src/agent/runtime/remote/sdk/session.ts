@@ -107,6 +107,7 @@ import {
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
+import { isClaudeOAuthOrganizationRefusal } from '../../issues/providerFailureDetails.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
 } from '../../../workflowRecords/index.js';
@@ -493,7 +494,8 @@ function readProviderFailureEvidence(
     const record = message as Readonly<Record<string, unknown>>;
     const providerErrorCode = readString(record.error);
     const isApiErrorMessage = record.isApiErrorMessage === true;
-    const refusal = readStructuredProviderRefusal(message, rejectedAllowance);
+    // Claude's specific organization refusal carries the generic HTTP permission type.
+    const refusal = isClaudeOAuthOrganizationRefusal(record) ? null : readStructuredProviderRefusal(message, rejectedAllowance);
     if (!providerErrorCode && !isApiErrorMessage && !refusal) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
     if (refusal) return refusal;
