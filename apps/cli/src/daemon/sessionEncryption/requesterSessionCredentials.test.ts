@@ -1708,6 +1708,22 @@ describe('requester Session lifecycle custody', () => {
     } finally { await prepared.cleanupOnFailure(); }
   });
 
+  it.each([['historical', true], ['active', false]] as const)('runs an unencrypted Account\'s own work on a computer with %s keys: %s', async (custody, runs) => {
+    await home();
+    const installed = decodeStoredCredentials({ token: credentials.token, secret: Buffer.alloc(32, 8).toString('base64'),
+      ...(custody === 'historical' ? { custody } : {}) });
+    if (!installed) throw new Error('Missing canonical installed credentials');
+    const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: installed, attribution,
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory! },
+      verifyMachineAdmissionCurrent: async () => true });
+    try {
+      expect(prepared !== null).toBe(runs);
+      // The work gets no keys; the computer keeps them for the person's older encrypted Sessions.
+      if (prepared) expect(prepared.admitted).toMatchObject({ accountEncryptionMode: 'plain', credentials: { encryption: null } });
+      expect(installed.encryption).not.toBeNull();
+    } finally { await prepared?.cleanupOnFailure(); }
+  });
+
   it.each(['plain', 'e2ee'] as const)('borrows installed credentials without withdrawing their finite-runtime identity and retains private scope restrictions (%s)', async mode => {
     const host = await home();
     host.setAccountMode(mode);

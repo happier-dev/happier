@@ -849,6 +849,17 @@ export async function readAccountE2eeCustodyForToken(token: string): Promise<Acc
   return 'absent';
 }
 
+/** A Plain Account may keep keys this computer explicitly marked historical. They still read
+ * older content elsewhere, but a Plain call runs without them. Unmarked keys stay in place, so
+ * the mode check still refuses a Home that reports Plain for an Account with active keys. */
+export function withoutHistoricalAccountKeys(credentials: StoredCredentials): StoredCredentials {
+  if (readAccountE2eeCustody(credentials) !== 'historical') return credentials;
+  const { encryption: _keys, accountE2eeCustody: _custody, ...signIn } = Object.getOwnPropertyDescriptors(
+    credentials as StoredCredentials & Pick<Credentials, 'accountE2eeCustody'>);
+  // Descriptors keep the private Session scope, which an object spread would drop.
+  return Object.defineProperties({ encryption: null }, signIn) as StoredCredentials;
+}
+
 /** The person's explicit reclassification of this computer's keys; the bytes never change. */
 export async function writeAccountE2eeCustodyForServerId(
   serverIdRaw: string,

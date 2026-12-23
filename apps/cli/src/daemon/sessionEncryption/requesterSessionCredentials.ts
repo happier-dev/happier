@@ -22,7 +22,7 @@ import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/wor
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
-import { encodeRequesterCustodyCredentials, bindRequesterSessionCredentialScope, decodeStoredCredentials, preserveStoredCredentialsHostContext, readStoredCredentialsForServerId, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { encodeRequesterCustodyCredentials, bindRequesterSessionCredentialScope, decodeStoredCredentials, preserveStoredCredentialsHostContext, readAccountE2eeCustody, readStoredCredentialsForServerId, sameStoredCredentials, withoutHistoricalAccountKeys, type StoredCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { acquireRequesterAccountEncryptionCurrentness, readRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -554,7 +554,7 @@ async function prepareRequesterSessionBootstrapForAccount(
       if (accountId !== attribution.accountId || !live || signal.aborted) return null;
       observation ??= acquireRequesterAccountEncryptionCurrentness(observationScope);
       const currentness = await observation.read(signal);
-      return (currentness.mode === 'e2ee' || credentials.encryption === null)
+      return (currentness.mode === 'e2ee' || readAccountE2eeCustody(credentials) !== 'active')
         && live && !signal.aborted
         && observation.isCurrent(currentness) ? currentness : null;
     });
@@ -587,6 +587,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     const admittedCurrentness = admittedSettings && account ? account.accountEncryptionCurrentness : null;
     const currentness = admittedCurrentness ?? await readAccountCurrentness(launchSignal);
     if (!currentness || !observation) return null;
+    if (currentness.mode === 'plain') credentials = withoutHistoricalAccountKeys(credentials);
     const accountObservation = observation;
     const evidence = input.ownRequestEvidence;
     const installed = evidence.kind !== 'admitted' && machineAdmission
