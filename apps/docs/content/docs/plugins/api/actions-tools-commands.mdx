@@ -411,8 +411,10 @@ names stored secrets; it does not mark an Action input confidential.
 
 An Action can also list `secretInputPaths` for values without a form field, such
 as filter values. Approvals and diagnostics hide them, but a Workflow Run keeps
-them in its history with the step's other input. A `secret` field is hidden in
-that recorded input too.
+them in its history with the step's other input. When a person approves a
+Workflow's steps up front, that approval also stores each step's input as it is,
+listed values included. A `secret` field is hidden in the Run's recorded input,
+and a step that carries one can't be approved up front.
 
 Plugins are [trusted code](/plugins/security/trust-model). In current development
 source, the host keeps declared-secret raw values out of approval Artifacts,
