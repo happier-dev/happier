@@ -1,3 +1,4 @@
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { AgentSessionRealtimeConversation } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -13,6 +14,8 @@ export async function admitNativeRealtimeInput(input: Readonly<{
     conversation: AgentSessionRealtimeConversation;
     sessionId: string;
     starterDepth: number | undefined;
+    /** The Session owner. Realtime Start refuses anyone else, and speech has no message of its own to name its sender. */
+    owner: Readonly<{ serverId: string; accountId: string }> | null;
     admission: NativeRealtimeInputAdmissionV1;
     signal: AbortSignal;
 }>): Promise<Readonly<{ dispose(): Promise<void> }>> {
@@ -59,7 +62,9 @@ export async function admitNativeRealtimeInput(input: Readonly<{
             throw new Error('Native Realtime input admission refused');
         }
         native = input.runtime.admitAgentSessionRealtimeInput({ admission: input.admission, conversation: input.conversation,
-            agentStartCaller: caller.data, signal: input.signal });
+            agentStartCaller: caller.data, signal: input.signal,
+            ...(input.owner ? { actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: input.admission.admissionId,
+                requester: input.owner, persona: { serverId: input.owner.serverId, sessionId: input.sessionId }, origin: null }) } : {}) });
         if (!native || native.signal.aborted) throw new Error('Native Realtime Session retired');
         native.signal.addEventListener('abort', onAbort, { once: true });
         if (native.signal.aborted) { await dispose(); throw new Error('Native Realtime Session retired'); }

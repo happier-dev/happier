@@ -50,6 +50,8 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
         conversation: AgentSessionRealtimeConversation;
         admission: NativeRealtimeInputAdmissionV1;
         agentStartCaller: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+        /** The Session owner whose authenticated Start admitted this speech. */
+        actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionSchemaV1').ActionRequestAttributionV1;
         signal: AbortSignal;
     }>) => Readonly<{ signal: AbortSignal; dispose(): void }> | null;
     /** null proves native custody; undefined means the applied identity is unavailable. */

@@ -354,6 +354,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let activeTurnAuthority: NativeTurnAuthority | null = null;
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
+        actionRequestAttributionV1?: NativeAgentNewTurnAdmissionWitness['actionRequestAttributionV1'];
         agentStartCaller: AgentStartSessionCallerV1;
         signal: AbortSignal;
         dispose(): void;
@@ -825,6 +826,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         userMessageSeq: null,
                         userMessageSeqs: Object.freeze([]),
                         nativeRealtimeAdmission: nativeRealtimeInput.admission,
+                        ...(nativeRealtimeInput.actionRequestAttributionV1
+                            ? { actionRequestAttributionV1: nativeRealtimeInput.actionRequestAttributionV1 } : {}),
                         agentStartCaller: nativeRealtimeInput.agentStartCaller,
                         signal: nativeRealtimeInput.signal,
                     }) };
@@ -1606,7 +1609,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 input.signal.removeEventListener('abort', dispose);
                 controller.abort();
             };
-            nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose });
+            nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose,
+                ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}) });
             input.signal.addEventListener('abort', dispose, { once: true });
             if (input.signal.aborted) dispose();
             return Object.freeze({ signal, dispose });

@@ -7800,6 +7800,9 @@ requester. When someone else in a shared Session sent the message, or the turn n
 requester, the daemon answers `client_not_available` before it reaches an App. Built-in
 current-context Actions use the same rule. A Workflow or schedule that the Account's own
 person started carries that person as the requester.
+Native realtime speech carries the Session owner, the only person who can start it.
+Wakes from followed work and from `session.wake.schedule` name no requester yet, so an
+App Action in such a turn is refused until the owner sends a message.
 When only the Session's or Workflow's approval profile asks, the App cannot know it. The
 daemon then raises the ordinary live approval, holds the call while the person decides, and
 sends it to the App after they approve. An Ask from the Account's own settings stays with the App.
