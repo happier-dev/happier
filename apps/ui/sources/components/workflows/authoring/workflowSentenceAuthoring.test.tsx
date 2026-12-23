@@ -83,7 +83,7 @@ it.each([false, true])('uses Action policy enabled=%s for a native sentence Save
 });
 
 it.each([true, false])('saves an Environment sentence schedule with manage=%s', async canManage => {
-    const home = await sourceHome(undefined, { includeFullMachineAccessClass: true });
+    const home = await sourceHome();
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
     const environment = { serverId: 'srv_sentence-authoring', projectSourceId: 'source', environmentId: 'production' };
     const intent = { name: 'Production', trigger, project: { machineId: 'machine-a', directory: '/repo' },
@@ -389,7 +389,6 @@ const trigger = { kind: 'schedule', enabled: true,
 
 async function sourceHome(
     disabledAction?: typeof WORKFLOW_AUTHORING_ACTION_ID['draftSave' | 'draftDiscard'],
-    options?: { includeFullMachineAccessClass: true },
 ) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const accountId = 'sentence-author';
@@ -437,8 +436,7 @@ async function sourceHome(
             }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            const includeAccessClass = options?.includeFullMachineAccessClass
-                && new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
+            const includeAccessClass = new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
             const machine = createPlainMachineReadHttpResponseFixture(url.pathname, init, accountId,
                 includeAccessClass ? { accessClass: 'full' } : undefined);
             if (machine) return machine;
