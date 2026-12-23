@@ -11,7 +11,7 @@ import { ProjectSessionDefaultsRowV1Schema } from '@happier-dev/protocol/project
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { CrewArtifactHeaderV1Schema } from '@happier-dev/protocol/sessions';
+import { CrewArtifactHeaderV1Schema, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionAccessEditorProps } from '@/components/sessions/access/sessionAccessEditorTypes';
@@ -167,8 +167,13 @@ describe('shared Team defaults through New Session', () => {
         const settings = { ...settingsDefaults, useEnhancedSessionWizard: false };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
         const header = CrewArtifactHeaderV1Schema.parse({ kind: CREW_ARTIFACT_KIND_V1, v: 1, title: 'Web crew', startable: true, marks: [] });
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const leadModel = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey,
+            providerConnectionId: 'connection-zai', modelId: 'glm-4.7' } };
+        const crew = CrewArtifactV1Schema.parse({ name: header.title, members: [], lead: { rowId: 'lead', as: 'session', label: 'Lead', job: 'Lead the work',
+            setup: { kind: 'custom', setup: { preferredAgentTargetKey: agentTargetKey, preferredModelSelection: leadModel } } } });
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', isDecrypted: true, title: header.title,
-            header, rawHeader: header, body: '{}', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+            header, rawHeader: header, body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
         const accountSettings = createAccountSettingsHttpBoundary({ serverUrl: home.serverUrl,
             initialAccounts: [{ accountId: scope.accountId, snapshot: { content: { t: 'plain', v: settings }, version: 1 } }] });
         const team = teamSummaryFixture({ viewerRole: 'member' });
@@ -178,9 +183,9 @@ describe('shared Team defaults through New Session', () => {
         const checkout = { id: 'project-checkout', projectKey: 'project-anchor', serverId: home.id, machineId: 'machine-1',
             rootPath: '/repo', createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } };
         network.setHttpResponder(async (input, init) => {
-            const response = accountSettings.handle(input, init) ?? await artifacts.handle(String(input), init);
+            const { pathname: path, search } = new URL(String(input));
+            const response = accountSettings.handle(input, init) ?? await artifacts.handle(path + search, init);
             if (response) return response;
-            const path = new URL(String(input)).pathname;
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
             if (path === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
             if (path === '/v1/teams/get') return Response.json(team);
@@ -271,6 +276,9 @@ describe('shared Team defaults through New Session', () => {
             expect(again.findByTestId('new-session-crew-bot')).not.toBeNull();
             expect(againSections()[0]!.options[1]!.id).toBe('crew:crew-web');
             await again.unmount();
+            // The composer checks sign-in for the model the lead starts on, not for the Agent's own.
+            await act(async () => { await vi.waitFor(() => expect({ startAs: simple().startAsLabel, model: simple().modelMode }).toEqual({ startAs: 'Web crew', model: 'glm-4.7' }), { timeout: 10_000 }); });
+            expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('modelSelection');
         } finally { await model.unmount(); }
     });
 

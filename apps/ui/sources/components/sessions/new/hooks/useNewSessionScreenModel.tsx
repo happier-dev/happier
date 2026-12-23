@@ -1994,7 +1994,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft,
         rememberedEngineSelection,
-        inheritedStartModel: previewStart?.ok && (previewStart.provenance.model === 'preset' || previewStart.provenance.model === 'role')
+        // `row` is the lead of the chosen Crew.
+        inheritedStartModel: previewStart?.ok && (previewStart.provenance.model === 'preset' || previewStart.provenance.model === 'row'
+            || previewStart.provenance.model === 'role')
             ? previewStart.fields.modelSelection : undefined,
     });
     // The authoring owner composes the selected Agent's qualified Team catalog
