@@ -24,6 +24,7 @@ it('restarts a daemon on the model the runner runs, whichever order replacements
   vi.resetModules();
   try {
     const { recordRunningModelBinding } = await import('./runningModelBinding');
+    const { resolveSessionRuntimeSnapshot } = await import('../sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot');
     const { readSessionMarker, writeSessionMarker } = await import('../sessionRegistry');
     const { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions, buildSpawnSessionOptionsFromRespawnDescriptorV1 } =
       await import('../processSupervision/sessionRunnerRespawnDescriptor');
@@ -55,6 +56,11 @@ it('restarts a daemon on the model the runner runs, whichever order replacements
     const closeSecond = await record('second');
     await closeFirst();
     expect(await reattachedModel()).toEqual(['second', 'second']);
+    // Picked while 'second' was still opening: a restart takes this newer choice, not the running model.
+    const restarted = resolveSessionRuntimeSnapshot({ incomingOptions: tracked.spawnOptions!,
+      trackedSpawnOptions: tracked.spawnOptions,
+      persistedMetadata: { modelOverrideV1: { v: 1, modelId: 'picked-last', updatedAt: 2 } } });
+    expect(restarted.snapshot.modelSelection?.value?.modelId).toBe('picked-last');
     await closeSecond();
     expect((await readSessionMarker(tracked.trackingKey))!.respawn).toEqual(initial);
     expect(tracked.spawnOptions).toEqual(launch);

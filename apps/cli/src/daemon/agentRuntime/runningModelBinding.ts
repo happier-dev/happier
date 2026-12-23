@@ -27,7 +27,8 @@ export async function recordRunningModelBinding(
   };
   running.set(tracked, custody);
   const replacement: ModelBinding = {
-    modelSelection: { v: 1, updatedAt: Date.now(), ref: selection },
+    // Not a new choice: it keeps the launch time, so a restart still prefers whatever was picked since.
+    modelSelection: { v: 1, updatedAt: custody.launch.modelSelection?.updatedAt ?? 0, ref: selection },
     providerBindingMetadataV1,
   };
   const apply = async () => {
