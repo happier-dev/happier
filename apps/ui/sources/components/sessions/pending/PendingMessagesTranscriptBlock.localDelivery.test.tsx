@@ -215,6 +215,24 @@ describe('pending transcript local delivery custody', () => {
             getMessageById: () => null, item: { kind: 'pending-queue', id: 'pending-queue', pendingMessages: folded, discardedMessages: [] } });
         expect(screen.findHostByTestId('pendingMessages.scroll')?.props.style.height).toBe(estimated! - PENDING_QUEUE_TOP_INSET_PX);
     });
+    it('releases the reserved height when a message stops stating its wrapped blocked reason', async () => {
+        const queued = { id: 'P1', localId: 'P1', createdAt: 1, updatedAt: 1, source: 'server_pending',
+            pendingDeliveryStatus: 'server_queued', text: 'hello', rawRecord: {} } as PendingMessage;
+        const blocked = { ...queued, pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'steering_unavailable' } as PendingMessage;
+        const serverId = getActiveServerSnapshot().serverId;
+        const mutations = vi.fn();
+        const render = (row: PendingMessage) => <TranscriptRowLayoutMutationProvider value={mutations}>
+            <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+                <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={serverId} pendingMessages={[row]} discardedMessages={[]} />
+            </AppSessionTranscriptSourceProvider>
+        </TranscriptRowLayoutMutationProvider>;
+        const screen = await renderScreen(render(blocked));
+        await screen.update(render({ ...blocked, updatedAt: 2 }));
+        expect(mutations).not.toHaveBeenCalled();
+        await screen.update(render(queued));
+        expect(mutations).toHaveBeenCalledTimes(1);
+        expect(mutations).toHaveBeenLastCalledWith({ reason: 'content-change', sourceId: 'pending-queue' });
+    });
     // A lone host line (a decided approval's result) is not a message bubble: its queue holds no empty band under it,
     // so the composer's status line sits a row's rhythm below it (design review R4 §2, about 84 px before).
     it('sizes a lone host line\'s queue from the line, not from a message bubble', async () => {

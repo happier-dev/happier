@@ -369,9 +369,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const blockedPendingExcerpt = pendingPresentation.blockedMessage ? excerptPendingText(pendingPresentation.blockedMessage, accountActorViewerScope) : '';
     const lastShownPendingIndex = pendingPresentation.shownRows.at(-1)?.index ?? -1;
     const notifyLayoutMutation = useTranscriptRowLayoutMutation();
-    // Local materialization can unfold notices without a new queue item/signature. Reuse the row
-    // shell's content-change owner to release its reservation before the new natural layout lands.
-    const localFoldKey = pendingPresentation.foldKey;
+    // Local materialization can unfold notices, and a stated reason can wrap, without a new queue item/signature.
+    // Reuse the row shell's content-change owner to release its reservation before the new natural layout lands.
+    const localFoldKey = JSON.stringify([pendingPresentation.foldKey,
+        pendingPresentation.shownRows.filter(row => row.statesBlockedReason).map(row => row.message.id)]);
     const previousLocalFoldKey = React.useRef(localFoldKey);
     React.useLayoutEffect(() => {
         if (previousLocalFoldKey.current === localFoldKey) return;
@@ -729,12 +730,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             ? t('session.pendingMessages.queuedReasons.waitingForRuntime')
                             : null;
         // The row's own blocked reason reads on its status line, after the state (the owner decides whether
-        // the row states one); assistive tech hears it in full even where the line truncates.
+        // the row states one). It needs the person, so it reads whole and wraps where the row is narrow.
         const blockedDeliveryLabel = presentation.statesBlockedReason && deliveryBlockedPresentation
             ? deliveryBlockedPresentation.message ?? t(deliveryBlockedPresentation.labelKey)
             : null;
-        // A message that wasn't sent needs the person, so its reason reads whole instead of on one line.
-        const statesWholeReason = visualState.kind === 'send_failed' && blockedDeliveryLabel !== null;
         const blockedDeliveryTestID = deliveryBlockedPresentation?.isUnknown
             ? `pendingMessages.unknownDeliveryStatus:${message.id}` : `pendingMessages.blockedDeliveryReason:${message.id}`;
         // A block the start-failure banner states keeps "Queued" on the line; assistive tech still hears that cause here.
@@ -1008,7 +1007,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 
                         <View style={[styles.pendingStatusRow, hostStatusInline ? styles.hostInlineStatusRow
                             : isHostFollowInput ? styles.hostStatusRow : null,
-                            statesWholeReason ? styles.wholeReasonRow : null]}>
+                            blockedDeliveryLabel ? styles.reasonRow : null]}>
                             {followInput ? <TranscriptFollowSourceAction followInput={followInput} serverId={props.serverId}
                                 testID={`pendingMessages.followSourceOpen:${message.id}`} style={styles.hostSourceAction} /> : null}
                             {isWeb && presentation.canMutate ? (
@@ -1064,46 +1063,31 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {...(!isWeb ? { pointerEvents: 'none' as const } : null)}
                                 style={[
                                     styles.pendingAffordanceChip,
-                                    statesWholeReason ? styles.wholeReason : null,
+                                    blockedDeliveryLabel ? styles.reasonChip : null,
                                     isWeb ? { pointerEvents: 'none' as const } : null,
                                 ]}
                             >
-                                {visualState.showSpinner ? (
-                                    <ActivitySpinner
-                                        testID={`pendingMessages.${visualState.kind}Indicator:${message.id}`}
-                                        // The spinner takes the status icon's place at the icon's size, so a
-                                        // working state keeps the label's height instead of growing over the bubble.
-                                        size={iconMatchedSpinnerSize(PENDING_AFFORDANCE_ICON_SIZE_PX)}
-                                        color={theme.colors.text.secondary}
-                                    />
-                                ) : (
-                                    <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX} color={theme.colors.text.secondary} />
-                                )}
-                                {statesWholeReason ? (
-                                    // One text, so the reason follows its state and wraps with it on a phone.
-                                    <Text style={[styles.wholeReasonText, { color: theme.colors.text.secondary }]}>
-                                        <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{deliveryStateLabel}</Text>
+                                <View style={styles.pendingAffordanceMark}>
+                                    {visualState.showSpinner ? (
+                                        <ActivitySpinner
+                                            testID={`pendingMessages.${visualState.kind}Indicator:${message.id}`}
+                                            // The spinner takes the status icon's place at the icon's size, so a
+                                            // working state keeps the label's height instead of growing over the bubble.
+                                            size={iconMatchedSpinnerSize(PENDING_AFFORDANCE_ICON_SIZE_PX)}
+                                            color={theme.colors.text.secondary}
+                                        />
+                                    ) : (
+                                        <Icon name={visualState.iconName} size={PENDING_AFFORDANCE_ICON_SIZE_PX} color={theme.colors.text.secondary} />
+                                    )}
+                                </View>
+                                {/* One text, so the reason follows its state and wraps with it. */}
+                                <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>
+                                    <Text testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}>{deliveryStateLabel}</Text>
+                                    {blockedDeliveryLabel ? <>
                                         {' · '}
                                         <Text testID={blockedDeliveryTestID}>{blockedDeliveryLabel}</Text>
-                                    </Text>
-                                ) : <>
-                                    <Text
-                                        testID={`pendingMessages.pendingAffordanceLabel:${message.id}`}
-                                        style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}
-                                    >
-                                        {deliveryStateLabel}
-                                    </Text>
-                                    {blockedDeliveryLabel ? <>
-                                        <Text style={[styles.pendingAffordanceText, { color: theme.colors.text.secondary }]}>·</Text>
-                                        <Text
-                                            testID={blockedDeliveryTestID}
-                                            numberOfLines={1}
-                                            style={[styles.pendingAffordanceReasonText, { color: theme.colors.text.secondary }]}
-                                        >
-                                            {blockedDeliveryLabel}
-                                        </Text>
                                     </> : null}
-                                </>}
+                                </Text>
                             </View>}
                         </View>
                     </View>
@@ -1696,13 +1680,14 @@ function IconAction(props: {
  */
 /**
  * A host line without a source to open says its delivery state at its own end, on the line it describes. A phone has
- * no room beside the line: there the status reads under it, at the queue's edge, as a notice's does.
+ * no room beside the line: there the status reads under it, at the queue's edge, as a notice's does. So does a
+ * blocked reason, which may wrap.
  */
 function hostStatusReadsInline(
-    row: Pick<PendingMessagePresentation, 'isHostInput' | 'followInput' | 'hostOnboarding'>,
+    row: Pick<PendingMessagePresentation, 'isHostInput' | 'followInput' | 'hostOnboarding' | 'statesBlockedReason'>,
     phone: boolean,
 ): boolean {
-    return row.isHostInput && !row.followInput && !row.hostOnboarding && !phone;
+    return row.isHostInput && !row.followInput && !row.hostOnboarding && !row.statesBlockedReason && !phone;
 }
 
 function PendingUtteranceSurface(props: Readonly<{
@@ -1767,14 +1752,19 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: 4,
     },
-    // The state and its separator keep their words; only the reason after them gives way.
+    // On the first line's middle, also when the reason under it wraps.
+    pendingAffordanceMark: {
+        height: Typography.variant('meta').lineHeight,
+        justifyContent: 'center',
+    },
     pendingAffordanceText: {
         ...Typography.variant('meta'),
-        flexShrink: 0,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // The delivery status reads under the bubble, on the band the committed row keeps for its actions (lab
-    // B1): the status first, the revealed actions after it. It is always painted at one line, so a state
-    // swap (icon, spinner, label) never moves the row.
+    // B1): the status first, the revealed actions after it. A state is one line, so a state swap
+    // (icon, spinner, label) never moves the row; only a blocked reason may take more.
     pendingStatusRow: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1782,10 +1772,9 @@ const styles = StyleSheet.create((theme) => ({
         maxWidth: '100%',
         gap: theme.space.s8,
     },
-    // On a phone the reason wraps, and the action drops below it when both don't fit.
-    wholeReasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
-    wholeReason: { alignItems: 'flex-start', maxWidth: '100%' },
-    wholeReasonText: { ...Typography.variant('meta'), flexShrink: 1, minWidth: 0 },
+    // Where the row is narrow the reason wraps, and the actions drop below it when both don't fit.
+    reasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
+    reasonChip: { alignItems: 'flex-start', maxWidth: '100%' },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.
     // It starts under the notice's own words (past its glyph column); its status reads at the queue's edge.
@@ -1817,16 +1806,10 @@ const styles = StyleSheet.create((theme) => ({
         marginLeft: -theme.space.s10,
         marginRight: 'auto',
     },
-    // One line whatever the state: a blocked reason truncates rather than wraps, so it never moves the row.
     pendingAffordanceChip: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s4,
-        flexShrink: 1,
-        minWidth: 0,
-    },
-    pendingAffordanceReasonText: {
-        ...Typography.variant('meta'),
         flexShrink: 1,
         minWidth: 0,
     },

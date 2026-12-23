@@ -1645,10 +1645,10 @@ describe('PendingMessagesTranscriptBlock', () => {
 
 
     /**
-     * CALM-1110: a blocked row states its reason as one line of meta in its own status row ("Blocked ·
-     * reason"), never as a separate bordered notice, so no delivery state can change the row's height.
+     * CALM-1110: a blocked row states its reason as meta in its own status row ("Blocked · reason"), never as a
+     * separate bordered notice. Where the row is narrow the reason wraps, so the person can read all of it.
      */
-    it('states a blocked reason inside the status row, in one line, and paints no separate notice', async () => {
+    it('states a blocked reason whole inside the status row and paints no separate notice', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const row = (overrides: Partial<PendingMessage>): PendingMessage => ({
             id: 'p1',
@@ -1683,7 +1683,9 @@ describe('PendingMessagesTranscriptBlock', () => {
             if (!reason) continue;
             const affordance = screen.findByTestId('pendingMessages.pendingAffordance:p1')!;
             expect(affordance.findAll(node => node === reason)).toHaveLength(1);
-            expect(reason.props.numberOfLines).toBe(1);
+            for (let node: typeof reason.parent = reason; node && node !== affordance; node = node.parent) {
+                expect(node.props.numberOfLines).toBeUndefined();
+            }
             const reasonText = t('session.pendingMessages.deliveryBlockedReasons.providerUnavailableBeforeAcceptance');
             expect(String(affordance.props.accessibilityLabel)).toContain(reasonText);
         }

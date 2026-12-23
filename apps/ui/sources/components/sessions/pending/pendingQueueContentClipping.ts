@@ -84,7 +84,7 @@ export function estimatePendingFollowNoticeBodyHeightPx(needsYou: boolean): numb
 
 /** Source-derived notice geometry, shared by the scroll box's initial size and the list estimate.
  * TranscriptEventRow has 22px below its label; attention adds a meta line and s2. The status band
- * pulls up by s16, so the delivery band (a blocked reason included, on its one line) reads under the
+ * pulls up by s16, so the delivery band (a blocked reason included) reads under the
  * notice's own words; its source action uses RoundButton small.
  * The estimate assumes one source-label line; natural onLayout owns actual localized wrapping.
  */

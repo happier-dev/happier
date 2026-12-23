@@ -90,8 +90,8 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
 }>;
 
 /**
- * Whether a pending row states its own blocked reason. The block paints it as one line of meta on the
- * row's status line ("Blocked · reason", CALM-1110), so no delivery state changes the row's height.
+ * Whether a pending row states its own blocked reason. The block paints it as meta on the
+ * row's status line ("Blocked · reason", CALM-1110), wrapping where the row is narrow.
  * Read off the presentation the block renders the reason from, not off a list of kinds. A block the
  * Session owns (its account) is said once by the Session, never on the row.
  */

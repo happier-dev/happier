@@ -348,8 +348,9 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
     // "Never serialize the message itself"); these shapes never got it.
     if (item.kind === 'pending-queue') {
         // HEIGHT-bearing presentation only, not visible-state. Delivery status selects only the row's one
-        // status line (`pendingStatusRow`: icon, label and, when blocked, the reason as truncating meta;
-        // CALM-1110), so no delivery state can move the row. Keying it would delete the row's measured size
+        // status line (`pendingStatusRow`: icon, label and, when blocked, the reason as meta;
+        // CALM-1110). A reason that wraps grows the row through its own layout, and the block releases the
+        // reservation when it goes. Keying it would delete the row's measured size
         // (Legend `validateItemSizeVersion`) and its reservation (`resetReservationForStructuralChange`)
         // on every step of a send while the painted box never changed.
         //
