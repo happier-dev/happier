@@ -55,6 +55,7 @@ import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EX
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import { createVoiceSpokenDecisionLedger, readOrCreateVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -81,6 +82,8 @@ export type VoiceToolInvocationContext = Readonly<{
   serverId?: string | null;
   /** Origin captured by the host turn runner; never accepted from tool arguments. */
   turnOrigin?: SpokenActionTurnOrigin;
+  /** Host-captured monotonic person turn sequence for spoken decision proof. */
+  personTurnSeq?: number;
   /** Shared by the calls in one admitted turn, including calls after a prior effect. */
   browserTurn?: object;
 }>;
@@ -243,8 +246,16 @@ export function createVoiceToolHandlers(
     playHostText?: VoiceHostTextPlayback;
     /** Present a setup refusal through the connected attempt's existing recovery owner. */
     onSetupRequired?: (error: VoiceMachineError) => void;
+    /** Conversation-scoped host ledger binding spoken approval/permission decisions to a follow-up person turn. */
+    decisionLedger?: VoiceSpokenDecisionLedger;
   }>,
 ): Readonly<Record<string, VoiceToolHandler>> {
+  const defaultDecisionLedger = deps.decisionLedger ?? createVoiceSpokenDecisionLedger();
+  const resolveDecisionLedger = (): VoiceSpokenDecisionLedger => {
+    if (deps.decisionLedger) return deps.decisionLedger;
+    const handle = deps.readVoiceAgentHandle?.();
+    return handle ? readOrCreateVoiceSpokenDecisionLedger(handle) : defaultDecisionLedger;
+  };
   const conversationAddress = deps.voiceSessionBinding?.conversationSessionAddress;
   const carrierAddress = conversationAddress && isVoiceConversationSystemSessionMetadata(
     readVoiceSessionOwnerMetadataFromState(storage.getState(), conversationAddress),
@@ -561,7 +572,7 @@ export function createVoiceToolHandlers(
           ? { actionRequestId: resolveVoiceActionRequestId(ctx)! }
           : {}),
         ...(ctx?.signal ? { signal: ctx.signal } : {}),
-      }, ctx?.turnOrigin, deps.playHostText);
+      }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq });
     } catch (error) {
       // An aborted invocation that throws supplied no completed disposition.
       // Present its cancellation as a tool result; unrelated failures still

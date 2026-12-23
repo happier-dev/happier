@@ -24,6 +24,7 @@ import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoice
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
+import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import {
   createRealtimeToolBarrier,
@@ -41,13 +42,14 @@ type VoiceHandlerBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolResultV1[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
 }>;
 
 type DefaultRealtimeToolBarrierDeps = Readonly<{
   onSetupRequired?: (error: VoiceMachineError) => void;
   voiceSessionBinding?: VoiceSessionBinding | null;
   playHostText?: VoiceHostTextPlayback;
+  decisionLedger?: VoiceSpokenDecisionLedger;
   resolveSessionId: (explicitSessionId?: string | null) => string | null;
   /** Home captured with the connected Voice attempt; survives later navigation. */
   currentServerId?: string | null;
@@ -62,7 +64,7 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolResultV1[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
 }>;
 
 function parseHandlerResult(serialized: string): unknown {
@@ -87,13 +89,14 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         : { ...rejected, failure: input };
     },
     classifyCall: (call) => resolveVoiceToolEffectClass(call.toolName, call.arguments),
-    executeCall: async (call, signal, turnOrigin, browserTurn) => {
+    executeCall: async (call, signal, turnOrigin, browserTurn, personTurnSeq) => {
       const handler = deps.handlers[call.toolName];
       if (!handler) throw new RealtimeToolExecutionError('error', 'unsupported_action');
       return parseHandlerResult(await handler(call.arguments, {
         callId: call.callId,
         signal,
         turnOrigin,
+        personTurnSeq,
         browserTurn,
       }));
     },
@@ -124,6 +127,7 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
       // Realtime lacks Local's host tool-result speaker. Missing capability
       // therefore means ordinary Ask, never an unfinishable read-back binding.
       playHostText: deps.playHostText ?? (async () => ({ status: 'unavailable', code: 'host_text_playback_unavailable' })),
+      ...(deps.decisionLedger ? { decisionLedger: deps.decisionLedger } : {}),
       ...(deps.currentUiContext ? { currentUiContext: deps.currentUiContext } : {}),
     }),
     exposure: deps.exposure,

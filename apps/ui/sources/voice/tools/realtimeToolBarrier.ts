@@ -61,7 +61,7 @@ function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierR
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
-  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal) => Promise<unknown>;
+  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, responseSignal: AbortSignal, personTurnSeq?: number) => Promise<unknown>;
   /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
   readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
@@ -71,13 +71,14 @@ type RealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolResultV1[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
 }>;
 
 type ResponseRecord = {
   responseId: string;
   calls: readonly VoiceRealtimeToolCallV1[];
   turnOrigin: SpokenActionTurnOrigin;
+  personTurnSeq?: number;
   controller: AbortController;
 };
 
@@ -239,7 +240,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       await raceWithAbort(
-        () => deps.continueResponse(responseId, signal, record.turnOrigin),
+        () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq),
         signal,
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
@@ -281,6 +282,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     effectClass: RealtimeToolEffectClass,
     responseSignal: AbortSignal,
     turnOrigin: SpokenActionTurnOrigin,
+    personTurnSeq?: number,
   ): Promise<RetainedToolResult> => {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -288,7 +290,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     try {
       const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
-          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal);
+          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin, responseSignal, personTurnSeq);
           try {
             if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
               const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
@@ -386,7 +388,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       return {
         readOnly: prepared.effectClass === 'read_only',
         run: async () => {
-          const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin);
+          const result = await executeOne(call, prepared.admittedCall, prepared.effectClass, controller.signal, record.turnOrigin, record.personTurnSeq);
           return { result, permitsNextEffect: result.result.status === 'success' && result.awaitingApproval !== true };
         },
       };
@@ -406,6 +408,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     calls: readonly unknown[];
     signal?: AbortSignal | null;
     turnOrigin?: SpokenActionTurnOrigin;
+    personTurnSeq?: number;
   }>): Promise<RealtimeToolBarrierResult> => {
     if (disposed) throw new RealtimeToolBarrierError('disposed');
     const responseId = input.responseId;
@@ -423,7 +426,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     if (input.signal?.aborted) abort();
     else input.signal?.addEventListener('abort', abort, { once: true });
     const record: ResponseRecord = {
-      responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', controller,
+      responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', personTurnSeq: input.personTurnSeq, controller,
     };
     activeResponses.add(record);
     try {

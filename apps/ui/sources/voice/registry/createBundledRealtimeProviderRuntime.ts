@@ -1590,8 +1590,9 @@ export function createBundledRealtimeProviderRuntime(
         if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
       }
     },
-    createToolBarrier: ({ controlSessionId }) => host.createToolBarrier({
+    createToolBarrier: ({ controlSessionId, decisionLedger }) => host.createToolBarrier({
       ...(config.playHostText ? { playHostText: config.playHostText } : {}),
+      ...(decisionLedger ? { decisionLedger } : {}),
       controlSessionId,
       // The controller owns teardown as well as the typed setup presentation.
       onSetupRequired: error => fireAndForget(runtime!.fail(error.reason), { tag: 'VoiceConversation.agentSetupRequired' }),
@@ -1606,11 +1607,11 @@ export function createBundledRealtimeProviderRuntime(
           if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
         }
       },
-      async continueResponse(responseId, signal, turnOrigin) {
+      async continueResponse(responseId, signal, turnOrigin, personTurnSeq) {
         abortIfRequested(signal);
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
-        const sent = await runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true });
+        const sent = await runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq });
         if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
       },
     }),

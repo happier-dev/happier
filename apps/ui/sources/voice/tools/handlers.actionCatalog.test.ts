@@ -461,7 +461,13 @@ describe('Voice Action reference catalog', () => {
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'permission-call', status: 'connected', mode: 'listening', canStop: true });
     let readBack = false;
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const decisionLedger = createVoiceSpokenDecisionLedger();
+    const presentedTurn = decisionLedger.beginPersonTurn();
+    decisionLedger.recordRequestPresented(`permission:${session.id}:request`, presentedTurn);
+    const replyTurn = decisionLedger.beginPersonTurn();
     const handlers = createVoiceToolHandlers({ resolveSessionId: () => session.id, currentServerId: serverId,
+      decisionLedger,
       playHostText: async ({ text }) => {
         expect(text).toBeTruthy();
         expect(home.artifacts(serverId).list()).toEqual([]);
@@ -470,9 +476,13 @@ describe('Voice Action reference catalog', () => {
       },
     });
     try {
+      const sameTurnRefusal = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
+        input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
+      { serverId, effectId: 'model-permission-grant-same-turn', turnOrigin: 'person', personTurnSeq: presentedTurn }));
+      expect(sameTurnRefusal).toMatchObject({ ok: false, errorCode: 'present_user_required' });
       const outcome = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
         input: { sessionId: session.id, requestId: 'request', decision: 'allow' } },
-      { serverId, effectId: 'model-permission-grant', turnOrigin: 'person' }));
+      { serverId, effectId: 'model-permission-grant', turnOrigin: 'person', personTurnSeq: replyTurn }));
       expect(readBack, JSON.stringify(outcome)).toBe(true);
       expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
       expect(home.artifacts(serverId).list()).toEqual([]);
@@ -927,7 +937,10 @@ describe('Voice Action reference catalog', () => {
       content = request.content;
       return { body: { success: true, version: ++version } };
     } });
-    const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId });
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const decisionLedger = createVoiceSpokenDecisionLedger();
+    const requestTurn = decisionLedger.beginPersonTurn();
+    const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger });
     const listed = JSON.parse(await handlers.settings_list!({ pageId: 'voiceConversations' }));
     expect(listed.ok).toBe(true);
     const declaration = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse({ items: listed.items }).items
@@ -955,10 +968,10 @@ describe('Voice Action reference catalog', () => {
           actionId: 'settings.set', voiceCanApproveRequests: decisionPath !== 'voice-disabled' }) } });
     // Discover the actual Account Ask through the same tools available to the
     // Voice agent; native Session updates are not its source of truth.
-    const queue = JSON.parse(await handlers.approval_request_list!({ status: 'open' }));
+    const queue = JSON.parse(await handlers.approval_request_list!({ status: 'open' }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
     expect(queue.ok).toBe(true);
     expect(JSON.stringify(queue)).toContain(ask.id);
-    const request = JSON.parse(await handlers.approval_request_get!({ artifactId: ask.id }));
+    const request = JSON.parse(await handlers.approval_request_get!({ artifactId: ask.id }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
     const expectedGuidance = decisionPath === 'voice-disabled' ? 'tap_required' : 'spoken_decision';
     const { ok: queueOk, voiceApprovalGuidance: queueGuidance, ...queueBody } = queue;
     const { ok: requestOk, voiceApprovalGuidance: requestGuidance, ...requestBody } = request;
@@ -1000,6 +1013,13 @@ describe('Voice Action reference catalog', () => {
       expect(version).toBe(1);
     }
     if (decisionPath === 'voice') {
+      const sameTurnRefusal = JSON.parse(await handlers.action_execute!({
+        actionId: 'approval.request.decide', input: { artifactId: ask.id, decision: 'approve' },
+      }, { turnOrigin: 'person', personTurnSeq: requestTurn }));
+      expect(sameTurnRefusal, 'Voice must refuse same-turn self-approval').toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(ask.id) ?? 'null')).status)
+        .toBe('open');
+      expect(version).toBe(1);
       for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
         const refusal = JSON.parse(await handlers.action_execute!({
           actionId: 'approval.request.decide', input: { artifactId: ask.id, decision: 'approve' },
@@ -1035,8 +1055,9 @@ describe('Voice Action reference catalog', () => {
         expect(version).toBe(1);
       } finally { mountedAccount.dispose(); }
     }
+    const replyTurn = decisionPath === 'voice' ? decisionLedger.beginPersonTurn() : undefined;
     const decided = decisionPath === 'voice'
-      ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person' }))
+      ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person', personTurnSeq: replyTurn }))
       : await createDefaultActionExecutor().execute('approval.request.decide', {
         artifactId: ask.id, decision: 'approve',
       }, { surface: 'ui', serverId, authority: 'present_user', actionCaller: { kind: 'host' } });

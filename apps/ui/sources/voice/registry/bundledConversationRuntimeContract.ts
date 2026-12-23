@@ -343,6 +343,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
   clearAttemptStatus(controlSessionId: string): void;
   createToolBarrier(input: Readonly<{
     playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
+    decisionLedger?: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger;
     controlSessionId: string;
     onSetupRequired?: (error: import('@/voice/runtime/machine/voiceMachineError').VoiceMachineError) => void;
     adapterId: string;
@@ -353,7 +354,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
       results: readonly VoiceRealtimeToolResultV1[],
       signal: AbortSignal,
     ): Promise<void>;
-    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin): Promise<void>;
+    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number): Promise<void>;
   }>): ReturnType<typeof createDefaultRealtimeToolBarrier>;
   voiceHooks: Readonly<{
     /**

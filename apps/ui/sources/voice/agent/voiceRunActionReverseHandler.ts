@@ -10,7 +10,7 @@ import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBind
 import { readAdmittedVoiceSessionExecutionTarget } from '@/voice/session/voiceSessionStore';
 import { createVoiceToolHandlers } from '@/voice/tools/handlers';
 import { announceVoiceApprovalTap } from '@/voice/tools/executeSpokenAction';
-import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { readOrCreateVoiceSpokenDecisionLedger, readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { projectVoiceActionExecutionResult } from '@/voice/tools/voiceActionResult';
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
@@ -48,6 +48,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
       currentExecutionTarget: binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
         controlSessionId: binding.controlSessionId, serverId }) : null,
       readVoiceAgentHandle: () => handle,
+      decisionLedger: readOrCreateVoiceSpokenDecisionLedger(handle),
       ...(turn?.playHostText ? { playHostText: turn.playHostText } : {}),
       resolveSessionId: explicitSessionId => resolveToolSessionId({ explicitSessionId,
         currentSessionId: target?.sessionId ?? null, currentServerId: target?.serverId ?? serverId }),
@@ -68,7 +69,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
-          signal, serverId, turnOrigin, effectId: request.voiceRun.actionRequestId,
+          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId,
         }));
         const { voiceApprovalGuidance, ...canonicalExecution } = readRecord(projectVoiceActionExecutionResult(request.actionId, execution));
         const result = UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: canonicalExecution });

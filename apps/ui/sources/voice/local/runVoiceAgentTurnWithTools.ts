@@ -4,6 +4,7 @@ import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
+import { readOrCreateVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   createVoiceToolHandlers,
@@ -180,11 +181,17 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     ?? binding?.conversationSessionAddress.serverId;
   const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
     controlSessionId: binding.controlSessionId, serverId }) : null;
+  const effectiveTurnOrigin: SpokenActionTurnOrigin = params.turnOrigin ?? 'person';
+  const decisionLedger = readOrCreateVoiceSpokenDecisionLedger(
+    params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId) ?? params.voiceAgentSessions,
+  );
+  const personTurnSeq = effectiveTurnOrigin === 'person' ? decisionLedger.beginPersonTurn() : undefined;
   let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
   const getTools = () => tools ??= createVoiceToolHandlers({
     ...(params.voiceAgentSessions.readVoiceAgentHandle ? {
       readVoiceAgentHandle: () => params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId),
     } : {}),
+    decisionLedger,
     voiceSessionBinding: binding,
     currentSessionAddress: params.currentToolSessionAddress ?? null,
     resolveCurrentSessionAddress: () => resolveToolSessionAddress({
@@ -244,6 +251,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           ...(params.signal ? { signal: params.signal } : {}),
           effectId: input.effectId,
           turnOrigin: input.turnOrigin,
+          personTurnSeq,
           browserTurn,
         }));
         const result = readToolResultErrorCode(parsedResult) === 'action_failed'
@@ -290,7 +298,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
               const value = await handler(args, {
                 ...(params.signal ? { signal: params.signal } : {}),
                 ...(effectId ? { effectId } : {}),
-                turnOrigin, browserTurn,
+                turnOrigin, personTurnSeq, browserTurn,
               });
               const result = parseToolResult(value);
               return { result: { t: toolName, args, result }, permitsNextEffect: permitsNextEffect(result) };
@@ -320,7 +328,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       params.sessionId,
       nextPrompt,
       {
-        turnOrigin: params.turnOrigin ?? 'person',
+        turnOrigin: effectiveTurnOrigin,
+        ...(personTurnSeq !== undefined ? { personTurnSeq } : {}),
         ...(params.playHostText ? { playHostText: params.playHostText } : {}),
         ...(turnIndex === 0 && params.context ? { context: params.context } : {}),
         onOutputEvent: async output => {

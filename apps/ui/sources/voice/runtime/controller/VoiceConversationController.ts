@@ -29,6 +29,7 @@ import {
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
+import { createVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import {
   normalizeVoiceRuntimeFailureCode,
   recordVoiceRuntimeFailure,
@@ -130,6 +131,7 @@ export type VoiceConversationControllerDeps = Readonly<{
   createToolBarrier?(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
+    decisionLedger: VoiceSpokenDecisionLedger;
   }>): VoiceConversationToolBarrier;
   resources?: Readonly<{
     preflight?(input: Readonly<{
@@ -189,6 +191,7 @@ export type VoiceConversationController = Readonly<{
     turnOrigin: SpokenActionTurnOrigin;
     continuation?: boolean;
     opensResponse?: boolean;
+    personTurnSeq?: number;
   }>): Promise<
     | Readonly<{ status: 'sent' }>
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
@@ -225,7 +228,7 @@ export type CreateVoiceConversationController = (
   input: VoiceConversationControllerDeps,
 ) => VoiceConversationController;
 
-type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string };
+type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string; personTurnSeq?: number };
 
 type Attempt = {
   heldInput: VoiceHeldInput | null;
@@ -261,6 +264,7 @@ type Attempt = {
   /** Last actual input for SDKs that expose call IDs but no response identity. */
   currentTurnInput: ResponseInput | null;
   responseInputs: Map<string, ResponseInput>;
+  decisionLedger: VoiceSpokenDecisionLedger;
 };
 
 function clearInputOrigins(attempt: Attempt): void {
@@ -374,6 +378,7 @@ export function createVoiceConversationController(
     attempt.toolBarrier = deps.createToolBarrier?.({
       controlSessionId: attempt.controlSessionId,
       attemptId: attempt.id,
+      decisionLedger: attempt.decisionLedger,
     }) ?? null;
   };
 
@@ -797,7 +802,7 @@ export function createVoiceConversationController(
             if (event.itemId === undefined) {
               // The SDK's finished mic callback has no independent response
               // identity. A later host input replaces this conservative fallback.
-              const input: ResponseInput = { origin: 'person' };
+              const input: ResponseInput = { origin: 'person', personTurnSeq: attempt.decisionLedger.beginPersonTurn() };
               recordResponseInput(attempt, input, true);
             } else {
               // Transcription can finish after response.created. Mutate only
@@ -814,7 +819,12 @@ export function createVoiceConversationController(
                   break;
                 }
               }
-              if (input) input.origin = 'person';
+              if (input) {
+                input.origin = 'person';
+                if (input.personTurnSeq === undefined) {
+                  input.personTurnSeq = attempt.decisionLedger.beginPersonTurn();
+                }
+              }
             }
             continue;
           }
@@ -848,15 +858,18 @@ export function createVoiceConversationController(
             if (!responseId) continue;
             const unattributedOrigin = attempt.pendingResponseInput?.origin === 'before_person_input'
               ? 'before_person_input' : unattendedTurnOrigin(attempt);
-            const turnOrigin = (event.responseId === undefined
-              ? attempt.currentTurnInput?.origin
-              : attempt.responseInputs.get(event.responseId)?.origin) ?? unattributedOrigin;
+            const attributedInput = event.responseId === undefined
+              ? attempt.currentTurnInput
+              : attempt.responseInputs.get(event.responseId);
+            const turnOrigin = attributedInput?.origin ?? unattributedOrigin;
+            const personTurnSeq = turnOrigin === 'person' ? attributedInput?.personTurnSeq : undefined;
             attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
               responseId,
               calls: event.calls,
               signal: attempt.abortController.signal,
               turnOrigin,
+              personTurnSeq,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
@@ -970,6 +983,7 @@ export function createVoiceConversationController(
       pendingResponseInput: null,
       currentTurnInput: null,
       responseInputs: new Map(),
+      decisionLedger: createVoiceSpokenDecisionLedger(),
     };
     const claiming = claimAttemptOwnership(attempt);
     if (claiming) await claiming;
@@ -1247,7 +1261,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
-    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean }>,
+    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean; personTurnSeq?: number }>,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1257,9 +1271,15 @@ export function createVoiceConversationController(
       return { status: 'unavailable', code: 'voice_connection_not_open' };
     }
     if (input) {
-      // A continuation keeps its opening response's origin, but never turns
-      // a later actual host input back into person speech on an ID-less SDK.
-      recordResponseInput(attempt, { origin: input.turnOrigin }, input.opensResponse !== false, input.continuation);
+      // A continuation keeps its opening response's origin and turn sequence,
+      // and never grants a new person turn proof.
+      const personTurnSeq = input.turnOrigin !== 'person'
+        ? undefined
+        : input.continuation === true
+          ? (input.personTurnSeq ?? attempt.currentTurnInput?.personTurnSeq)
+          : attempt.decisionLedger.beginPersonTurn();
+      recordResponseInput(attempt, { origin: input.turnOrigin, ...(personTurnSeq !== undefined ? { personTurnSeq } : {}) },
+        input.opensResponse !== false, input.continuation);
     }
     await attempt.connection.sendControl(event);
     return { status: 'sent' };

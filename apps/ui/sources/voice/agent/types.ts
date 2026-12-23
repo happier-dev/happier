@@ -36,6 +36,7 @@ export type VoiceAgentAcceptedOutputV1 = Readonly<{
 export type VoiceAgentSendTurnOptions = Readonly<{
   /** Captured by the UI turn owner, never supplied by provider tool arguments. */
   turnOrigin?: import('@/voice/tools/executeSpokenAction').SpokenActionTurnOrigin;
+  personTurnSeq?: number;
   /** Same host read-back used by native tools during this provider turn. */
   playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
   /** Host-authored facts for this turn, excluded from the person's transcript. */
@@ -173,7 +174,7 @@ export type VoiceAgentHandle = Readonly<{
   signal?: AbortSignal;
   actionInvocation?: ExternalActionRequesterInvocationBaseV1;
   /** Current provider send on this existing Run; native and MCP tools share its origin. */
-  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'playHostText'>> };
+  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'personTurnSeq' | 'playHostText'>> };
   voicePolicy?: ExecutionRunVoiceAgentIntentInputV1['voicePolicy'];
   accountLifetime: ServerAccountScopeLifetime;
   /** Transcript-memory boundary admitted with this handle, shared by replay and welcome. */
