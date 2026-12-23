@@ -280,13 +280,23 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     }, { includeAuth: false });
     let suite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
     let response = await redeem(await prepareBody(suite));
-    if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
-        const failure: unknown = await response.json().catch(() => null);
+    const requireProofRefusal = async (refused: Pick<Response, 'status' | 'json'>): Promise<void> => {
+        const failure: unknown = await refused.json().catch(() => null);
         if (!(typeof failure === 'object' && failure !== null && 'error' in failure && failure.error === 'Invalid signature')) {
-            throw createAuthenticationFailure(response.status, failure, params.credentialTarget);
+            throw createAuthenticationFailure(refused.status, failure, params.credentialTarget);
         }
+    };
+    if (supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge && response.status === 401) {
+        await requireProofRefusal(response);
         suite = 'ed25519';
         response = await redeem(await prepareBody(suite, false));
+        // Any device holding this key can enroll the Account's stronger proof between these two, and the Home then
+        // refuses both. A known Account tries the stronger proof once more; a typed key stops here.
+        if (params.expectedAccountId && response.status === 401) {
+            await requireProofRefusal(response);
+            suite = 'ml-dsa-65';
+            response = await redeem(await prepareBody(suite, false));
+        }
     }
     if (!response.ok) {
         await throwAuthenticationFailure(response, params.credentialTarget);

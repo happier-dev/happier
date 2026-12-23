@@ -164,6 +164,46 @@ describe('explicit endpoint authentication foundations', () => {
         }
     });
 
+    it.each([
+        { flow: 'upgrades a known Account enrolled between the two proofs', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid signature', null], suites: ['ml-dsa-65', 'ed25519', 'ml-dsa-65'] },
+        { flow: 'stops a known Account after the third refused proof', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519', 'ml-dsa-65'] },
+        { flow: 'stops a known Account at another refusal', expectedAccountId: 'account-a',
+            refusals: ['Invalid signature', 'Invalid token'], suites: ['ml-dsa-65', 'ed25519'] },
+        { flow: 'stops a wrong typed key after two proofs', expectedAccountId: undefined,
+            refusals: ['Invalid signature', 'Invalid signature'], suites: ['ml-dsa-65', 'ed25519'] },
+    ])('$flow', async ({ expectedAccountId, refusals, suites }) => {
+        const { authGetTokenAtEndpoint } = await import('./getToken');
+        const proofs: string[] = [];
+        runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/features') return jsonResponse(
+                createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities('srv_race') }),
+            );
+            if (path === '/v1/auth/challenge') return jsonResponse({
+                challengeId: `race-challenge-${proofs.length}`, nonce: 'nonce',
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: 'https://race.example.test', serverIdentityId: 'srv_race' },
+            });
+            if (path === '/v1/auth') {
+                const { proofSuite } = JSON.parse(String(init?.body)) as { proofSuite: string };
+                const refusal = refusals[proofs.push(proofSuite) - 1];
+                if (refusal === undefined) throw new Error(`Unexpected proof ${proofs.length}`);
+                return refusal === null ? jsonResponse({ token: 'upgraded-token' }) : jsonResponse({ error: refusal }, 401);
+            }
+            throw new Error(`Unexpected test request: ${path}`);
+        });
+        const result = authGetTokenAtEndpoint({
+            endpointUrl: 'https://race.example.test', serverIdentityId: 'srv_race',
+            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true, requireExistingAccount: true, proofSuite: 'discover',
+            ...(expectedAccountId ? { expectedAccountId, replacesBearer: 'released-token' } : {}),
+        });
+        if (refusals.at(-1) === null) await expect(result).resolves.toEqual({ token: 'upgraded-token' });
+        else await expect(result).rejects.toMatchObject({ kind: 'auth', status: 401 });
+        expect(proofs).toEqual(suites);
+    });
+
     it('sends an upgrade bearer only when redeeming the existing Account proof', async () => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         const authorizations = new Map<string, string | null>();
