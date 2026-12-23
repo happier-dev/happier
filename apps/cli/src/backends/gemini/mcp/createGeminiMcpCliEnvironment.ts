@@ -150,8 +150,14 @@ function projectGeminiJournal(sourceEnv: EnvLike, targetEnv: EnvLike): void {
 
   // Gemini atomically replaces its launch registry. Seed existing mappings and keep newer
   // project ownership in the native .project_root markers inside the retained journal.
-  const sourceRegistry = join(sourceDir, 'projects.json');
-  if (existsSync(sourceRegistry)) copyFileSync(sourceRegistry, join(targetDir, 'projects.json'));
+  try {
+    copyFileSync(join(sourceDir, 'projects.json'), join(targetDir, 'projects.json'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      logger.warnFile('[Gemini] Could not seed the launch project registry. Gemini can recover mappings from retained project markers.', code);
+    }
+  }
 }
 
 export function createGeminiMcpCliEnvironment(params: {

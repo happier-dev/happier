@@ -92,6 +92,25 @@ describe('createGeminiMcpCliEnvironment', () => {
     });
   });
 
+  it('opens the retained journal when the source registry cannot be copied', () => {
+    withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
+      const cwd = join(sourceHome, 'workspace');
+      const geminiDir = join(sourceHome, '.gemini');
+      const projectDir = join('tmp', 'workspace-1');
+      mkdirSync(join(geminiDir, projectDir), { recursive: true });
+      writeFileSync(join(geminiDir, projectDir, '.project_root'), cwd);
+      // A directory at the registry path produces a copy failure even for privileged test users.
+      mkdirSync(join(geminiDir, 'projects.json'));
+
+      const prepared = createGeminiMcpCliEnvironment({ processEnv: { HOME: sourceHome } });
+      try {
+        expect(readFileSync(join(prepared.cliHomeDir, '.gemini', projectDir, '.project_root'), 'utf8')).toBe(cwd);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+
   it('fails closed when copied Gemini settings with MCP servers cannot be parsed', () => {
     withTempDirSync('happier-gemini-source-home-', (sourceHome) => {
       const geminiDir = join(sourceHome, '.gemini');
