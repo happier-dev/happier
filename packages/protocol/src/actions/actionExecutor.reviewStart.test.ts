@@ -1746,7 +1746,7 @@ describe('createActionExecutor (review.start)', () => {
             key: reviewReviewerIdForSelectionV1(0),
             ok: false,
             errorCode: 'review_engine_unavailable',
-            error: 'review_engine_unavailable',
+            error: 'The reviewer “coderabbit” isn’t available here. Choose another reviewer.',
             details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
           },
         ],

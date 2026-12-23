@@ -754,7 +754,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               return {
                 ok: false,
                 errorCode,
-                error: errorCode,
+                error: selectedItem?.unavailableCode
+                  ?? `The reviewer “${selectedItem?.label ?? engineId}” isn’t available here. Choose another reviewer.`,
                 details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
               };
             }
