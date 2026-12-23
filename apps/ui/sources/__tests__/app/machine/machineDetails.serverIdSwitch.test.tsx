@@ -5,7 +5,7 @@ import { flushHookEffects, renderScreen as renderTestScreen, standardCleanup } f
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 
 const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
@@ -47,7 +47,7 @@ let releaseLocks: (() => void) | undefined;
 let serverA = '';
 let serverB = '';
 let serverC = '';
-function machineRequests() { return homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines'); }
+function machineRequests() { return homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines/read-batch'); }
 
 function AccountBoundary({ children }: React.PropsWithChildren) {
     if (!connection) throw new Error('Machine Account is not restored');
@@ -69,15 +69,20 @@ beforeEach(async () => {
     serverB = await homes.addHome({ name: 'Machine B', serverUrl: 'https://machine-switch-b.test', accountId: 'account-b', currentAccount: true, active: false });
     serverA = await homes.addHome({ name: 'Machine A', serverUrl: 'https://machine-switch-a.test', accountId: 'account-a', currentAccount: true });
     for (const [serverId, accountId] of [[serverA, 'account-a'], [serverB, 'account-b'], [serverC, 'account-c']]) {
-        homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'machine-1', accountId })] });
+        const row = createPlainMachineRowFixture({ id: 'machine-1', accountId });
+        homes.answer(serverId, '/v1/machines', { body: [row] });
+        // A Machine page reads its own Machine.
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json() }) });
     }
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://machine-switch-a.test');
     if (!credentials) throw new Error('Machine Home credentials are missing');
     connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-switch-a.test', accountId: 'account-a', credentials,
         additionalRequestOrigins: ['https://machine-switch-b.test', 'https://machine-switch-c.test'], request: homes.request });
     await sync.awaitBootstrapForegroundAcquisition();
+    // Only Home A's Machine is known here, so another Home's page has to read its own.
     const machine = createMachineFixture({ activeAt: Date.now() });
-    getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverA]: [machine], [serverB]: [machine], [serverC]: [machine] } });
+    getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverA]: [machine] } });
     route.params = { id: 'machine-1', serverId: serverB };
 });
 afterEach(async () => {
@@ -107,7 +112,7 @@ describe('MachineDetailScreen (serverId param switching)', () => {
     it('switches active server when serverId param is provided and differs from current active server', async () => {
         // The external Home refuses the refresh; the real switch, Sync and fire-and-forget
         // owners must contain this failure rather than starting a bug-report RPC.
-        homes.answer(serverB, '/v1/machines', { status: 503, body: { error: 'unavailable' } });
+        homes.answer(serverB, 'POST /v1/machines/read-batch', { status: 503, body: { error: 'unavailable' } });
         const unhandled = vi.fn();
         process.on('unhandledRejection', unhandled);
         try {
