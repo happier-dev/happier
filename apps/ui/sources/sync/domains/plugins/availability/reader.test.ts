@@ -1544,7 +1544,7 @@ describe('Plugin Account Availability reader', () => {
             contributes: { actions: [{ id: 'note', title: 'Leave a note', scopes: ['global'], surfaces: ['ui'],
                 placementBindings: ['commandPalette'], dangerLevel: 'safe',
                 execution: { target: 'account', account: { artifactId: artifactGraph.artifactId, exportName: 'activate' } },
-                inputHints: { fields: [{ path: 'tone', title: toneTitle, widget: 'text' }] },
+                inputHints: { fields: [{ path: 'tone', title: toneTitle, widget: 'text' }] }, secretInputPaths: ['tone'],
                 inputSchema: { type: 'object', properties: {
                     note: { type: 'string', minLength: 1, title: 'Note', description: 'What the note says.' },
                     tone: { type: 'string' },
@@ -1565,6 +1565,8 @@ describe('Plugin Account Availability reader', () => {
             { path: 'tone', title: toneTitle, widget: 'text' },
             { path: 'note', title: 'Note', description: 'What the note says.', widget: 'text', required: true },
         ]);
+        // The App's own confirmation hides these.
+        expect(action?.secretInputPaths).toEqual(['tone']);
     });
 
     it.each(['account', 'client'] as const)('projects current %s Actions and exact graphs without a Machine, retiring disabled and replaced custody', (target) => {

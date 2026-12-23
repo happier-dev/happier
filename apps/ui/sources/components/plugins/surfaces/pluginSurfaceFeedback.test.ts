@@ -471,6 +471,31 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         expect(confirmation?.message).toBe('Connection name: Billing reports');
     });
 
+    it('leaves every declared secret out of the confirmation, whether listed or a form field', async () => {
+        const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
+            pluginId: 'acme.preview', id: 'connect', occurrenceId: 'occurrence-1',
+            title: 'Save connection', dangerLevel: 'writesLocal', scopes: ['global'], surfaces: ['ui'],
+            execution: { target: 'client', client: { artifactId: 'connections', exportName: 'activate' }, platforms: ['web'] }, available: true,
+            confirmation: { title: 'Save this connection?', inputFields: [
+                { path: 'label', title: 'Name' }, { path: 'token', title: 'Token' }, { path: 'password', title: 'Password' }, { path: 'proxy', title: 'Proxy' },
+            ] },
+            inputHints: { fields: [{ path: 'password', title: 'Password', widget: 'secret' }] }, ...extra,
+        });
+        const input = { label: 'Billing', token: 'listed-value', password: 'form-value', proxy: { host: 'proxy.test', key: 'nested-value' } };
+        const message = async (action: PluginProjectedActionV2) =>
+            (await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input }))?.message;
+
+        const listed = await message(parse({ secretInputPaths: ['token', 'proxy.key'] }));
+        expect(listed).toContain('Name: Billing');
+        expect(listed).toContain('proxy.test');
+        for (const secret of ['listed-value', 'nested-value', 'form-value']) expect(listed).not.toContain(secret);
+
+        // A computer's projection doesn't carry the listed paths. Its Actions keep their confirmation and hide form secrets.
+        const withoutList = await message(parse({}));
+        expect(withoutList).toContain('Name: Billing');
+        expect(withoutList).not.toContain('form-value');
+    });
+
     it('marks a destructive or irreversible Action confirmation destructive', async () => {
         const parse = (extra: Record<string, unknown>) => PluginProjectedActionV2Schema.parse({
             pluginId: 'acme.preview', id: 'clear', occurrenceId: 'occurrence-1', title: 'Clear preview',

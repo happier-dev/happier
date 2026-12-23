@@ -13032,6 +13032,37 @@ describe('plugin-surface action branch selection', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('never reads a listed secret aloud before a spoken yes', async () => {
+        const { executePreparedPluginSurfaceAction } = await import('./pluginSurfaceActionPreparation');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const voiceSession = await import('@/voice/session/voiceSessionStore');
+        const features = createRootLayoutFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(features, 'voice', true);
+        network.setHttpResponder(async (url, init) => new URL(String(url)).pathname === '/v1/features'
+            ? Response.json(features) : createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
+        const previousSettings = getStorage().getState().settings;
+        getStorage().getState().applySettingsLocal({ voice: { ...settingsDefaults.voice, canApproveRequests: true } });
+        voiceSession.setVoiceSessionSnapshot({ adapterId: 'listed-secret', sessionId: 'listed-secret-voice', status: 'connected', mode: 'listening', canStop: true });
+        onTestFinished(() => { voiceSession.resetVoiceSessionStoreForTests(); getStorage().setState({ settings: previousSettings }); });
+        const spoken: string[] = [];
+        const identity = { pluginId: CALLER_PLUGIN_ID, localId: 'refresh-index' };
+        await executePreparedPluginSurfaceAction({
+            identity, normalizedInput: { label: 'Billing', token: 'abc123' },
+            action: { ...resolveDaemonTargetAction(identity), surfaces: ['ui', 'voice'], dangerLevel: 'writesLocal', secretInputPaths: ['token'],
+                confirmation: { title: 'Save this connection?', inputFields: [{ path: 'label', title: 'Name' }, { path: 'token', title: 'Token' }] } },
+            run: async () => ({ ok: true, result: null }),
+            input: {
+                callerPluginId: CALLER_PLUGIN_ID, action: 'refresh-index', input: {}, invocationSurface: 'voice',
+                spokenActionRequest: { actionRequestId: 'spoken-listed-secret', turnOrigin: 'person',
+                    playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; } },
+                contributedAction: { machineId: 'machine-1', serverId: rpcHomes.get('server-client-action')!.id },
+            },
+        });
+        expect(spoken).toEqual(['Save this connection?\n\nName: Billing']);
+    });
+
     it('refreshes a stale occurrence refused by the Action schema read before dispatch', async () => {
         const scope = { serverId: 'schema-home', machineId: 'schema-machine' };
         const before = getMachineContributionRegistryProjectionRevision(scope);

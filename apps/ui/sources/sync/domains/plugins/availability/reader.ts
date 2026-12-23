@@ -3027,6 +3027,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 ...(action.description ? { description: action.description } : {}),
                 ...(action.icon ? { icon: action.icon } : {}),
                 ...projectAccountActionInputHints(action),
+                ...(action.secretInputPaths === undefined ? {} : { secretInputPaths: action.secretInputPaths }),
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),

@@ -1391,6 +1391,9 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   // body, so a reader fetches one Action's schemas on demand through
   // `DaemonPluginActionSchemasReadRequestSchema`.
   inputHints: zMini.optional(PluginProjectedActionInputHintsV2Schema),
+  // The App fills this from a manifest it holds. A daemon must not send it unasked: an App from before this field
+  // refuses the whole projection.
+  secretInputPaths: PluginActionContributionV2Schema.shape.secretInputPaths,
   sessionTarget: zMini.optional(ActionSessionTargetDeclarationV1Schema),
   widgetMetric: PluginActionContributionV2Schema.shape.widgetMetric,
   /** Current declared purpose scope, shared by host setup and Action admission. */

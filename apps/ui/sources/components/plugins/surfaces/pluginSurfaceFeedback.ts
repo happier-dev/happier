@@ -1,5 +1,6 @@
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type {
     InteractionTransientRequesterV1} from '@happier-dev/protocol/plugins/interactions/transientV1';
 import type {
@@ -167,7 +168,7 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const declaredConfirmation = request.action.confirmation;
     const reviewedInput = declaredConfirmation?.inputFields?.length || declaredConfirmation?.variant
         ? projectTargetActionApprovalInput(request.input,
-            request.action.inputHints?.fields.filter(field => field.widget === 'secret').map(field => field.path) ?? [])
+            readActionSecretInputPaths(request.action, request.input, { includeInactive: true }))
         : null;
     const declaredPresentation = resolveTargetActionConfirmationPresentation(declaredConfirmation, reviewedInput);
     const confirmation = declaredPresentation ?? { title: request.action.title };
