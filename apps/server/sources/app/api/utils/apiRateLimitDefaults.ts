@@ -23,7 +23,9 @@ export const API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS = {
     "session.detail": { defaultMax: 600, defaultWindow: "1 minute", keyMode: "user" },
     "sessions.list": { defaultMax: 300, defaultWindow: "1 minute", keyMode: "user" },
     changes: { defaultMax: 600, defaultWindow: "1 minute", keyMode: "user" },
-    features: { defaultMax: 120, defaultWindow: "1 minute", keyMode: "ip" },
+    // Every App, computer and Session Host reads this before it signs in, and everyone behind one
+    // office address or one Iroh loopback endpoint shares the key. Same room as other shared-address reads.
+    features: { defaultMax: 600, defaultWindow: "1 minute", keyMode: "ip" },
     machines: { defaultMax: 300, defaultWindow: "1 minute", keyMode: "user" },
     "machines.peerMediation.routeGrant": { defaultMax: 60, defaultWindow: "1 minute", keyMode: "user" },
     artifacts: { defaultMax: 300, defaultWindow: "1 minute", keyMode: "user" },
