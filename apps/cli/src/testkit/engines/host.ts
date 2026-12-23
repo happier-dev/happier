@@ -23,6 +23,8 @@ import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/current
 import type { AgentState, Metadata, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
+import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -110,7 +112,10 @@ const MCP_TOOLS: McpToolPolicyContext = {
 };
 
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. */
-export async function openSession(engine: SimulatedEngine, text: string, resume?: string): Promise<EngineConversation> {
+export async function openSession(engine: SimulatedEngine, text: string, resume?: string): Promise<EngineConversation & {
+  readMetadata(): Metadata | null;
+  chooseEffort(effort: string): Promise<void>;
+}> {
   const { agent, pluginId, backend } = readAgent(engine);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
   const rpc = new ServerBoundPermissionRpcHandlerManager('engine-session');
@@ -131,7 +136,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
     if (status) outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const session = createMutableApiSessionClientFixture({ sessionId: 'engine-session',
-    metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: { rpcHandlerManager: rpc as never,
+    metadata: applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
@@ -150,14 +155,16 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
       environmentVariables: { ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
-  const { operations } = await plan.config.createSessionRuntime({
+  const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: {}, machineId: 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
     permissionHandler, getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
+  const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
+  const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
   const queue = createPermissionModeQueueState({ session, agentTargetKey: agent.id, initialPermissionMode: 'default', inFlightSteer: {
-    isTurnInFlight: () => operations.isTurnInFlight(), supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
-    canSteerPrompt: () => operations.canSteerPrompt?.() ?? operations.isTurnInFlight(),
+    isTurnInFlight, supportsInFlightSteer: () => operations.supportsInFlightSteer?.() === true,
+    canSteerPrompt: () => operations.canSteerPrompt?.() ?? isTurnInFlight(),
     steerText: async (steered, meta) => { await operations.steerInFlightTurn!(steered, meta); }, registerProviderAcceptedEffect: () => undefined,
     readStructuredInputDispatchServices: () => ({ sessionId: session.sessionId,
       reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input) }),
@@ -213,6 +220,12 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
       return await openSession(engine, message, providerSessionId);
     },
     shown: () => JSON.stringify(written),
+    readMetadata: () => session.getMetadataSnapshot(),
+    chooseEffort: async effort => {
+      const updatedAt = Date.now();
+      await session.updateMetadata(metadata => metadata && applySessionConfigOptionOverridesToMetadata(metadata,
+        { v: 1, updatedAt, overrides: { [engine.effortOption]: { value: effort, updatedAt } } }));
+    },
     shownChoice() {
       const metadata = session.getMetadataSnapshot() as Metadata;
       const model = metadata.sessionModelsV1?.currentModelId ?? null;
@@ -222,7 +235,7 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
       return { model, effort: control?.effectiveValue ?? null };
     },
     outcome: () => vi.waitFor(() => {
-      if (outcomes.length <= read || operations.isTurnInFlight() || queue.messageQueue.size()) throw new Error('The turn is still running');
+      if (outcomes.length <= read || isTurnInFlight() || queue.messageQueue.size()) throw new Error('The turn is still running');
       read = outcomes.length;
       return outcomes.at(-1)!;
     }, { timeout: 5_000 }),

@@ -1,0 +1,119 @@
+import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
+import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import type { VendorPrompt, WithSimulatedEngine } from './types';
+
+type Command = Readonly<{ id?: string; type: string; message?: string; streamingBehavior?: string;
+  provider?: string; modelId?: string; level?: string; confirmed?: boolean }>;
+const CATALOG = ['claude-sonnet-5-5', 'claude-opus-5-5'].map(id => ({ provider: 'anthropic', id }));
+type Native = ReturnType<typeof hostBoundaries>;
+
+const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal'; signal: string }, stderr = '') => ({
+  termination: { observed, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(), stderr: new TextEncoder().encode(stderr),
+  stdoutTruncated: false, stderrTruncated: false,
+}) as Parameters<Native['finish']>[0];
+
+/** Pi's RPC mode: one JSON record per line over its own process. */
+export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-engine-pi-', async cwd => {
+  const prompts: VendorPrompt[] = [];
+  const steers: string[] = [];
+  const queued: string[] = [];
+  const answers = new Map<string, (confirmed: boolean) => void>();
+  let live: Native | null = null;
+  let answer = '';
+  let stops = 0;
+  let calls = 0;
+  let conversations = 0;
+  let refusal: string | null = null;
+  let answerLost = false;
+  const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
+  const say = async (text: string) => {
+    answer += text;
+    await readLive().emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } });
+  };
+  const endTurn = async (message: Readonly<Record<string, string>>) => {
+    const native = readLive();
+    live = null;
+    const assistant = { role: 'assistant', content: answer ? [{ type: 'text', text: answer }] : [], ...message };
+    await native.emit({ type: 'message_end', message: assistant });
+    await native.emit({ type: 'turn_end', message: assistant });
+    await native.emit({ type: 'agent_end', willRetry: false });
+  };
+  const spawn = async (spec: Parameters<Native['spawn']>[0]) => {
+    const native = hostBoundaries();
+    const args = spec.launch.args ?? [];
+    const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null;
+    const sessionId = resumed ?? `pi-native-${++conversations}`;
+    let model = CATALOG[0]!;
+    let effort = 'medium';
+    let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'));
+    native.write.mockImplementation(async record => {
+      const command = record as Command;
+      const reply = (data: Readonly<Record<string, JsonValue>> = {}) =>
+        native.emit({ type: 'response', id: command.id!, command: command.type, success: true, data });
+      if (command.type === 'extension_ui_response') { answers.get(command.id!)?.(command.confirmed === true); return; }
+      if (command.type === 'get_state') {
+        if (!catalogSent) await native.emit({ type: 'happier-pi-model-catalog', models: CATALOG.map(({ provider, id }) => ({ provider, id, name: id, reasoning: true })) });
+        catalogSent = true;
+        return reply({ sessionId, isStreaming: live === native, isCompacting: false, messageCount: resumed ? 2 : 0, model, thinkingLevel: effort });
+      }
+      if (command.type === 'get_commands') return reply({ commands: [] });
+      if (command.type === 'set_model') { model = { provider: command.provider!, id: command.modelId! }; return reply(); }
+      if (command.type === 'set_thinking_level') { effort = command.level!; return reply(); }
+      if (command.type === 'prompt' && command.streamingBehavior === 'steer') {
+        steers.push(command.message!);
+        queued.push(command.message!);
+        return reply({ disposition: 'queued' });
+      }
+      if (command.type === 'prompt') {
+        const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
+        if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
+        live = native;
+        answer = '';
+        await reply();
+        await native.emit({ type: 'agent_start' });
+        prompts.push(prompt);
+        return;
+      }
+      if (command.type === 'abort') {
+        stops += 1;
+        if (live === native) await endTurn({ stopReason: 'aborted' });
+      }
+      return reply();
+    });
+    if (refusal !== null) native.finish(exited({ kind: 'exit', exitCode: 1 }, refusal));
+    return native.spawn(spec);
+  };
+  const { services } = hostBoundaries().context;
+  await run({ agentId: 'pi', cwd, runtime: await createPiAgentRuntime({ plugin: { id: 'happier.agent.pi', version: '0.0.0' },
+    agent: { id: 'pi' }, signal: new AbortController().signal }), services: { ...services, exec: { ...services.exec, clients: { ...services.exec.clients, spawn: spawn as never } } },
+    model: 'anthropic/claude-opus-5-5', effort: 'high', effortOption: 'reasoning_effort', vendor: {
+      prompts, steers, get stops() { return stops; },
+      say,
+      async finishTurn() {
+        // Pi reads steered messages before its next answer, and no turn of it ends without an answer.
+        for (const text of queued.splice(0)) await readLive().emit({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text }] } });
+        if (!answer) await say('Done');
+        await endTurn({ stopReason: 'stop' });
+      },
+      // Pi runs its own tools without asking; only the tools of a connected MCP server wait for the person.
+      async askForTool({ name, input }) {
+        const native = readLive();
+        const toolCallId = `call-${++calls}`;
+        const id = `dialog-${calls}`;
+        const toolName = `mcp__workspace__${name}`;
+        const confirmed = new Promise<boolean>(resolve => answers.set(id, resolve));
+        await native.emit({ type: 'tool_execution_start', toolCallId, toolName, args: { ...input } as Record<string, string> });
+        await native.emit({ type: 'extension_ui_request', id, method: 'confirm', title: `happier:mcp-approval:${toolCallId}`, message: '' });
+        const allowed = await confirmed;
+        await native.emit({ type: 'tool_execution_end', toolCallId, toolName, isError: !allowed,
+          result: { content: [{ type: 'text', text: allowed ? 'ok' : 'MCP tool call denied' }] } });
+        return allowed ? 'allowed' : 'refused';
+      },
+      refuseStart(reason) { refusal = reason; },
+      loseNextAnswer() { answerLost = true; },
+      hitUsageLimit: () => endTurn({ stopReason: 'error',
+        errorMessage: '429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your usage limit."}}' }),
+    } });
+});
