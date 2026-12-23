@@ -2,7 +2,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
-import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { AgentSessionRuntimeContext, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
 
 import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
@@ -19,7 +20,7 @@ import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/run
 import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
-import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { createLifecycleParams, createMetadata, resolveEmptyLifecyclePromptPlan } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -74,14 +75,17 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
   const selection = { kind: 'group', serviceId, groupId, activeProfileId: 'primary', fallbackProfileId: 'backup',
     generation: 1, policy: null, credentialRevision: revision } as const;
   const otherSelection = { ...selection, serviceId: otherServiceId, groupId: 'unrelated-pool' };
-  const runtime = createPiAgentRuntime();
+  const identity = { plugin: { id: 'happier.agent.pi', version: '0.0.0' }, agent: { id: 'pi' } };
+  const runtime = await createPiAgentRuntime({ ...identity, signal });
+  if (!runtime.sessions) throw new Error('Pi does not provide Session operations');
+  const sessions = runtime.sessions;
   const configuration = { model: { value: 'openai/gpt-4.1-nano', updatedAtMs: 1 }, mode: { value: null, updatedAtMs: 0 },
     permissionIntent: { value: 'read-only' as const, updatedAtMs: 0 }, options: {} };
 
   const request = { cwd, configuration, sessionId,
     launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] } };
   const initialRequest = { ...request, kind: 'create' as const };
-  type OpenRequest = Parameters<typeof runtime.sessions.open>[0];
+  type OpenRequest = Parameters<typeof sessions.open>[0];
   const processes: ReturnType<typeof hostBoundaries>[] = [];
 
   // Pi's RPC process and credential store are the boundaries. The native runtime
@@ -99,20 +103,21 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
           target: { kind: 'account', displayName: accountId } };
       },
       async materialize(purpose) {
-        return { kind: 'environment', env: purpose === openai.purpose
+        const env: Record<string, string> = purpose === openai.purpose
           ? { OPENAI_API_KEY: `test-${pool.activeProfileId}` }
-          : { ANTHROPIC_API_KEY: 'test-unrelated' } };
+          : { ANTHROPIC_API_KEY: 'test-unrelated' };
+        return { kind: 'environment', env };
       },
     } satisfies AgentSessionRuntimeContext['services']['connectedAccounts'];
-    const context = { ...process.context, services: { ...process.context.services, connectedAccounts: accounts } };
-    const conversation = await runtime.sessions.open(openRequest, context);
+    const context = { ...process.context, ...identity, services: { ...process.context.services, connectedAccounts: accounts } };
+    const conversation = await sessions.open(openRequest, context);
     processes.push(process);
     return { conversation, process, context };
   }
 
-  const prompt = (turnId: string, text: string) => ({
-    inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId: turnId },
-  } as const);
+  const prompt = (turnId: string, text: string): AgentSessionSendRequest => ({
+    inputIds: [turnId], input: { text }, delivery: { kind: 'newTurn', turnId },
+  });
   async function exhaust(process: ReturnType<typeof hostBoundaries>) {
     await process.emit({ type: 'agent_start' });
     await process.emit({ type: 'message_end', message: { role: 'assistant', provider: 'openai', model: 'gpt-4.1-nano',
@@ -125,12 +130,14 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
     await process.emit({ type: 'agent_end', willRetry: false });
   }
   const promptRecords = (process: ReturnType<typeof hostBoundaries>) => process.write.mock.calls.flatMap(([value]) => (
-    value && typeof value === 'object' && !Array.isArray(value) && value.type === 'prompt' ? [value.message] : []
+    isJsonObject(value) && value.type === 'prompt' ? [value.message] : []
   ));
   const expectBackupLaunch = (process: ReturnType<typeof hostBoundaries>) => {
     const launch = process.spawn.mock.calls[0]![0].launch;
     expect(launch.env?.OPENAI_API_KEY).toBe('test-backup');
-    expect(launch.args.slice(launch.args.indexOf('--session'), launch.args.indexOf('--session') + 2))
+    const args = launch.args ?? [];
+    const sessionArg = args.indexOf('--session');
+    expect(args.slice(sessionArg, sessionArg + 2))
       .toEqual(['--session', providerSessionId]);
   };
 
@@ -183,6 +190,7 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
         runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
       const engine = await resolveBackendEngineAdapterResolution('pi', { runtimeRegistry: fixture.registry });
       if (!engine) throw new Error('Pi is unavailable in the admitted catalog');
+      const { catalogEntry } = engine.agent;
       const tracked = { trackingKey: legacyPidSessionTrackingKey(114), pid: 114, startedBy: 'daemon' as const, happySessionId: sessionId };
       notify.mockImplementation(async ({ sessionId: id, classification }) => ({ ok: true,
         result: await handleConnectedServiceRuntimeAuthFailureForSession({
@@ -197,7 +205,7 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
         base.session.getProjectKey = () => null;
         const operations = createNativeAgentSessionInteractionOperations({
           session: native.conversation, sessionId, cwd,
-          context: { ...native.context, agent: { id: 'pi' } } as AgentSessionRuntimeContext,
+          context: native.context,
           capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
         });
         const transcript = vi.mocked(base.session.enqueueAgentMessageCommitted!);
@@ -209,9 +217,9 @@ it.each(['session', 'run'] as const)('rotates a Pi %s after the admitted model s
           otherSelection, { ...selection, activeProfileId: pool.activeProfileId!, generation: pool.generation },
         ])! };
         const running = runInHostedSessionScope({ environment }, () => runSessionLoopLifecycle({
-          ...base, agentCatalogEntry: engine.agent.catalogEntry, runtime: operations, hookRuntime: operations,
+          ...base, agentCatalogEntry: catalogEntry, runtime: operations, hookRuntime: operations,
           runtimeDirectory: cwd, runtimeMetadata: metadata,
-          resolveFreshSessionSystemPrompt: async () => '',
+          resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
           deps: { ...base.deps, registerRunnerTerminationHandlersFn: registration => {
             const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });
             ready.resolve(() => { handlers.requestTermination({ kind: 'killSession' }); });

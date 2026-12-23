@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 import type { RuntimeCheckpointToolSourceV1 } from '@happier-dev/agents';
+import type { SessionPromptPlanResolver, SessionPromptPlanWithAdmittedInventory } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { Metadata } from '@/api/types';
 import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -11,6 +12,14 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, ty
 import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type { SessionLoopLifecycleParams } from './lifecycle';
 type RunPermissionModePromptLoopFn = NonNullable<NonNullable<SessionLoopLifecycleParams['deps']>['runPermissionModePromptLoopFn']>;
+
+type PromptPlanArgs = NonNullable<Parameters<SessionPromptPlanResolver>[0]>;
+
+export function resolveEmptyLifecyclePromptPlan(args: PromptPlanArgs & { includeAdmittedInventory: true }): Promise<SessionPromptPlanWithAdmittedInventory>;
+export function resolveEmptyLifecyclePromptPlan(args?: PromptPlanArgs): Promise<string>;
+export async function resolveEmptyLifecyclePromptPlan(args?: PromptPlanArgs & { includeAdmittedInventory?: boolean }) {
+  return args?.includeAdmittedInventory ? { text: '', admittedEntries: [] } : '';
+}
 
 export function createMetadata(): Metadata {
   return {

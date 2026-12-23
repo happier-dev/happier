@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
@@ -215,7 +216,7 @@ describe('Kimi pool recovery through the Session runtime', () => {
                 command: process.execPath, args: [vendorScript], providerExitOwnership: 'direct' } },
             });
             if (!isHostSessionRuntimePlan(plan) || !plan.config.createSessionRuntime) throw new Error('Missing Kimi Session plan');
-            const permissionHandler = base.permissionHandler;
+            const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Kimi pool]' });
             const created = await plan.config.createSessionRuntime({
               directory, metadata, session, transcriptSession: session, machineId: base.machineId,
               agentTargetKey: 'agent:happier.agent.kimi/kimi',
@@ -225,8 +226,9 @@ describe('Kimi pool recovery through the Session runtime', () => {
             });
             const runtime = created.operations;
             try {
+              if (!created.nativeRuntime) throw new Error('Missing Kimi native Session hooks');
               await runSessionLoopLifecycle({
-                ...base, runtime, hookRuntime: runtime, runtimeDirectory: directory, runtimeMetadata: metadata,
+                ...base, runtime, hookRuntime: created.nativeRuntime, permissionHandler, runtimeDirectory: directory, runtimeMetadata: metadata,
                 ...(resume ? { initialResumeId: resume } : {}),
                 deps: { ...base.deps, registerRunnerTerminationHandlersFn: registration => {
                   const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });

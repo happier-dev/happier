@@ -5,7 +5,7 @@ import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/run
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
-import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/loop/lifecycle.testkit';
+import { createLifecycleParams, createMetadata, resolveEmptyLifecyclePromptPlan } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -89,14 +89,16 @@ it('answers in the same Codex Session after the App Server exhausts the primary 
         applyGeneration: async ({ sessionId, activeProfileId }) => {
           expect(sessionId).toBe(session.sessionId);
           if (!runtime.runtimeAuth || activeProfileId !== backup) throw new Error('Missing Codex backup application');
-          const credential = buildConnectedServiceCredentialRecord({ now: 1_000,
-            serviceId: 'openai-codex', profileId: backup, kind: 'oauth', oauth: {
-              accessToken: 'fixture-backup-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id',
-              providerAccountId: backup, providerEmail: null, scope: null, tokenType: null,
-            },
+          const oauth = {
+            accessToken: 'fixture-backup-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id',
+            providerAccountId: backup, providerEmail: null, scope: null, tokenType: null,
+          };
+          const record = buildConnectedServiceCredentialRecord({ now: 1_000,
+            serviceId: 'openai-codex', profileId: backup, kind: 'oauth', oauth,
           });
+          if (record.kind !== 'oauth') throw new Error('Expected the Codex backup sign-in');
           const result = await runtime.runtimeAuth.apply({ serviceId, reason: 'usage_limit', authGeneration: {
-            credential, selection: { kind: 'profile', serviceId, profileId: backup },
+            credential: { ...record, oauth }, selection: { kind: 'profile', serviceId, profileId: backup },
           } });
           if (!result.ok) throw new Error(result.error);
           return { ok: true, mode: 'hot_apply' };
@@ -112,7 +114,7 @@ it('answers in the same Codex Session after the App Server exhausts the primary 
       const ready = createDeferred<() => void>();
       const running = runInHostedSessionScope({ environment }, () => runSessionLoopLifecycle({
         ...base, agentCatalogEntry: engine.agent.catalogEntry, runtime, hookRuntime: runtime,
-        resolveFreshSessionSystemPrompt: async () => '',
+        resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
         runtimeDirectory: directory, runtimeMetadata: { ...createMetadata(), path: directory, happyHomeDir: directory },
         deps: { ...base.deps, registerRunnerTerminationHandlersFn: registration => {
           const handlers = registerRunnerTerminationHandlers({ ...registration, processLifecycleOwnership: 'caller' });
@@ -147,7 +149,7 @@ it('answers in the same Codex Session after the App Server exhausts the primary 
         await runtime.resetOrDisposeRuntime();
       }
     }, { processEnv: environment,
-      runtimeAuthHost: { nativeHome: { root: '/fixture', readFiles: async () => ({ 'auth.json': new TextEncoder().encode(JSON.stringify(
+      runtimeAuthHost: { nativeHome: { readFiles: async () => ({ 'auth.json': new TextEncoder().encode(JSON.stringify(
         buildCodexCloudAuthFile({ accessToken: 'fixture-primary-access', idToken: null, accountId: primary,
           lastRefreshIso: '2026-10-26T00:00:00.000Z' }),
       )) }) } }, observer: {
