@@ -10,6 +10,7 @@ import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployment
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -19,7 +20,6 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { getStorage } = await import('@/sync/domains/state/storage');
 const { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } = await import('./SavedHealthWatcherPinRecovery');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 await import('@/sync/ops/actions/defaultActionExecutor');
@@ -45,10 +45,7 @@ it('finishes a failed pin write after closing and retries the same saved check a
     const watcher = createHydratedPlainMachineFixture({ id: watcherId, accountId,
         machine: { active: true, activeAt: Date.now(), installationId,
             installationPublicKey: encodeBase64(publicKey), presenceProtocolVersion: 1 } });
-    getStorage().getState().applyMachines([watcher], false, {
-        sourceServerId: lifetime.scope.serverId, sourceAccountId: accountId,
-        activityUpdates: [{ id: watcherId, active: true, activeAt: watcher.activeAt }],
-    });
+    await publishMachineInventoryForTest(lifetime.scope, [watcher]);
     const account = await captureLazyActionAccountContext(serverId);
     try {
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,

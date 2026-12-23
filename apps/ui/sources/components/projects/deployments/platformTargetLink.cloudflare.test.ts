@@ -194,6 +194,7 @@ it('passes the opaque Workers Builds choice and leaves GitHub coordinates to the
 
 it('checks an existing Worker from its sheet choices and returns the selected script tag', async () => {
   const selected = { id: 'worker-app', tag: 'a'.repeat(32) };
+  const workerPath = `/client/v4/accounts/cf-account/workers/workers/${selected.id}`;
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({
     async request(request) {
@@ -202,7 +203,7 @@ it('checks an existing Worker from its sheet choices and returns the selected sc
         status: 200,
         headers: {},
         body: new TextEncoder().encode(
-          JSON.stringify({ success: true, result: [{ id: 'other-worker', tag: 'b'.repeat(32) }, selected] }),
+          JSON.stringify({ success: true, result: { id: selected.tag, name: selected.id } }),
         ),
       };
     },
@@ -253,7 +254,7 @@ it('checks an existing Worker from its sheet choices and returns the selected sc
       },
     });
     expect(requests.map((request) => [request.method, new URL(request.url).pathname])).toEqual([
-      ['GET', '/client/v4/accounts/cf-account/workers/scripts'],
+      ['GET', workerPath],
     ]);
   } finally {
     await kit.dispose();

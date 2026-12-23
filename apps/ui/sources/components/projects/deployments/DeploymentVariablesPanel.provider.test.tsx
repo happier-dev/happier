@@ -235,7 +235,7 @@ it('refreshes provider variables only when save reports partial provider sync fa
     machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: raw => {
       DeploymentActionInputSchemasV1['deployments.bindings.set'].parse(raw);
       return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
-        providerVariables: { ...metadata, failures: [{ key: 'MODE', code: 'provider_failed' }], persisted: true } };
+        providerVariables: { ...metadata, failures: [{ key: 'MODE', code: 'provider_request_failed' }], persisted: true } };
     } });
   const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
   function Page() {
