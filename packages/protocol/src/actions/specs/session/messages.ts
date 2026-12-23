@@ -197,8 +197,10 @@ export const VoiceHeldItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('k
   z.strictObject({ kind: z.literal('picture') }),
 ]));
 export type VoiceHeldItemV1 = z.infer<typeof VoiceHeldItemV1Schema>;
+// Voice's tool list keeps a field's description but not its named shape, so the description states the shape.
+const VOICE_HELD_ITEM_DESCRIPTION = 'Attaches what this call holds of the shared window, which text or an id in the message does not: {"kind":"picture"} for the picture the person marked, {"kind":"recording","recordingId":"..."} for the last finished recording, by the recordingId its start returned. The reason held_item_unavailable means this call no longer holds it; the Session itself was not contacted.';
 const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
-  z.extend(z.omit(SessionSendUserTextInputFieldsSchema, pluginOnlySendFields), { heldItem: z.optional(VoiceHeldItemV1Schema) })
+  z.extend(z.omit(SessionSendUserTextInputFieldsSchema, pluginOnlySendFields), { heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)) })
     .check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
@@ -317,7 +319,7 @@ function createSessionMessageActionSpecs(): readonly [
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },
       voice: { inputSchema: sessionSendMessageVoiceInputSchema, inputHints: { fields: [...sessionSendInputHintFields,
-        { path: 'heldItem', title: 'Shared recording or picture (optional)', description: 'Attach what this call holds of the shared window: the last finished recording, by the recordingId its start returned, or the picture the person marked. The reason held_item_unavailable means this call no longer holds it; the Session itself was not contacted.', widget: 'json' },
+        { path: 'heldItem', title: 'Shared recording or picture (optional)', description: VOICE_HELD_ITEM_DESCRIPTION, widget: 'json' },
       ] } },
       api: {
         inputSchema: SessionSendMessagePublicInputSchema,

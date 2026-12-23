@@ -30,7 +30,7 @@ function clonePlainJsonValue<T>(value: T): T {
 /**
  * Named grammar belongs to sectioned discovery, not every tool advertisement.
  * Keep inline fields and scalar choices; references to named sections advertise
- * their value type. The executable parser and section reader remain unchanged.
+ * their value type and description. The executable parser and section reader remain unchanged.
  */
 export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject): JsonSchemaObject {
   let sectioned = false;
@@ -64,6 +64,8 @@ export function projectActionSchemaForToolAdvertisement(schema: JsonSchemaObject
           node = merged;
         }
         if (type !== undefined && merged.type === undefined) merged.type = type;
+        const description = Reflect.get(target, 'description');
+        if (typeof description === 'string' && merged.description === undefined) merged.description = description;
         if (type === 'array' && merged.items === undefined) merged.items = {};
         sectioned = true;
       }

@@ -123,4 +123,18 @@ describe('realtime Voice tool advertisement cost', () => {
       lease.revoke();
     }
   });
+
+  it('tells Voice at call start how to attach the recording or picture it holds', () => {
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const send = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+        .find(tool => tool.name === 'sendSessionMessage');
+      const [message] = send!.parameters.anyOf as { properties: Record<string, unknown> }[];
+      const heldItem = JSON.stringify(message!.properties.heldItem);
+      for (const part of ['recording', 'recordingId', 'picture']) expect(heldItem).toContain(part);
+      expect(message!.properties).not.toHaveProperty('attachments');
+    } finally {
+      lease.revoke();
+    }
+  });
 });
