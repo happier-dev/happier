@@ -53,7 +53,7 @@ export async function withPagesEntryFixture(
             serverId, machineId, source: { kind: 'folder', path: checkout }, materialization: { kind: 'attach' },
         }));
         assert(opened.kind === 'opened' && opened.facts);
-        const databases = [];
+        const databases: { variable: string; name: string }[] = [];
         for (const { variable, url } of sources) {
             const target = DatabaseWorktreeTargetV1Schema.parse({
                 kind: 'worktree', accountId, installationId, projectKey: opened.facts.projectKey,
