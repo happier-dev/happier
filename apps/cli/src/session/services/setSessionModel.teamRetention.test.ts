@@ -10,8 +10,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById, fetchSessionByIdCompat: fetchSessionById, patchSessionMetadataEnvelopeTuple,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(), fetchAccountEncryptionCurrentness,
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(), fetchAccountEncryptionCurrentness,
 }));
 vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Unexpected ordinary model RPC'); } }));
 import { setSessionModel } from './setSessionModel';

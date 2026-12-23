@@ -814,6 +814,37 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await coordinator.dispose(); }
   });
 
+  it.each(['pc_work', null] as const)('leaves a Connected Account for another source only where that source can open (%s)', async connection => {
+    const selection = native('meta/muse');
+    const descriptor = runtimeBinding(ProviderConnectionIdSchema.parse('pc_fixture'), 'muse');
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const initialTarget: AuthorizedSessionModelTransitionTarget = {
+      ...authorized(selection, 'restart_session'),
+      connectedAccountSelection: { source: 'connected_account', purpose, endpointTemplateId: 'messages', agentTargetKey: selection.agentTargetKey, modelId: selection.modelId },
+      providerBinding: {
+        source: { kind: 'connected_account', purpose,
+          account: { service: { pluginId: 'connected.test', localId: 'muse' }, accountId: 'selected' } },
+        model: descriptor.model, upstream: descriptor.upstream, materialization: descriptor.materialization,
+      },
+    };
+    const authorize = createSessionModelTransitionAuthorizer({
+      sessionId: 'source-session', machineId: 'machine-1', agentId: 'claude',
+      agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'live', readActiveTarget: () => initialTarget,
+    });
+    const harness = createHarness({ initialTarget, authorize });
+    const reopen = vi.fn(async () => { throw new Error('Reopened in place'); });
+    const dispatch = vi.fn(async () => {});
+    const next = connection ? provider(connection, 'next') : native('next');
+    try {
+      const result = await harness.coordinator.submit(next, { source: 'prompt', restartRuntime: { required: false, run: reopen },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); } });
+      // The Agent's own sign-in is prepared by a full start; a saved connection prepares its own in place.
+      expect(reopen).toHaveBeenCalledTimes(connection ? 1 : 0);
+      if (!connection) expect(result).toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
   it.each(['metadata', 'prompt'] as const)('retains an admitted Connected Account source when %s echoes its native model intent', async source => {
     const selection = native('meta/muse-spark-1.3-contributor');
     const descriptor = runtimeBinding(ProviderConnectionIdSchema.parse('pc_fixture'), 'muse-spark-1.3-contributor');

@@ -1,8 +1,8 @@
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { PermissionIntent } from '../../types.js';
-import { SessionModelSelectionIntentV1Schema, SessionModelSelectionResolutionError, readSessionModelSelectionIntentSourceV1, resolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionIntentV1Schema, SessionModelSelectionResolutionError, isNativeAutomaticModelSelectionInputV1, readSessionModelSelectionIntentSourceV1, resolveSessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { SessionModelSelectionIntentV1 } from '@happier-dev/protocol/providers/model-selection';
-import { SessionModelSelectionV2Schema, type SessionModelSelection, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/schemas';
+import { SessionModelSelectionV2Schema, type ConnectedAccountSessionModelRefV2, type SessionModelSelection, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/schemas';
 import { projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/projection';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import {
@@ -61,6 +61,22 @@ export function resolveAmbientTeamCredentialModelForModelIntent(
   if (selection?.ref.source !== 'team_resource') return null;
   const { source: _source, ...ref } = selection.ref;
   return { kind: 'team_credential_provider_model', ...ref, modelId };
+}
+
+/**
+ * A model named by id alone stays on the Connected Account the Session chose.
+ * The next start then checks the id in that account's own list and runs it with
+ * that account. The automatic choice is a reset and names no account's model.
+ */
+export function resolveAmbientConnectedAccountModelForModelIntent(
+  metadata: unknown,
+  agentTargetKey: string,
+  modelId: string | null,
+): ConnectedAccountSessionModelRefV2 | null {
+  const ref = readSessionModelSelectionV2FromMetadata(metadata)?.ref;
+  if (ref?.source !== 'connected_account' || ref.agentTargetKey !== agentTargetKey
+    || modelId === null || isNativeAutomaticModelSelectionInputV1({ modelId })) return null;
+  return { ...ref, modelId };
 }
 
 /** Resolve canonical and deployed model intent once the session's canonical target is known. */

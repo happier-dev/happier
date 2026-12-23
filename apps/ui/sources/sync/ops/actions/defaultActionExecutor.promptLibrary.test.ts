@@ -1528,6 +1528,18 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(rpc.session).not.toHaveBeenCalled();
     });
 
+    it('keeps the Session account for a model named by id alone, and leaves it only when told to', async () => {
+        const ref = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'old-model',
+            purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' }, endpointTemplateId: 'api' };
+        const metadata = { modelSelectionIntentV2: { v: 2 as const, updatedAt: 10, ref } };
+        const kept = serveSession(seedSession(false, metadata));
+        expect(await executeModel(modelInput('next-model'))).toMatchObject({ ok: true });
+        expect(SessionModelSelectionV2Schema.parse(kept.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'next-model' });
+        const left = serveSession(seedSession(false, metadata));
+        expect(await executeModel(modelInput('next-model', null))).toMatchObject({ ok: true });
+        expect(left.readMetadata().modelSelectionIntentV1?.selection).toEqual(selection('next-model'));
+    });
+
     it('rejects a Team model for a different Agent without mutating the Session', async () => {
         const remote = serveSession(seedSession(true));
         const result = await createDefaultActionExecutor().execute('session.model.set', { sessionId: 'session_1',

@@ -1,4 +1,4 @@
-import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import type { StoredCredentials } from '@/persistence';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderBoundModelRefSchema, SessionActiveModelSelectionV1Schema, SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
@@ -133,6 +133,9 @@ function resolveRequestedSelection(params: Readonly<{
   if (params.hasExplicitProviderConnectionId) {
     providerConnectionId = params.explicitProviderConnectionId;
   } else {
+    const connectedAccountModel = resolveAmbientConnectedAccountModelForModelIntent(
+      metadata, agentTargetKey, params.modelId ?? null);
+    if (connectedAccountModel) return { currentSelection, selection: connectedAccountModel };
     const ambient = resolveAmbientProviderConnectionForModelIntent({
       metadata,
       agentTargetKey,
@@ -390,8 +393,6 @@ export async function setSessionModel(params: Readonly<{
   if (modelId === undefined && !params.modelSelection) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
-  if (params.modelSelection && (params.captureBefore || params.expected)) return { ok: false, code: 'unsupported' };
-
   const hasExplicitProviderConnectionId = Object.prototype.hasOwnProperty.call(
     params,
     'providerConnectionId',
@@ -410,6 +411,7 @@ export async function setSessionModel(params: Readonly<{
   if (!request) {
     return { ok: false, code: 'unsupported' };
   }
+  if ('source' in request.selection && (params.captureBefore || params.expected)) return { ok: false, code: 'unsupported' };
   if (params.callerInputConstraints && !isModelRefGrantedV1(params.callerInputConstraints, request.selection)) {
     return { ok: false, code: 'model_not_granted', sessionId: sessionTarget.sessionId };
   }

@@ -1,4 +1,4 @@
-import { resolveAmbientProviderConnectionForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientProviderConnectionForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ModelSelectionApplyPolicy } from '@happier-dev/protocol';
 import { isNativeAutomaticModelSelectionInputV1, ProviderBoundModelRefSchema, type ProviderBoundModelRef, SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
@@ -97,6 +97,12 @@ export function resolveSessionMessageModel(params: Readonly<{
     if (hasExplicitProviderConnectionId) {
       providerConnectionId = requestedProviderConnectionId;
     } else {
+      const connectedAccountModel = resolveAmbientConnectedAccountModelForModelIntent(
+        metadata, agentTargetKey, requestedModelId);
+      if (connectedAccountModel) {
+        return { modelId: connectedAccountModel.modelId, selection: SessionModelSelectionV2Schema.parse({
+          v: 2, updatedAt: params.nowMs ?? Date.now(), ref: connectedAccountModel }) };
+      }
       const ambient = resolveAmbientProviderConnectionForModelIntent({
         metadata,
         agentTargetKey,

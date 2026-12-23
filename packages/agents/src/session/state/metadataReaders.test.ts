@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isProviderBoundSessionMetadata,
+  resolveAmbientConnectedAccountModelForModelIntent,
   resolveAmbientProviderConnectionForModelIntent,
   resolveModelSelectionIntentFromSessionMetadata,
   resolveSessionModelSelectionFromMetadata,
@@ -191,6 +192,15 @@ describe('resolveSessionModelSelectionFromMetadata', () => {
       v: 2, updatedAt: 12, ref: { source: 'native', agentTargetKey: 'backend:claude', modelId: 'other' },
     } }, ref.agentTargetKey)).toThrow(expect.objectContaining({ code: 'model_selection_agent_target_mismatch' }));
   });
+});
+
+it('keeps the Connected Account for another model id, but not for a reset or another Agent', () => {
+  const ref = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',
+    purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' }, endpointTemplateId: 'api' };
+  const metadata = { modelSelectionIntentV2: { v: 2, updatedAt: 1, ref } };
+  expect(resolveAmbientConnectedAccountModelForModelIntent(metadata, ref.agentTargetKey, 'next')).toEqual({ ...ref, modelId: 'next' });
+  expect(resolveAmbientConnectedAccountModelForModelIntent(metadata, ref.agentTargetKey, 'default')).toBeNull();
+  expect(resolveAmbientConnectedAccountModelForModelIntent(metadata, 'agent:happier.agent.claude/claude', 'next')).toBeNull();
 });
 
 describe('resolveAmbientProviderConnectionForModelIntent', () => {

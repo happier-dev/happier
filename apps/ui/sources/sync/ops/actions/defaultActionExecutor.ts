@@ -15,7 +15,7 @@ import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
-import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
@@ -5511,8 +5511,11 @@ function deferActionPort<T>(create: () => T): () => T {
           agentTargetKey,
         );
         let resolvedProviderConnectionId: string | null = null;
-        if (modelSelection) {
-          if (modelSelection.agentTargetKey !== agentTargetKey) return null;
+        const accountSelection = modelSelection ?? (hasExplicitProviderConnectionId ? null
+          : resolveAmbientConnectedAccountModelForModelIntent(ownerMetadata, agentTargetKey, normalizedModelId));
+        if (accountSelection) {
+          if (accountSelection.agentTargetKey !== agentTargetKey) return null;
+          if (args.captureBefore || args.expected) return { refusal: 'unsupported' } as const;
         } else if (hasExplicitProviderConnectionId) {
           resolvedProviderConnectionId = providerConnectionId ?? null;
         } else {
@@ -5532,7 +5535,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(args.captureBefore !== undefined ? { captureBefore: args.captureBefore } : {}),
           ...(args.expected ? { expected: args.expected } : {}),
           ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
-          selection: modelSelection ?? {
+          selection: accountSelection ?? {
             agentTargetKey,
             providerConnectionId: resolvedProviderConnectionId,
             modelId: normalizedModelId,
@@ -5615,7 +5618,8 @@ function deferActionPort<T>(create: () => T): () => T {
           if (args.expected?.owner === 'active') {
             return { ok: false, errorCode: 'superseded', error: 'superseded' };
           }
-          const qualifiedSelection = modelSelection ? { v: 2 as const, ref: modelSelection, updatedAt: 0 } : null;
+          const initialSelection = initialRequest.request.selection;
+          const qualifiedSelection = 'source' in initialSelection ? { v: 2 as const, ref: initialSelection, updatedAt: 0 } : null;
           const candidate = qualifiedSelection ? createModelIntentV2MetadataCasCandidate({ selection: qualifiedSelection })
             : createModelIntentMetadataCasCandidate({
             selection: requestedSelection,

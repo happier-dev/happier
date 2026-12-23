@@ -35,6 +35,17 @@ describe('resolveSessionMessageModel', () => {
     expect(resolveSessionMessageModel({ metadata: { flavor: 'codex', modelSelectionIntentV2: selection },
       sessionActive: false })).toEqual({ modelId: 'model', selection });
   });
+  it.each([true, false])('keeps the Session account for a message model named by id alone (active=%s)', sessionActive => {
+    const ref = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' }, endpointTemplateId: 'api' };
+    const metadata = { flavor: 'codex', modelSelectionIntentV2: { v: 2, updatedAt: 12, ref } };
+    expect(resolveSessionMessageModel({ metadata, sessionActive, modelSelectionInput: { modelId: 'next' }, nowMs: 42 }))
+      .toEqual({ modelId: 'next', selection: { v: 2, updatedAt: 42, ref: { ...ref, modelId: 'next' } } });
+    // Naming "no connection" is the person's own choice of the Agent's sign-in.
+    expect(resolveSessionMessageModel({ metadata, sessionActive, nowMs: 42,
+      modelSelectionInput: { providerConnectionId: null, modelId: 'next' } }).selection?.ref)
+      .toEqual({ agentTargetKey: ref.agentTargetKey, providerConnectionId: null, modelId: 'next' });
+  });
   it.each(['canonical', 'legacy'])('omits a persisted native default on an inactive Session (%s)', shape => {
     const metadata = { flavor: 'codex', ...(shape === 'canonical'
       ? { modelSelectionIntentV1: { v: 1, updatedAt: 20,

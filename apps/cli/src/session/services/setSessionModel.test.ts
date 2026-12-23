@@ -126,6 +126,24 @@ describe('setSessionModel', () => {
     expect(callSessionRpc).toHaveBeenCalledTimes(1);
   });
 
+  it('asks a running Session on a Connected Account for the new model of that account, and leaves it only when told to', async () => {
+    const ref = { source: 'connected_account' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'old-model',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' }, endpointTemplateId: 'api' };
+    resolveSessionTransportContext.mockResolvedValue(transport(true, {
+      metadata: JSON.stringify({ flavor: 'codex', modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } }),
+      metadataLayoutVersion: 0, encryptionMode: 'plain',
+    }));
+    const native = { agentTargetKey: ref.agentTargetKey, providerConnectionId: null, modelId: 'next-model' };
+    callSessionRpc.mockResolvedValue({ ok: false, status: 'restart_required', activeSelection: { ...native, modelId: 'old-model' },
+      requestedSelection: native, reason: 'provider_binding_changed' });
+    const change = { credentials, idOrPrefix: 'sess-1', modelId: 'next-model' };
+    await expect(setSessionModel(change)).resolves.toMatchObject({ ok: false, status: 'restart_required' });
+    await setSessionModel({ ...change, providerConnectionId: null });
+    expect(callSessionRpc.mock.calls.map(([call]) => call.request.selection)).toEqual([{ ...ref, modelId: 'next-model' }, native]);
+    // The one-step undo record cannot name an account, so the change is not made without it.
+    await expect(setSessionModel({ ...change, captureBefore: true })).resolves.toEqual({ ok: false, code: 'unsupported' });
+  });
+
   it('does not treat remembered intent alone as a confirmed active model', async () => {
     resolveSessionTransportContext.mockResolvedValue(transport(true));
     callSessionRpc.mockRejectedValue(new Error('RPC call timeout'));

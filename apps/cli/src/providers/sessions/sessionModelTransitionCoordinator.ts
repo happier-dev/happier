@@ -1240,7 +1240,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && (proposal.connectedAccountBinding === undefined
         || isDeepStrictEqual(activeTarget.connectedAccountBinding, proposal.connectedAccountBinding));
     const requiresConnectedAccountRestart = connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection;
-    if (requiresConnectedAccountRestart && proposal.source === 'prompt') {
+    // Reopening in place keeps the account endpoint and model of the launch, so
+    // the Agent's own model needs the same full start as another account's model.
+    const leavesConnectedAccountForNative = activeTarget.providerBinding?.source?.kind === 'connected_account'
+      && connectedAccountSelection === null && desiredModel?.source !== 'team_resource'
+      && proposal.selection.providerConnectionId === null
+      && !sameSelection(activeTarget.selection, proposal.selection);
+    if ((requiresConnectedAccountRestart || leavesConnectedAccountForNative) && proposal.source === 'prompt') {
       await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
         proposal.selection, 'provider_binding_changed'));
       return;
