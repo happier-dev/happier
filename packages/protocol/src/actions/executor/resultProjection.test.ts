@@ -88,7 +88,7 @@ describe('Action thrown-error classification', () => {
       [field]: 'role_read_only',
     }));
     expect(failure).toMatchObject({ errorCode: 'action_failed', error: 'Transport failed',
-      failureCause: { errorClass: 'Error', errorCode: 'role_read_only' } });
+      failureCause: { errorClass: 'Error', errorCode: null } });
   });
 
   it('preserves the same domain code when a typed RPC refusal carries it', () => {

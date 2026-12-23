@@ -301,7 +301,7 @@ describe('Action completion owner', () => {
       .toEqual({ kind: 'completed', value: { hello: true } });
     const declaration = reviewStartCompletion;
     expect(prepareActionCompletionV1(declaration, { ok: false, errorCode: 'denied', error: 'denied' }))
-      .toEqual({ kind: 'failed', errorCode: 'denied' });
+      .toEqual({ kind: 'failed', errorCode: 'denied', error: 'denied' });
     expect(prepareActionCompletionV1(declaration, { ok: true, result: {
       intent: 'review', sessionId: 's', results: [{ key: 'a', ok: false, errorCode: 'engine_busy' }],
     } })).toEqual({ kind: 'failed', errorCode: 'engine_busy' });

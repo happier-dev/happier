@@ -112,6 +112,7 @@ describe('ActionIdSchema', () => {
       'account.security.get',
       'account.identity.connect',
       'account.identity.disconnect',
+      'account.password.request',
       'account.password.enroll',
       'account.password.change',
       'account.password.remove',

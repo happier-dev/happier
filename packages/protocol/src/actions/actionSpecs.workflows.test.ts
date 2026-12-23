@@ -36,9 +36,10 @@ it('admits a safe failure acknowledgement only with the observed failure identit
 });
 
 it('elicits each revision in the owner’s format rather than confusing definition, Run and invocation revisions', () => {
-  for (const id of ['workflow.definition.update', 'workflow.definition.edit'] as const) {
+  // A repository update names the observed file digest instead of a saved revision.
+  for (const [id, required] of [['workflow.definition.update', false], ['workflow.definition.edit', true]] as const) {
     expect(getActionSpec(id).inputHints?.fields.find(field => field.path === 'expectedRevision'))
-      .toMatchObject({ widget: 'json', required: true });
+      .toMatchObject({ widget: 'json', required });
   }
   expect(getActionSpec('workflow.run.pause').inputHints?.fields.find(field => field.path === 'expectedRevision'))
     .toMatchObject({ widget: 'number', required: true });

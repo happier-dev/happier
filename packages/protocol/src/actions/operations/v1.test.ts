@@ -323,7 +323,7 @@ describe('Action operation v1 contract', () => {
     const error = { errorCode: 'project_script_effect_changed', error: 'Project inputs changed' };
     for (const diagnostic of [
       { cause: { phase: 'project.worker.prepare', future: 'PRIVATE_DIAGNOSTIC' } },
-      { failureCause: { phase: 'project.worker.prepare', errorClass: 'FutureWorkerError', errorCode: 'PRIVATE_DIAGNOSTIC', httpStatus: null } },
+      { failureCause: { future: 'PRIVATE_DIAGNOSTIC' } },
     ]) {
       const wire = { ...baseSnapshot, actionId: 'projects.script.run', state: 'failed', startedAt: 110, settledAt: 120,
         error: { ...error, ...diagnostic } };
@@ -334,6 +334,12 @@ describe('Action operation v1 contract', () => {
       expect(ActionOperationFailureV1Schema.safeParse(wire.error).success).toBe(false);
       expect(ActionOperationGetV1ResponseSchema.safeParse({ kind: 'found', operation: { ...wire, settledAt: undefined } }).success).toBe(false);
     }
+    // A newer class keeps the facts this reader knows; prose never becomes a code.
+    expect(ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: { ...baseSnapshot, state: 'failed',
+      startedAt: 110, settledAt: 120, error: { ...error, failureCause: { phase: 'project.worker.prepare',
+        errorClass: 'FutureWorkerError', errorCode: 'private diagnostic text', httpStatus: null } } } }))
+      .toMatchObject({ operation: { error: { failureCause: { phase: 'project.worker.prepare',
+        errorClass: 'UnknownThrownValue', errorCode: null } } } });
     const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null };
     expect(ActionOperationSnapshotV1Schema.parse({ ...baseSnapshot, state: 'failed', startedAt: 110, settledAt: 120,
       error: { ...error, failureCause } }).error).toEqual({ ...error, failureCause });

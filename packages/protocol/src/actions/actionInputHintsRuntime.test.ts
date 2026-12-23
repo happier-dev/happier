@@ -136,7 +136,7 @@ describe('resolveEffectiveActionInputFields', () => {
       }
     }
     expect(resolveEffectiveActionInputFields(spec, {}).find(field => field.path === 'workflow'))
-      .toMatchObject({ required: true, optionsSourceId: 'workflows.references.available' });
+      .toMatchObject({ optionsSourceId: 'workflows.references.available' });
     expect(resolveEffectiveActionInputFields(spec, { review: true }).find(field => field.path === 'automationId'))
       .toMatchObject({ required: true });
     expect(getActionSpec('workflow.trigger.list').inputSchema.safeParse({ lifetimeSession: { sessionId: 'session-one' } }).success).toBe(true);

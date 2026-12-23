@@ -23,6 +23,8 @@ function harness(existing: ReturnType<typeof definition>, initiallyPresent = tru
     return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } };
   });
   const create = vi.fn<WorkflowDefinitionArtifactOperations['create']>(async () => {
+    // The store refuses an existing id; a first create commits and loses its response.
+    if (present) throw Object.assign(new Error('conflict'), { code: 'conflict' });
     present = true;
     throw new Error('lost_create_response');
   });
@@ -70,7 +72,7 @@ describe('Workflow authoring content persistence', () => {
     await expect(kit.owner.create({ definitionId, metadata, definition: definition({ type: 'object', properties: reordered }) },
       undefined, { surface: 'ui' })).rejects.toMatchObject({ code: 'currentness_conflict' });
     expect(kit.update).not.toHaveBeenCalled();
-    expect(kit.create).toHaveBeenCalledTimes(present ? 0 : 1);
+    expect(kit.create).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])('rejoins identical authored content after create (already present: %s)', async present => {
@@ -79,6 +81,6 @@ describe('Workflow authoring content persistence', () => {
     const saved = await kit.owner.create({ definitionId, metadata, definition: original }, undefined, { surface: 'ui' });
     expect(saved.revision).toEqual(revision);
     expect(kit.update).not.toHaveBeenCalled();
-    expect(kit.create).toHaveBeenCalledTimes(present ? 0 : 1);
+    expect(kit.create).toHaveBeenCalledOnce();
   });
 });

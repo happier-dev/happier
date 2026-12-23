@@ -6,24 +6,13 @@ import { createActionExecutor } from './actionExecutor.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 
 describe('Follow Action contracts', () => {
-  it('returns typed unsupported for the declared reverse-list direction without an authorized reader', async () => {
-    // The current real transport projection has no reverse HTTP route. The
-    // dispatcher must settle this declaration before attempting that adapter.
-    const executor = createActionExecutor({
-      isActionApprovalRequired: () => false,
-      sessionFollowAction: async ({ actionId, input }) => resolveSessionFollowActionRequest(actionId, input),
-    } as Pick<ActionExecutorDeps, 'sessionFollowAction' | 'isActionApprovalRequired'> as ActionExecutorDeps);
-    await expect(executor.execute('follow.list', { direction: 'followers', source: { kind: 'session', sessionId: 'source' } },
-      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
-  });
-
-  it('returns typed unsupported when the canonical HTTP adapter cannot serve a declared source kind', async () => {
-    const executor = createActionExecutor({
-      isActionApprovalRequired: () => false,
-      sessionFollowAction: async ({ actionId, input }) => resolveSessionFollowActionRequest(actionId, input),
-    } as Pick<ActionExecutorDeps, 'sessionFollowAction' | 'isActionApprovalRequired'> as ActionExecutorDeps);
-    await expect(executor.execute('follow.get', { receiver: { kind: 'account' }, source: { kind: 'discussion', discussionId: 'thread' } },
+  it.each([
+    ['follow.list', { direction: 'followers', source: { kind: 'session', sessionId: 'source' } }],
+    ['follow.get', { receiver: { kind: 'account' }, source: { kind: 'discussion', discussionId: 'thread' } }],
+  ] as const)('routes %s to its Home reader and reports a host without one as unsupported', async (actionId, input) => {
+    expect(resolveSessionFollowActionRequest(actionId, input).method).toBe('GET');
+    const executor = createActionExecutor({ isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    await expect(executor.execute(actionId, input,
       { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' }))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
@@ -100,10 +89,11 @@ describe('Follow Action contracts', () => {
     const flags = { assigned: 'on', direct: 'off', team: 'on', group: 'off' };
     expect(spec.cli?.inputSchema?.safeParse(flags).success).toBe(true);
     expect(spec.cli?.inputSchema?.safeParse({ assigned: 'on' }).success).toBe(false);
-    expect(spec.cli?.bindInput?.(flags, { actionId: spec.id, invocationId: 'test' })).toEqual({ assigned: true, direct: false, team: true, group: false });
+    expect(spec.cli?.bindInput?.(flags, { actionId: spec.id, invocationId: 'test' })).toEqual({
+      defaultRules: { assigned: true, direct: false, team: true, group: false } });
     expect(spec.cli?.bindInput?.({ ...flags, managerPolicy: { preset: 'quiet' }, runReportPolicy: { preset: 'everything' } },
-      { actionId: spec.id, invocationId: 'test' })).toEqual({ assigned: true, direct: false, team: true, group: false,
-      managerPolicy: { preset: 'quiet' }, runReportPolicy: { preset: 'everything' } });
+      { actionId: spec.id, invocationId: 'test' })).toEqual({
+      defaultRules: { assigned: true, direct: false, team: true, group: false }, managerPolicy: { preset: 'quiet' }, runReportPolicy: { preset: 'everything' } });
   });
 
   it('exposes strict Account preference replacement without a Session placement', () => {
@@ -121,7 +111,10 @@ describe('Follow Action contracts', () => {
     const spec = getActionSpec('follow.preferences.set');
     expect(spec.inputSchema.safeParse(input).success).toBe(true);
     expect(resolveSessionFollowActionRequest('follow.preferences.set', input)).toEqual({
-      method: 'PUT', path: '/v2/account/session-follow-preferences', body: input,
+      method: 'PUT', path: '/v2/account/session-follow-preferences', body: {
+        defaultRules: { assigned: true, direct: false, team: false, group: false },
+        managerPolicy: input.managerPolicy, runReportPolicy: input.runReportPolicy, discussionReceivePolicy: input.discussionReceivePolicy,
+      },
     });
     expect(parseSessionFollowActionResponse('follow.preferences.set', input, input)).toEqual(input);
     expect(spec.inputSchema.safeParse({ ...input, managerPolicy: { preset: 'quiet', accountId: 'other' } }).success).toBe(false);

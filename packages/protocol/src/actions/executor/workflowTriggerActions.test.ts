@@ -5427,6 +5427,7 @@ describe('Round 12 Workflow trigger admission', () => {
     const second = await saveTurn('session-two', 'turn-two');
     const account = await owner.add({ workflow, project, trigger });
 
+    listDetails.mockClear();
     expect((await owner.list({ workflow })).sets).toEqual(expect.arrayContaining([
       expect.objectContaining({ automationId: first.set.automationId, scopeSessionId: 'session-one',
         triggers: [expect.objectContaining({ policy: { kind: 'currentTurn', sourceTurnId: 'turn-one' } })] }),

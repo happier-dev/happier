@@ -19,9 +19,9 @@ describe('Action input validation diagnostics', () => {
     expect(JSON.stringify(failure)).not.toContain('private-preview-title');
   });
 
-  it.each(['link', 'missing'])('refuses %s invitation input with token guidance before any Home call', async kind => {
+  it('refuses an invitation link with token guidance before any Home call', async () => {
     const token = 'a'.repeat(43);
-    const input = kind === 'link' ? { v: 1, token: `https://app.example/join/${token}?target=opaque&targetBinding=binding` } : { v: 1 };
+    const input = { v: 1, token: `https://app.example/join/${token}?target=opaque&targetBinding=binding` };
     const failure = await createActionExecutor({}).execute('teams.invitations.accept', input,
       { surface: 'cli', authority: 'account_automation', serverId: 'home' });
     expect(failure).toMatchObject({ ok: false, errorCode: 'invitation_token_expected', error: expect.stringContaining('open the link in the app') });

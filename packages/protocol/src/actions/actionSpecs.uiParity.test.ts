@@ -110,7 +110,8 @@ describe('UI operation operands in public Action discovery', () => {
       }
       expect(definition, `${surface}: ${id}`).not.toBeNull();
       expect(definition?.inputHints?.fields.map(field => field.path), `${surface}: ${id}`)
-        .toEqual(expect.arrayContaining([...paths]));
+        // An Agent or MCP request names only the Agent; the host prepares the exact preview for its review.
+        .toEqual(expect.arrayContaining(id === 'plugins.sessionHooks.install' && surface !== 'cli' ? ['agent'] : [...paths]));
     }
   });
 });

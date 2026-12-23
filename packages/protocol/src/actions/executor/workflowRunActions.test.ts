@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.js';
@@ -674,7 +675,7 @@ describe('shared Account workflow run owner', () => {
     { outcome: 'unresolved', scope: 'repository', title: 'repo' },
     { outcome: 'accepted', scope: 'repository', title: 'repo' },
     { outcome: 'accepted', scope: 'changes', title: 'Working tree changes' },
-    { outcome: 'accepted', scope: 'changes', title: 'acme/reviews#1', pullRequest: true },
+    { outcome: 'accepted', scope: 'changes', title: 'acme/reviews #1', pullRequest: true },
   ] as const)('settles a composed Review only when its Workflow admission is definitely $outcome ($title)', async scenario => {
     const { outcome, scope, title } = scenario;
     const pullRequestSource = 'pullRequest' in scenario
@@ -4794,7 +4795,7 @@ describe('shared Account workflow run owner', () => {
     let committed: ReturnType<typeof runSnapshot> | undefined;
     const portableDefinition = { version: 1 as const, inputs: [], defaults: { roleId: 'portable_builder' },
       blocks: definition.blocks,
-      roles: [{ roleId: 'portable_builder', name: 'Portable Builder', instructions: 'Build carefully',
+      roles: [{ roleId: 'portable_builder', name: 'Portable Builder', instructions: roleInstructionsFromTextV1('Build carefully'),
         runsAs: { kind: 'session' as const }, engine: { agentTargetKey: 'happier.agent.test/test' } }],
     };
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
@@ -5439,7 +5440,7 @@ describe('shared Account workflow run owner', () => {
     const authored = {
       version: 1,
       defaults: { roleId: 'writer' },
-      roles: [{ roleId: 'writer', name: 'Writer', instructions: 'Write carefully',
+      roles: [{ roleId: 'writer', name: 'Writer', instructions: roleInstructionsFromTextV1('Write carefully'),
         engine: { agentTargetKey: 'happier.agent.test/test', modelId: 'pinned' },
         runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' }],
       blocks: ['work'],

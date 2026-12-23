@@ -13,9 +13,10 @@ describe('client Action placement and CLI availability', () => {
     const commandIds = new Set(listActionCliCommandDeclarations().map(({ spec }) => spec.id));
     expect(clientSpecs.length).toBeGreaterThan(0);
     expect(clientSpecs.some(spec => spec.surfaces.cli && spec.cli !== undefined)).toBe(true);
-    expect(clientSpecs.some(spec => !spec.surfaces.cli && spec.cli === undefined)).toBe(true);
+    expect(clientSpecs.some(spec => !spec.surfaces.cli)).toBe(true);
     for (const spec of clientSpecs) {
-      const cliAvailable = spec.surfaces.cli && spec.cli !== undefined;
+      // Runtime Actions reach the CLI by id without a friendly command.
+      const cliAvailable = spec.surfaces.cli;
       expect(serializeActionSpec(spec).surfaces.cli, spec.id).toBe(cliAvailable);
       expect(cliIds.has(spec.id), spec.id).toBe(cliAvailable);
       expect(commandIds.has(spec.id), spec.id).toBe(Boolean(spec.cli?.commands.length));
@@ -47,7 +48,8 @@ describe('notification configuration and app update Action parity', () => {
       'app.updates.get', 'app.updates.check', 'app.updates.update', 'app.updates.retry', 'app.updates.restart', 'app.updates.skip']) {
       expect(ActionIdSchema.safeParse(id).success, id).toBe(true);
       const spec = getActionSpec(id as ActionId);
-      expect(spec.executionPlacement).toBe('client');
+      // The Account owns webhook configuration; update state belongs to this app.
+      expect(spec.executionPlacement, id).toBe(id.startsWith('notifications.') ? 'account' : 'client');
       expect(spec.surfaces.agent, id).toBe(true);
       expect(spec.inputSchema.safeParse({ unrelated: true }).success, id).toBe(false);
     }

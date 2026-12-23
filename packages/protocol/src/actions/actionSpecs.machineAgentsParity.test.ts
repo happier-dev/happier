@@ -1,3 +1,4 @@
+import Ajv from 'ajv';
 import { describe, expect, it } from 'vitest';
 
 import { ActionIdSchema } from './actionIds.js';
@@ -15,10 +16,12 @@ describe('machine Agent inventory Action parity', () => {
     });
     for (const surface of ['cli', 'mcp', 'agent'] as const) {
       expect(listActionSpecsForCatalogSurface({ surface }).map((item) => item.id)).toContain(id);
-      expect(actionSpecToActionDefinitionV1(spec, { surface }).inputSchema).toMatchObject({
-        required: ['machineId'],
-        properties: { machineId: { type: 'string' }, refresh: { type: 'boolean' } },
-      });
+      const { inputSchema } = actionSpecToActionDefinitionV1(spec, { surface });
+      expect(inputSchema).toMatchObject({ required: ['machineId'] });
+      const accepts = new Ajv({ strict: false }).compile(inputSchema);
+      expect(accepts({ machineId: 'machine', refresh: true })).toBe(true);
+      expect(accepts({ machineId: 1 })).toBe(false);
+      expect(accepts({ machineId: 'machine', refresh: 'yes' })).toBe(false);
     }
     expect(spec.inputSchema.safeParse({ machineId: 'machine', refresh: true, agentId: 'acme/agent', serverId: 'home' }).success).toBe(true);
     expect(spec.inputSchema.safeParse({ machineId: 'machine', unexpected: true }).success).toBe(false);

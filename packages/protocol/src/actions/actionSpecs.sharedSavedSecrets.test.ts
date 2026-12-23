@@ -83,6 +83,7 @@ describe('Shared Saved Secret Action contracts', () => {
   it('declares canonical approval behavior for the complete action family', () => {
     const expectedApprovalByActionId = {
       'secrets.shared.list': { result: 'required' },
+      'secrets.shared.hostedCredentials.list': { result: 'required' },
       'secrets.shared.create': { result: 'required', flow: 'deferred' },
       'secrets.shared.promote': { result: 'required', flow: 'deferred' },
       'secrets.shared.grants.set': { result: 'required', flow: 'deferred' },
@@ -103,6 +104,7 @@ describe('Shared Saved Secret Action contracts', () => {
   it('registers every user intent once through its real Home route', () => {
     expect(SHARED_SAVED_SECRET_ACTION_IDS_V1).toEqual([
       'secrets.shared.list',
+      'secrets.shared.hostedCredentials.list',
       'secrets.shared.create',
       'secrets.shared.promote',
       'secrets.shared.grants.set',
@@ -129,7 +131,7 @@ describe('Shared Saved Secret Action contracts', () => {
       expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, api: true, plugin: true });
       expect(spec.surfaces.mcp).toBe(true);
       expect(spec.bindings?.mcpToolName).toBe(id.replaceAll('.', '_'));
-      expect(spec.approval).toEqual(id === 'secrets.shared.list'
+      expect(spec.approval).toEqual(id === 'secrets.shared.list' || id === 'secrets.shared.hostedCredentials.list'
         ? { result: 'required' }
         : { result: 'required', flow: 'deferred' });
     }

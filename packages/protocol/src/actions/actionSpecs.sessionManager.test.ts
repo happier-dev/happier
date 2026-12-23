@@ -4,22 +4,16 @@ import { getActionSpec } from './actionSpecs.js';
 import { isHomeDomainActionIdV1, readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
 import { bindHomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { encodeV2SessionListCursorV2 } from '../sessions/listing/cursor.js';
+import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
 
 const context = { surface: 'agent', authority: 'account_automation', defaultSessionId: 'lead' } as const;
 
 describe('session.manager.set contract', () => {
-  it('executes in-subtree reparenting through the Session relation port after server-proved paginated membership', async () => {
-    let page = 0;
+  it('executes in-subtree reparenting through the Session relation port after server-proved membership', async () => {
     // Replace authenticated Session HTTP ports only; subtree proof, admission and result validation stay real.
     const executor = createActionExecutor({
-      sessionList: async () => ({
-        sessions: page++ === 0
-          ? [{ id: 'worker', active: false, presence: 'offline', updatedAt: 10 }]
-          : [{ id: 'sublead', active: false, presence: 'offline', updatedAt: 10 }],
-        nextCursor: page === 1 ? encodeV2SessionListCursorV2({ sessionId: 'worker', meaningfulActivityAt: 10 }) : null, hasNext: page === 1,
-        queryVersion: 1, attentionNextCursor: null, attentionHasNext: false,
-      }),
+      sessionRead: async ({ sessionIds, underSessionId }) =>
+        createSessionMembershipReadFixture(sessionIds, underSessionId === 'lead' ? ['worker', 'sublead'] : []),
       sessionManagerSet: async () => ({ ok: true, sessionId: 'worker', managerSessionId: 'sublead', attachedAt: 10 }),
     } as unknown as ActionExecutorDeps);
     await expect(executor.execute('session.manager.set', {
@@ -31,13 +25,14 @@ describe('session.manager.set contract', () => {
     ['outside child', 'outside', 'lead'],
     ['outside lead', 'worker', 'outside'],
   ] as const)('does not waive danger confirmation for an %s or an unproved subtree result', async (_label, sessionId, managerSessionId) => {
-    for (const marked of [true, false]) {
+    for (const proved of [true, false]) {
       let mutated = false;
       // Replace authenticated Session HTTP ports only; the real executor must refuse before mutation.
       const executor = createActionExecutor({
-        sessionList: async () => ({ sessions: [], nextCursor: null, hasNext: false,
-          ...(marked ? { queryVersion: 1, attentionNextCursor: null, attentionHasNext: false } : {}),
-        }),
+        sessionRead: async ({ sessionIds }) => {
+          if (!proved) throw new Error('membership_unavailable');
+          return createSessionMembershipReadFixture(sessionIds, []);
+        },
         sessionManagerSet: async () => { mutated = true; return { ok: true, sessionId, managerSessionId, attachedAt: 10 }; },
       } as unknown as ActionExecutorDeps);
       const result = await executor.execute('session.manager.set', {

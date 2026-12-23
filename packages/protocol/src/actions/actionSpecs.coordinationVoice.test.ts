@@ -10,7 +10,9 @@ const personOnly = new Set([
 ]);
 // These entry contracts retain no Voice executor. Voice permission/approval
 // decisions instead use the trusted host delegation governed by voice.canApproveRequests.
-const nonVoice = new Set(['artifact.export', 'inbox.notice.dismiss']);
+// Reactions are the person's own press in the app.
+const nonVoice = new Set(['artifact.export', 'inbox.notice.dismiss',
+  'session.message.reaction.mutate', 'discussion.reaction.mutate']);
 
 describe('Coordination Voice parity', () => {
   it('demonstrates an inline ask and a typed pass through the actual Voice Action schemas', () => {

@@ -15,6 +15,8 @@ describe('Home Discussion friendly CLI projection', () => {
       ['discussions list', 'discussion.list'],
       ['discussions show', 'discussion.get'],
       ['discussions read', 'discussion.read'],
+      ['discussions attachments read', 'discussion.attachment.read'],
+      ['discussions attachments remove', 'discussion.attachment.remove'],
       ['discussions create', 'discussion.create'],
       ['discussions post', 'discussion.post'],
       ['discussions rename', 'discussion.rename'],

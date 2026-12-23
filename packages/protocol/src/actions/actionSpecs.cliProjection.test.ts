@@ -23,7 +23,7 @@ it('declares mounted list and notification commands through the connected-client
   const commands = listActionCliCommandDeclarations();
   for (const id of ['ui.find', 'session.list.view.get', 'session.list.view.set', 'session.list.view.reset',
     'discussion.list.view.get', 'discussion.list.view.set', 'discussion.list.view.reset',
-    ...NOTIFICATION_CONFIGURATION_ACTION_IDS] as const) {
+    ...NOTIFICATION_CONFIGURATION_ACTION_IDS.filter(id => getActionSpec(id).executionPlacement === 'client')] as const) {
     const entry = commands.find(command => command.spec.id === id);
     expect(entry, id).toBeDefined();
     expect(entry?.spec.executionPlacement, id).toBe('client');

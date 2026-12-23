@@ -8,7 +8,8 @@ const row = { actionId: 'session.stop', scope: machine, approvalRequiredSurfaces
 
 describe('scoped Actions approval preferences', () => {
   it('treats a repeated exact choice as zero mutations, preserving row and surface order', () => {
-    const settings = owner.normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: [
+    const settings = owner.normalizeActionsSettingsV1({ v: 1, actions: {},
+      defaultsMigration: owner.ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, scopedApprovalPreferences: [
       { ...row, approvalRequiredSurfaces: ['cli', 'mcp'] }, { ...row, scope: environment },
     ] });
     const repeated = owner.setScopedActionApprovalPreference({ settings, actionId: 'session.stop',

@@ -118,7 +118,10 @@ describe('actionInputJsonSchema', () => {
       return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result.result);
     };
     const root = (await read()).actionSpec.inputSchema;
-    const configurationSchema = (root.properties as Record<string, JsonSchemaObject>).configuration!;
+    // A Machine start and a Home Cloud start are separate branches that share one configuration.
+    const starts = (root.anyOf ?? [root]) as { properties: Record<string, JsonSchemaObject> }[];
+    const configurationSchema = starts[0]!.properties.configuration!;
+    for (const start of starts) expect(start.properties.configuration).toEqual(configurationSchema);
     // Read the configuration's actual referenced sections, without pulling unrelated
     // trigger/workflow grammars into this configuration contract test.
     const definitions: Record<string, unknown> = { ...(root.definitions as Record<string, unknown> ?? {}) };
@@ -499,7 +502,10 @@ it('keeps ref-rich lazy Action roots at their concrete public projection', async
  for(const target of ['draft-7','draft-2020-12'] as const) {
   expect(zodSchemaToJsonSchemaObject(lazyZodSchema(()=>concrete),{target})).toEqual(zodSchemaToJsonSchemaObject(concrete,{target}));
   const automation=zodSchemaToJsonSchemaObject(automationDefinitionSchema,{target});
-  expect(automation).toMatchObject({type:'object',required:['automationId','name','enabled','executionRecipe','triggers']});
+  expect(automation.anyOf).toMatchObject([
+   {type:'object',required:['automationId','name','enabled','triggers','executionRecipe']},
+   {type:'object',required:['automationId','name','enabled','triggers','observationOnly']},
+  ]);
   expect(automation.$ref).toBeUndefined();
  }
 });

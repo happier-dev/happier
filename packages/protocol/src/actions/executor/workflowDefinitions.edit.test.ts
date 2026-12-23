@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
@@ -32,7 +33,7 @@ function harness() {
 describe('the shared definition edit owner', () => {
   it('saves workflow-local roles through the same edit owner and resolves external engines without another role model', async () => {
     const { owner, update, definitionId, revision } = harness();
-    const role = { roleId: 'workflow_reviewer', name: 'Security reviewer', instructions: 'Review the change',
+    const role = { roleId: 'workflow_reviewer', name: 'Security reviewer', instructions: roleInstructionsFromTextV1('Review the change'),
       engine: { agentTargetKey: 'agent:acme.review/reviewer' }, runsAs: { kind: 'background_run', intent: 'task' } };
     const result = await owner.edit({ definitionId, expectedRevision: revision,
       ops: [WorkflowDefinitionEditOpV1Schema.parse({ kind: 'upsert_role', role })] }, undefined, { surface: 'ui' });
