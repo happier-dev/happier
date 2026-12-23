@@ -675,7 +675,6 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             if (happierBridge) mcpServers = { ...mcpServers, happier: happierBridge.mcpServer };
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
-                selectedAccountFailures: params.agent?.catalogEntry?.connectedAccountSelectedAccountFailures,
                 onToolNormalizationSource: params.onToolNormalizationSource,
                 runId,
                 signal,
@@ -1035,7 +1034,6 @@ function createNativeAgentInvocationContext(params: Readonly<{
     executionRunServices?: AgentExecutionRunHostServicesV1;
     readSessionMcpContext?: () => SessionMcpLocalContext | undefined;
     nativeAdmission?: HostAgentIsolationLaunchContext;
-    selectedAccountFailures?: Parameters<typeof createPublicAcpRuntimeProtocols>[0]['selectedAccountFailures'];
 }>): AgentExecutionRunRuntimeContextV1 {
     const interactions = params.currentSession
         ? createPluginInteractionsService({
@@ -1081,7 +1079,6 @@ function createNativeAgentInvocationContext(params: Readonly<{
             isCurrent: params.lease.isCurrent,
             services,
             nativeLaunch,
-            selectedAccountFailures: params.selectedAccountFailures ?? null,
             executionRunInputFiles: params.executionRunServices?.inputFiles,
             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(params.services),
             ...(params.currentSession
