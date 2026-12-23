@@ -184,6 +184,69 @@ describe('Computer recording through the real Action entry', () => {
     } finally { finish.resolve(); await fixture.close(); }
   });
 
+  describe('a recording Voice started for a person', () => {
+    const person = (actorAccountId: string) => buildActionExecutorContextForRpc({
+      callerAuthority: 'present_user', localActionContext: { surface: 'ui' },
+      machineAdmission: { actorAccountId, custodianAccountId: 'owner', role: 'manage', machineId: 'machine',
+        installationId: 'installation', encryptionMode: 'plain' },
+    });
+    const byVoice = (actorAccountId: string) => ({ ...person(actorAccountId), authority: 'account_automation', surface: 'voice',
+      voiceActionTransport: 'mounted_client', externalActionTarget: { kind: 'machine', machineId: 'machine' } } as const);
+    async function startByVoice(fixture: Awaited<ReturnType<typeof setup>>) {
+      await fixture.routes.closeSession('session');
+      const selected = await fixture.routes.dispatch('computer.target.select', { machineId: 'machine', target }, person('requester'));
+      if (!selected || typeof selected !== 'object' || !('sourceId' in selected)) throw new Error('Selection failed');
+      const selection = { machineId: 'machine', sourceId: selected.sourceId };
+      const started = await fixture.executor.execute(recordingIds.start, { ...selection, destination: { kind: 'capture' } },
+        { ...byVoice('requester'), bypassApprovals: true });
+      if (!started.ok) throw new Error(started.error);
+      const { recording: { recordingId } } = started.result as { recording: { recordingId: string } };
+      return { selection, clip: { ...selection, recordingId } };
+    }
+
+    it('stops for that person without asking, and for nobody else', async () => {
+      const fixture = await setup();
+      try {
+        const { clip } = await startByVoice(fixture);
+        expect(await fixture.executor.execute(recordingIds.stop, clip, byVoice('another-manager')))
+          .toMatchObject({ ok: false, errorCode: 'computer_recording_missing' });
+        expect(await fixture.executor.execute(recordingIds.stop, clip, byVoice('requester')))
+          .toMatchObject({ ok: true, result: { status: 'finalized', recording: { recordingId: clip.recordingId } } });
+      } finally { await fixture.close(); }
+    });
+
+    // Stop sharing in the viewer ends Voice's share, which stops the recording, and closes the target right after.
+    it.each(['stop', 'close'] as const)('ends once when Stop sharing sends both and %s arrives first', async first => {
+      const finishing = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const fixture = await setup('available', () => { finishing.resolve(); return finish.promise; });
+      try {
+        const { selection, clip } = await startByVoice(fixture);
+        const stop = () => fixture.executor.execute(recordingIds.stop, clip, person('requester'));
+        const close = () => fixture.executor.execute('computer.target.close', selection, person('requester'));
+        const sent = first === 'stop' ? [stop()] : [close()];
+        if (first === 'stop') await finishing.promise;
+        sent.push(first === 'stop' ? close() : stop());
+        setTimeout(() => finish.resolve(), 50);
+        const answers = await Promise.all(sent);
+        const [stopped, closed] = first === 'stop' ? answers : answers.toReversed();
+        expect(closed).toMatchObject({ ok: true, result: { status: 'dispatched' } });
+        const recording = await fixture.routes.dispatch(recordingIds.status, clip, person('requester'));
+        const kept = fixture.routes.recordingStorage.getStorageRecording(clip.recordingId);
+        if (first === 'stop') {
+          expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized' } });
+          expect(recording).toMatchObject({ status: 'finalized' });
+          expect(kept).toMatchObject({ requesterAccountId: 'requester' });
+        } else {
+          // The close already ended it, so there is no clip and the stop does not claim one.
+          expect(stopped).not.toMatchObject({ result: { status: 'finalized' } });
+          expect(recording).toMatchObject({ status: expect.stringMatching(/^(discarded|failed)$/) });
+          expect(kept).toBeNull();
+        }
+      } finally { finish.resolve(); await fixture.close(); }
+    });
+  });
+
   it('lets the admitted Machine requester retain and discard a standalone clip without Session media', async () => {
     const fixture = await setup();
     const machineContext = (actorAccountId: string) => buildActionExecutorContextForRpc({

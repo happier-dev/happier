@@ -523,6 +523,7 @@ export async function registerVoiceVisualFeature(
             const recording = readAnsweredComputerRecording(answer);
             if (!recording) return;
             publishComputerRecording({ recording, ...(typeof durationMs === 'number' ? { endsAt: performance.now() + durationMs } : {}) });
+            if (recording.stoppedAtMs !== undefined) return;
             const stop = () => fireAndForget(stopComputerRecording(selection, recording), { tag: 'VoiceComputer.recording.stop' });
             if (selection.signal.aborted) stop();
             else selection.signal.addEventListener('abort', stop, { once: true });
@@ -543,7 +544,8 @@ export async function registerVoiceVisualFeature(
             const input = computer.access === 'use'
                 ? ' Use computer.input through action_execute for requested input against the current capture.'
                 : '';
-            return `A ${source} is shared in ${computer.access} mode. ${observe}${input} Handle requests about this source here without delegating to a coding session.`;
+            const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
+            return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${record} Handle requests about this source here without delegating to a coding session.`;
         },
         readAccountScope: attempt.readAccountScope,
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()

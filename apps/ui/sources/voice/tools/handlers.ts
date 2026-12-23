@@ -497,7 +497,13 @@ export function createVoiceToolHandlers(
             onStarted: answer => feature.followComputerRecording(share, answer, operands.durationMs) });
         }, ctx?.signal, share, refresh);
       };
-      const result = await runComputer(actionId, input ?? {});
+      const stopsRecording = actionId === COMPUTER_RECORDING_ACTION_IDS_V1.stop;
+      const recording = stopsRecording ? feature.readComputerRecording()?.recording : undefined;
+      if (stopsRecording && (!recording || recording.sourceId !== share?.sourceId)) {
+        return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+      }
+      const result = await runComputer(actionId, recording ? { recordingId: recording.recordingId } : input ?? {});
+      if (stopsRecording && share && result.ok) feature.followComputerRecording(share, result.result);
       const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
       if (held.computer && actionId === COMPUTER_INPUT_ACTION_ID) {
         if (settlement?.success) feature.publishComputerControlResult(held.computer, { ok: true, value: settlement.data });

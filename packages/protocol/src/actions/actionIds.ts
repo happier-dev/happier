@@ -1679,7 +1679,8 @@ export const COMPUTER_CAPTURE_ACTION_ID = 'computer.capture';
 export const COMPUTER_QUERY_ACTION_ID = 'computer.query';
 export const COMPUTER_INPUT_ACTION_ID = 'computer.input';
 const COMPUTER_VOICE_SHARE_ACTION_IDS = [
-  COMPUTER_CAPTURE_ACTION_ID, COMPUTER_QUERY_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1.start,
+  COMPUTER_CAPTURE_ACTION_ID, COMPUTER_QUERY_ACTION_ID, COMPUTER_INPUT_ACTION_ID,
+  COMPUTER_RECORDING_ACTION_IDS_V1.start, COMPUTER_RECORDING_ACTION_IDS_V1.stop,
 ] as const;
 export type ComputerVoiceShareActionId = typeof COMPUTER_VOICE_SHARE_ACTION_IDS[number];
 export function isComputerVoiceShareActionId(actionId: string): actionId is ComputerVoiceShareActionId {

@@ -776,6 +776,15 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
           reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
         };
       }
+      const stopping = activeAdapterByRecordingId.get(recording.recordingId)?.stop;
+      if (stopping && cancelInput.reason === 'session_closed') {
+        // The person already stopped this recording. Closing its source waits for the clip instead of throwing it away.
+        await stopping;
+        return {
+          status: 'unavailable',
+          reason: createUnavailable('browser_recording_not_active', 'Browser recording is no longer active.'),
+        };
+      }
       const control = activeAdapterByRecordingId.get(recording.recordingId)?.control;
       const cancel = () => terminalOutcome(recording, cancelInput.reason, cancelInput.atMs ?? now());
       // A closed input target still needs capture cleanup. For an open target, the same

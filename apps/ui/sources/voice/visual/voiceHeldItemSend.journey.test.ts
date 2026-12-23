@@ -147,6 +147,8 @@ async function startCall({ recordingAsks = false } = {}) {
         await beforeStart;
         return recorder.start(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.start].parse(input), source, undefined, accountId);
     };
+    const stopRecording = (input: unknown) => recorder.dispatch(recordingIds.stop, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input),
+        source.sourceIdentity, undefined, { surface: 'voice', authority: 'account_automation' }, accountId);
     // The Machine runs the real Action executor, which owns the Ask of a recording start and replays it once decided.
     const account = await captureLazyActionAccountContext(serverId);
     const read = (artifactId: string) => account.fetchArtifact(artifactId);
@@ -168,13 +170,14 @@ async function startCall({ recordingAsks = false } = {}) {
         },
         isApprovalExecutionOriginCurrent: async () => true,
         // A start reads what the person selected before it asks.
-        runtimeActionExecute: ({ actionId, input }) => actionId === recordingIds.start ? startRecording(input) : Promise.resolve(selected),
+        runtimeActionExecute: ({ actionId, input }) => actionId === recordingIds.start ? startRecording(input)
+            : actionId === recordingIds.stop ? stopRecording(input) : Promise.resolve(selected),
     }));
-    const onDaemon = async (actionId: 'approval.request.decide' | typeof recordingIds.start, input: unknown, requestId?: string) => {
+    const onDaemon = async (actionId: 'approval.request.decide' | typeof recordingIds.start | typeof recordingIds.stop, input: unknown, requestId?: string) => {
         const execution = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_held', runtimeAccountId: accountId,
             machineId: SOURCE_MACHINE, actionCaller: { kind: 'host' }, ...(requestId ? { actionRequestId: requestId } : {}),
             // What the Machine restores from the App's signed Voice call.
-            ...(actionId === recordingIds.start ? { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
+            ...(actionId !== 'approval.request.decide' ? { surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
                 externalActionTarget: { kind: 'machine', machineId: SOURCE_MACHINE } } as const : { surface: 'ui', authority: 'present_user' } as const),
             actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [recordingIds.start]: { approvalRequiredSurfaces: ['voice'] } } }) });
         return execution.ok ? execution.result : execution;
@@ -182,6 +185,9 @@ async function startCall({ recordingAsks = false } = {}) {
     await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
         additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: recordingIds.start,
         execute: (input, { requestId }) => recordingAsks ? onDaemon(recordingIds.start, input, requestId) : startRecording(input) });
+    await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
+        additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: recordingIds.stop,
+        execute: (input, { requestId }) => onDaemon(recordingIds.stop, input, requestId) });
     await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
         additionalMachines: [{ machineId: TARGET_MACHINE }], actionId: 'approval.request.decide',
         execute: (input, { requestId }) => onDaemon('approval.request.decide', input, requestId) });
@@ -239,7 +245,7 @@ async function startCall({ recordingAsks = false } = {}) {
         source.sourceIdentity, undefined, { surface: 'ui', authority: 'present_user' }, accountId);
     const hangUp = () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); };
     return {
-        startsRecording, hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
+        startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording()?.recording,
         /** What the Machine holds: the clip, and whether it still records. */
         recorded: () => recorder.service.listRecordingsForView({ sourceId: source.sourceId }),
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
@@ -397,6 +403,24 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.recorded()).toEqual([expect.objectContaining({ status: 'recording' })]);
         held[ending]();
         await expectFinishedAndShown();
+    });
+
+    it('stops when the person says so, without asking, and Voice can send the clip', async () => {
+        await begin();
+        const recordingId = idOf(await held.startsRecording());
+        const stopped = await held.saysStop();
+        expect(idOf(stopped), JSON.stringify(stopped)).toBe(recordingId);
+        await expectFinishedAndShown();
+        expect(askOf()).toBeNull();
+        expect(held.spoken).toEqual([]);
+        expect(await held.send({ kind: 'recording', recordingId })).toMatchObject({ ok: true, status: 'replied' });
+        held.hangUp();
+        await expectFinishedAndShown();
+    });
+
+    it('refuses to stop when Voice records nothing', async () => {
+        await begin();
+        expect(await held.saysStop()).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     });
 
     it('stops when the Machine only answers the start after the call ended', async () => {
