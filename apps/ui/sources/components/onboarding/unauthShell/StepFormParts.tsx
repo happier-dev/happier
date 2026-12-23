@@ -175,8 +175,10 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.state.danger.textForeground,
     },
+    // Centred along the row: the shared text action hugs its words with its own cross-axis alignment.
     quiet: {
-        alignItems: 'center',
+        flexDirection: 'row',
+        justifyContent: 'center',
     },
     quietLine: {
         maxWidth: '100%',
