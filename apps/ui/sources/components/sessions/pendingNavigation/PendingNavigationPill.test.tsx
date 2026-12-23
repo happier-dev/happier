@@ -100,8 +100,8 @@ describe('PendingNavigationPill', () => {
     ])('goes past an approval asked $asked by its id', async ({ sessionId, count, next }) => {
         const body = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
             createdBy: { surface: 'agent', sessionId }, requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'Delete session' });
-        const header = { title: 'Delete session', serverId: 'home-a', ...buildApprovalRequestArtifactHeaderV1(body) };
-        const approval = { id: 'request-1', header, title: header.title, sessions: header.sessions, draft: header.draft, body: JSON.stringify(body),
+        const header = { ...buildApprovalRequestArtifactHeaderV1(body), serverId: 'home-a' };
+        const approval = { id: 'request-1', header, title: header.title, body: JSON.stringify(body),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true } as DecryptedArtifact;
         storage.getState().applyArtifacts([approval], {});
         const screen = await renderScreen(<InboxSummaryProvider><PendingNavigationPill address={address} presentation="header" />
