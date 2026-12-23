@@ -18,7 +18,6 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
-import { useWebScrollLockBypass } from '@/components/ui/scroll/useWebScrollLockBypass';
 import { useDetailsTabGlyphs } from './detailsTabGlyphs';
 import { DIFF_SPLIT_MIN_WIDTH_PX, DiffPresentationWidthProvider, resolveDiffSplitFits } from '@/components/ui/code/diff/diffPresentationStyle';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
@@ -220,8 +219,9 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
     const materialColor = useHappierMaterialColorResolver();
     const backgroundColor = materialColor(theme.colors.surface.base, 'transparent');
     const rootRef = React.useRef<View | null>(null);
-    useWebScrollLockBypass({ rootRef, enabled: true });
-
+    // Keeps document-level wheel/touchmove scroll locks (web overlays) away from nested panes. This must stay a
+    // React handler: React runs it after descendant handlers (a transcript releases its held scroll intent from
+    // onWheel/onTouchMove), and its stopPropagation still stops the native event at the root container.
     const stopScrollEventPropagationOnWeb = React.useCallback((event: unknown) => {
         if (Platform.OS !== 'web') return;
         if (event && typeof (event as ScrollPropagationEvent).stopPropagation === 'function') {
