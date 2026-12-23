@@ -25,6 +25,17 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     expect(message).toContain(refusal.launchError.code);
     expect(message).not.toContain(t('newSession.failedToStart'));
   });
+  it('says which step a Machine refused an encrypted start at', async () => {
+    await preloadTranslations('en');
+    const failureCause = { phase: 'external_action.envelope_admission', errorClass: 'Error', errorCode: 'invalid_encrypted_envelope',
+      nativeErrorReason: 'requester_prepare_refused', httpStatus: null } as const;
+    const refused = (cause: typeof failureCause | (Omit<typeof failureCause, 'nativeErrorReason'> & { nativeErrorReason: string })) =>
+      resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'invalid_encrypted_envelope',
+        error: 'invalid_encrypted_envelope', failureCause: cause }, 'details');
+    expect(refused(failureCause)).toBe(t('errors.envelopeRefusal.requester'));
+    // A step this app doesn't know keeps the start's own sentence.
+    expect(refused({ ...failureCause, nativeErrorReason: 'a_newer_reason' })).toBe(t('newSession.failedToStart'));
+  });
   it('retains the typed sandbox placement reason for direct and operation failures', async () => {
     await preloadTranslations('en');
     const failureCause = { phase: 'session.spawn_new', errorClass: 'Error', errorCode: 'target_unavailable',
