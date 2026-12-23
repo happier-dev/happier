@@ -20,6 +20,13 @@ describe('provider local auth registry', () => {
         expect(readAgentSignInDeviceCode(`other-plugin/${agentId}`, output)).toBeNull();
     });
 
+    it('recognizes a complete GitHub CLI device prompt for the declared system tool', () => {
+        const output = '\r\n! First copy your one-time code: \u001b[1mAB12-CD34\u001b[0m\r\nPress Enter to open github.com in your browser...';
+        expect(readAgentSignInDeviceCode('happier.scm.forge.github/gh', output)).toBe('AB12-CD34');
+        expect(readAgentSignInDeviceCode('happier.scm.forge.github/act', output)).toBeNull();
+        expect(readAgentSignInDeviceCode('other-plugin/gh', output)).toBeNull();
+    });
+
     it('covers every canonical Agent with an explicit local auth plugin', () => {
         const agentIds = [...CANONICAL_AGENT_IDS];
         expect(new Set(agentIds.map((agentId) => getAgentLocalAuthPlugin(agentId as Parameters<typeof getAgentLocalAuthPlugin>[0])?.agentId ?? null))).toEqual(new Set(agentIds));
