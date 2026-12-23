@@ -7,6 +7,7 @@ import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSec
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1934,7 +1935,8 @@ export async function executeSpawnSessionRequest(
                     const retainedOrigin = committedRecipe?.projectFilesOrigin;
                     sessionTargetOrigin = retainedOrigin;
                     const managedPlacement = { ...effectiveOptionsForSpawn.managedTargetPlacement,
-                        ...(retainedOrigin?.contentPolicyDigest ? { projectFilesSourceWorkspace: retainedOrigin.sourceWorkspace } : {}) };
+                        ...(retainedOrigin?.contentPolicyDigest && !isManagedWorkspaceRefV2(retainedOrigin.sourceWorkspace)
+                            ? { projectFilesSourceWorkspace: retainedOrigin.sourceWorkspace } : {}) };
                     const targetPreparationSignal = AbortSignal.any([
                         sessionTarget.signal, ...(preparationSignal ? [preparationSignal] : []), ...(params.signal ? [params.signal] : []),
                     ]);
