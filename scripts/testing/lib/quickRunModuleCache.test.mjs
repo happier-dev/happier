@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, rename, rm, symlink, utimes, writeFile } from 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { quickRunModuleCacheEnv } from './quickRunModuleCache.mjs';
+import { quickRunModuleCacheEnv, trimSharedModuleCache } from './quickRunModuleCache.mjs';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const linux = { skip: process.platform !== 'linux', timeout: 180_000 };
@@ -119,4 +119,25 @@ test('only a fixed slot path uses the cache, within its size, and the host can s
   assert.deepEqual([await readdir(older), await readdir(newer)], [[], ['reused']], 'then the oldest');
   await writeFile(join(dirname(dirname(newer)), 'off'), '');
   assert.deepEqual(quickRunModuleCacheEnv({ scratch, source, installIdentity: 'b' }), {});
+});
+
+test('trimming a shared cache moves new runs to a smaller copy and keeps the files of running tests', linux, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'shared-module-cache-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entry = async (generation, name, writtenAt, readAt) => {
+    await writeFile(join(root, generation, name), 'x'.repeat(25));
+    await utimes(join(root, generation, name), readAt, writtenAt);
+  };
+  await mkdir(join(root, '9'));
+  await entry('9', 'old', 100, 200);
+  await entry('9', 'recent', 400, 500);
+  await entry('9', 'unread', 600, 600);
+  trimSharedModuleCache(root, 80);
+  assert.deepEqual(await readdir(root), ['9'], 'a cache within its size stays');
+  trimSharedModuleCache(root, 60);
+  assert.deepEqual((await readdir(root)).sort(), ['10', '9']);
+  assert.deepEqual(await readdir(join(root, '10')), ['recent']);
+  assert.deepEqual((await readdir(join(root, '9'))).sort(), ['old', 'recent', 'unread'], 'running tests keep their files');
+  trimSharedModuleCache(root, 60);
+  assert.deepEqual(await readdir(root), ['10'], 'the next pass removes the previous copy');
 });

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const modulePath = /\.(?:[cm]?[jt]sx?|json)$/u;
@@ -56,13 +56,21 @@ export function quickRunModuleCacheKey({ source, installIdentity, environment = 
   return hash.digest('hex').slice(0, 24);
 }
 
-/** Every entry in a slot's caches. Linux moves a file's access time past its write time on the first read. */
-function cacheEntries(slot) {
-  return readdirSync(slot).flatMap(key => readdirSync(join(slot, key)).map(name => {
+/** Every entry in these cache folders. Linux moves a file's access time past its write time on the first read. */
+function cacheEntries(slot, keys = readdirSync(slot)) {
+  return keys.flatMap(key => readdirSync(join(slot, key)).map(name => {
     const path = join(slot, key, name);
     const { size = 0, mtimeMs, atimeMs } = statSync(path, { throwIfNoEntry: false }) ?? {};
     return { path, key, size, writtenAt: mtimeMs, reused: atimeMs > mtimeMs };
   }));
+}
+
+/** The entries to drop from a cache past its bound: a quarter, first those no run ever read back, then the oldest. */
+function entriesPastBound(entries, bound) {
+  let total = entries.reduce((bytes, { size }) => bytes + size, 0);
+  if (total <= bound) return [];
+  return entries.sort((a, b) => a.reused - b.reused || a.writtenAt - b.writtenAt)
+    .filter(({ size }) => total > bound * 0.75 && (total -= size, true));
 }
 
 // One App graph takes about 250 MB and a slot's usual mix of tests about 1 GB. With 20 slots on a host,
@@ -77,7 +85,6 @@ function slotCacheBytes(path) {
  * Environment that lets Vitest reuse transformed modules from earlier runs in the same direct slot. Entries name
  * absolute paths, so only a slot's fixed checkout path can reuse them, and the slot lock makes this run their only user.
  * An `off` file in the cache folder switches it off on that host; `--fsModuleCache=false` does so for one run.
- * Past its bound a slot drops a quarter: first entries no run ever read back, then the oldest.
  */
 export function quickRunModuleCacheEnv({ scratch, source, installIdentity, environment, maxBytes }) {
   if (!installIdentity || !/^hstack-slot\d+$/u.test(basename(scratch))) return {};
@@ -87,18 +94,34 @@ export function quickRunModuleCacheEnv({ scratch, source, installIdentity, envir
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   const bound = maxBytes ?? slotCacheBytes(slot);
   const entries = cacheEntries(slot);
-  let total = entries.reduce((bytes, { size }) => bytes + size, 0);
-  if (total > bound) {
-    for (const { path, size } of entries.sort((a, b) => a.reused - b.reused || a.writtenAt - b.writtenAt)) {
-      if (total <= bound * 0.75) break;
-      rmSync(path, { force: true });
-      total -= size;
-    }
-  }
+  for (const { path } of entriesPastBound(entries, bound)) rmSync(path, { force: true });
   const key = quickRunModuleCacheKey({ source, installIdentity, environment });
   const directory = join(slot, key);
   mkdirSync(directory, { recursive: true });
   const reusable = entries.reduce((bytes, entry) => bytes + (entry.key === key && existsSync(entry.path) ? entry.size : 0), 0);
   console.log(`[focused-slot] module-cache=${reusable} bytes from earlier runs`);
   return { VITEST_FS_MODULE_CACHE: '1', VITEST_FS_MODULE_CACHE_PATH: directory };
+}
+
+/**
+ * Bounds the cache that all direct tests of a checkout share. Vitest never removes an entry, and every edit of a
+ * module adds one. A running test may already hold the path of an entry, so nothing is deleted under it: new runs
+ * use the numbered folder with the highest number, and a trim links what stays into the next one. The call after
+ * that removes the older folder, so the caller leaves more than one test run's time between two calls.
+ */
+export function trimSharedModuleCache(root, maxBytes = 8_000_000_000) {
+  const [current, ...older] = readdirSync(root).filter(name => /^\d+$/u.test(name)).sort((a, b) => b - a);
+  // An interrupted trim leaves `next`.
+  for (const name of [...older, 'next']) rmSync(join(root, name), { recursive: true, force: true });
+  if (!current) return;
+  const entries = cacheEntries(root, [current]);
+  const dropped = new Set(entriesPastBound(entries, maxBytes));
+  if (dropped.size === 0) return;
+  mkdirSync(join(root, 'next'));
+  for (const entry of entries) {
+    if (dropped.has(entry)) continue;
+    // Vitest replaces its manifests while tests run.
+    try { linkSync(entry.path, join(root, 'next', basename(entry.path))); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  renameSync(join(root, 'next'), join(root, String(Number(current) + 1)));
 }

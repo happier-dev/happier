@@ -728,8 +728,23 @@ run_direct_test() {
   export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}"
   # Most readers of these logs are agents: leave out what is the same in every run.
   export VITE_CONFIG_NATIVE_IGNORE_WARNING=true
+  use_direct_test_module_cache
   direct_test=1
   run_local "$@"
+}
+
+# All runs share the modules that Vitest transformed, in the numbered folder with the highest number.
+# Once an hour one run starts the trim that keeps this within its size; no test waits for it.
+use_direct_test_module_cache() {
+  direct_test_modules=$repo_root/.git/direct-tests/modules
+  direct_test_generation=$(ls "$direct_test_modules" 2>/dev/null | grep -x '[0-9]*' | sort -n | tail -n 1)
+  export VITEST_FS_MODULE_CACHE_PATH="$direct_test_modules/${direct_test_generation:-1}"
+  mkdir -p "$VITEST_FS_MODULE_CACHE_PATH"
+  if [ -z "$(find "$direct_test_modules/trimmed" -mmin -60 2>/dev/null)" ]; then
+    touch "$direct_test_modules/trimmed"
+    ( exec 9>&-; exec nice -n 19 node -e 'import(process.argv[1]).then(owner => owner.trimSharedModuleCache(process.argv[2]))' \
+      "$repo_root/scripts/testing/lib/quickRunModuleCache.mjs" "$direct_test_modules" ) </dev/null >/dev/null 2>&1 &
+  fi
 }
 
 # Sends one test command of a direct-test checkout to the workers, with every open edit of the
