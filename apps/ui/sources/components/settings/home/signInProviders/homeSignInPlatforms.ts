@@ -304,8 +304,10 @@ export function homeSignInPlatformForKeys(keys: readonly string[]): HomeSignInPl
   return found;
 }
 
+type HomeSignInProvidersHref = `${ReturnType<typeof homeAdministrationSignInProvidersPath>}${'?' | '&'}setting=${string}`;
+
 /** Sign-in providers, at the Home's company sign-in collection. */
-export function homeCompanySignInHref(serverId: string): ReturnType<typeof buildSettingHref<ReturnType<typeof homeAdministrationSignInProvidersPath>>> {
+export function homeCompanySignInHref(serverId: string): HomeSignInProvidersHref {
   return buildSettingHref(
     homeAdministrationSignInProvidersPath(serverId),
     HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.homeConnections,
@@ -333,6 +335,6 @@ export const HOME_CERTIFICATE_SECTION_ANCHORS = {
 } satisfies Record<HomeCertificateSectionId, SettingRef>;
 
 /** Sign-in providers, opened at the platform's row (its disclosure opens on arrival). */
-export function homeSignInPlatformHref(serverId: string, id: HomeSignInPlatform['id']): ReturnType<typeof buildSettingHref<ReturnType<typeof homeAdministrationSignInProvidersPath>>> {
+export function homeSignInPlatformHref(serverId: string, id: HomeSignInPlatform['id']): HomeSignInProvidersHref {
   return buildSettingHref(homeAdministrationSignInProvidersPath(serverId), PLATFORM_ANCHORS[id]);
 }

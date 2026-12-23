@@ -11,7 +11,8 @@ import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachab
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
-export type EmailPasswordLoginTarget = ResolvedHomeAuthenticationTarget & Readonly<{
+/** Signing in by password reads no certificate destination: a prepared endpoint carries the certificate. */
+export type EmailPasswordLoginTarget = Omit<ResolvedHomeAuthenticationTarget, 'certificateTarget'> & Readonly<{
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
     certificateEndpoint?: PreparedHomeCertificateEndpoint;
