@@ -1581,7 +1581,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       getChildren: () => [],
       resolveDurableSessionForRuntimeAuthRecovery: vi.fn(async () => null),
       switchCoordinator: { switchAfterClassifiedFailure },
-      switchCore: { run, clearSession: vi.fn() },
+      switchCore: { run },
       credentialRefreshService: { refreshConnectedServiceCredentialForRuntimeAuthFailure },
       onRuntimeAuthRecoverySuccess,
       runtimeAuthApply: exactLiveRuntimeIdentityCapability,
@@ -1901,7 +1901,6 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     };
     const switchCore: ConnectedServiceSessionAuthSwitchCore = {
       run: async (params) => params.execute(),
-      clearSession: vi.fn(),
     };
 
     await expect(handleConnectedServiceRuntimeAuthFailureForSession({
@@ -1939,7 +1938,6 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(emitSessionEvent).not.toHaveBeenCalled();
     expect(switchAttemptTracker.recordSwitchResult).not.toHaveBeenCalled();
     expect(switchAttemptTracker.clearSession).not.toHaveBeenCalled();
-    expect(switchCore.clearSession).not.toHaveBeenCalled();
     expect(restartSession).not.toHaveBeenCalled();
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
   });
@@ -3480,7 +3478,6 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         events.push('core:end');
         return result;
       },
-      clearSession: vi.fn(),
     };
     const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => {
       events.push('refresh');

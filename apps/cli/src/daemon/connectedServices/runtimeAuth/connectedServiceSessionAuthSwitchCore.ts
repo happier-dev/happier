@@ -92,13 +92,6 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
     }
   }
 
-  clearSession(sessionId: string): void {
-    this.tailsBySessionId.delete(sessionId);
-    this.activeOwnerIdsBySessionId.delete(sessionId);
-    this.loansBySessionId.delete(sessionId);
-    this.notifyLoanListeners(sessionId);
-  }
-
   private async runAsBorrower<T>(
     sessionId: string,
     loan: SessionLockLoan,
@@ -218,7 +211,6 @@ export type ConnectedServiceSessionAuthSwitchCore = Readonly<{
     acceptLoan?: boolean;
     execute: () => Promise<T>;
   }>): Promise<T>;
-  clearSession(sessionId: string): void;
 }>;
 
 export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
@@ -236,9 +228,6 @@ export function createConnectedServiceSessionAuthSwitchCore(params?: Readonly<{
       return input.acceptLoan
         ? await locks.runExclusiveOrBorrowed(input.sessionId, input.execute)
         : await locks.runExclusive(input.sessionId, input.execute);
-    },
-    clearSession(sessionId: string): void {
-      locks.clearSession(sessionId);
     },
   };
 }

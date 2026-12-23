@@ -1551,7 +1551,6 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       return result;
     }
     input.switchAttemptTracker?.clearSession(input.sessionId);
-    input.switchCore?.clearSession(input.sessionId);
     return { status: 'session_not_found' };
   }
   if (!classification) {

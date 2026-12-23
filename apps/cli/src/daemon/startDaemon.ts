@@ -5951,7 +5951,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             }
             if (!stillLive && !wasConnectedServicesRestartRequested) {
               connectedServiceRuntimeAuthSwitchAttempts.clearSession(trackedBeforeExit.happySessionId);
-              connectedServiceSessionAuthSwitchCore.clearSession(trackedBeforeExit.happySessionId);
             }
           }
           void connectedServiceGroupHomeCleanupScheduler.cleanupPendingDeletedGroupHomes().catch((error) => {
