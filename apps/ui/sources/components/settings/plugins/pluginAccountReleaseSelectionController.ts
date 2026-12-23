@@ -2,6 +2,8 @@ import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributi
 import { PluginAccountAdministrationActionOutputSchemas as outputs,
     type PluginAccountAdministrationActionId } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionFamily';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 
 import {
     readActivePluginAccountRelease,
@@ -323,14 +325,24 @@ export function createPluginAccountReleaseAdministration(
                         platform: link.platform,
                     },
                 });
-                if (removed.kind !== 'removed') return Object.freeze({ kind: 'unavailable' as const });
+                if (removed.kind !== 'removed') {
+                    const failureDiagnostic = readActionOutputDiagnostic(removed);
+                    if (failureDiagnostic) logPluginSurfaceDiagnostic({ pluginId: input.pluginId,
+                        contributionId: link.contributionId, surfaceId: null }, { kind: 'artifact_removal_failed', failureDiagnostic });
+                    return removed;
+                }
             }
             if (selected.packageAssets.length > 0) {
                 const removed = await dependencies.removePackageAssets({
                     accountLifetime: lifetime,
                     target: { release: selected.release.ref },
                 });
-                if (removed.kind !== 'removed') return Object.freeze({ kind: 'unavailable' as const });
+                if (removed.kind !== 'removed') {
+                    const failureDiagnostic = readActionOutputDiagnostic(removed);
+                    if (failureDiagnostic) logPluginSurfaceDiagnostic({ pluginId: input.pluginId,
+                        contributionId: null, surfaceId: null }, { kind: 'artifact_removal_failed', failureDiagnostic });
+                    return removed;
+                }
             }
             return Object.freeze({ kind: 'updated' as const });
         } finally {
