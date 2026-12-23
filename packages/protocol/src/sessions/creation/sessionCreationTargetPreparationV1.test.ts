@@ -30,6 +30,13 @@ describe('Session creation target preparation V1', () => {
     if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
   });
 
+  it.each(['machine_owner_share_required', 'machine_share_sync_pending'])('keeps %s as the reason a start was refused', errorCode => {
+    const prepared = readSessionCreationTargetPreparationResultV1({ error: errorCode, errorCode,
+      failureCause: { phase: 'rpc.admission' }, effectAttempted: false });
+    expect(prepared).toMatchObject({ ok: false, result: { type: 'error', code: 'permission_denied', failureCause: { errorCode } } });
+    if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
+  });
+
   it.each([401, 403])('preserves an HTTP %s admission cause without exposing transport details', status => {
     const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error',
       errorCode: 'machine_unavailable', httpStatus: status };
