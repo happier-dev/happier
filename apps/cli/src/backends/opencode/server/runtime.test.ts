@@ -11520,6 +11520,11 @@ describe('createOpenCodeServerRuntime', () => {
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
       expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
     ]);
+    const legacyChildRuns = sentAgentMessagesOfType(session, 'tool-call').filter((call) => (call as { callId?: string }).callId !== 'background-task');
+    expect(legacyChildRuns).toEqual([expect.objectContaining({
+      name: 'SubAgent', input: expect.objectContaining({ sidechainId: 'ses_child' }),
+    })]);
+    const legacyChildRunId = (legacyChildRuns[0] as { callId: string }).callId;
     await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
     await promptPromise;
     const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
@@ -11548,7 +11553,7 @@ describe('createOpenCodeServerRuntime', () => {
     await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
       .some((row) => row.body.message === 'Late child output')).toBe(true);
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-      expect.objectContaining({ output: { status: 'completed', sidechainId: 'ses_child' } }),
+      expect.objectContaining({ callId: legacyChildRunId, output: { status: 'completed', sidechainId: 'ses_child' } }),
     ]));
     expect(sentAgentMessagesOfType(session, 'tool-call').filter((value) => (value as { callId?: string }).callId === 'background-task')).toHaveLength(1);
     expect(sentAgentMessagesOfType(session, 'task_started')).toHaveLength(parentStarts);

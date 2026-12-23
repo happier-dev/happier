@@ -3209,6 +3209,9 @@ export function createOpenCodeServerRuntime(params: {
     };
     if (isBackgroundLaunch && child && childCall) {
       await callForwarding;
+      // V1 has no execution-start frame. Its successful background Task result
+      // establishes a running child unless that child already finished.
+      if (!child.usesExecutionEvents && getActiveNativeChild(child.remoteSessionId) === child) startNativeChildRun(child);
       publishToolResult(createSubAgentLaunchReceipt(child.sidechainId));
     } else if (isTerminalStatus) {
       if (child?.calls.delete(callKey)) child.callRevision += 1;
@@ -3883,13 +3886,19 @@ export function createOpenCodeServerRuntime(params: {
     const childSessionId = identity?.sessionId ?? '';
     const child = childSessionId && childSessionId !== sessionId ? nativeChildByRemoteSessionId.get(childSessionId) : undefined;
     if (child) {
-      if (child.background && eventRecord?.executionStarted === true) {
+      const legacyBackground = child.background && !child.usesExecutionEvents;
+      const legacyBusy = legacyBackground && type === 'session.status' && asRecord(eventRecord?.status)?.type === 'busy';
+      if (child.background && (eventRecord?.executionStarted === true || legacyBusy)) {
         activeNativeChildren.add(child);
         if (!child.runId && typeof eventRecord.executionStartedAt === 'number') {
           child.executionStartedAt = eventRecord.executionStartedAt;
         }
         startNativeChildRun(child);
         return;
+      }
+      if (legacyBackground && activeNativeChildren.has(child) && (type === 'question.asked' || type === 'permission.asked')) {
+        // Attention can precede the acknowledgement. It belongs to this same child run.
+        startNativeChildRun(child);
       }
       const outcome = eventRecord?.executionOutcome;
       if (outcome === 'succeeded') return settleNativeChild(childSessionId);
