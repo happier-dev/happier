@@ -171,7 +171,7 @@ function documentAdmission(row: SessionListRow, scopes: SessionListDocumentAdmis
     // Only layout-1 owner content uses Account material; legacy content uses the Session key too.
     return { scope: metadataLayoutVersion === 1 ? scopes[metadataAudience] : scopes.shared,
         encryptionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', metadataLayoutVersion,
-        observedMetadataVersion: row.metadataVersion,
+        observedMetadataVersion: row.metadataVersion, observedMetadataLayoutVersion: metadataLayoutVersion,
         observedAgentStateVersion: row.agentStateVersion ?? 0,
         dataEncryptionKey: row.dataEncryptionKey ?? null,
         metadataAudience };

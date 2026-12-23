@@ -176,6 +176,7 @@ import { normalizeRawMessages } from "@happier-dev/session-core/raw";
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { InvalidateSync } from '@/utils/sessions/sync';
+import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createPlainV2SessionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildSessionListRenderableFromSession, type SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -183,11 +184,7 @@ import { countStoreNotifications } from '@/dev/testkit/performance/counts';
 import { captureSessionFullPublicationBaseline, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getSessionStatus, readSessionStatusNextRefreshAtMs } from '@/utils/sessions/sessionUtils';
-import { createDeferred, renderHook } from '@/dev/testkit';
-import { act } from 'react-test-renderer';
-import { useSessionListRenderableWithServerScope } from '@/sync/store/hooks';
-import { useSessionListRuntimeNowMs, useSessionListRuntimeWake } from '@/hooks/session/sessionListRuntimeClock';
-import { readSessionListRowRefreshAtMs } from '@/components/sessions/shell/sessionListRowViewModels';
+import { createDeferred } from '@/dev/testkit';
 
 class MemoryWebStorage implements Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
   readonly values = new Map<string, string>();
@@ -224,7 +221,7 @@ function routeApiSocketRequestsThroughFetch(
 }
 
 function stubSnapshotRefreshFetch(): Mock {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url: string =
       typeof input === 'string'
         ? input
@@ -233,7 +230,7 @@ function stubSnapshotRefreshFetch(): Mock {
           : 'url' in input
             ? String(input.url)
             : input.toString();
-    return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+    return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
   });
   vi.stubGlobal('fetch', fetchMock);
   routeApiSocketRequestsThroughFetch(fetchMock);
@@ -380,7 +377,7 @@ function defaultHomeResponse(path: string, init?: RequestInit): Response {
   }
   if (path === '/v3/automations') return Response.json({ automations: [], nextCursor: null });
   if (path.includes('/messages')) return Response.json({ messages: [], nextAfterSeq: null, nextBeforeSeq: null, hasMore: false });
-  return Response.json({ error: 'not_found' }, { status: 404 });
+  return createEmptyAccountBootstrapHttpResponse(path, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
 }
 
 function currentOwnerSessionWireRow(row: Record<string, unknown>) {
@@ -482,6 +479,7 @@ describe('sync socket offline tracking', () => {
     storage.setState(initialStorageState, true);
     kvStore.clear();
     sockets.length = 0;
+    sessionRuntimeObservations.clear();
     webLocks = installWebLockManagerMock();
     resetSessionSurfaceVisibilityForTests();
     syncReliabilityTelemetry.reset();
@@ -529,87 +527,35 @@ describe('sync socket offline tracking', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['socket ingress', 'row projection', 'cache-only ingress',
-    'empty observation hydrated', 'empty observation cache-only', 'empty observation durable-only',
-    'empty observation durable-then-ephemeral hydrated', 'empty observation durable-then-ephemeral cache-only',
-    'reset observation hydrated', 'reset observation cache-only',
-    'fresh hydration hydrated', 'fresh hydration cache-only'] as const)('recovers a mounted stale Session row from a late heartbeat without unrelated writes: %s', async (boundary) => {
+  // An online Session is live until its Home says otherwise. A row whose presence was never
+  // observed stays unknown, and its first heartbeat publishes the answer.
+  it.each(['hydrated', 'cache-only'] as const)('shows a Session of unknown presence as live from its first heartbeat: %s', async (kind) => {
     vi.useFakeTimers();
     const now = Date.now();
     const serverId = getActiveServerSnapshot().serverId;
-    const session = createSessionFixture({ id: 'mounted-late-heartbeat', serverId, encryptionMode: 'plain',
-      active: true, activeAt: now, presence: 'online', updatedAt: now, meaningfulActivityAt: now,
+    const session = createSessionFixture({ id: 'unknown-presence-late-heartbeat', serverId, encryptionMode: 'plain',
+      active: true, activeAt: now, presence: undefined, updatedAt: now, meaningfulActivityAt: now,
       thinking: false, thinkingAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now });
-    if (boundary.includes('cache-only')) storage.getState().applyServerScopedSessionListRows(serverId,
+    if (kind === 'cache-only') storage.getState().applyServerScopedSessionListRows(serverId,
       [buildSessionListRenderableFromSession(session)], { source: 'ordinary', mode: 'append' });
     else storage.getState().applySessions([session]);
     const socket = sockets.at(-1);
     if (!socket) throw new Error('Expected the restored Home socket');
-    const heartbeat = (activeAt: number) => {
-      for (const listener of socket.listenersAny()) listener('ephemeral', {
-        type: 'activity', id: session.id, active: true, activeAt, thinking: false,
-      });
-    };
-    if (!boundary.startsWith('empty observation')) heartbeat(now);
-    if (boundary.startsWith('reset observation')) {
-      const accumulator = Reflect.get(sync, 'activityAccumulator') as { reset(): void };
-      accumulator.reset();
-    }
-    if (boundary.startsWith('empty observation') || boundary.startsWith('reset observation')) {
-      expect(sessionRuntimeObservations.read({ serverId, sessionId: session.id })).toBeUndefined();
-    }
-    const hook = await renderHook(() => {
-      const row = useSessionListRenderableWithServerScope(serverId, session.id);
-      const runtimeNowMs = useSessionListRuntimeNowMs();
-      useSessionListRuntimeWake(readSessionListRowRefreshAtMs({ session: row, reminderAtMs: null }, runtimeNowMs));
-      return row ? getSessionStatus(row, runtimeNowMs) : null;
-    });
+    const freshness = () => getSessionStatus(storage.getState().sessionListRowsByServerId[serverId][session.id], Date.now()).awareness.freshness;
     const notifications = countStoreNotifications(storage);
     try {
-      expect(hook.getCurrent()?.awareness.freshness).toBe('live');
-      await act(async () => { await vi.advanceTimersByTimeAsync(120_001); });
-      expect(hook.getCurrent()?.awareness.freshness).toBe('stale');
+      await vi.advanceTimersByTimeAsync(130_001);
+      expect(freshness()).toBe('unknown');
       notifications.reset();
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_000);
-        if (boundary.startsWith('fresh hydration')) {
-          if (boundary.includes('cache-only')) storage.getState().applyServerScopedSessionListRowPatches(serverId,
-            [{ sessionId: session.id, patch: { activeAt: now + 130_001 } }]);
-          else storage.getState().applySessions([{ ...session, activeAt: now + 130_001 }]);
-          notifications.reset();
-        }
-        if (boundary.includes('durable-')) {
-          for (const listener of socket.listenersAny()) listener('update', {
-            id: 'durable-only-late-beat', seq: 2, createdAt: now + 130_001,
-            body: { t: 'update-session', id: session.id, sid: session.id, active: true, activeAt: now + 130_001 },
-          });
-        } else heartbeat(now + 130_001);
-        await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs + 100);
-        if (boundary === 'row projection') storage.getState().applyServerScopedSessionListRowPatches(serverId,
-          [{ sessionId: session.id, patch: { activeAt: now + 130_001 } }]);
+      for (const listener of socket.listenersAny()) listener('ephemeral', {
+        type: 'activity', id: session.id, active: true, activeAt: now + 130_001, thinking: false,
       });
-      const durableOnly = boundary.includes('durable-');
-      const alreadyFresh = boundary.startsWith('fresh hydration');
-      expect(notifications.read().filter(keys => keys.includes('sessionListRowsByServerId'))).toHaveLength(durableOnly || alreadyFresh ? 0 : 1);
-      expect(hook.getCurrent()?.awareness.freshness).toBe(durableOnly ? 'stale' : 'live');
-      if (durableOnly) expect(sessionRuntimeObservations.read({ serverId, sessionId: session.id })?.presence).toBeUndefined();
-      if (boundary === 'empty observation durable-only') {
-        const row = storage.getState().sessionListRowsByServerId[serverId][session.id];
-        expect(getSessionStatus(row, Date.now()).awareness.freshness).not.toBe('live');
-      }
+      await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs + 100);
+      expect(notifications.read().filter(keys => keys.includes('sessionListRowsByServerId'))).toHaveLength(1);
+      expect(freshness()).toBe('live');
       expect(storage.getState().sessionListRowsByServerId[serverId][session.id].updatedAt).toBe(now);
-      if (boundary.includes('durable-then-ephemeral')) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(1);
-          heartbeat(now + 130_002);
-          await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs + 100);
-        });
-        expect(notifications.read().filter(keys => keys.includes('sessionListRowsByServerId'))).toHaveLength(1);
-        expect(hook.getCurrent()?.awareness.freshness).toBe('live');
-      }
     } finally {
       notifications.stop();
-      await hook.unmount();
       vi.useRealTimers();
     }
   });
@@ -666,8 +612,9 @@ describe('sync socket offline tracking', () => {
         expect(row.updatedAt).toBe(now);
         expect(row.serverId).toBe(serverId);
         expect(projectUiSessionAwareness(row, now + 239_999).freshness).toBe('live');
-        expect(projectUiSessionAwareness(row, now + 240_001).freshness).toBe('stale');
-        expect(readSessionStatusNextRefreshAtMs(row, now + 120_001)).toBe(now + 240_001);
+        // The Home publishes the end of an online Session, so nothing here counts down to it.
+        expect(projectUiSessionAwareness(row, now + 240_001).freshness).toBe('live');
+        expect(readSessionStatusNextRefreshAtMs(row, now + 120_001)).toBeNull();
 
         // A delayed HTTP snapshot has equal content currentness but older runtime facts.
         if (kind === 'hydrated') {
@@ -775,19 +722,28 @@ describe('sync socket offline tracking', () => {
     let row = createPlainV2SessionRecordFixture({ id: 'rename-echo-publication', active: true,
       activeAt: now - 10_000, updatedAt: now - 5_000,
       metadata: { path: '/rename-echo', host: 'localhost', summary: { text: 'Before', updatedAt: 1 } } });
+    // A current Session carries its display; without one, opening it writes the display back.
+    const displayOf = (record: typeof row) => createPlainSessionWithDisplayRecordFixture({ id: record.id,
+      metadataVersion: record.metadataVersion,
+      metadata: { path: '/rename-echo', host: 'localhost', summary: JSON.parse(record.metadata).summary } }).displayProjectionV1;
     const fallback = apiSocketRequestMock.getMockImplementation()!;
     apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname !== `/v2/sessions/${row.id}`) return fallback(path, init);
       if (init?.method === 'PATCH') {
         const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init.body)));
         if (patch.mode !== 'owner') throw new Error('Expected a complete owner tuple Rename');
+        // The display upkeep of an opened Session patches the same tuple; a Home accepts only the current version.
+        if (patch.sharedMetadata.expectedVersion !== row.metadataVersion) return Response.json({
+          code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+          sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } }, { status: 409 });
         row = { ...row, metadata: patch.sharedMetadata.ciphertext, ownerMetadata: patch.ownerMetadata,
           agentState: patch.agentState.ciphertext, metadataVersion: patch.sharedMetadata.expectedVersion + 1,
           agentStateVersion: patch.agentState.expectedVersion + 1, updatedAt: now };
         return Response.json({ success: true, metadataLayoutVersion: 1,
           sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
       }
-      return Response.json({ session: currentOwnerSessionWireRow({ ...row, meaningfulActivityAt: row.createdAt }) });
+      return Response.json({ session: currentOwnerSessionWireRow({ ...row,
+        displayProjectionV1: displayOf(row), meaningfulActivityAt: row.createdAt }) });
     });
     await sync.ensureSessionVisibleForMessageRoute(row.id, { forceRefresh: true, hydrateMessages: false });
     const socket = sockets.at(-1);
@@ -810,7 +766,6 @@ describe('sync socket offline tracking', () => {
       await new Promise(resolve => setTimeout(resolve, 1_000));
       const afterSocket = contentPublications().length;
       await sync.ensureSessionVisibleForMessageRoute(row.id, { forceRefresh: true, hydrateMessages: false });
-      console.info('Rename publication contract:', { afterCommit, afterSocket, afterHttp: contentPublications().length });
       expect([afterCommit, afterSocket, contentPublications().length]).toEqual([1, 1, 1]);
       expect(notifications.read().filter(keys => keys.includes('sessionListRowsByServerId'))).toHaveLength(1);
       expect(storage.getState().sessions[row.id]).toBe(committed);
@@ -899,7 +854,8 @@ describe('sync socket offline tracking', () => {
       expect(sessionRuntimeObservations.read(address)).toMatchObject({ activeAt: 124, presence: 'online' });
       patch({ activeAt: 124, updatedAt: 125 });
       expect(storage.getState().sessionListRowsByServerId[serverId][seed.id]).toBe(retained);
-      expect(sessionRuntimeObservations.read(address)?.fullPublicationUpdatedAt).toBe(125);
+      // A row patch is a projection, never a newer full document.
+      expect(sessionRuntimeObservations.read(address)?.fullPublicationUpdatedAt).toBeUndefined();
       expect(notifications.read()).toHaveLength(0);
       notifications.reset();
       patch({ activeAt: 121, updatedAt: 126, hasOtherNamedCollaborator: true });
@@ -912,8 +868,8 @@ describe('sync socket offline tracking', () => {
     }
   });
 
-  it.each(['advisory Session', 'advisory Account', 'legacy'] as const)(
-    'revalidates observed Session System Records before held catch-up answers: %s', async wake => {
+  it.each(['advisory Session', 'advisory Account', 'unnamed'] as const)(
+    'revalidates only the Session System Records a wake names before the held catch-up answers: %s', async wake => {
       const observed = await observeSystemRecordForWakeTest();
       const unrelated = await observeSystemRecordForWakeTest('unrelated-wake-record');
       Reflect.set(sync, 'isForeground', true);
@@ -938,21 +894,24 @@ describe('sync socket offline tracking', () => {
         const unrelatedBefore = unrelated.readCount();
         const unrelatedSnapshot = unrelated.repository.getSnapshot(unrelated.address, unrelated.query);
         observed.setRecordId('record-after-advisory-wake');
-        publishHomeAccountChange(observed.address.serverId, wake === 'legacy' ? undefined : [observed.address.sessionId], {
+        publishHomeAccountChange(observed.address.serverId, wake === 'unnamed' ? undefined : [observed.address.sessionId], {
           source: 'catch-up-pending',
           ...(wake === 'advisory Session' ? { changeKinds: ['session'] as const }
             : wake === 'advisory Account' ? { changeKinds: ['account'] as const } : {}),
         });
+        if (wake !== 'advisory Session') {
+          // A wake that names no Session starts the feed read; the feed's answer names what to read again.
+          await new Promise(resolve => setTimeout(resolve, 100));
+          expect(observed.readCount()).toBe(before);
+          expect(unrelated.readCount()).toBe(unrelatedBefore);
+          return;
+        }
         await vi.waitFor(() => expect(observed.readCount()).toBe(before + 1));
         expect(fetchChangesMock).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(observed.repository.getSnapshot(observed.address, observed.query))
           .toMatchObject({ freshness: 'fresh', loading: 'idle', data: { records: [{ id: 'record-after-advisory-wake' }] } }));
-        if (wake === 'advisory Session') {
-          expect(unrelated.repository.getSnapshot(unrelated.address, unrelated.query)).toBe(unrelatedSnapshot);
-          expect(unrelated.readCount()).toBe(unrelatedBefore);
-        } else {
-          await vi.waitFor(() => expect(unrelated.readCount()).toBe(unrelatedBefore + 1));
-        }
+        expect(unrelated.repository.getSnapshot(unrelated.address, unrelated.query)).toBe(unrelatedSnapshot);
+        expect(unrelated.readCount()).toBe(unrelatedBefore);
       } finally {
         releaseFeed(changesResponse({ status: 'ok', nextCursor: '1', changes: [] }));
         await (Reflect.get(sync, 'resumeInFlight') as Promise<unknown> | null);
@@ -981,7 +940,7 @@ describe('sync socket offline tracking', () => {
     })));
   });
 
-  it('routes committed socket wake facts to pending readers while legacy and security wakes remain coarse', async () => {
+  it('routes committed socket wake facts to pending readers and leaves unnamed wakes to the feed answer', async () => {
     await restoreTestHome();
     const observed = await observeSystemRecordForWakeTest();
     Reflect.set(sync, 'isForeground', true);
@@ -1009,15 +968,17 @@ describe('sync socket offline tracking', () => {
         });
         expect(pending).toHaveLength(cursor);
         expect(pending[index]).not.toHaveProperty('feedPageConsumed');
-        if (index === 0) expect(pending[index]).toMatchObject({ changeKinds: ['session'], entityIds: [observed.address.sessionId] });
+        if (index < 2) expect(pending[index]).toMatchObject({ changeKinds, entityIds: [observed.address.sessionId] });
         else {
           expect(pending[index].changeKinds).toBeUndefined();
           expect(pending[index].entityIds).toBeUndefined();
         }
         await vi.waitFor(() => expect(fetchChangesMock).toHaveBeenCalledTimes(cursor));
-        await vi.waitFor(() => expect(observed.readCount()).toBe(before + 1));
-        await vi.waitFor(() => expect(observed.repository.getSnapshot(observed.address, observed.query))
-          .toMatchObject({ freshness: 'fresh', loading: 'idle', data: { records: [{ id: `record-after-sdk-wake-${cursor}` }] } }));
+        if (index === 0) {
+          await vi.waitFor(() => expect(observed.readCount()).toBe(before + 1));
+          await vi.waitFor(() => expect(observed.repository.getSnapshot(observed.address, observed.query))
+            .toMatchObject({ freshness: 'fresh', loading: 'idle', data: { records: [{ id: `record-after-sdk-wake-${cursor}` }] } }));
+        }
       } finally {
         releaseFeed(changesResponse({ status: 'ok', nextCursor: String(cursor), changes: index === 1
           ? [{ cursor, kind: 'account', entityId: 'self', changedAt: 1, hint: { settingsVersion: 1 } }]
@@ -1025,14 +986,13 @@ describe('sync socket offline tracking', () => {
         await (Reflect.get(sync, 'resumeInFlight') as Promise<unknown> | null);
       }
       if (index === 1) {
-        // This receipt comes from Sync's real detailed-page publisher. Its
-        // independent consumption proof must not re-read the observed record
-        // a second time merely because the advisory wake already supplied ids.
-        expect(detailed).toContainEqual(expect.objectContaining({ entityIds: ['self'], feedPageConsumed: true }));
+        // This receipt comes from Sync's real detailed-page publisher: a settings change
+        // names no record to read again.
+        expect(detailed).toContainEqual(expect.objectContaining({ entityIds: [], feedPageConsumed: true }));
         await vi.waitFor(() => expect(observed.repository.getSnapshot(observed.address, observed.query))
           .toMatchObject({ freshness: 'fresh', loading: 'idle' }));
-        expect(observed.readCount()).toBe(before + 1);
       }
+      expect(observed.readCount()).toBe(before + (index === 0 ? 1 : 0));
     }
   });
 
@@ -1126,11 +1086,7 @@ describe('sync socket offline tracking', () => {
         expect(storage.getState().sessions[row.id]).toBe(retained[index]);
         expect(sessionRuntimeObservations.read({ serverId, sessionId: row.id })?.activeAt).toBe(row.activeAt);
       }
-      if (membership === 'listed') expect(notifications.read()).toEqual([]);
-      else {
-        expect(notifications.read()).toHaveLength(4);
-        expect(notifications.read().flat()).toEqual(Array<string>(4).fill('concurrentSessionListCacheByServerId'));
-      }
+      expect(notifications.read()).toEqual([]);
       console.info('HTTP heartbeat publication contract:', { membership, sessionCount: rows.length,
         batchRequests, rootPublications: notifications.read() });
       if (membership === 'listed') {
@@ -1175,7 +1131,8 @@ describe('sync socket offline tracking', () => {
     try {
       await vi.advanceTimersByTimeAsync(130_001);
       apply([{ ...retained, activeAt: now + 130_001, updatedAt: now + 130_001 }]);
-      expect(notifications.read()).toHaveLength(witness === 'online' ? 1 : 0);
+      // An online Session never went stale, so its later clock is no news to a reader.
+      expect(notifications.read()).toEqual([]);
       expect(storage.getState().sessions[session.id].updatedAt).toBe(retained.updatedAt);
       const row = storage.getState().sessionListRowsByServerId[serverId][session.id];
       if (witness === 'online') expect(getSessionStatus(row, Date.now()).awareness.freshness).toBe('live');
@@ -1802,7 +1759,7 @@ describe('sync socket offline tracking', () => {
     const sessionResponseReady = new Promise<void>((resolve) => {
       resolveSessions = resolve;
     });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -1817,7 +1774,7 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -1856,7 +1813,7 @@ describe('sync socket offline tracking', () => {
     const sessionResponseReady = new Promise<void>((resolve) => {
       resolveSessions = resolve;
     });
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -1871,7 +1828,7 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -1915,7 +1872,7 @@ describe('sync socket offline tracking', () => {
     const olderReadStarted = createDeferred<void>();
     const releaseOlderRead = createDeferred<void>();
     let firstPageReads = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input), 'http://localhost');
       if (url.pathname === '/v2/sessions/changed-row') return Response.json({ error: 'Session not found' }, { status: 404 });
       if (url.pathname !== '/v2/sessions') return defaultHomeResponse(url.pathname);
@@ -2036,7 +1993,7 @@ describe('sync socket offline tracking', () => {
       share: null,
     });
     let activeSnapshotCalls = 0;
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (path.startsWith('/v2/sessions/active')) {
         const snapshotCall = ++activeSnapshotCalls;
         if (snapshotCall === 1) {
@@ -2139,7 +2096,7 @@ describe('sync socket offline tracking', () => {
       share: null,
     });
     let activeSnapshotCalls = 0;
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (path.startsWith('/v2/sessions/active')) {
         const snapshotCall = ++activeSnapshotCalls;
         if (snapshotCall === 1) {
@@ -2219,7 +2176,7 @@ describe('sync socket offline tracking', () => {
         sessionListAttentionPromotionModeV1: 'off',
       },
     }), true);
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2292,11 +2249,12 @@ describe('sync socket offline tracking', () => {
             ]
           : [];
         return new Response(
-          JSON.stringify({ sessions, nextCursor: null, hasNext: false }),
+          JSON.stringify({ sessions: sessions.map(({ metadata, ...row }) => ({
+            ...createPlainV2SessionRecordFixture({ id: row.id, metadata: JSON.parse(metadata) }), ...row })), nextCursor: null, hasNext: false }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -2323,7 +2281,7 @@ describe('sync socket offline tracking', () => {
 
   it('resumes the bounded ordinary attention frontier through fetchMoreSessions without restarting page one', async () => {
     const attentionCursors: string[] = [];
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2390,7 +2348,7 @@ describe('sync socket offline tracking', () => {
           attentionHasNext: !terminal,
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -2418,7 +2376,7 @@ describe('sync socket offline tracking', () => {
 
   it('does not prefetch session folder assignments for every session snapshot page', async () => {
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2450,7 +2408,7 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -2473,7 +2431,7 @@ describe('sync socket offline tracking', () => {
 
   it('hydrates a required changed session by id when the bounded session snapshot omits it', async () => {
     const snapshotRefreshFetch = stubSnapshotRefreshFetch();
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname === '/v2/sessions/s_required_changed') {
         return new Response(JSON.stringify({
           session: currentOwnerSessionWireRow({
@@ -2497,7 +2455,7 @@ describe('sync socket offline tracking', () => {
           }),
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return snapshotRefreshFetch(path);
+      return snapshotRefreshFetch(path, init);
     });
 
     await (sync as any).fetchSessions({
@@ -2535,14 +2493,14 @@ describe('sync socket offline tracking', () => {
         } as any,
       },
     }), true);
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname === '/v2/sessions/s_deleted_while_offline') {
         return new Response(JSON.stringify({ error: 'Session not found' }), {
           status: 404,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return snapshotRefreshFetch(path);
+      return snapshotRefreshFetch(path, init);
     });
 
     await (sync as any).fetchSessions({
@@ -2577,14 +2535,14 @@ describe('sync socket offline tracking', () => {
         } as any,
       },
     }), true);
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname === '/v2/sessions/s_team_auth') {
         return new Response(JSON.stringify({ error }), {
           status,
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return snapshotRefreshFetch(path);
+      return snapshotRefreshFetch(path, init);
     });
 
     // The Team refuses this credential for this Session only. Catch-up settles
@@ -2615,14 +2573,14 @@ describe('sync socket offline tracking', () => {
         } as any,
       },
     }), true);
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname === '/v2/sessions/s_compatibility_404') {
         return new Response('Not found', {
           status: 404,
           headers: { 'Content-Type': 'text/plain' },
         });
       }
-      return snapshotRefreshFetch(path);
+      return snapshotRefreshFetch(path, init);
     });
 
     await expect((sync as any).fetchSessions({
@@ -2630,7 +2588,7 @@ describe('sync socket offline tracking', () => {
       prioritizeSessionIds: ['s_compatibility_404'],
       awaitSessionListHydration: true,
       hydrationTelemetrySource: 'changesCatchUp',
-    })).rejects.toThrow('Required session shell hydration failed for s_compatibility_404: invalid_response');
+    })).rejects.toThrow('Invalid Session batch response');
 
     expect(apiSocketRequestMock).toHaveBeenCalledWith(
       '/v2/sessions/s_compatibility_404?accessProjectionVersion=1',
@@ -2656,7 +2614,7 @@ describe('sync socket offline tracking', () => {
         } as any,
       },
     }), true);
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (new URL(path, 'http://localhost').pathname === '/v2/sessions/s_current_text_extra_404') {
         return new Response(JSON.stringify({
           error: 'Session not found',
@@ -2667,7 +2625,7 @@ describe('sync socket offline tracking', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return snapshotRefreshFetch(path);
+      return snapshotRefreshFetch(path, init);
     });
 
     const hydrationError = await (sync as any).fetchSessions({
@@ -2689,7 +2647,7 @@ describe('sync socket offline tracking', () => {
     }));
     expect(hydrationError).toBeInstanceOf(Error);
     expect(hydrationError).toMatchObject({
-      message: 'Required session shell hydration failed for s_current_text_extra_404: invalid_response',
+      message: 'Invalid Session batch response',
     });
   });
 
@@ -2749,7 +2707,7 @@ describe('sync socket offline tracking', () => {
       pins: [{ sessionId: 's_other_pin', sortKey: '0001', pinnedAt: 1, listPinned: true, railPinned: false }],
     });
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2769,11 +2727,11 @@ describe('sync socket offline tracking', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
-    apiSocketRequestMock.mockImplementation(async (path) => {
+    apiSocketRequestMock.mockImplementation(async (path, init) => {
       if (
         path.startsWith('/v2/sessions/')
         && !path.startsWith('/v2/sessions/active')
@@ -2783,10 +2741,10 @@ describe('sync socket offline tracking', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
-      return fetchMock(path);
+      return fetchMock(path, init);
     });
 
-    await (sync as any).fetchSessions();
+    await (sync as any).fetchSessions({ refreshOrganization: true });
 
     const initialSessionsRequest = fetchMock.mock.calls
       .map((call) => String(call[0]))
@@ -2822,7 +2780,7 @@ describe('sync socket offline tracking', () => {
       labels: [],
     });
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2856,6 +2814,9 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (/^\/v2\/sessions\/server-pinned-session$/.test(new URL(url, 'http://localhost').pathname)) {
+        return Response.json({ session: createPlainV2SessionRecordFixture({ id: 'server-pinned-session', metadata: { path: '/pinned', host: 'host' } }) });
+      }
       if (url.includes('/v2/sessions')) {
         expect(url.includes('pinnedSessionIds')).toBe(false);
         return new Response(
@@ -2882,7 +2843,7 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -2920,7 +2881,7 @@ describe('sync socket offline tracking', () => {
     const serverUrl = 'http://localhost:53290';
     await restoreTestHome(serverUrl, 'srv_session_org_unavailable');
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -2940,12 +2901,12 @@ describe('sync socket offline tracking', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
 
-    await (sync as any).fetchSessions();
+    await (sync as any).fetchSessions({ refreshOrganization: true });
 
     const requestedUrls = fetchMock.mock.calls.map((call) => {
       const input = call[0];
@@ -3153,7 +3114,7 @@ describe('sync socket offline tracking', () => {
       machineListStatusByServerId: { [activeServerId]: 'idle' },
     }), true);
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string'
         ? input
         : input instanceof Request
@@ -3164,7 +3125,7 @@ describe('sync socket offline tracking', () => {
       if (url.includes('/v1/machines')) {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -3214,17 +3175,18 @@ describe('sync socket offline tracking', () => {
       emitSocketStatus('disconnected');
       active = false;
       vi.setSystemTime(lastSeen + 60_001);
-      expect(resolveMachinePickerPresence(readMachine(), Date.now(), scope).status).toBe('unknown');
+      expect(resolveMachinePickerPresence(readMachine(), Date.now(), scope)).toMatchObject({ status: 'offline', reason: 'offline' });
       emitSocketStatus('connected');
       await recoveryReadEntered.promise;
+      // The held answer has lapsed, and nothing has replaced it yet.
       expect(readMachine().active).toBe(true);
-      expect(resolveMachinePickerPresence(readMachine(), Date.now(), scope).status).toBe('unknown');
+      expect(resolveMachinePickerPresence(readMachine(), Date.now(), scope).status).toBe('offline');
 
       releaseRecoveryRead.resolve();
-      await waitForHomeGovernance(() => expect(readMachine().active).toBe(false));
+      await waitForHomeGovernance(() => expect(readMachineActivity(readMachine()).active).toBe(false));
       expect(readMachine()).toMatchObject({ activeAt: lastSeen, updatedAt: lastSeen });
       expect(readMachineActivity(readMachine())).toMatchObject({ active: false, activeAt: lastSeen });
-      expect(storage.getState().machinePresenceByServerId[scope.serverId][original.id]).toMatchObject({ active: false, activeAt: lastSeen });
+      expect(readMachineActivity(storage.getState().machinePresenceByServerId[scope.serverId][original.id])).toMatchObject({ active: false, activeAt: lastSeen });
       expect(resolveMachinePickerPresence(readMachine(), Date.now(), scope).status).toBe('offline');
     } finally {
       releaseRecoveryRead.resolve();
@@ -3280,7 +3242,7 @@ describe('sync socket offline tracking', () => {
       .mockResolvedValueOnce(changesResponse({ status: 'ok', changes: [], nextCursor: '12' }));
     fetchCurrentChangesCursorMock.mockResolvedValue(cursorResponse({ status: 'ok', cursor: '12' }));
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url: string =
         typeof input === 'string'
           ? input
@@ -3307,7 +3269,7 @@ describe('sync socket offline tracking', () => {
       if (url.includes('/v1/account/profile')) {
         return new Response(JSON.stringify({ ...profileDefaults, id: 'test-account' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -3343,10 +3305,12 @@ describe('sync socket offline tracking', () => {
 
     storage.setState((state) => ({ ...state, profile: { ...(state.profile ?? {}), id: 'test-account' } as any }), true);
     saveProfile({ ...profileDefaults, id: 'test-account' });
+    // Exercise cursor-gone recovery, rather than first repairing a missing cursor.
+    Reflect.set(sync, 'changesCursor', '8');
     (sync as any).isForeground = true;
     (sync as any).lastSocketDisconnectedAtMs = Date.now() - 1000;
 
-    await (sync as any).resumeSync('socket-reconnect');
+    await expect((sync as any).resumeSync('socket-reconnect')).rejects.toThrow('Account changes could not be synchronized');
 
     expect(syncReliabilityTelemetry.snapshot().persistedEvents).toEqual(
       expect.arrayContaining([
@@ -3409,7 +3373,7 @@ describe('sync socket offline tracking', () => {
       .mockResolvedValueOnce(changesResponse({ status: 'ok', changes: [], nextCursor: '12' }));
     fetchCurrentChangesCursorMock.mockResolvedValue(cursorResponse({ status: 'ok', cursor: '12' }));
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url: string =
         typeof input === 'string'
           ? input
@@ -3436,7 +3400,7 @@ describe('sync socket offline tracking', () => {
       if (url.includes('/v1/account/profile')) {
         return new Response(JSON.stringify({ ...profileDefaults, id: 'test-account' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -3506,7 +3470,7 @@ describe('sync socket offline tracking', () => {
       nextCursor: '0',
     }));
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url: string =
         typeof input === 'string'
           ? input
@@ -3524,7 +3488,7 @@ describe('sync socket offline tracking', () => {
       if (url.includes('/v1/native-update')) {
         return new Response(JSON.stringify({ updateAvailable: false }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
-      return defaultHomeResponse(new URL(url, 'http://localhost').pathname);
+      return defaultHomeResponse(new URL(url, 'http://localhost').pathname, init);
     });
     routeApiSocketRequestsThroughFetch(fetchMock);
 
@@ -3598,7 +3562,7 @@ describe('sync socket offline tracking', () => {
       ],
       nextCursor: 'happier_external_cursor_v1:dGFpbC0x',
       truncated: false,
-    });
+    }).mockResolvedValue({ ok: true, items: [], nextCursor: 'happier_external_cursor_v1:dGFpbC0x', truncated: false });
 
     markSessionSurfaceVisible('s1');
     expect(resolveSessionLiveConsumption('s1', resolvePreferredServerIdForSessionId('s1')).isFullContentConsumer).toBe(true);
@@ -3684,10 +3648,10 @@ describe('sync socket offline tracking', () => {
   it('keeps prepared Iroh HTTP work on the applied Home while another Home is staged', async () => {
     await restoreTestHome('https://applied-iroh-home.example.test');
     const appliedProfile = account!.home;
-    const carrierRequest = vi.fn(async (url: string, _init: RequestInit) => {
+    const carrierRequest = vi.fn(async (url: string, init: RequestInit) => {
       const requestUrl = new URL(url);
       if (requestUrl.pathname === '/v1/account/pets') return Response.json({ ok: true, pets: [] });
-      return defaultHomeResponse(requestUrl.pathname);
+      return defaultHomeResponse(requestUrl.pathname, init);
     });
     const appliedCarrier: HomeCarrier = {
       endpointId: 'iroh-applied-home', readObservedPath: () => 'relay', request: carrierRequest,
@@ -3697,7 +3661,7 @@ describe('sync socket offline tracking', () => {
     const stagedProfile = await upsertAndActivateServer({ serverUrl: 'https://staged-home.example.test', scope: 'device' });
     expect(getActiveServerSnapshot().serverId).toBe(stagedProfile.id);
     expect(stagedProfile.id).not.toBe(appliedProfile.id);
-    const stagedFetch = vi.fn(async (input: RequestInfo | URL) => {
+    const stagedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       throw new Error(`Staged global HTTP was used: ${String(input)}`);
     });
     setRuntimeFetch(stagedFetch);
@@ -3732,7 +3696,7 @@ describe('sync socket offline tracking', () => {
       expect.arrayContaining(['https://applied-iroh-home.example.test']));
     expect(carrierRequest.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(expect.arrayContaining([
       '/v1/machines', '/v1/account/encryption/currentness', '/v1/account/pets', '/v1/friends',
-      '/v1/kv', '/v1/feed', '/v1/account/profile', '/v2/session-organization', '/v2/sessions',
+      '/v1/kv/bulk', '/v1/feed', '/v1/account/profile', '/v2/sessions',
     ]));
   });
 
@@ -3745,7 +3709,7 @@ describe('sync socket offline tracking', () => {
         expect(new Headers(init.headers).get('Authorization')).toBe('Bearer ' + TEST_TOKEN);
         return Response.json({ maxActiveRunsPerMachine: 4, runRetention: 'thirtyDays' });
       }
-      return defaultHomeResponse(requestUrl.pathname);
+      return defaultHomeResponse(requestUrl.pathname, init);
     });
     const appliedCarrier: HomeCarrier = {
       endpointId: 'iroh-applied-automation-home', readObservedPath: () => 'relay',
@@ -3757,7 +3721,7 @@ describe('sync socket offline tracking', () => {
     });
     expect(getActiveServerSnapshot().serverId).toBe(stagedProfile.id);
     expect(stagedProfile.id).not.toBe(appliedProfile.id);
-    const stagedFetch = vi.fn(async (input: RequestInfo | URL) => {
+    const stagedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       throw new Error(`Staged global Automation HTTP was used: ${String(input)}`);
     });
     setRuntimeFetch(stagedFetch);
@@ -3771,7 +3735,7 @@ describe('sync socket offline tracking', () => {
     });
     expect(stagedFetch).not.toHaveBeenCalled();
     expect(appliedCarrierRequest).toHaveBeenCalledWith(
-      'https://applied-automation-home.example.test/v3/automations/settings', expect.any(Object));
+      'https://applied-automation-home.example.test/v3/automations/settings', expect.any(Object), expect.any(Function));
   });
 
   it('keeps the selected Home query transport on the applied Home while another Home is staged', async () => {

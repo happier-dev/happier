@@ -6789,8 +6789,9 @@ class Sync {
                 } as Session;
                 const admission = ordinarySession[SESSION_LIST_DOCUMENT_ADMISSION];
                 if (admission) {
-                    const committedAdmission = admitOpenedSessionListDisplayMetadata(
-                        { ...admission, metadataLayoutVersion: 1 }, committedSession);
+                    // This commit is the newest tuple observed; its own echo then brings nothing to publish.
+                    const committedAdmission = admitOpenedSessionListDisplayMetadata({ ...admission, metadataLayoutVersion: 1,
+                        observedMetadataLayoutVersion: 1, observedMetadataVersion: next.metadataVersion }, committedSession);
                     committedSession[SESSION_LIST_DOCUMENT_ADMISSION] = next.mode === 'owner'
                         ? admitOpenedSessionListAgentState(committedAdmission, next.agentStateVersion)
                         : committedAdmission;

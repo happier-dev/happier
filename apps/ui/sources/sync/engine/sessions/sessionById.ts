@@ -398,6 +398,8 @@ async function applyLockedSessionShell(params: Readonly<{
 }> {
   const {
     ownerMetadata: _ownerMetadataEnvelope,
+    // A write source, not Session content: a held copy goes stale at the next commit.
+    displayProjectionV1: _displayProjection,
     ...rowWithoutOwnerMetadata
   } = params.row;
   const serverId = typeof params.serverId === 'string' && params.serverId.trim().length > 0
@@ -1276,6 +1278,8 @@ async function fetchAndApplySessionByIdWithHistory(
           : null;
   const {
     ownerMetadata: _ownerMetadataEnvelope,
+    // A write source, not Session content: a held copy goes stale at the next commit.
+    displayProjectionV1: _displayProjection,
     ...rowWithoutOwnerMetadata
   } = row;
 
