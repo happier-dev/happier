@@ -52,7 +52,7 @@ import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { createServerFetchAtEndpoint, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, lendAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
-import { throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { isHomeKnownUnreachable, throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { waitForServerReachable } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -553,6 +553,14 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             requestSignal?: AbortSignal): boolean =>
             !requestSignal?.aborted && accountLifetime.isCurrent() && isCurrentHomeTransport(requestProfile)
             && adoptCurrentCredentials(recovered, issuedToken);
+        // An answer that arrives after the offline verdict disproves it for this invocation: what the Home just did
+        // must still be recorded there, and nothing else asks for that write again.
+        let answeredWhileUnreachable = false;
+        const noteHomeAnswer = <T>(answer: T): T => {
+            answeredWhileUnreachable ||= isHomeKnownUnreachable(serverId);
+            return answer;
+        };
+        const assertHomeMayAnswer = () => { if (!answeredWhileUnreachable) throwIfHomeKnownUnreachable(serverId); };
         type ActionAccountFetchOptions = ServerFetchOptions & Readonly<{ retainCapturedCredential?: true }>;
         function requestAtHome(path: string, init?: RequestInit, options?: ServerFetchOptions): Promise<Response>;
         function requestAtHome<T>(path: string, init: RequestInit | undefined, options: ActionAccountFetchOptions | undefined,
@@ -582,7 +590,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 }
                 const isTransportCurrent = kind === 'transport' ? () => isCurrentHomeTransport(requestProfile) : undefined;
                 const requestCredentials = options?.retainCapturedCredential ? credentials : currentCredentials;
-                throwIfHomeKnownUnreachable(serverId);
+                assertHomeMayAnswer();
                 const transport = await resolveServerScopedTransport({ profile: requestProfile, credentials: requestCredentials, isCurrent: isTransportCurrent });
                 try {
                     assertCurrent();
@@ -603,18 +611,18 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     });
                     adoptRequestObservation(endpointRequest, currentObservation);
                     if (effectReceipt && consumeReceipt) {
-                        return await endpointRequest(path, requestInit, { ...options, onIssued: () => {
+                        return noteHomeAnswer(await endpointRequest(path, requestInit, { ...options, onIssued: () => {
                             // Only the Account signal stays attached while the issued receipt is read,
                             // and none for a Home Action's answer.
                             throwIfAborted(cancellation.signal);
                             issuedAnswer?.release();
                             cancellation.dispose();
                             options?.onIssued?.();
-                        } }, consumeReceipt);
+                        } }, consumeReceipt));
                     }
-                    const response = consumeReceipt
+                    const response = noteHomeAnswer(consumeReceipt
                         ? await endpointRequest(path, requestInit, options, consumeReceipt)
-                        : await endpointRequest(path, requestInit, options);
+                        : await endpointRequest(path, requestInit, options));
                     if (!mutation) assertCurrent();
                     return response;
                 } finally {
@@ -640,7 +648,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         const withAccountScopedReadRequest = async <TResult>(operationSignal: AbortSignal | undefined,
             reachability: 'direct' | 'supervised' | 'reconnect', read: (request: ServerFetch, signal: AbortSignal,
                 transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>) => Promise<TResult>) => {
-            if (reachability !== 'reconnect') throwIfHomeKnownUnreachable(serverId);
+            if (reachability !== 'reconnect') assertHomeMayAnswer();
             const requestCredentials = currentCredentials;
             const transport = await resolveServerScopedTransport({ profile, credentials: requestCredentials });
             const cancellation = mergeAbortSignals([controller.signal, signal, operationSignal]);

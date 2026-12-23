@@ -123,14 +123,18 @@ function isActiveHomeUnreachable(state = readRegisteredStorageState()): boolean 
   return state?.endpointStatus === 'offline';
 }
 
+export function isHomeKnownUnreachable(serverId: string): boolean {
+  return isActiveHomeUnreachable()
+    && areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId);
+}
+
 /**
  * Nothing is sent to the active Home while the supervisor says it is not answering. The refusal
  * reads as `server_unreachable` and, unlike a failed request, is not retried on its own: the
  * person's Retry or the supervisor's next answer asks again.
  */
 export function throwIfHomeKnownUnreachable(serverId: string): void {
-  if (!isActiveHomeUnreachable()
-    || !areServerProfileIdentifiersEquivalent(serverId, getAppliedActiveServerSnapshot().serverId)) return;
+  if (!isHomeKnownUnreachable(serverId)) return;
   throw new HappyError('server_unreachable', false, { code: 'endpoint_offline', kind: 'network' });
 }
 
