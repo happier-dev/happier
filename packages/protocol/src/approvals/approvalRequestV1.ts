@@ -36,7 +36,7 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
 import { ActionCallerSurfaceV1Schema } from '../actions/actionSettings.js';
-import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1 } from '../actions/actionRequestAttributionV1.js';
+import { ActionRequestAttributionV1Schema, isSharedRequesterActionV1, type ActionRequestAttributionV1 } from '../actions/actionRequestAttributionV1.js';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 import { DiscussionReplyReturnV1Schema } from '../workflows/workflowDiscussionPublicationV1.js';
@@ -569,6 +569,21 @@ export function buildApprovalRequesterConfirmationV1(params: Readonly<{
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * An input a mediated external sender (a Channel) wrote into this Session has no Happier Account.
+ * Both facts are host-stamped on admission: the causal authority names its external mediator, and
+ * the cause names no requester. The Session that admitted the input, on this Home, is the one asking.
+ */
+export function isExternalSenderRequestV1(params: Readonly<{
+  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown; sessionId?: string; serverId?: string;
+}>): boolean {
+  const cause = params.attribution;
+  if (!cause || cause.requester !== null || !params.sessionId || !params.serverId) return false;
+  const authority = SessionInputCausalPermissionAuthorityV1Schema.safeParse(params.causalPermissionAuthority);
+  return authority.success && authority.data.sourceAuthority?.kind === 'mediatedExternal'
+    && cause.persona.sessionId === params.sessionId && cause.persona.serverId === params.serverId;
+}
+
 export const APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 =
   'This action needs confirmation, but the person who requested it could not be identified. Send a new request from your signed-in Happier app.';
 
@@ -618,6 +633,10 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
     }
   }
   if (!params.required) return { ok: true, requesterConfirmation: null };
+  // The Session's own Account decides an Ask caused by an external sender; no Happier requester exists to confirm it.
+  if (params.context && isExternalSenderRequestV1({ attribution: params.context.actionRequestAttributionV1,
+    causalPermissionAuthority: params.context.causalPermissionAuthority, sessionId: params.context.defaultSessionId,
+    serverId: params.context.serverId })) return { ok: true, requesterConfirmation: null };
   const requesterConfirmation = params.context
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
   return requesterConfirmation
@@ -673,8 +692,12 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     }
     const checkOnlyExecutionApproved = request.automaticChecks?.humanApprovalRequired === false
       && isApprovalRequestExecutionApproved(request);
-    const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined);
-    const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined);
+    const externalSenderAsk = origin?.accountId !== undefined && isExternalSenderRequestV1({ attribution: origin.actionRequestAttributionV1,
+      causalPermissionAuthority: origin.causalPermissionAuthority, sessionId: origin.sessionId, serverId: origin.serverId });
+    const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined)
+      ?? (externalSenderAsk ? origin?.accountId : undefined);
+    const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined)
+      ?? (externalSenderAsk ? origin?.serverIdentityId ?? origin?.serverId : undefined);
     if (decidingAccount && (!checkOnlyExecutionApproved && context.authority !== 'present_user'
       || context.runtimeAccountId !== decidingAccount
       || (context.serverIdentityId ?? context.serverId) !== decidingHome)) {
@@ -685,7 +708,7 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     // attribution-absent history and settled observation retain their custody.
     if (context.requesterApprovalDecision
       || !['executed', 'failed', 'rejected', 'canceled'].includes(request.status)
-        && origin?.actionRequestAttributionV1
+        && origin?.actionRequestAttributionV1 && !externalSenderAsk
         && (!origin.accountId || isSharedRequesterActionV1({
           actionRequestAttributionV1: origin.actionRequestAttributionV1, runtimeAccountId: origin.accountId,
         }))) {

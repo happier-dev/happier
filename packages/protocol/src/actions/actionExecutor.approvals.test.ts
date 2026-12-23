@@ -872,11 +872,14 @@ describe('Machine reboot approval review', () => {
 });
 
 function sharedRequesterContext(actionId: ApprovalRequest['actionId'], input: unknown,
-  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>): ActionExecutorContext {
+  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>, externalSender = false): ActionExecutorContext {
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
   const caller = { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 };
   const target = { kind: 'session' as const, sessionId: 's1' };
-  const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
+  const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
+    ...(externalSender ? { sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels',
+      sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '4:7', admittedPermissionCeiling: 'yolo' as const,
+      remoteApprovalMaxScope: 'session' as const } } : {}) };
   const actionRequestAttributionV1 = attribution ? attribution.actionRequestAttributionV1 : {
     requestRef: 'bob-input', requester: { serverId: 'server-1', accountId: 'bob' },
     persona: { serverId: 'server-1', sessionId: 's1' }, origin: null,
@@ -1727,6 +1730,67 @@ describe('createActionExecutor (approvals)', () => {
       expect(effects).toEqual([]);
       expect(row).toMatchObject({ status: 'open' });
     }
+  });
+
+  describe('an external sender Ask (a Channel message has no Happier requester)', () => {
+    const channelCause = (sessionId = 's1') => ({ actionRequestAttributionV1: { requestRef: 'channel-input', requester: null,
+      persona: { serverId: 'server-1', sessionId }, origin: null } });
+    const input = { sessionId: 's1', message: 'hello' };
+    const setup = () => {
+      let row: ApprovalRequestV2 | null = null;
+      // The decision also tells the Session its outcome; only the Action's own message is the effect.
+      const effects: string[] = [];
+      const executor = createExecutor({
+        approvalsCreate: async ({ request }) => { row = ApprovalRequestV2Schema.parse(request); return { artifactId: 'owner-ask' }; },
+        approvalsGet: async () => row,
+        approvalsUpdate: async ({ request: next }) => {
+          if (!row) throw new Error('Missing approval');
+          const transition = decideApprovalRequestTransition(row, next);
+          if (!transition.ok) return transition;
+          row = ApprovalRequestV2Schema.parse(next);
+          return { ok: true };
+        },
+        isApprovalExecutionOriginCurrent: async () => true,
+        sessionSendMessage: async ({ message }) => { if (message === input.message) effects.push(message); return { status: 'accepted', localId: 'confirmed' }; },
+      });
+      return { executor, effects, row: () => row };
+    };
+    const owner = (authority: 'present_user' | 'account_automation' = 'present_user', runtimeAccountId = 'alice'): ActionExecutorContext => ({
+      surface: 'rpc', authority, runtimeAccountId, serverId: 'server-1', serverIdentityId: 'stable-home' });
+
+    it.each(['approve', 'reject'] as const)('asks the Session owner once and %s decides the one effect', async decision => {
+      const { executor, effects, row } = setup();
+      expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true)))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'owner-ask' } });
+      expect(effects).toEqual([]);
+      const result = await executor.execute('approval.request.decide', { artifactId: 'owner-ask', decision }, owner());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(effects).toEqual(decision === 'approve' ? [input.message] : []);
+      expect(row()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+    });
+
+    it.each([
+      ['an Agent', 'account_automation', 'alice'],
+      ['another Account', 'present_user', 'bob'],
+    ] as const)('does not let %s decide the Ask', async (_name, authority, accountId) => {
+      const { executor, effects, row } = setup();
+      await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true));
+      expect(await executor.execute('approval.request.decide', { artifactId: 'owner-ask', decision: 'approve' }, owner(authority, accountId)))
+        .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect(effects).toEqual([]);
+      expect(row()).toMatchObject({ status: 'open' });
+    });
+
+    it.each([
+      ['no recognised external sender', channelCause(), false],
+      ['a cause admitted by another Session', channelCause('s2'), true],
+    ] as const)('still refuses to ask for %s', async (_name, cause, externalSender) => {
+      const { executor, effects, row } = setup();
+      expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, cause, externalSender)))
+        .toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      expect(row()).toBeNull();
+      expect(effects).toEqual([]);
+    });
   });
 
   it('names approval creation when the requester approval cannot be sealed, without running the effect', async () => {
