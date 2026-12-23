@@ -21,7 +21,7 @@ import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
-import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
 // Match the existing stored-bearer validation request window; refresh is best effort.
 const REFRESH_REQUEST_TIMEOUT_MS = 5_000;
@@ -146,8 +146,15 @@ export async function renewStoredCredentialsForActiveHome(input: Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
   signal?: AbortSignal;
   timeoutMs?: number;
+  selectedCredentials?: StoredCredentials;
 }> = {}): Promise<StoredCredentials | null> {
-  return await renewStoredCredentialsForServerId(configuration.activeServerId, input);
+  const serverId = configuration.activeServerId;
+  const selected = input.selectedCredentials;
+  // Reuse only a credential already selected from the active Home’s saved sign-in.
+  if (selected && hasStoredSessionCredentialProvenance(selected)) {
+    return await renewStoredProfileCredential(serverId, selected, input);
+  }
+  return await renewStoredCredentialsForServerId(serverId, input);
 }
 
 /**

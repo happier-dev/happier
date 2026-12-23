@@ -1,6 +1,6 @@
 import { ApiClient } from '@/api/api';
 import type { MachineMetadata } from '@/api/types';
-import { readStoredCredentials, type acquireDaemonLock } from '@/persistence';
+import { readStoredCredentials, type acquireDaemonLock, type StoredCredentials } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
 import { logger } from '@/ui/logger';
@@ -18,6 +18,7 @@ export async function prepareDaemonBootstrapContext(
     params: Readonly<{
         daemonLockHandle: NonNullable<Awaited<ReturnType<typeof acquireDaemonLock>>>;
         initialMachineMetadata: MachineMetadata;
+        persistedCredentials?: StoredCredentials | undefined;
         prepareServerTransport?: (input: Readonly<{
             persistedCredentials: Awaited<ReturnType<typeof readStoredCredentials>>;
         }>) => Promise<void>;
@@ -35,11 +36,12 @@ export async function prepareDaemonBootstrapContext(
     deviceLocalSecretStorage: DeviceLocalSecretStorage;
     approvalRecovery: Promise<void>;
 }>> {
-    const persistedCredentials = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+    const persistedCredentials = params.persistedCredentials
+        ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
     await params.prepareServerTransport?.({ persistedCredentials });
 
     const currentCredentials = persistedCredentials
-        ? await renewStoredCredentialsForActiveHome().catch(() => persistedCredentials)
+        ? await renewStoredCredentialsForActiveHome({ selectedCredentials: persistedCredentials }).catch(() => persistedCredentials)
         : null;
     const auth = await authAndPrepareDaemonMachineIfNeeded(currentCredentials);
     const credentials = auth.credentials;

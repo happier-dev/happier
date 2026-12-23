@@ -26,19 +26,20 @@ describe('waitForInitialCredentials', () => {
 
   it('continues without a refusal when non-interactive credentials are available', async () => {
     const warn = vi.fn();
+    const credentials = { token: 'fixture' };
     const result = await waitForInitialCredentials({
       isInteractive: false,
       waitForAuthEnabled: false,
       waitForAuthTimeoutMs: 0,
       credentialsPath: '/tmp/creds',
-      readCredentials: async () => ({ token: 'fixture' }),
+      readCredentials: async () => credentials,
       releaseDaemonLock: async () => {},
       resolvesWhenShutdownRequested: new Promise(() => {}),
       logger: { debug: vi.fn(), warn },
       daemonLockHandle: 'lock-1',
     });
 
-    expect(result).toEqual({ action: 'continue', daemonLockHandle: 'lock-1' });
+    expect(result).toEqual({ action: 'continue', daemonLockHandle: 'lock-1', persistedCredentials: credentials });
     expect(warn).not.toHaveBeenCalled();
   });
 
@@ -88,7 +89,7 @@ describe('waitForInitialCredentials', () => {
       sleepMs: 0,
     });
 
-    expect(result).toEqual({ action: 'continue', daemonLockHandle: 'lock-1' });
+    expect(result).toEqual({ action: 'continue', daemonLockHandle: 'lock-1', persistedCredentials: { token: 'ready' } });
     expect(readCredentials).toHaveBeenCalledTimes(3);
   });
 

@@ -671,6 +671,7 @@ export async function startDaemon(
     const bootstrapContext = await prepareDaemonBootstrapContext({
       daemonLockHandle,
       initialMachineMetadata,
+      persistedCredentials: credentialsGate.persistedCredentials,
       prepareServerTransport: async ({ persistedCredentials }) => {
         const applicationCarrierEligibility = readHomeApplicationCarrierEligibilityFromEnv(process.env);
         const initialHomeProfile = await resolveCurrentDaemonHomeProfile();

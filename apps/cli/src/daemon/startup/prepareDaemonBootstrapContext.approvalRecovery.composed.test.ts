@@ -5,27 +5,35 @@ import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/appro
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { FilesystemReadFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { AuthTokenProvenanceAnySchema } from '@happier-dev/protocol/auth/authToken';
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { acquireDaemonLock, clearDaemonStateForLockOwner, releaseDaemonLock, writeDaemonStateForLockOwner,
+import { acquireDaemonLock, clearDaemonStateForLockOwner, readStoredCredentials, releaseDaemonLock, writeDaemonStateForLockOwner,
   writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { ensureMachineIdForCredentials } from '@/ui/auth';
 import { prepareDaemonBootstrapContext } from './prepareDaemonBootstrapContext';
+import { waitForInitialCredentials } from './waitForInitialCredentials';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetServerFeaturesClientForTests(); });
 
 it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approvals at startup without executing any Action (%s)', async mode => {
   vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
   vi.stubEnv('HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_ENABLED', 'false');
+  const homeId = 'srv_approval_recovery';
+  const provenance = AuthTokenProvenanceAnySchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
+  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', provenance })).toString('base64url')}.signature`;
+  const credentials: StoredCredentials = { token,
+    encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
+  const currentness = await createAccountSealCurrentnessFixture(credentials, homeId);
   const features = FeaturesResponseSchema.parse({ features: { connectedServices: { enabled: false },
-    artifacts: { queryHints: { enabled: true } } }, capabilities: {} });
+    artifacts: { queryHints: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(features)));
   const app = fastify();
   const origin = 'http://approval-restart.test';
@@ -42,6 +50,7 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
     return reply.code(404).send({ error: 'fixture_route_not_found' });
   });
   app.get('/v1/account/encryption', async () => AccountEncryptionModeResponseSchema.parse({ mode, updatedAt: 1 }));
+  app.get(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, async () => currentness);
   app.get('/v1/features', async () => features);
   app.get('/v1/artifacts', async request => {
     const url = new URL(request.url, origin);
@@ -86,10 +95,6 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
   });
   await app.ready();
   const restoreHttp = installAxiosFastifyAdapter({ app, origin });
-  const provenance = AuthTokenProvenanceAnySchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
-  const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', provenance })).toString('base64url')}.signature`;
-  const credentials: StoredCredentials = { token,
-    encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
   await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
   const { machineId: ownMachineId } = await ensureMachineIdForCredentials(credentials);
   const lock = await acquireDaemonLock(5, 200);
@@ -144,10 +149,24 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       const builtInOther = await seedBuiltIn('machine-2', 'other-built-in-claimed', 'executing');
       const builtInUnclaimed = await seedBuiltIn(ownMachineId, 'own-built-in-unclaimed', 'approved');
       const appClaim = await seedBuiltIn(undefined, 'app-archive-claimed', 'executing');
+      const setupBodyReadCount = bodySelections.length;
       const startupFileOpens = vi.spyOn(fsPromises, 'open');
       const startupFileReads = vi.spyOn(fsPromises, 'readFile');
+      const admission = await waitForInitialCredentials({
+        isInteractive: false,
+        waitForAuthEnabled: false,
+        waitForAuthTimeoutMs: 0,
+        credentialsPath: configuration.privateKeyFile,
+        readCredentials: readStoredCredentials,
+        releaseDaemonLock,
+        resolvesWhenShutdownRequested: new Promise(() => {}),
+        logger: { debug: vi.fn(), warn: vi.fn() },
+        daemonLockHandle: lock,
+      });
+      if (admission.action !== 'continue') throw new Error('Stored sign-in should admit daemon startup');
       const preparedHomeCredentials: (StoredCredentials | null)[] = [];
-      const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: lock,
+      const bootstrapPromise = prepareDaemonBootstrapContext({ daemonLockHandle: admission.daemonLockHandle,
+        persistedCredentials: admission.persistedCredentials,
         initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
           homeDir: configuration.happyHomeDir, happyHomeDir: configuration.happyHomeDir,
           happyLibDir: configuration.happyHomeDir },
@@ -181,9 +200,10 @@ it.each(['plain', 'e2ee'] as const)('settles only daemon-owned executing approva
       expect(selections.filter(selection => states(selection) === JSON.stringify(['open'])),
         'Startup must not select open approvals for development-data migration').toHaveLength(0);
       expect(missingRoutes, 'The HTTP boundary must implement every reached route').toEqual([]);
-      expect(bodySelections).toHaveLength(1);
-      expect(bodySelections[0]).toHaveLength(3);
-      expect(bodySelections[0]).toEqual(expect.arrayContaining([own, sessionClaim, builtInOwn]));
+      const recoveryBodySelections = bodySelections.slice(setupBodyReadCount);
+      expect(recoveryBodySelections).toHaveLength(1);
+      expect(recoveryBodySelections[0]).toHaveLength(3);
+      expect(recoveryBodySelections[0]).toEqual(expect.arrayContaining([own, sessionClaim, builtInOwn]));
       expect(await store.targetActionApprovalsGet({ artifactId: own })).toMatchObject({ status: 'outcome_unknown',
         execution: { ok: false, effectAttempted: true, errorCode: 'approval_execution_outcome_unknown' } });
       expect(await store.approvalsGet({ artifactId: own, serverId: null })).toMatchObject({ status: 'outcome_unknown',

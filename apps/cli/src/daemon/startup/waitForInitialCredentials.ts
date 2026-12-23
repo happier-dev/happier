@@ -1,11 +1,11 @@
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 
-export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
+export async function waitForInitialCredentials<TDaemonLockHandle, TCredentials>(opts: {
   isInteractive: boolean;
   waitForAuthEnabled: boolean;
   waitForAuthTimeoutMs: number;
   credentialsPath: string;
-  readCredentials: () => Promise<unknown | null>;
+  readCredentials: () => Promise<TCredentials | null>;
   releaseDaemonLock: (handle: TDaemonLockHandle) => Promise<void>;
   resolvesWhenShutdownRequested: Promise<unknown>;
   logger: {
@@ -15,7 +15,7 @@ export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
   daemonLockHandle: TDaemonLockHandle;
   sleepMs?: number;
 }): Promise<
-  | { action: 'continue'; daemonLockHandle: TDaemonLockHandle }
+  | { action: 'continue'; daemonLockHandle: TDaemonLockHandle; persistedCredentials?: TCredentials }
   | { action: 'exit'; exitCode: 1; daemonLockHandle: TDaemonLockHandle }
   | { action: 'shutdown'; daemonLockHandle: null }
 > {
@@ -25,7 +25,7 @@ export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
 
   const credentials = await opts.readCredentials().catch(returnNullOnCliReloginRequired);
   if (credentials) {
-    return { action: 'continue', daemonLockHandle: opts.daemonLockHandle };
+    return { action: 'continue', daemonLockHandle: opts.daemonLockHandle, persistedCredentials: credentials };
   }
 
   if (!opts.waitForAuthEnabled) {
@@ -58,7 +58,7 @@ export async function waitForInitialCredentials<TDaemonLockHandle>(opts: {
     const credsNow = await opts.readCredentials().catch(returnNullOnCliReloginRequired);
     if (credsNow) {
       opts.logger.debug('[DAEMON RUN] Credentials detected, continuing daemon startup');
-      return { action: 'continue', daemonLockHandle };
+      return { action: 'continue', daemonLockHandle, persistedCredentials: credsNow };
     }
 
     if (opts.waitForAuthTimeoutMs > 0 && Date.now() - startWait > opts.waitForAuthTimeoutMs) {
