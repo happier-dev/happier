@@ -17,6 +17,8 @@ import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASO
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
+import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, readExternalActionEnvelopeRefusalStepV1, type ExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+
 export function resolveMachineAccessWithdrawalCopy(code: unknown): string | null {
     return code === 'access_removed' ? t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) : null;
 }
@@ -1070,6 +1072,23 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
     if (cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;
     return t('machines.sharing.upgradeRequired', { machine: machine?.trim() || t('machines.sharing.accessClass.thisMachine') });
+}
+
+const ENVELOPE_REFUSAL_STEP_COPY = {
+    authorization: 'errors.envelopeRefusal.authorization',
+    requester: 'errors.envelopeRefusal.requester',
+    open: 'errors.envelopeRefusal.open',
+    unsupported: 'errors.machineOperationUnsupported',
+} as const satisfies Record<ExternalActionEnvelopeRefusalStepV1, TranslationKeyNoParams>;
+
+/**
+ * A Machine's daemon refused an encrypted request before opening it: the step its typed cause names. A reason
+ * this app does not know keeps the shared failed-Action sentence; nothing ran either way.
+ */
+export function resolveExternalActionEnvelopeRefusalCopy(cause: ActionFailureCauseV1 | null | undefined): string | null {
+    if (!cause || 'kind' in cause || cause.phase !== EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1) return null;
+    const step = readExternalActionEnvelopeRefusalStepV1(cause);
+    return t(step ? ENVELOPE_REFUSAL_STEP_COPY[step] : 'ui.pluginUi.actionFailed');
 }
 
 /** An unsupported operation can also come from a Full Machine or a linked Session. */

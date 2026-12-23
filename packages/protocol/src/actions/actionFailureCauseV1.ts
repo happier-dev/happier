@@ -11,6 +11,137 @@ import { REASONING_EFFORT_NOT_ALLOWED, TeamReasoningEffortRefusalV1Schema, type 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '../workflows/workflowTargetUnavailableReasonV1.js';
 import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssueCode } from '../workflows/workflowValidationIssueV1.js';
 
+import type { openExternalActionRequestV2 } from './externalActionEncryption.js';
+
+/** The failure-cause phase under which a receiving daemon reports an envelope it could not admit. */
+export const EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1 =
+  'external_action.envelope_admission';
+
+/** Where strict opening of an encrypted request stopped (the opener's own phase witness). */
+export type ExternalActionStrictOpenPhaseV1 = Parameters<
+  NonNullable<Parameters<typeof openExternalActionRequestV2>[0]['onFailure']>
+>[0]['phase'];
+
+/**
+ * The step a refused envelope stopped at, as a person can act on it: Home's authorization of the
+ * request, this Machine preparing the requester's own access, opening the encrypted request, or an
+ * operation this Machine does not support.
+ */
+export type ExternalActionEnvelopeRefusalStepV1 =
+  | 'authorization'
+  | 'requester'
+  | 'open'
+  | 'unsupported';
+
+/** A reviewed child's derivation refusal travels as `reviewed_input_<reason>`; the reason is its producer's. */
+const REVIEWED_INPUT_PREFIX = 'reviewed_input_';
+
+
+const STRICT_OPEN_STEP = {
+  envelope_parse: 'open',
+  envelope_binding: 'open',
+  ciphertext_open: 'open',
+  plaintext_parse: 'open',
+  plaintext_binding: 'open',
+  plaintext_limit: 'open',
+  contributed_action_admission: 'authorization',
+  external_session_cloud_binding: 'authorization',
+  browser_session_admission: 'authorization',
+  terminal_session_admission: 'authorization',
+  machine_runtime_demand: 'authorization',
+  reset_admission: 'authorization',
+  approval_decision_admission: 'authorization',
+  deployment_read_admission: 'authorization',
+  deployment_link_admission: 'authorization',
+  deployment_metadata_admission: 'authorization',
+  deployment_preparation_admission: 'authorization',
+  deployment_native_admission: 'authorization',
+  registry_app_update_admission: 'authorization',
+  project_session_defaults_admission: 'authorization',
+  in_place_workspace_admission: 'authorization',
+  managed_admission: 'authorization',
+  discussion_admission: 'authorization',
+  session_batch_admission: 'authorization',
+} as const satisfies Record<
+  ExternalActionStrictOpenPhaseV1,
+  ExternalActionEnvelopeRefusalStepV1
+>;
+
+type StrictOpenRefusalReasonV1 =
+  `strict_open_${ExternalActionStrictOpenPhaseV1}`;
+
+/**
+ * The closed vocabulary for why a receiving daemon refused an envelope it could not admit. Each name is the
+ * private phase the refusal already logs; none carries input, keys, digests or paths. A typed code owned by
+ * another owner (requester settings, Home refusals) is passed through by its caller and never named here.
+ */
+const ENVELOPE_REFUSAL_STEP = {
+  authorization_required: 'authorization',
+  authorization_schema: 'authorization',
+  authorization_signing_key: 'authorization',
+  authorization_principal: 'authorization',
+  authorization_home: 'authorization',
+  authorization_receiving_installation: 'authorization',
+  authorization_verifier: 'authorization',
+  authorization_machine: 'authorization',
+  authorization_installation: 'authorization',
+  authorization_action: 'authorization',
+  authorization_account_mode: 'authorization',
+  authorization_envelope_digest: 'authorization',
+  authorization_request_id: 'authorization',
+  authorization_target: 'authorization',
+  opened_input_admission_mismatch: 'authorization',
+  requester_operation_read_mismatch: 'requester',
+  requester_prepare_unavailable: 'requester',
+  requester_prepare_refused: 'requester',
+  token_content_access_unavailable: 'requester',
+  managed_controller_codec_unopenable: 'open',
+  managed_creation_codec_unopenable: 'open',
+  reviewed_input_unavailable: 'open',
+  encryption_principal_missing: 'open',
+  encryption_receiver_mismatch: 'open',
+  strict_open_refused: 'open',
+  response_seal_material_unusable: 'open',
+  protected_operands_unsupported: 'unsupported',
+  host_resource_watch_unsupported: 'unsupported',
+} as const satisfies Record<string, ExternalActionEnvelopeRefusalStepV1>;
+
+export type ExternalActionEnvelopeRefusalReasonV1<ReviewedReason extends string> =
+  | keyof typeof ENVELOPE_REFUSAL_STEP
+  | StrictOpenRefusalReasonV1
+  | `${typeof REVIEWED_INPUT_PREFIX}${ReviewedReason}`;
+
+/**
+ * The step of a cause the receiving daemon reported as an envelope refusal, or null when the cause is not one
+ * or names a reason this vocabulary does not know (an older or newer daemon).
+ */
+export function readExternalActionEnvelopeRefusalStepV1(
+  cause: ActionFailureCauseV1 | null | undefined,
+): ExternalActionEnvelopeRefusalStepV1 | null {
+  if (
+    !cause ||
+    'kind' in cause ||
+    cause.phase !== EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1
+  )
+    return null;
+  const reason = cause.nativeErrorReason;
+  if (!reason) return null;
+  if (Object.hasOwn(ENVELOPE_REFUSAL_STEP, reason))
+    return ENVELOPE_REFUSAL_STEP[reason as keyof typeof ENVELOPE_REFUSAL_STEP];
+  if (reason.startsWith('strict_open_')) {
+    const phase = reason.slice('strict_open_'.length);
+    return Object.hasOwn(STRICT_OPEN_STEP, phase)
+      ? STRICT_OPEN_STEP[phase as ExternalActionStrictOpenPhaseV1]
+      : null;
+  }
+  if (
+    reason.startsWith(REVIEWED_INPUT_PREFIX) &&
+    reason.length > REVIEWED_INPUT_PREFIX.length
+  )
+    return 'open';
+  return null;
+}
+
 const CodexLaunchPathIdentitySchema = lazyZodSchema(() => z.strictObject({
   codexHome: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/u))),
   sqliteHome: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/u))),
