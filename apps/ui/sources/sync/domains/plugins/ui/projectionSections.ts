@@ -71,6 +71,11 @@ export function pluginUiSections(pluginId: string): readonly string[] {
     }
     return sections;
 }
+/**
+ * One plugin's Actions and UI present once these are answered: global Search reads exactly these, and
+ * the AppShell admits the plugin's slices by them. Approval subjects settle by their own whole section.
+ */
+export const PRESENTED_PLUGIN_SLICE_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'] as const;
 /** UI renderer and translation Resources; input types and approval subjects can reference other plugins. */
 export const MOUNTED_PLUGIN_UI_SECTIONS = ['actionsById', 'familiesById.pluginUi',
     'familiesById.inputTypes', 'familiesById.subjectKinds', 'resourcesById'] as const;

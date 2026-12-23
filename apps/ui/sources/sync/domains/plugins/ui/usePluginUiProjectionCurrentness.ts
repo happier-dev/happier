@@ -61,7 +61,7 @@ const CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR = Object.freeze({
     kind: 'error' as const,
     reason: 'transport' as const,
 });
-import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, MOUNTED_PLUGIN_UI_SECTIONS, PLUGIN_UI_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
+import { APP_SHELL_PRESENTATION_SECTIONS, type AppShellPresentationSection, CONNECTED_ACCOUNT_PROJECTION_SECTIONS, LIST_EXTENSION_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, PRESENTED_PLUGIN_SLICE_SECTIONS, REGISTRY_SOURCE_PROJECTION_SECTIONS, SKILL_PROJECTION_SECTIONS, THEME_PROJECTION_SECTIONS } from './projectionSections';
 import { selectPresentedPluginUiProjection } from './presentedPluginUiProjection';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 export { PLUGIN_UI_SECTIONS, PLUGIN_SEARCH_SECTIONS } from './projectionSections';
@@ -157,7 +157,7 @@ export type PluginUiProjectionCurrentness = Readonly<{
      * were read). Other plugins in it are not loaded. Null when none, or once presentation is current.
      */
     presentedPluginIds?: ReadonlySet<string> | null;
-    /** Plugins whose mounted surfaces are ready while independent catalogs remain unread. */
+    /** Plugins whose Action and UI slices are answered while independent catalogs, approval subjects included, remain unread. */
     mountedPresentationPluginIds?: ReadonlySet<string> | null;
     /** Whole UI sections answered by the current Machine authority while its catalogue establishes. */
     currentPresentationSections?: readonly AppShellPresentationSection[];
@@ -725,7 +725,7 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
                 if (!presentationReady) {
                     const covered = sections ? readDaemonProjectionCoveredPlugins(entry, sections) : null;
                     const mounted = sections === PLUGIN_UI_SECTIONS
-                        ? readDaemonProjectionCoveredPlugins(entry, MOUNTED_PLUGIN_UI_SECTIONS) : null;
+                        ? readDaemonProjectionCoveredPlugins(entry, PRESENTED_PLUGIN_SLICE_SECTIONS) : null;
                     const held = previous.installedPackages;
                     const answered = APP_SHELL_PRESENTATION_SECTIONS.filter(section => daemonProjectionHasSections(entry, [section]));
                     const priorSections = held?.currentPresentationSections;

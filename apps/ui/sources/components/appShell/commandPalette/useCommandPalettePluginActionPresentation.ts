@@ -16,7 +16,7 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
-import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -25,9 +25,6 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-
-// Both palette scopes present Action forms, including input types and Resources.
-const COMMAND_PALETTE_PROJECTION_SECTIONS = ['actionsById', 'familiesById.pluginUi', 'familiesById.inputTypes', 'resourcesById'] as const;
 
 const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 const selectManageAffordances = (machines: readonly Machine[]) => JSON.stringify(machines.map(machine => [machine.id, canManageMachine(machine)]));
@@ -60,7 +57,7 @@ export function CommandPalettePluginActionProjectionDemand() {
                 demand = { target: { serverIdentityId, machineId }, sections: new Set() };
                 byTarget.set(key, demand);
             }
-            for (const section of slicePluginSections(COMMAND_PALETTE_PROJECTION_SECTIONS, plugin.pluginId)) {
+            for (const section of slicePluginSections(PRESENTED_PLUGIN_SLICE_SECTIONS, plugin.pluginId)) {
                 demand.sections.add(section);
             }
         }
@@ -149,7 +146,7 @@ export function useCommandPalettePluginActionPresentation(activeSessionId: strin
         accountLifetime,
         machineId,
         serverId,
-        sections: COMMAND_PALETTE_PROJECTION_SECTIONS,
+        sections: PRESENTED_PLUGIN_SLICE_SECTIONS,
         enabled: demanded && activeSessionId !== null && machineId !== null,
         load: presented,
     });

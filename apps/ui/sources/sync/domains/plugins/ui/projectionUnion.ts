@@ -1,4 +1,4 @@
-import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, MOUNTED_PLUGIN_UI_SECTIONS, type AppShellPresentationSection } from './projectionSections';
+import { APP_SHELL_PRESENTATION_FIELDS_BY_SECTION, PRESENTED_PLUGIN_SLICE_SECTIONS, type AppShellPresentationSection } from './projectionSections';
 
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import {
@@ -186,7 +186,7 @@ for (const section of Object.keys(APP_SHELL_PRESENTATION_FIELDS_BY_SECTION) as A
 
 function memberHasMountedPresentation(member: PluginUiProjectionUnionMember, pluginId: string, field?: UnionMapKey): boolean {
     return member.mountedPresentationPluginIds?.has(pluginId) === true && (field === undefined
-        || scopedPresentationSectionsByField.get(field)?.some(section => MOUNTED_PLUGIN_UI_SECTIONS.some(mounted => mounted === section)));
+        || scopedPresentationSectionsByField.get(field)?.some(section => PRESENTED_PLUGIN_SLICE_SECTIONS.some(mounted => mounted === section)));
 }
 
 function memberHasCurrentField(member: PluginUiProjectionUnionMember, field: UnionMapKey): boolean {

@@ -36,7 +36,8 @@ export async function prepareAppShellWidgetDeclarations(
         const report = publication.getSnapshot().currentnessForActiveAccountByMachineId.get(id);
         return report?.phase === 'current' || (report?.phase === 'establishing' && (
             MOUNTED_PLUGIN_UI_SECTIONS.every(section => report.currentPresentationSections?.includes(section))
-            || (request.pluginId !== undefined && report.mountedPresentationPluginIds?.has(request.pluginId) === true)));
+            || (request.pluginId !== undefined && report.mountedPresentationPluginIds?.has(request.pluginId) === true
+                && report.currentPresentationSections?.includes('familiesById.subjectKinds') === true)));
     };
     if (!machineIds.size) return false;
 

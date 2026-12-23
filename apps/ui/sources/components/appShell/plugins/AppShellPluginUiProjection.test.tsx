@@ -2418,11 +2418,18 @@ describe('AppShellPluginUiProjectionProvider', () => {
             snapshots: [{ serverIdentityId: origin.serverIdentityId, machineId, materializations }],
         } });
         await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
+        // A bundled plugin runs from its Machine's own release, so its origin names that source, not an install.
+        const sourceCustody = { kind: 'bundled_first_party' as const,
+            packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'palette-cost-root' } };
+        const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: origin.serverIdentityId,
+            sourceRef: { machineId, pluginId: paletteId, sourceCustody } });
         const buildSnapshot = (title: string, generation: number) => buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: String(generation).repeat(64),
             projection: PluginProjectionV2Schema.parse({ v: 2, generation,
                 installedPackagesById: Object.fromEntries([paletteId, sessionId].map(id => [id, {
                     id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'bundledFirstParty', locator: '/plugins/' + id },
+                    // The daemon names each installed package's running occurrence beside its declarations.
+                    ...(id === paletteId ? { occurrenceId: materialization.materializationId, sourceCustody, executionOrigin } : {}),
                 }])),
                 actionsById: {
                     ...Object.fromEntries(Array.from({ length: 16 }, (_, index) => {
@@ -2431,7 +2438,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
                             occurrenceId: 'session-cost-install', available: true }];
                     })),
                     [paletteId + '/open']: { ...action, pluginId: paletteId,
-                        occurrenceId: materialization.materializationId, executionOrigin: origin, available: true, title },
+                        occurrenceId: materialization.materializationId, executionOrigin, available: true, title },
                 },
                 familiesById: { subjectKinds: { family: 'subjectKinds',
                     entriesById: Object.fromEntries(Array.from({ length: 64 }, (_, index) => {
@@ -2463,13 +2470,23 @@ describe('AppShellPluginUiProjectionProvider', () => {
         });
         const view = (shown: boolean) => <AppShellPluginUiProjectionProvider>
             {shown ? <CommandPalettePluginActionProjectionDemand /> : null}
+            <ProjectionProbe />
         </AppShellPluginUiProjectionProvider>;
         const screen = await renderScreen(view(false));
         onTestFinished(() => screen.unmount());
+        // Search lists and runs an Action only from the AppShell's published projection.
+        const publishedAction = () => {
+            const published = screen.tree.findByType('ProjectionProbe' as never).props.value.pluginUiProjection?.actionsById[paletteId + '/open'];
+            const executionOrigin = readPluginUiContributionOrigin(published);
+            return published && { title: published.title, phase: executionOrigin?.phase, interactionEnabled: executionOrigin?.interactionEnabled };
+        };
         expect(replies).toHaveLength(0);
         await screen.update(view(true));
         await flushHookEffects({ cycles: 12 });
         expect(replies.filter(reply => reply.includes('Find this catalogue'))).toHaveLength(1);
+        // Finding the Action asks Administration for its Machine; the row can run once that choice is published.
+        await vi.waitFor(() => expect(publishedAction())
+            .toEqual({ title: 'Find this catalogue', phase: 'current', interactionEnabled: true }));
         expect(replies.filter(reply => reply.includes('Other Session Action') || reply.includes('unused-session-resource-'))).toHaveLength(0);
         expect.soft(replies.filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
         const count = replies.length;
@@ -2482,6 +2499,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await vi.waitFor(() => {
             expect(replies.filter(reply => reply.includes('Find the replaced catalogue'))).toHaveLength(1);
         });
+        await vi.waitFor(() => expect(publishedAction()?.title).toBe('Find the replaced catalogue'));
         expect(replies.slice(count).filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
         const afterChange = replies.length;
         await screen.update(view(false));
