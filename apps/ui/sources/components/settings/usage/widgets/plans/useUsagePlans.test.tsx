@@ -158,6 +158,13 @@ it('does no Plans render work for quota-cache publications when its displayed sl
     await flushHookEffects({ cycles: 20 });
     expect(home.requests.filter(request => request.path.includes('/quotas'))).toHaveLength(8);
     expect(renders - before, 'quota-cache updates do not change a slice-owned Plans body').toBe(0);
+    const beforeUnrelated = renders;
+    const version = storage.getState().sessionMessageToolVersion;
+    for (let seq = 0; seq < 8; seq++) {
+      await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages } })));
+    }
+    expect(storage.getState().sessionMessageToolVersion - version).toBe(8);
+    expect(renders - beforeUnrelated, 'Plans body renders across eight unrelated transcript publications').toBe(0);
     await act(async () => { storage.getState().applyProfile({ ...profile, connectedAccountsV4: profile.connectedAccountsV4.map((account, i) =>
       i === 0 ? { ...account, displayName: 'Renamed plan' } : account) }); });
     await expect.poll(() => hook.getCurrent().nameOf(hook.getCurrent().projection.accounts[0]!).title).toBe('Renamed plan');

@@ -1520,6 +1520,41 @@ it('only arms metered expiry and moves a used-up count to a retained row at its 
   }
 });
 
+it('parks Projections expiry when hidden and catches up on presentation', async () => {
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+  const { installTimerCensus } = await import('@/dev/testkit/performance/timerCensus');
+  const start = Date.UTC(2026, 10, 26, 12);
+  vi.useFakeTimers({ now: start, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const census = installTimerCensus(stack => stack.includes('/sessionListRuntimeClock.ts:') ? 'runtime deadline' : null);
+  try {
+    const spent = quotaRead('spent', start, [{ meterId: 'weekly', label: 'Weekly', usedPct: 100,
+      resetAtMs: start + DAY, windowDurationMs: 7 * DAY }], {}, { staleAfterMs: 5 * 60_000 });
+    const body = <WidgetPresentationProvider value={{ size: 'medium',
+      footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' } }}>
+      <UsageProjectionsWidget {...bodyProps([spent])} id="usage_projections" testID="proj" />
+    </WidgetPresentationProvider>;
+    const render = (active: boolean) => wrap(<PluginSurfaceFocusEligibilityProvider active={active}>
+      {body}
+    </PluginSurfaceFocusEligibilityProvider>);
+    const screen = await renderScreen(render(true));
+    const runtimeTimers = () => census.read().filter(timer => timer.consumer === 'runtime deadline');
+    expect(screen.findByTestId('proj.usedUp')).toBeTruthy();
+    expect(runtimeTimers()).toHaveLength(1);
+    await screen.update(render(false));
+    expect(runtimeTimers()).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60_000); });
+    expect(screen.findByTestId('proj.usedUp')).toBeTruthy();
+    await screen.update(render(true));
+    expect(screen.findByTestId('proj.window.spent.weekly')).toBeTruthy();
+    expect(screen.findByTestId('proj.sharedStale')).toBeTruthy();
+    expect(runtimeTimers()).toHaveLength(0);
+  } finally {
+    census.stop();
+    vi.useRealTimers();
+  }
+});
+
 it('keeps the reported reset when pace has no window and labels a truly expired reading', async () => {
   const now = Date.now();
   const resetAtMs = now + 23 * HOUR + 30_000;
@@ -1737,6 +1772,36 @@ it('lists only live windows beside other widgets; a used-up window is one count,
   expect(screen.findByTestId('proj.window.work.daily')).toBeTruthy();
   expect(screen.findByTestId('proj.usedUp')).toBeTruthy();
   expect(screen.getTextContent()).toContain(t('usage.board.plans.projectionsUsedUp', { count: 1 }));
+});
+
+it.each([342, 520])('explains a group of reset windows once and keeps future resets named at %i px', async (width) => {
+  const now = Date.now();
+  const meters = [
+    { meterId: 'daily', label: 'Daily', usedPct: 20, resetAtMs: now - 60_000, windowDurationMs: DAY },
+    { meterId: 'weekly', label: 'Weekly', usedPct: 30, resetAtMs: now - 60_000, windowDurationMs: 7 * DAY },
+    { meterId: 'future', label: 'Future', usedPct: 20, resetAtMs: now + 23 * HOUR + 30_000, windowDurationMs: DAY },
+  ];
+  const read = quotaRead('work', now, meters, { pace: [
+    { meterId: 'daily', value: { status: 'unavailable', reason: 'outside_window' } },
+    { meterId: 'weekly', value: { status: 'unavailable', reason: 'outside_window' } },
+    { meterId: 'future', value: { status: 'unavailable', reason: 'unknown_window' } },
+  ] });
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const screen = await renderScreen(wrap(<WidgetPresentationProvider value={{ size: 'medium',
+    footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 260 } }}>
+    <UsageProjectionsWidget {...bodyProps([read])} id="proj" testID="proj" />
+  </WidgetPresentationProvider>));
+  expect(screen.findHostByTestId('proj.window.work.future.caption')?.props.children)
+    .toBe(t('usage.board.plans.capacityResets', { time: t('connectedServicesCollection.meterResetsIn', { time: '23h' }) }));
+  expect(screen.findHostByTestId('proj.sharedReason')?.props.children).toBe(t('usage.board.plans.paceSharedReasonSome', {
+    count: 2,
+    reason: t('usage.board.plans.paceAwaitingReading'),
+  }));
+  for (const meter of ['daily', 'weekly']) {
+    const row = screen.findHostByTestId(`proj.window.work.${meter}`);
+    expect(row).toBeTruthy();
+    expect(spokenPlanText(row!).join(' ')).not.toContain(t('usage.board.plans.paceAwaitingReading'));
+  }
 });
 
 it('lists every reported window with its projection beside other widgets, without the burn-up or disclosures', async () => {

@@ -673,4 +673,19 @@ describe('Plans detail projections', () => {
     expect(adviseUsageBankedReset(accountOf(credits(NOW + 5 * DAY)))).toMatchObject({ kind: 'outlasts_reset' });
     expect(adviseUsageBankedReset(accountOf(credits(null)))).toBeNull();
   });
+
+  it('uses the reset of the provider limit named on the banked credit', () => {
+    const expiresAtMs = NOW + DAY;
+    const namedMeter = { ...base.current!.meters[0]!, meterId: 'short', providerLimitId: 'short-limit',
+      label: 'Short window', resetAtMs: NOW + HOUR, resetsAt: NOW + HOUR, windowDurationMs: 2 * HOUR };
+    const scopedCredit = ConnectedServiceQuotaGetResultV1Schema.parse({ ...base,
+      current: { ...base.current!, meters: [...base.current!.meters, namedMeter],
+        recoveryCredits: { availableCount: 1, nextExpiresAtMs: expiresAtMs,
+          credits: [{ kind: 'usage_limit_reset', status: 'available', expiresAtMs, appliesToProviderLimitId: 'short-limit' }] } } });
+    expect(adviseUsageBankedReset(accountOf(scopedCredit))).toMatchObject({ kind: 'outlasts_reset', resetAtMs: NOW + HOUR });
+    const missingReset = { ...scopedCredit, current: { ...scopedCredit.current!,
+      meters: [...base.current!.meters, { ...namedMeter, resetAtMs: null, resetsAt: null }] } };
+    expect(adviseUsageBankedReset(accountOf(missingReset))).toBeNull();
+    expect(adviseUsageBankedReset(accountOf({ ...scopedCredit, current: { ...scopedCredit.current!, meters: base.current!.meters } }))).toBeNull();
+  });
 });

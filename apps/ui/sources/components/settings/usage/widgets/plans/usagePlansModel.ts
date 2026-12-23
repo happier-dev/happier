@@ -626,10 +626,9 @@ export function adviseUsageBankedReset(account: UsagePlanAccount): UsageBankedRe
   if (!credits || credits.availableCount === 0 || expiresAtMs === null) return null;
   const limitId = credits.credits.find((credit) => credit.status === 'available' && credit.expiresAtMs === expiresAtMs)
     ?.appliesToProviderLimitId ?? null;
-  const namedMeterIds = limitId === null ? [] : (account.read?.current?.meters ?? [])
-    .filter((meter) => meter.providerLimitId === limitId).map((meter) => meter.meterId);
-  const window = account.windows.find((candidate) => namedMeterIds.includes(candidate.meterId) && candidate.resetAtMs !== null)
-    ?? account.headline;
+  const window = limitId === null ? account.headline : account.windows.find((candidate) =>
+    candidate.resetAtMs !== null && account.read?.current?.meters.some((meter) =>
+      meter.meterId === candidate.meterId && meter.providerLimitId === limitId));
   if (!window || window.resetAtMs === null) return null;
   return { kind: expiresAtMs < window.resetAtMs ? 'expires_before_reset' : 'outlasts_reset', expiresAtMs, resetAtMs: window.resetAtMs, window };
 }
