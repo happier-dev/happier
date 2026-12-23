@@ -11,6 +11,10 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createCommittedInputTypeDeps } from './invocation/actions/createCommittedContributedActionDeps';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { executeContributedAction } from './invocation/actions/executeContributedAction';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -284,9 +288,23 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
     const app = fastify();
     const requests: string[] = [];
     const bearers: string[] = [];
-    app.addHook('onRequest', async request => { requests.push(`${request.method} ${request.url}`); bearers.push(`${request.url} ${String(request.headers.authorization ?? '')}`); });
+    const homeCalls: Array<{ method: string; path: string; bearer: string; signed: boolean; frame?: { authorization?: Record<string, string>; body?: unknown }; readMarker: boolean }> = [];
+    app.addHook('onRequest', async request => {
+        requests.push(`${request.method} ${request.url}`);
+        bearers.push(`${request.url} ${String(request.headers.authorization ?? '')}`);
+    });
+    app.addHook('preValidation', async request => {
+        homeCalls.push({ method: request.method, path: request.url, bearer: String(request.headers.authorization ?? ''),
+            // A signed request carries its proof headers in the encoded body (the body is parsed by now).
+            signed: Boolean(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]
+                || (request.body as { authorization?: { machineSignature?: unknown; executionAuthorization?: unknown } } | undefined)
+                    ?.authorization?.machineSignature),
+            frame: (request.body as { authorization?: Record<string, string>; body?: unknown } | undefined),
+            readMarker: request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 });
+    });
     const features = registerAccountHomeHttp(app, { accountId, serverId: 'placement-home' });
     app.get('/v2/changes', async () => ChangesResponseSchema.parse({ changes: [], nextCursor: 0 }));
+    app.post('/v2/sessions/spawned-on-machine/archive', async () => ({ archivedAt: 1 }));
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
@@ -320,6 +338,7 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
             start: { title: 'Start', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
             link: { title: 'Link', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
             scope: { title: 'Scope', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
+            effects: { title: 'Effects', surfaces: ['cli', 'plugin'], dangerLevel: 'safe', run: async () => null },
             'read-set': { title: 'Read Sessions', surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
                 sessionTarget: { field: 'sessionIds.*', cardinality: 'many' },
                 inputSchema: defineProtocolObject({ sessionIds: defineProtocolArray(defineProtocolString()) }, { policy: 'closed' }),
@@ -335,6 +354,7 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
             plugins: [{ manifest: parent.manifest, files: { 'daemon.mjs': `export function activate(api) {
                 api.actions.register('start', (input, context) => context.services.actions.execute({ pluginId: 'acme.machine-placement-parent', localId: 'link' }, input));
                 api.actions.register('link', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-only' }, input));
+                api.actions.register('effects', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'home-effects' }, {}));
                 api.actions.register('scope', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-scope' }, {}));
                 api.actions.register('read-set', input => input.sessionIds);
                 api.actions.register('watch', async (_input, context) => {
@@ -495,11 +515,11 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
         const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
         const { prepareApiTokenDeploymentAccountProjection } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
         const tokenDisposers: Array<() => void> = [];
-        const tokenRoot = async (tokenAccountId: string, options: { projection?: boolean; current?: () => boolean } = {}) => {
+        const tokenRoot = async (tokenAccountId: string, options: { projection?: boolean; current?: () => boolean; installationId?: string } = {}) => {
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `token-root-${tokenAccountId}`, binding: {
                 serverIdentityId: 'placement-home', accountId: tokenAccountId, principalId: tokenAccountId, credentialId: 'token-credential',
                 grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: accountId, accountEncryptionMode: 'plain',
-                machineId: 'session-machine', installationId: 'installation', actionId: 'action.invoke',
+                machineId: 'session-machine', installationId: options.installationId ?? 'installation', actionId: 'action.invoke',
                 requestId: `token-${tokenAccountId}`, requestEnvelopeDigest: 'A'.repeat(43),
                 target: { kind: 'machine', machineId: 'session-machine' },
             } });
@@ -523,6 +543,40 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
                 externalActionCredential: { accountId: root.binding.accountId, principalId: root.binding.accountId, credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1 },
                 signExternalActionApprovalInput: async () => ({ v: 1 as const, machineId: 'session-machine', installationId: 'installation', signature: 'fixture' }) as never },
         }));
+        // A child with a Home read and a Home write signs both as the token (credential and installation signature), never the installed bearer.
+        const installation = await readOrCreateInstallationIdentity();
+        const effectsAs = async (installationId: string) => {
+            const root = await tokenRoot(accountId, { installationId });
+            const before = homeCalls.length;
+            await runWithServerHttpBaseUrl(origin, () => executeContributedAction({
+                runtimeRegistry: runtime!.registry,
+                actionId: buildQualifiedPluginContributionKey({ pluginId: parent.manifest.id, localId: 'effects' }),
+                input: {}, context: { surface: 'cli' },
+                approvalContext: { externalActionExecutionAuthorization: root, authority: 'account_automation', serverId: 'placement-home',
+                    serverIdentityId: 'placement-home', actionRequestId: root.binding.requestId, externalActionTarget: root.binding.target,
+                    externalActionCredential: { accountId, principalId: accountId, credentialId: 'token-credential', grant: API_TOKEN_FULL_GRANT_V1 },
+                    signExternalActionApprovalInput: async () => ({ v: 1 as const, machineId: 'session-machine', installationId, signature: 'fixture' }) as never },
+            }));
+            return Object.assign(homeCalls.slice(before).filter(call => call.path.startsWith('/v2/sessions/spawned-on-machine')), { root });
+        };
+        const signedEffects = await effectsAs(installation.installationId);
+        expect(signedEffects.length, JSON.stringify(signedEffects)).toBeGreaterThan(0);
+        expect(signedEffects.every(call => call.signed && !call.bearer), JSON.stringify(signedEffects)).toBe(true);
+        // Home applies the token's limits from the root proof named in the frame: each frame must name this token root,
+        // and its installation signature must verify over exactly this request for that root's installation.
+        for (const call of signedEffects) {
+            const proof = call.frame?.authorization;
+            expect(proof?.executionAuthorization).toBe(signedEffects.root.token);
+            // The read spends the root's own effect; the write signs its native effect beneath the same root proof.
+            expect(proof?.effectActionId).toBe(call.path.endsWith('/archive') ? 'session.archive' : signedEffects.root.binding.actionId);
+            expect(signedEffects.root.binding).toMatchObject({ accountId, installationId: installation.installationId, credentialId: 'token-credential' });
+            expect(verifyExternalActionMachineRequestV1({ authorizationToken: signedEffects.root.token, target: signedEffects.root.binding.target,
+                installationId: installation.installationId, requestId: signedEffects.root.binding.requestId, effectActionId: proof!.effectActionId!,
+                method: call.readMarker ? 'GET' : call.method, path: call.path, body: call.frame?.body,
+                signature: proof!.machineSignature!, publicKey: decodeBase64(installation.publicKey, 'base64url') })).toBe(true);
+        }
+        // An installation that is not the root's own installation cannot sign for it: no Home request is sent.
+        expect((await effectsAs('another-installation')).length).toBe(0);
         // Control: the runtime's own Account activation reads the Account's plugin availability with its own bearer, with no token involved.
         const bearersBeforeControl = bearers.length;
         expect(await runWithServerHttpBaseUrl(origin, () => executeContributedAction({

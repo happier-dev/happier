@@ -3804,6 +3804,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const tokenRootAdmitted = tokenRootAuthorization !== undefined && 'credentialId' in tokenRootAuthorization.binding
             && tokenRootAuthorization.requesterHttpProjection !== undefined;
         const accountCredentials = requester?.credentials ?? localAccountCredentials ?? (tokenRootAdmitted ? sessionCredentials : null);
+        // The token's Home effects are signed as the token by this installation, as at direct ingress (same identity store).
+        const tokenRootSigning = (() => {
+            if (!tokenRootAdmitted || !tokenRootAuthorization) return {};
+            const identity = readInstallationIdentityIfExistsSync();
+            return identity && identity.installationId === tokenRootAuthorization.binding.installationId
+                ? { externalActionMachineRequestPrivateKey: identity.privateKey, externalActionMachineInstallationId: identity.installationId } : {};
+        })();
+
         const accountOperation = requester ?? (localAccountCredentials ? savedSecretOperationContext : undefined);
         if (definition && requester?.prepareSettings) await requester.prepareSettings(request.signal);
         const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
@@ -3815,6 +3823,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     serverId: accountServerId,
                     serverIdentityId: sessionCredentialsHomeServerIdentityId,
+                    ...tokenRootSigning,
+                    ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation,
                         isCredentialCurrent: () => accountOperation.isCurrent(request.signal) } : {}),
                     ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
@@ -3830,6 +3840,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     sessionId: '',
                     ...resolveSessionMetadataCryptoFromCredentials(accountCredentials),
                     serverId: accountServerId,
+                    ...(tokenRootAdmitted && sessionCredentialsHomeServerIdentityId ? { serverIdentityId: sessionCredentialsHomeServerIdentityId } : {}),
+                    ...tokenRootSigning,
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation } : {}),
                 }),
