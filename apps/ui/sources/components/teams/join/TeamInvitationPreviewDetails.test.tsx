@@ -17,7 +17,7 @@ describe('TeamInvitationPreviewDetails', () => {
         const rendered = await renderScreen(<TeamInvitationPreviewDetails state={{ kind: 'unavailable', reason }} />);
         expect(rendered.findByTestId('team-join-preview-unavailable')).not.toBeNull();
         expect(rendered.getTextContent()).toContain(expected.title);
-        expect(rendered.getTextContent()).toContain(t('teams.join.askForNew'));
+        expect(rendered.getTextContent()).toContain(expected.body);
     });
     it('keeps unknown bearers generic and names the Home repair for disabled Teams', async () => {
         const rendered = await renderScreen(<TeamInvitationPreviewDetails state={{ kind: 'unavailable' }} />);
