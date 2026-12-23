@@ -5,6 +5,7 @@ import type { SessionLeavingRule } from '@/sync/api/session/apiSessionLeaving';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import {
+    leavingSessionPolicyKey,
     readLeavingSessionPolicy,
     retainLeavingSessions,
     useLeavingSessionsValue,
@@ -86,13 +87,14 @@ export function projectLeavingSessionsView(
 }
 
 function useLeavingSessionsViewValue(enabled: boolean): LeavingSessionsView | null {
-    const policy = readLeavingSessionPolicy(useServerFeaturesRuntimeSnapshot({ enabled }));
-    const startsAt = policy?.startsAt;
-    const noticeDays = policy?.noticeDays;
+    const snapshot = useServerFeaturesRuntimeSnapshot({ enabled });
+    const policy = readLeavingSessionPolicy(snapshot);
+    const policyKey = leavingSessionPolicyKey(policy);
+    const observed = enabled && snapshot.status === "ready";
     const mayRead = enabled && policy !== null;
     const gate = useBooleanSignal(mayRead);
     const entry = useLeavingSessionsValue(selectEntry, gate);
-    React.useEffect(() => (mayRead ? retainLeavingSessions() : undefined), [mayRead, entry.serverId, startsAt, noticeDays]);
+    React.useEffect(() => (observed ? retainLeavingSessions(policyKey) : undefined), [observed, entry.serverId, policyKey]);
     const data = mayRead && (entry.status === 'ready' || entry.status === 'loading') ? entry.data : null;
     const sessions = data?.sessions ?? EMPTY_SESSIONS;
     const serverId = entry.serverId;

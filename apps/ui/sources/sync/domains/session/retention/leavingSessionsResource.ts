@@ -21,8 +21,8 @@ import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime
  * The session list's shared loader for the first page of `GET /v2/sessions/leaving`.
  *
  * The Session list and Account Storage share the first page. A consumer reads on first demand
- * and on a foreground transition. Between foreground transitions a reopen can use the settled
- * page. Without demand, a foreground transition retires the page without reading again.
+ * and on a foreground transition. A warm reopen reuses the settled page for the same
+ * observed retention policy. Without demand, a foreground transition retires the page without reading again.
  * The Keep stack reads the complete batch separately. A pin made after the read does not
  * re-read: consumers drop pinned sessions locally (see `useLeavingSessionsView`), so a Keep is one
  * pin write and nothing else. A session crossing into the window is seen at the next foreground.
@@ -35,6 +35,15 @@ export function readLeavingSessionPolicy(snapshot: ServerFeaturesRuntimeSnapshot
     if (!policy?.enabled || policy.sessions.mode === 'keep_forever'
         || policy.startsAt === undefined || policy.noticeDays === undefined) return null;
     return { startsAt: policy.startsAt, noticeDays: policy.noticeDays, sessions: policy.sessions };
+}
+
+export function leavingSessionPolicyKey(policy: ReturnType<typeof readLeavingSessionPolicy>): string | null {
+    return policy && JSON.stringify([policy.startsAt, policy.noticeDays, policy.sessions]);
+}
+
+function cachedPolicyKey(serverId: string): string | null | undefined {
+    const snapshot = getCachedServerFeaturesSnapshot({ serverId });
+    return snapshot?.status === "ready" ? leavingSessionPolicyKey(readLeavingSessionPolicy(snapshot)) : undefined;
 }
 
 export type LeavingSession = Readonly<SessionLeavingRow>;
@@ -58,9 +67,10 @@ export type LeavingSessionsEntry = Readonly<{
     data: LeavingSessionsData | null;
 }>;
 
-const entries = new Map<string, LeavingSessionsEntry>();
+type CachedEntry = LeavingSessionsEntry & Readonly<{ policyKey: string }>;
+const entries = new Map<string, CachedEntry>();
 const demand = new Map<string, number>();
-const inFlight = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+const inFlight = new Map<string, { controller: AbortController; promise: Promise<void>; policyKey: string }>();
 const listeners = new Set<() => void>();
 let stopForegroundListener: (() => void) | null = null;
 let wasRuntimeActive = true;
@@ -81,9 +91,9 @@ function idleEntry(serverId: string): LeavingSessionsEntry {
     return entry;
 }
 
-function publish(serverId: string, next: LeavingSessionsEntry): void {
+function publish(serverId: string, next: CachedEntry): void {
     const previous = entries.get(serverId);
-    if (previous && previous.status === next.status && previous.data === next.data) return;
+    if (previous && previous.status === next.status && previous.data === next.data && previous.policyKey === next.policyKey) return;
     entries.set(serverId, next);
     for (const listener of listeners) listener();
 }
@@ -114,13 +124,20 @@ function sameData(left: LeavingSessionsData | null, right: LeavingSessionsData):
     ));
 }
 
-function load(serverId: string): Promise<void> {
+function load(serverId: string, policyKey = cachedPolicyKey(serverId)): Promise<void> {
+    if (policyKey === undefined) return Promise.resolve();
     const running = inFlight.get(serverId);
-    if (running) return running.promise;
-    const policy = readLeavingSessionPolicy(getCachedServerFeaturesSnapshot({ serverId }));
-    if (!policy) return Promise.resolve();
+    if (running && running.policyKey === policyKey) return running.promise;
+    if (running) {
+        inFlight.delete(serverId);
+        running.controller.abort();
+    }
+    if (policyKey === null) {
+        if (entries.has(serverId)) retireEntries(id => id === serverId);
+        return Promise.resolve();
+    }
     const current = entries.get(serverId) ?? idleEntry(serverId);
-    if (current.data === null && current.status !== 'loading') publish(serverId, { ...current, status: 'loading' });
+    if (current.data === null && current.status !== 'loading') publish(serverId, { ...current, policyKey, status: 'loading' });
     const controller = new AbortController();
     const account = captureActiveServerAccountScopeCurrentness();
     const retirement = account.onRetire(() => controller.abort());
@@ -131,23 +148,23 @@ function load(serverId: string): Promise<void> {
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? idleEntry(serverId);
             if (result.kind === 'off') {
-                publish(serverId, { serverId, status: 'off', data: null });
+                publish(serverId, { serverId, policyKey, status: 'off', data: null });
                 return;
             }
             const next = toData(result.page);
-            publish(serverId, { serverId, status: 'ready', data: sameData(previous.data, next) ? previous.data : next });
+            publish(serverId, { serverId, policyKey, status: 'ready', data: sameData(previous.data, next) ? previous.data : next });
         } catch {
             if (!isCurrent()) return;
             const previous = entries.get(serverId) ?? idleEntry(serverId);
             // Retain the successful snapshot for comparison on Retry.
-            publish(serverId, { ...previous, status: 'error' });
+            publish(serverId, { ...previous, policyKey, status: 'error' });
             log.log('[retention] leaving sessions read failed');
         } finally {
             retirement.dispose();
             if (inFlight.get(serverId)?.controller === controller) inFlight.delete(serverId);
         }
     })();
-    inFlight.set(serverId, { controller, promise });
+    inFlight.set(serverId, { controller, promise, policyKey });
     return promise;
 }
 
@@ -170,16 +187,22 @@ function stopForegroundListenerIfUnused(): void {
 }
 
 /** Registers one mounted consumer and returns its release. */
-export function retainLeavingSessions(): () => void {
+export function retainLeavingSessions(policyKey = cachedPolicyKey(activeServerId())): () => void {
     const serverId = activeServerId();
+    if (policyKey == null) {
+        if (policyKey === null) void load(serverId, null);
+        return () => {};
+    }
     const count = demand.get(serverId) ?? 0;
     demand.set(serverId, count + 1);
     if (!stopForegroundListener) {
         wasRuntimeActive = isRuntimeActive();
         stopForegroundListener = subscribeToRuntimeActiveChange(handleRuntimeActiveChange);
     }
-    const status = entries.get(serverId)?.status;
-    if (count === 0 && status !== 'ready' && status !== 'off') void load(serverId);
+    const entry = entries.get(serverId);
+    const observedPolicy = inFlight.get(serverId)?.policyKey ?? entry?.policyKey ?? null;
+    const settled = entry?.status === 'ready' || entry?.status === 'off';
+    if (observedPolicy !== policyKey || (count === 0 && !settled)) void load(serverId, policyKey);
     let released = false;
     return () => {
         if (released) return;

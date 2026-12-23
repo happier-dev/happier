@@ -379,6 +379,34 @@ describe('LeavingFoot', () => {
         }
     });
 
+    it.each(['ready', 'off'] as const)('refreshes a warm %s entry when reconnect publishes a new policy', async initial => {
+        if (initial === 'off') leavingResponse = () => new Response(null, { status: 404 });
+        const screen = await renderScreen(<LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider>);
+        try {
+            await vi.waitFor(() => expect(getLeavingSessionsEntry().status).toBe(initial));
+            expect(reads.leaving).toBe(1);
+
+            // Only the inactivity window changes. This is still the same Home and foreground.
+            featuresPayload = retentionFeatures(NOW - DAY_MS, 30);
+            leavingResponse = () => Response.json({
+                ...leavingPage([leavingRow('updated', 4)]), rule: { ...RULE, retentionDays: 30 },
+            });
+            await act(async () => {
+                await getServerFeaturesSnapshot({ force: true });
+            });
+            await vi.waitFor(() => expect(getLeavingSessionsEntry().data?.rule.retentionDays).toBe(30));
+            expect(screen.findByTestId('leaving-foot')).not.toBeNull();
+            expect(reads.leaving).toBe(2);
+
+            await act(async () => {
+                await getServerFeaturesSnapshot({ force: true });
+            });
+            expect(reads.leaving).toBe(2);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('never requests Leaving for a Home without a retention policy, including on foreground', async () => {
         const previousPlatform = Platform.OS;
         const documentBoundary = Object.assign(new EventTarget(), { visibilityState: 'visible' });
