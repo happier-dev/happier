@@ -65,6 +65,7 @@ export type ProcessesMeterNote =
     }>;
 
 export type ProcessesController = Readonly<{
+  presentedSessionId?: string;
   /** The tab cannot act (offline, stale, a recipient): menus say why instead. */
   unavailableReason: string | null;
   leaving: ReadonlySet<string>;
@@ -101,6 +102,8 @@ type ControllerInput = Readonly<{
   machineName: string;
   answer: MachineProcessesAnswerV1 | null;
   titles: ReadonlyMap<string, string>;
+  /** The Session this list belongs to: its rows don't offer to open it. */
+  presentedSessionId?: string;
   /** The rows are named by their list identity; a confirmation names the same process the same way. */
   listIdentity?: boolean;
   binding: ServerCredentialAccountScopeBinding | null | undefined;
@@ -846,6 +849,7 @@ export function useProcessesController(
 
   return React.useMemo(
     () => ({
+      presentedSessionId: input.presentedSessionId,
       unavailableReason: input.unavailableReason,
       leaving,
       hidden,
@@ -868,6 +872,7 @@ export function useProcessesController(
       titleOf,
       copy,
       hidden,
+      input.presentedSessionId,
       input.unavailableReason,
       killProcess,
       killTree,

@@ -113,7 +113,7 @@ function buildMenu(
               title: t('machineProcesses.menu.copyName'),
               run: () => controller.copy(describeProcessTitle(item.row)),
             },
-        ...(proven && session
+        ...(proven && session && session !== controller.presentedSessionId
           ? [
               {
                 id: 'open',

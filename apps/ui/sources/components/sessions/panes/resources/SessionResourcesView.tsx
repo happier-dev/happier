@@ -222,6 +222,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   React.useEffect(() => { if (settlesCpu) setCpuSettled(true); }, [settlesCpu]);
   const focusAfter = React.useCallback((key: string) => setFocusRequest({ key }), []);
   const controller = useProcessesController({ machineId, serverId, machineName, answer, titles, listIdentity: true, focusAfter,
+    presentedSessionId: sessionId,
     binding: props.binding,
     unavailableReason: live && props.active && connection === 'live' ? null
       : connection === 'offline' ? t('machineProcesses.states.offlineTitle', { machine: machineName })

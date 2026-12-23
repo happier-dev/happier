@@ -112,6 +112,9 @@ it.each(['inline detail', 'pushed page'] as const)('returns from Resources Proce
   });
   try {
     await measureMountedCollections(screen, { width: 390, height: 844 });
+    // The person is already in this Session, so its rows don't offer to open it.
+    const menu = screen.root.findAll(node => node.props.testID === `machine-processes-menu-p:${row.rowId}` && Array.isArray(node.props.items))[0];
+    expect(menu?.props.items.map((entry: { id: string }) => entry.id)).toEqual(['details', 'copy', 'kill']);
     await screen.pressByTestIdAsync(rowId);
     expect(screen.findHostByTestId(`machine-processes-detail-${row.ref}`)).not.toBeNull();
     focused.length = 0;
