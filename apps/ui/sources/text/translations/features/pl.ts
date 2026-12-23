@@ -19579,6 +19579,7 @@ const polish: TeamsTranslationRoot = {
             freeLimit: "Ten zespół potrzebuje płatnych miejsc, aby dodać więcej osób.",
             joinCapacity: "Ten zespół jest pełny",
             joinRetry: "Poproś właściciela zespołu o zwolnienie miejsca, a potem spróbuj ponownie użyć tego zaproszenia.",
+            joinPending: "Właściciel zespołu musi zatwierdzić Twoje miejsce. Potem dołączysz automatycznie.",
         },
         billing: {
             title: 'Miejsca',

@@ -1377,6 +1377,27 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.getTextContent()).toContain(t('teams.join.personalHomeNotice'));
     });
 
+    it.each([
+        { outcome: 'seat_pending', teamId: 'team-1', requestId: 'request-1' },
+        { outcome: 'seat_request_conflict' },
+    ] as const)('says the join waits for a seat and offers no second Join ($outcome)', async (answer) => {
+        entryScope = 'invitation';
+        acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse(answer) });
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'B'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-ready');
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        expect(screen.findByTestId(`team-auth-entry-admission-${answer.outcome}`)).toBeTruthy();
+        expect(screen.findByTestId('team-auth-entry-join')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle'));
+    });
+
     it('keeps invitation terminal outcomes distinct and never admits through another Home scope', async () => {
         entryScope = 'invitation';
         acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'revoked' }) });

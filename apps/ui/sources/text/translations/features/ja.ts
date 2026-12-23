@@ -19487,6 +19487,7 @@ const japanese: TeamsTranslationRoot = {
             freeLimit: "これ以上メンバーを追加するには、このチームに有料シートが必要です。",
             joinCapacity: "このチームは満員です",
             joinRetry: "チームのオーナーに空きを作ってもらってから、もう一度この招待をお試しください。",
+            joinPending: "チームのオーナーがシートを承認すると、自動的に参加します。",
         },
         billing: {
             title: 'シート',

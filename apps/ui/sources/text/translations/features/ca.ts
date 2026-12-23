@@ -19564,6 +19564,7 @@ const catalan: TeamsTranslationRoot = {
             freeLimit: "Aquest equip necessita places de pagament per afegir més persones.",
             joinCapacity: "Aquest equip és ple",
             joinRetry: "Demana a un propietari de l’equip que faci lloc i torna a provar aquesta invitació.",
+            joinPending: "Un propietari de l’equip ha d’aprovar la teva plaça. Després t’hi uniràs automàticament.",
         },
         billing: {
             title: 'Places',

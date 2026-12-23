@@ -15,6 +15,7 @@ export const english = {
             freeLimit: 'This Team needs paid seats to add more people.',
             joinCapacity: 'This Team is full',
             joinRetry: 'Ask a Team owner to make room, then try this invitation again.',
+            joinPending: 'A Team owner needs to approve your seat. You join automatically once they do.',
         },
         billing: {
             title: 'Seats',

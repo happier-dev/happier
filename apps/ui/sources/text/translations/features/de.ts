@@ -19358,6 +19358,7 @@ const german: TeamsTranslationRoot = {
             freeLimit: "Dieses Team braucht bezahlte Plätze, um weitere Personen hinzuzufügen.",
             joinCapacity: "Dieses Team ist voll",
             joinRetry: "Bitte einen Team-Eigentümer, Platz zu schaffen, und versuche diese Einladung dann erneut.",
+            joinPending: "Ein Team-Eigentümer muss deinen Platz noch bestätigen. Danach trittst du automatisch bei.",
         },
         billing: {
             title: 'Plätze',

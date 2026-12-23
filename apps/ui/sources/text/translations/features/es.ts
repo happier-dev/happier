@@ -19486,6 +19486,7 @@ const spanish: TeamsTranslationRoot = {
             freeLimit: "Este equipo necesita plazas de pago para añadir a más personas.",
             joinCapacity: "Este equipo está completo",
             joinRetry: "Pide a un propietario del equipo que haga sitio y vuelve a intentar esta invitación.",
+            joinPending: "Un propietario del equipo debe aprobar tu plaza. Después te unirás automáticamente.",
         },
         billing: {
             title: 'Plazas',

@@ -92,6 +92,16 @@ export function resolveTeamJoinPresentation(
                 title: t('teams.join.archivedTitle'),
                 body: t('teams.join.archivedBody'),
             });
+        case 'seat_pending':
+        case 'seat_request_conflict':
+            // The request stands (now, or from an earlier invitation): the person joins without asking again.
+            return Object.freeze({
+                ...base,
+                glyph: 'clock',
+                title: t('teams.billing.requestedTitle'),
+                body: t('teams.seats.joinPending'),
+                exitToHappier: true,
+            });
         case 'team_member_limit_reached':
         case 'team_seats_required':
             return Object.freeze({

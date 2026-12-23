@@ -19447,6 +19447,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             freeLimit: "此團隊需要付費席位才能新增更多人。",
             joinCapacity: "此團隊已滿",
             joinRetry: "請團隊擁有者騰出名額，然後再次使用此邀請。",
+            joinPending: "團隊擁有者批准席位後，你會自動加入。",
         },
         billing: {
             title: '席位',
