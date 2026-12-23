@@ -1,4 +1,4 @@
-import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema } from '../../../reviews/reviewRoundActionsV1.js';
+import { ReviewPrepareRoundInputV1Schema, ReviewNewRoundInputV1Schema, type ReviewPrepareRoundInputV1 } from '../../../reviews/reviewRoundActionsV1.js';
 import { prepareReviewRoundV1, prepareReviewHumanRoundV1, projectPreparedReviewComparisonV1 } from '../../../reviews/prepareReviewRoundV1.js';
 import { ScmComparisonCaptureActionOutputSchema, type ScmComparisonCaptureActionInput, type ScmComparisonCaptureInput } from '../../../scm/diffSummary.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
@@ -10,6 +10,8 @@ import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import type { ReviewRoundComparisonCaptureV1 } from '../../../reviews/reviewArtifactV1.js';
 import { SessionStatusResultSchema, type SessionStatusResult } from '../../../sessions/control/contract.js';
+import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automations/automationStoredContentEnvelopeV1.js';
+import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { JsonObject } from '../../../json/strictJsonValue.js';
@@ -134,6 +136,32 @@ async function captureReviewRange(inv: Pick<RoundActionInvocation, 'executeHostC
   return { comparison: projectPreparedReviewComparisonV1(captured), scopeInventory: { ...comparison.inventory, files } };
 }
 
+/**
+ * Reviewers receive the changed lines with the round: an Agent without a shell has no other way to
+ * see them. The capture is already stored, so this is one read for all files. Whatever doesn't fit a
+ * reviewer's input stays deferred, and a failed read leaves the index as it was.
+ */
+async function includeReviewChanges(inv: RoundActionInvocation, comparison: ScmComparison, selectedPaths: readonly string[],
+  input: ReviewPrepareRoundInputV1): Promise<ScmComparison> {
+  const sessionId = input.comparisonCapture?.sessionId ?? input.reviewInput.sessionId;
+  const response = await inv.executeHostChild('scm.diffSummary.capture', { cwd: comparison.repository.rootPath,
+    source: comparison.source, comparisonId: comparison.id, ...(sessionId ? { sessionId } : {}) }, inv.ctx);
+  const captured = response.ok ? ScmComparisonCaptureActionOutputSchema.safeParse(response.result) : null;
+  if (!captured?.success || !captured.data.success || 'observation' in captured.data
+    || captured.data.comparison.id !== comparison.id) return comparison;
+  const selected = new Set(selectedPaths);
+  const evidence = new Map(captured.data.comparison.inventory.files.map(file => [file.path, file.evidence]));
+  let remaining = MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES;
+  return { ...comparison, inventory: { ...comparison.inventory, files: comparison.inventory.files.map(file => {
+    const change = evidence.get(file.path);
+    if (!change?.unifiedDiff || (selected.size > 0 && !selected.has(file.path))) return file;
+    const bytes = utf8ByteLength(change.unifiedDiff);
+    if (bytes > remaining) return file;
+    remaining -= bytes;
+    return { ...file, evidence: change };
+  }) } };
+}
+
 async function readRoundHistory(inv: RoundActionInvocation, input: ScmLogListRequest,
   context = inv.ctx): Promise<ScmLogListResponse> {
   const response = await inv.executeHostChild('scm.log.list', input, context);
@@ -151,7 +179,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
         resolveSessionIdFromInput(input.reviewInput, inv.ctx), inv.actionId, inv.executeHostChild)
       : undefined;
     const historyContext = comparisonTarget ? { ...inv.ctx, externalActionTarget: comparisonTarget } : inv.ctx;
-    return { ok: true, result: await prepareReviewRoundV1(input, {
+    const prepared = await prepareReviewRoundV1(input, {
       reviewRecords: records, cwd: inv.ctx.agentStartContext?.baseline.directory,
       workflowRunId: inv.ctx.actionCaller?.kind === 'workflowRun' ? inv.ctx.actionCaller.runId : undefined,
       comparisonTarget,
@@ -160,7 +188,9 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
       captureRange: request => captureReviewRange(inv, request, inv.ctx),
       readPullRequestHead: request => readReviewPullRequestHead(inv, request, inv.ctx),
       readHistory: request => readRoundHistory(inv, request, historyContext),
-    }) };
+    });
+    return { ok: true, result: prepared.comparison ? { ...prepared, comparison: await includeReviewChanges(inv, prepared.comparison,
+      prepared.scmReviewScope?.selectedPaths ?? [], input) } : prepared };
   }
   if (inv.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
     const input = ReviewNewRoundInputV1Schema.parse(inv.data);

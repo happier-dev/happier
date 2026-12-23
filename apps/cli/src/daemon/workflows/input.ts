@@ -13,6 +13,7 @@ import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/wo
 import type { DiscussionPromptAuthorV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
@@ -221,7 +222,7 @@ export async function resolveWorkflowActionFieldBinding(
     const values = new Map<number, WorkflowJsonValue | undefined>();
     for (const entry of entries) {
       if (!entry.ok) throw entry.error;
-      if (entry.value !== undefined) values.set(entry.index, entry.value);
+      if (entry.value !== undefined) values.set(entry.index, describePreparedReviewForPrompt(entry.value) ?? entry.value);
     }
     const rendered = renderWorkflowActionTextV1(binding.document, textEncoding, index => values.get(index));
     if (!rendered.ok) throw new WorkflowInputResolutionError('invalid_input');
@@ -552,6 +553,16 @@ export async function materializeWorkflowStepInput(params: Readonly<{
     return params.reviewContext === undefined ? authored
       : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId }, expectedContentRevision: params.reviewContext.contentRevision })} and value. Read the exact invocation first if its content revision changed. Publishing does not approve the result or continue the workflow.`;
   };
+  // The host reads the prepared round from `values`; the reviewer reads its description.
+  const preparedReviews = promptContext.flatMap(entry => {
+    const stored = entry.value;
+    const description = describePreparedReviewForPrompt(stored);
+    return description === null ? [] : [{ entry, stored }];
+  });
+  for (const { entry } of preparedReviews) entry.value = '';
+  for (const { entry, stored } of preparedReviews) {
+    entry.value = describePreparedReviewForPrompt(stored, Buffer.byteLength(render(), 'utf8'));
+  }
   let text = render();
   while (Buffer.byteLength(text, 'utf8') > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) {
     const index = resolvedInputs.findIndex((entry) => entry.reference.kind === 'session_context'
@@ -587,6 +598,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   }
   const projectionByReference = new Map<WorkflowValueReference, typeof promptContext>();
   for (const projected of promptContext) {
+    if (preparedReviews.some(({ entry }) => entry === projected)) continue;
     const bucket = projectionByReference.get(projected.reference);
     if (bucket) bucket.push(projected);
     else projectionByReference.set(projected.reference, [projected]);

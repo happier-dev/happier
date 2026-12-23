@@ -37,7 +37,7 @@ import { projectCapturedComparison } from '../comparisons/projectCapturedCompari
 import { captureScmComparison, deleteCapturedScmComparison, readCapturedScmComparison } from '../comparisons/captureScmComparison';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { ReviewProfile } from '@/agent/executionRuns/profiles/review/ReviewProfile';
-import { resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
+import { materializeWorkflowStepInput, resolveWorkflowActionFieldBinding } from '@/daemon/workflows/input';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
@@ -688,6 +688,13 @@ describe('Review captured comparison transport', () => {
         previousRoundContext: null }, { surface: 'ui' });
       expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true });
       if (!prepared.ok) throw new Error(prepared.error);
+      // The reviewer reads the pull request's changed lines, not the record that routes to them.
+      const reviewerInput = await materializeWorkflowStepInput({ document: { text: 'Review this change.', references: [], attachments: [] },
+        references: [{ kind: 'input', name: 'prepared', path: [] }],
+        runtime: { inputs: { prepared: StrictJsonValueSchema.parse(prepared.result) },
+          resolveResult: async () => { throw new Error('unused'); }, resolveWorkspace: async () => { throw new Error('unused'); } } });
+      expect(reviewerInput.text).toContain('-before\\n+after');
+      expect(reviewerInput.text).not.toContain('sourceAction');
       const comparison = ReviewPreparedRoundV1Schema.parse(prepared.result).comparison;
       expect(comparison, JSON.stringify(comparison)).toMatchObject({ endpoints: { before: mergeBase, after: source.locator.headOid },
         pullRequest: { baseOid: source.locator.baseOid }, inventory: { state: 'complete', files: [{ path: 'selected.ts' }] } });
