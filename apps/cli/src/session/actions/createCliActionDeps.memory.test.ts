@@ -626,7 +626,7 @@ describe('createCliActionDeps memory bindings', () => {
     const workspaceKey = { kind: 'workspace-ref' as const, serverId, id: 'checkout' };
     const entry = { id: 'instructions', ref: { kind: 'doc' as const, artifactId: 'instructions' }, enabled: true, placement: 'system_append' as const };
     let canManage = true;
-    const source = { id: 'shared-source', revision: 3, name: 'Shared project', createdByAccountId: 'scope-account', audience: [],
+    const source = { id: 'shared-source', revision: 3, name: 'Shared project', owner: { kind: 'account', accountId: 'scope-account' }, createdByAccountId: 'scope-account', audience: [],
       repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git', visibility: 'public' }, protocol: 'https' },
       attachments: [{ purpose: 'context', entry }] };
@@ -798,7 +798,7 @@ describe('createCliActionDeps memory bindings', () => {
     const snapshot = await deps.memoryLibrary!.readSession!({ serverId, sessionId }, { surface: 'cli' });
     expect(snapshot.metadata.machineId).toBe(machineId);
     await expect(deps.memoryLibrary!.readInheritedContext!(snapshot, { surface: 'cli' })).rejects.toMatchObject({
-      code: 'preparation_pending', reason: 'project_association_unavailable',
+      code: 'project_association_unavailable', status: 'preparation_pending', reason: 'project_association_unavailable', retryable: false,
     });
   });
 
