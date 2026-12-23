@@ -35,7 +35,6 @@ function resolveEligibilityFromOwnerMetadata(input: Readonly<{
           importBundle: async () => ({ ok: false as const, code: 'handoff_failed' as const }),
         },
         fork: null,
-        checkpoint: null,
       },
     }),
     ...input.runtimeDeps,
@@ -300,7 +299,6 @@ describe('resolveSessionHandoffEligibility', () => {
         importBundle: async () => ({ ok: false as const, code: 'handoff_failed' as const }),
       },
       fork: null,
-      checkpoint: null,
     }));
 
     await expect(
@@ -360,7 +358,6 @@ describe('resolveSessionHandoffEligibility', () => {
                 importBundle: async () => ({ ok: false as const, code: 'handoff_failed' as const }),
               },
               fork: null,
-              checkpoint: null,
             },
           }),
         },
@@ -455,7 +452,6 @@ describe('resolveSessionHandoffEligibility', () => {
                 importBundle: async () => ({ ok: false as const, code: 'handoff_failed' as const }),
               },
               fork: null,
-              checkpoint: null,
             },
           }),
         },

@@ -65,7 +65,6 @@ describe('importSessionHandoffAgentBundle', () => {
                 importBundle,
             },
             fork: null,
-            checkpoint: null,
         });
         const { importSessionHandoffAgentBundle } = await import('./import');
 
@@ -146,7 +145,6 @@ describe('importSessionHandoffAgentBundle', () => {
                 importBundle,
             },
             fork: null,
-            checkpoint: null,
         });
         const { importSessionHandoffAgentBundle } = await import('./import');
 
@@ -216,7 +214,6 @@ describe('importSessionHandoffAgentBundle', () => {
                 importBundle,
             },
             fork: null,
-            checkpoint: null,
         });
         const { importSessionHandoffAgentBundle } = await import('./import');
 
@@ -248,7 +245,6 @@ describe('importSessionHandoffAgentBundle', () => {
                 })),
             },
             fork: null,
-            checkpoint: null,
         });
         const { importSessionHandoffAgentBundle } = await import('./import');
 
@@ -280,7 +276,6 @@ describe('importSessionHandoffAgentBundle', () => {
                 }),
             },
             fork: null,
-            checkpoint: null,
         });
         const { importSessionHandoffAgentBundle } = await import('./import');
 

@@ -77,7 +77,6 @@ describe('exportSessionHandoffAgentBundle', () => {
                 importBundle: vi.fn(),
             },
             fork: null,
-            checkpoint: null,
         });
         const { exportSessionHandoffAgentBundle } = await import('./export');
 
@@ -195,7 +194,6 @@ describe('exportSessionHandoffAgentBundle', () => {
                 importBundle: vi.fn(),
             },
             fork: null,
-            checkpoint: null,
         });
         const { exportSessionHandoffAgentBundle } = await import('./export');
 
@@ -376,7 +374,6 @@ describe('exportSessionHandoffAgentBundle', () => {
                     importBundle: vi.fn(),
                 },
                 fork: null,
-                checkpoint: null,
             },
         });
         const { exportSessionHandoffAgentBundle } = await import('./export');
@@ -438,7 +435,6 @@ describe('exportSessionHandoffAgentBundle', () => {
                     importBundle: vi.fn(),
                 },
                 fork: null,
-                checkpoint: null,
             },
         });
         const { exportSessionHandoffAgentBundle } = await import('./export');

@@ -35,7 +35,6 @@ const {
         attach,
         handoff: null,
         fork: null,
-        checkpoint: null,
       };
     }
 
@@ -51,7 +50,6 @@ const {
         attach: null,
         handoff: null,
         fork: null,
-        checkpoint: null,
       };
     }
 
@@ -61,7 +59,6 @@ const {
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     };
   };
   const resolveBackendExecutionSurfaces = vi.fn(createMockBackendExecutionSurfaces);
@@ -334,7 +331,6 @@ describe('happier attach', () => {
           },
           handoff: null,
           fork: null,
-          checkpoint: null,
         }
       : createMockBackendExecutionSurfaces(backendId));
 

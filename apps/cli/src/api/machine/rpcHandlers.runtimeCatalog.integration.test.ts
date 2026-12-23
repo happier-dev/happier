@@ -151,7 +151,6 @@ function emptyExecutionSurfaces(
     attach: null,
     handoff: null,
     fork: null,
-    checkpoint: null,
     ...overrides,
   };
 }

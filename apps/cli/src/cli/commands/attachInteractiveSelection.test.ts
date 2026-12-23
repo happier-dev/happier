@@ -93,7 +93,6 @@ describe('formatAttachIneligibilityFooter', () => {
       },
       handoff: null,
       fork: null,
-      checkpoint: null,
     });
 
     const model = await buildAttachSelectionModel({

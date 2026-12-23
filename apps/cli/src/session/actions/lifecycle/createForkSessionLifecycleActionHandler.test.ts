@@ -147,7 +147,6 @@ function createBridge(params: Readonly<{
       attach: null,
       handoff: null,
       fork: params.forkSurface ?? null,
-      checkpoint: null,
     })),
   } as unknown as ReturnType<typeof getSessionHostBridge>;
 }

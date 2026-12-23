@@ -104,7 +104,7 @@ In unreleased 0.3 development, Codex App Server 0.143.0 or newer, OpenCode Serve
 ## Codex app-server behavior
 
 - **Native session-level fork**: Codex app-server supports the session action that forks from the latest committed conversation state.
-- **Rollback to point**: Codex app-server supports rolling back the active conversation suffix before any committed user message. Happier restores that user message into the composer draft so you can edit and resend it, and marks rolled-back messages as historical in the transcript instead of deleting them from view.
+- **Rollback to point**: Codex app-server supports rolling back the active conversation suffix before any committed user message. Happier restores that user message into the composer draft so you can edit and resend it, and hides the rolled-back messages from the transcript.
 - **Legacy Codex flavors**: older session metadata may still say `openai` or `gpt`; Happier now treats those as Codex for fork/rollback UI support.
 
 ## OpenCode specifics

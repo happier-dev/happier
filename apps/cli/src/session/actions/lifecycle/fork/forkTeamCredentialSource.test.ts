@@ -113,7 +113,6 @@ async function forkByReplay(acceptedTeamCredentialBinding: unknown, primaryTeamI
       attach: null,
       handoff: null,
       fork: null,
-      checkpoint: null,
     }),
     handlers: { spawnSession, stopSession: async () => false },
   });

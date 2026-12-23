@@ -89,7 +89,6 @@ describe('buildAttachSelectionModelFromSessions performance cost contracts (W15)
           attach: null,
           handoff: null,
           fork: null,
-          checkpoint: null,
         }),
       });
     });
@@ -174,7 +173,6 @@ describe('buildAttachSelectionModelFromSessions performance cost contracts (W15)
           attach: null,
           handoff: null,
           fork: null,
-          checkpoint: null,
         }),
       });
     });
