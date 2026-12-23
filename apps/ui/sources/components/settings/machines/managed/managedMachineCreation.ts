@@ -157,6 +157,7 @@ export async function runManagedMachineCreation(input: Readonly<{
         });
         const details = observedOperation?.error?.details;
         return { kind: 'failed', code,
+            ...(error?.failureCause ? { failureCause: error.failureCause } : {}),
             ...(details && 'kind' in details && details.kind === 'managedAgentStart' ? { agentStartFailure: details } : {}),
         };
     };

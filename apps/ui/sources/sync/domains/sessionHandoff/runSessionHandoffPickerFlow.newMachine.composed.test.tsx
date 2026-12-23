@@ -134,6 +134,12 @@ describe('handoff to a new machine that could not be created', () => {
       error: {
         errorCode: 'controller_unavailable',
         error: 'controller_unavailable',
+        failureCause: {
+          phase: 'machines.managed.acquire',
+          errorClass: 'Error',
+          errorCode: 'controller_unavailable',
+          httpStatus: null,
+        },
       },
     };
     const settings = ActionsSettingsV1Schema.parse({
@@ -279,6 +285,8 @@ describe('handoff to a new machine that could not be created', () => {
     expect(
       screen.findByTestId('session-handoff-progress-retry'),
     ).not.toBeNull();
+    await screen.pressByTestIdAsync('session-handoff-progress-details-toggle');
+    expect(screen.getTextContent()).toContain('machines.managed.acquire');
     if (bound) {
       await screen.pressByTestIdAsync('session-handoff-progress-retry');
       try {

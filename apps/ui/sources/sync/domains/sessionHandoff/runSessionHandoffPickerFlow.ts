@@ -196,7 +196,9 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
                 if (acquired.kind === 'enrolled') attempt.machineId = acquired.machine.enrolledMachineId;
                 else {
                     const errorCode = acquired.kind === 'failed' ? acquired.code : 'target_unavailable';
-                    result = { ok: false, error: errorCode, errorCode };
+                    result = { ok: false, error: errorCode, errorCode,
+                        ...(acquired.kind === 'failed' && acquired.failureCause ? { failureCause: acquired.failureCause } : {}),
+                    };
                     if (!progressDismissed && isPickerOpen()) ensureProgress().showRequestFailure(result);
                     return result;
                 }
