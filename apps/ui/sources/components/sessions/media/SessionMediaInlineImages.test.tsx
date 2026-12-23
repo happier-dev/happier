@@ -144,6 +144,8 @@ describe('SessionMediaInlineImages', () => {
                 const player = await renderScreen(<InjectedAuthProvider credentials={null}>
                     <Stage {...config!.props} onClose={() => {}} />
                 </InjectedAuthProvider>);
+                // The stage's code loads when it first opens.
+                await vi.waitFor(() => expect(player.findByTestId('media-stage-close')).not.toBeNull());
                 expect(player.getTextContent().includes(privacyLabel)).toBe(outcomeReason === 'policy_revoked');
                 await player.unmount();
             } finally { setReducedMotionPreferenceOverride(null); }
