@@ -2285,8 +2285,13 @@ export function createAccountArtifactStore(params: Readonly<{
       return listHeaderPage(options, readAccountMode, authorizationHeaders);
     },
     create: (input: Parameters<typeof create>[0]) => create(input),
-    /** The mode `create` seals a new Artifact with, for a caller that must refuse before costly work. */
-    readCreateMode: readAccountMode,
+    /** The mode `create` seals a new Artifact with, for a caller that must refuse before costly work. An encrypted
+     * Account whose key cannot seal gets the same refusal `create` would give after that work. */
+    readCreateMode: async (options?: Parameters<typeof readAccountMode>[0]) => {
+      const mode = await readAccountMode(options);
+      if (mode === 'e2ee') await readOwnerSealRecipient(options?.signal, options?.authorizationHeaders);
+      return mode;
+    },
     linkWorkflowRun: async (input: ReviewWorkflowLinkV1) => {
       input.signal?.throwIfAborted();
       const { path, body } = bindReviewWorkflowLinkArtifactMutationV1(input);
