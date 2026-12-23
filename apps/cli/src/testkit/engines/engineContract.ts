@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { removeTempDir } from '@/testkit/fs/tempDir';
 import { canSteer, openSession, startRun, withFailingClose, type BusyChoice, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { VendorRecording } from './recordings/fill';
@@ -18,10 +19,10 @@ beforeEach(() => {
   for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, join(home, 't'));
   reloadConfiguration();
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   reloadConfiguration();
-  rmSync(home, { recursive: true, force: true });
+  await removeTempDir(home);
 });
 
 const COMPLETED = { status: 'completed', reason: '' };
