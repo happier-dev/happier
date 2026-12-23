@@ -48,7 +48,7 @@ type RuntimeMessageDeltaBridge = Readonly<{
   flushAll: (args: Readonly<{
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
-    selectStream?: (stream: Pick<RuntimeMessageStreamArgs, 'foregroundTurnId' | 'messageId' | 'sidechainId'>) => boolean;
+    selectStream?: (stream: Pick<RuntimeMessageStreamArgs, 'streamKey' | 'foregroundTurnId' | 'messageId' | 'sidechainId'>) => boolean;
   }>) => Promise<readonly StreamedTranscriptFlushSummary[]>;
   hasStream: (streamKey: string) => boolean;
 }>;
@@ -1096,6 +1096,18 @@ async function projectRuntimeTranscriptEventContent(
       return result;
     }
     if (!provider) throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', event.kind);
+    if (event.role === 'assistant' && !params.historicalSource && !event.peer && params.runtimeMessageDeltaBridge
+      && isForegroundTurnRuntimeTranscriptEvent(event)) {
+      // Unnamed reasoning streamed before this reply may not be stored yet. Close its row first, as a
+      // tool call does, so the transcript keeps the order in which the Agent produced them.
+      const reasoningStreamKey = buildRuntimeMessageStreamArgs(event, 'reasoning', null).streamKey;
+      if (params.runtimeMessageDeltaBridge.hasStream(reasoningStreamKey)) {
+        await params.runtimeMessageDeltaBridge.flushAll({
+          reason: 'tool-call-boundary',
+          selectStream: (stream) => stream.streamKey === reasoningStreamKey,
+        });
+      }
+    }
     // Peer-delivered text is a whole message from another agent, never a stream segment of this Agent's reply.
     if (!params.historicalSource && params.runtimeMessageDeltaBridge && !event.peer) {
       assertRequiredTranscriptAdmission(params.admission, event.kind);

@@ -732,6 +732,31 @@ describe('projectRuntimeTranscriptEvent', () => {
     bridge.clear();
   });
 
+  it('stores short live thinking before the reply that follows it as one whole message', async () => {
+    const stored = new Map<string, CommittedAgentMessageBody>();
+    // Live snapshots delay the first stored checkpoint, so a reply that arrives whole can overtake short thinking.
+    const session = { sessionId: 'session-1',
+      sendAgentMessageEphemeral: async () => ({ accepted: true as const, epoch: 0 }),
+      enqueueAgentMessageCommitted: async (_provider: unknown, body: CommittedAgentMessageBody, opts: { localId: string }) => {
+        stored.set(opts.localId, body);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'opencode', createSessionForStream: () => session });
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'opencode',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, turnId: 'turn-1', ...event }) });
+    await project({ kind: 'message-delta', channel: 'reasoning', text: 'A very simple ' });
+    await project({ kind: 'message-delta', channel: 'reasoning', text: 'task.' });
+    await project({ kind: 'transcript-message-committed', role: 'assistant', messageId: 'opencode:ses:msg', text: 'pong' });
+    await project({ kind: 'turn-complete' });
+    expect([...stored.values()]).toEqual([
+      { type: 'thinking', text: 'A very simple task.' },
+      { type: 'message', message: 'pong' },
+    ]);
+    bridge.clear();
+  });
+
   it('commits peer-delivered agent text with its sender beside the message, outside any stream segment', async () => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
