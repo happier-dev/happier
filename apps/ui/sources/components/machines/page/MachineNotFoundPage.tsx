@@ -5,6 +5,7 @@ import { Stack, useRouter } from '@/components/appShell/workspace/destinationRou
 import { RouteFallbackBackButton } from '@/components/navigation/root/sessionsFallbackBack';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { machinesIndexHref } from './machinePageHref';
 import { useMachinesDoor } from './machinesDoor';
@@ -17,13 +18,15 @@ import { useMachinesDoor } from './machinesDoor';
 export function MachineNotFoundPage() {
     const door = useMachinesDoor();
     const router = useRouter();
-    const hostedInCollection = useHappierCollectionLayout() !== null;
-    const screenOptions = React.useMemo<React.ComponentProps<typeof Stack.Screen>['options']>(() => ({ headerShown: !hostedInCollection, headerTitle: '',
+    // Beside a Machines list the collection's chrome leads back; a phone shows only this page.
+    const phone = useDeviceType() === 'phone';
+    const hostedBesideList = useHappierCollectionLayout() !== null && !phone;
+    const screenOptions = React.useMemo<React.ComponentProps<typeof Stack.Screen>['options']>(() => ({ headerShown: !hostedBesideList, headerTitle: '',
         headerBackTitle: t('machine.back'),
         // Opened from a link there is no page behind this one, and the header draws no arrow of its own.
         headerLeft: ({ tintColor }) => <RouteFallbackBackButton testID="machine-page-back"
             fallbackHref={machinesIndexHref(door) as never} tintColor={tintColor} />,
-    }), [door, hostedInCollection]);
+    }), [door, hostedBesideList]);
     return (
         <>
             <Stack.Screen options={screenOptions} />
