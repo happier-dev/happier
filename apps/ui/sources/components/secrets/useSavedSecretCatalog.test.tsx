@@ -5,7 +5,7 @@ import { SavedSecretResourceMaterialV1Schema } from '@happier-dev/protocol/accou
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
-import { createDeferred, createRenderCommitCounter, renderHook, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { createDeferred, createRenderCommitCounter, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -66,6 +66,50 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('resource_changed');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain('dispatch');
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
+    });
+
+    it.each([
+        { refusal: 'in use', mode: 'plain', status: 400, error: 'resource_in_use' },
+        { refusal: 'in use', mode: 'e2ee', status: 400, error: 'resource_in_use' },
+        { refusal: 'forbidden', mode: 'plain', status: 403, error: 'forbidden' },
+    ] as const)('says why the secret picker could not delete and keeps the secret ($refusal, $mode)', async ({ refusal, mode, status, error }) => {
+        const settings = settingsParse({ secrets: [],
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.delete': ['ui'] } }),
+        });
+        home = await createSecretSettingsTestHarness({ mode, settings, ...(refusal === 'in use' ? { rawSettings: { ...settings,
+            providerSettingsV1: { secretBindingsByConnectionId: { work: { account: { apiKey: 'happier:shared-secret:v1:resource-a' } } } },
+        } } : {}), handleRequest: async path => path === '/v1/account/saved-secrets/resources/delete'
+            ? Response.json({ error }, { status }) : null });
+        const { entry } = await home.addOwnerResource(mode);
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { SecretsList } = await import('./SecretsList');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const onSelectId = vi.fn();
+        function Picker() {
+            const catalog = useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope });
+            return React.createElement(SecretsList, { secrets: catalog.personalSecrets, selectedId: entry.ref, onSelectId, allowEdit: true,
+                onDeletePersonal: catalog.personalMutations.delete });
+        }
+        const screen = await renderScreen(React.createElement(Picker));
+        const row = `saved-secret:${entry.ref}`;
+        await vi.waitFor(() => expect(screen.findByTestId(`${row}:delete`)).toBeTruthy());
+        vi.mocked(Modal.alert).mockClear();
+
+        await screen.pressByTestIdAsync(`${row}:delete`);
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledTimes(1));
+        const [title, body] = vi.mocked(Modal.alert).mock.calls[0]!;
+        if (refusal === 'in use') {
+            expect(title).toBe(t('secrets.catalog.inUseTitle'));
+            expect(body).not.toBe(t('secrets.catalog.inUseBody', { places: '' }));
+        } else {
+            const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            expect(body).toBe(resolveActionExecutionErrorMessage({ code: 'forbidden' }, t('secrets.catalog.operationFailed')));
+        }
+        expect(screen.findByTestId(`${row}:delete`)).toBeTruthy();
+        expect(onSelectId).not.toHaveBeenCalled();
     });
 
     it('keeps the private creation Home cause when rejecting the promise consumed by editors', async () => {

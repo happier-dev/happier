@@ -11,6 +11,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
@@ -80,6 +81,14 @@ const HOME_DOMAIN_FAILURE_KINDS = [
     'unknown',
 ] as const satisfies readonly HomeDomainFailure['kind'][];
 
+/** The value-free bindings a refused Saved Secret delete names, in either spelling of that refusal. */
+export function readSavedSecretInUseReferences(code: string | null | undefined, details: unknown): readonly AccountSettingsSavedSecretReference[] | null {
+    if ((code !== 'resource_in_use' && code !== 'in_use') || typeof details !== 'object' || details === null
+        || !('references' in details) || !Array.isArray(details.references)) return null;
+    const references = details.references.map(reference => AccountSettingsSavedSecretReferenceSchema.safeParse(reference));
+    return references.flatMap(reference => reference.success ? [reference.data] : []);
+}
+
 /**
  * Reads a Home failure back out of the shared Action envelope.
  *
@@ -136,10 +145,11 @@ export function homeDomainFailureFromActionFailure(
     const availability = code === 'target_unavailable' ? MachineAvailabilityDiagnosticV1Schema.safeParse(domainDetails) : null;
     const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
         ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
+    const inUseReferences = readSavedSecretInUseReferences(code, domainDetails);
     const details = parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
-                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : undefined;
+                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined;
     const withDetails = (value: HomeDomainFailure<string>): HomeDomainFailure<string> => Object.freeze({
         ...value,
         ...evidence,

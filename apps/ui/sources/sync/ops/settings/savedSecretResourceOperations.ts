@@ -66,7 +66,7 @@ import { prepareManagedMachinePresetSavedSecretPromotionRewritesInContext } from
 export type { SavedSecretLegacyImportResult } from '@/sync/domains/settings/savedSecretTypes';
 export { openSavedSecretDisclosureInContext, recordSavedSecretDisclosureInContext, isSavedSecretDisclosureStorageCurrentInContext } from './savedSecretDisclosure';
 export { copyUsedSavedSecretResourcesToTeam, type SavedSecretTeamCopy, type SavedSecretTeamCopyResult } from './savedSecretResourceTeamCopy';
-export { deleteSavedSecretResource, type SavedSecretResourceDeleteResult } from './savedSecretDeletion';
+export { deleteSavedSecretResource, projectSavedSecretResourceDeleteFailure, type SavedSecretResourceDeleteResult } from './savedSecretDeletion';
 
 type SavedSecretMutationOutput = Readonly<{ resourceId: string; revision: number }>;
 /** The outer plaintext Action already owns policy and live input custody. */

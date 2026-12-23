@@ -13,7 +13,7 @@ import { reviewManagedResourceRemoval } from '@/components/settings/machines/man
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { SavedSecretAutomationScopeSharing } from '@/components/secrets/SavedSecretAutomationScopeSharing';
-import { savedSecretUsedByCopy } from '@/components/secrets/savedSecretRowCopy';
+import { alertSavedSecretDeleteRefusal, alertSavedSecretOperationFailure } from '@/components/secrets/savedSecretFailureAlerts';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
 import { Modal } from '@/modal';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
@@ -29,31 +29,14 @@ import {
     projectSavedSecretResourceOperationError,
     repairCustodiedSavedSecretResourceEnvelopesBestEffort,
     type SavedSecretResourceDeleteResult,
-    type SavedSecretResourceOperationResult,
     type SavedSecretResourceUpdateResult,
 } from '@/sync/ops/settings/savedSecretResourceOperations';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
-
-function alertSavedSecretOperationFailure(reason: string,
-    failure?: Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>['failure']) {
-    const code = failure?.code ?? reason;
-    const fallback = t('secrets.catalog.operationFailed');
-    const presentation = failure?.actionFailure
-        ? presentActionExecutionFailure(failure.actionFailure, fallback, { closedCodesOnly: true })
-        : null;
-    alertActionFailure({ code, context: {
-        ...failure?.context,
-        ...Object.fromEntries(presentation?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
-    }, reason: reason === 'outcome_unknown' ? t('secrets.catalog.outcomeUnknown')
-        : presentation?.reason ?? resolveActionExecutionErrorMessage({ code }, fallback) });
-}
 
 /**
  * Settings → Secrets: owns the catalog, the shared-secret mutations and their approval continuation,
@@ -285,25 +268,6 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         await updateResource(entry, { toMode });
     }, [updateResource]);
 
-    // One presentation for the owner reference census's refusal, so the ordinary
-    // delete and the corrupt-resource repair name the same bindings.
-    const alertDeleteRefusal = React.useCallback((
-        result: Exclude<SavedSecretResourceDeleteResult, Readonly<{ ok: true }>>,
-    ) => {
-        // The warning was already presented by the deletion confirmation; cancelling keeps the record.
-        if (result.reason === 'unreadable_references') return;
-        if (result.reason === 'in_use' && result.references.length > 0) {
-            Modal.alert(t('secrets.catalog.inUseTitle'), t('secrets.catalog.inUseBody', {
-                places: result.references.map((reference) => {
-                    const { title, subtitle } = savedSecretUsedByCopy(reference);
-                    return [title, subtitle].filter(Boolean).join(' · ');
-                }).join('\n'),
-            }));
-            return;
-        }
-        alertSavedSecretOperationFailure(result.reason, result.failure);
-    }, []);
-
     const removeSharedResource = React.useCallback(async (resourceId: string, expectedRevision: number, confirmation: Readonly<{
         /** The secret's name, or null when the Home cannot read it. */
         name: string | null;
@@ -365,7 +329,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                     setSharedMutationPending(false);
                     if (!result.ok) {
                         if (result.reason === 'outcome_unknown') await catalog.reload().catch(() => {});
-                        alertDeleteRefusal(result);
+                        alertSavedSecretDeleteRefusal(result);
                     }
                 } catch (cause) {
                     handleFailure(cause);
@@ -375,7 +339,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         } catch (cause) {
             handleFailure(cause);
         }
-    }, [alertDeleteRefusal, approval, catalog, scope, scopeKey, sharedMutationPending]);
+    }, [approval, catalog, scope, scopeKey, sharedMutationPending]);
 
     const removeShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1) => {
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
