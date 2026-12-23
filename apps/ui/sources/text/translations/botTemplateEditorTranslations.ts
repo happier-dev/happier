@@ -66,7 +66,12 @@ const sourceComparisons = {
 } satisfies Record<SupportedLanguage, Record<string, string | ((params: never) => string)>>;
 
 function copy(words: readonly string[], language: SupportedLanguage) {
-    return { ...startsAs[language], ...sourceComparisons[language], personalFacts: personalFacts[language], needsCatalogUnavailable: catalogs[language][0], needsCatalogEmpty: catalogs[language][1],
+    // One shape for every language. Spreading the tables' unions would make the compiler write out every
+    // language pair, which exceeds what it can serialize (TS7056).
+    const starts: typeof startsAs.en = startsAs[language];
+    const comparisons: typeof sourceComparisons.en = sourceComparisons[language];
+    const facts: typeof personalFacts.en = personalFacts[language];
+    return { ...starts, ...comparisons, personalFacts: facts, needsCatalogUnavailable: catalogs[language][0], needsCatalogEmpty: catalogs[language][1],
         fromMemory: words[0]!, memoryDescription: words[1]!, personalFact: words[2]!,
         skillsDescription: words[3]!, keepPrivate: words[4]!, asIs: words[5]!, generalCopy: words[6]!, reviewFiles: words[7]!,
         binaryKept: words[8]!, noMemory: words[9]!, noSkills: words[10]!, needsDescription: words[11]!, noNeeds: words[12]!,
