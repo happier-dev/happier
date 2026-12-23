@@ -19,6 +19,7 @@ import { readPluginManifest } from '@/plugins/manifest/read';
 import { resolvePackagedBundledActivationPaths } from '@/plugins/runtime/bundledActivationSource';
 
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../sources/generatedBundledPluginManifests';
+import { renderBundledDeclarationAsset } from './declarationAssets';
 import {
     loadBundledPluginLocatorResult,
     loadBundledPluginLocators,
@@ -69,7 +70,7 @@ describe('bundled plugin locators', () => {
         const admissions = vi.spyOn(protocolIngestion, 'ingestPluginManifestV2');
         try {
             writeFileSync(join(root, 'package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
-            writeFileSync(join(root, 'bundled.json'), JSON.stringify(built.manifest));
+            writeFileSync(join(root, 'bundled.json'), renderBundledDeclarationAsset(JSON.stringify(built.manifest)));
             Object.defineProperty(process, 'execPath', { ...execPathDescriptor, value: join(root, 'happier') });
             const { manifest: _inline, ...metadata } = bundled;
             const result = loadBundledPluginLocatorResult([{ ...metadata, manifestRelativePath: 'bundled.json' }]);
@@ -138,8 +139,10 @@ describe('bundled plugin locators', () => {
             });
             expect(built.ok).toBe(true);
             if (!built.ok) throw new Error('Invalid build fixture');
-            const declarationJson = JSON.stringify(built.manifest);
-            writeFileSync(join(root, 'manifest.json'), declarationJson);
+            const declaration = renderBundledDeclarationAsset(JSON.stringify(built.manifest));
+            // The second line is the indexed declaration header, followed by its separator.
+            const declarationJson = declaration.split('\n')[1]?.replace(/,$/u, '');
+            writeFileSync(join(root, 'manifest.json'), declaration);
             // Native executable identity selects the physical runtime asset root.
             Object.defineProperty(process, 'execPath', { ...execPathDescriptor, value: join(root, 'happier') });
             const { manifest: _inline, ...metadata } = locator();
@@ -149,7 +152,7 @@ describe('bundled plugin locators', () => {
             expect(loadBundledPluginLocators([fileLocator])[0]?.manifest.id).toBe(metadata.pluginId);
             expect(parseObservation.mock.calls.filter(([input]) => input === declarationJson)).toHaveLength(1);
             parseObservation.mockRestore();
-            writeFileSync(join(root, 'manifest.json'), JSON.stringify({ ...built.manifest, displayName: 'Updated fixture' }));
+            writeFileSync(join(root, 'manifest.json'), renderBundledDeclarationAsset(JSON.stringify({ ...built.manifest, displayName: 'Updated fixture' })));
             expect(loadBundledPluginLocators([fileLocator])[0]?.manifest.displayName).toBe('Updated fixture');
             writeFileSync(join(root, 'manifest.json'), '{invalid');
             const healthyPluginId = 'happier.provider.healthy';
@@ -158,7 +161,7 @@ describe('bundled plugin locators', () => {
             }), { manifestAuthority: 'bundled_first_party', sourceProvenance: 'localSource' });
             expect(healthy.ok).toBe(true);
             if (!healthy.ok) throw new Error('Invalid healthy build fixture');
-            writeFileSync(join(root, 'healthy.json'), JSON.stringify(healthy.manifest));
+            writeFileSync(join(root, 'healthy.json'), renderBundledDeclarationAsset(JSON.stringify(healthy.manifest)));
             const healthyLocator = { ...fileLocator, pluginId: healthyPluginId,
                 manifestRelativePath: 'healthy.json', manifestPath: `bundled:${healthyPluginId}`,
                 sourceSpec: { ...fileLocator.sourceSpec, locator: '@happier-dev/plugins-healthy' } };

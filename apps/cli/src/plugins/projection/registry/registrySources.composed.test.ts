@@ -16,7 +16,6 @@ import { buildPluginProjectionV2 } from './projection/v2';
 import { normalizePluginUiProjection } from '../../../../../ui/sources/sync/domains/plugins/ui/projection';
 import { unionPluginUiProjections } from '../../../../../ui/sources/sync/domains/plugins/ui/projectionUnion';
 import { projectPluginRegistrySources } from '../../../../../ui/sources/registries/pluginRegistrySources';
-import { readBundledPluginManifest } from './builtIn/locators';
 
 describe('declarative registry sources', () => {
   it('composes authored sources into strict daemon and Account projections, keeps all suppliers, and retires removed sources', async () => {
@@ -26,13 +25,12 @@ describe('declarative registry sources', () => {
     } });
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-registry-source-declarations-'));
     onTestFinished(() => rm(pluginRoot, { recursive: true, force: true }));
-    const manifestRelativePath = '.happier-plugin/plugin.json';
-    const manifestPath = join(pluginRoot, manifestRelativePath);
+    const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
     await mkdir(join(pluginRoot, '.happier-plugin'));
     await writeFile(manifestPath, JSON.stringify(authored.manifest));
     // Declaration discovery must never evaluate the plugin's executable leaf.
     await writeFile(join(pluginRoot, 'daemon.mjs'), 'throw new Error("Registry source discovery must be inert");\n');
-    const manifest = normalizePluginManifestV2(readBundledPluginManifest({ manifestRelativePath }, pluginRoot));
+    const manifest = normalizePluginManifestV2(authored.manifest);
     const state = PluginStateFileV1Schema.parse({ t: 'happier_plugin_state_v1', schemaVersion: 1, plugins: {
       [pluginId]: {
         source: { kind: 'path', locator: pluginRoot, trustPolicy: 'local_trusted', installPolicy: 'link', resolvedPath: pluginRoot, manifestPath },
