@@ -40,6 +40,25 @@ it('writes the background title from the first prompt with default settings', as
   expect(metadata.summary).toMatchObject({ text: 'Fix the build', source: 'background_task' });
 });
 
+it.each([
+  { outcome: 'cannot run', run: async () => { throw new Error('usage_limit'); } },
+  { outcome: 'returns nothing', run: async () => '' },
+])('names the Session after its first message when the title model $outcome', async ({ run }) => {
+  runTitleModel.mockImplementationOnce(run);
+  let metadata: Record<string, unknown> = {};
+  updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
+    updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+  }) => ({ ok: true, sessionId: 's1', version: 3, metadata: metadata = updater(metadata) }));
+
+  await generateBackgroundSessionTitle({
+    credentials: { token: 'token' } as never,
+    behavior: resolveCodingPromptBehaviorV1({}),
+    requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
+    userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
+  });
+  expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
+});
+
 describe('setSessionTitle', () => {
   it('preserves a manual rename made while the background request was running', async () => {
     const manualTitle = { summary: { text: 'My title', updatedAt: 20 } };

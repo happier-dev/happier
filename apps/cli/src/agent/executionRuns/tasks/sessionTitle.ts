@@ -22,6 +22,13 @@ export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt,
   return provenance?.kind === 'cli' || provenance?.kind === 'voice';
 }
 
+/** What a Session is called when no model could name it: the first line of its first message. */
+function readFirstMessageTitle(userText: string): string {
+  const line = userText.split(/[\r\n]+/u).map(part => part.trim().replace(/\s+/gu, ' ')).find(Boolean) ?? '';
+  // The title travels in Session metadata; a pasted one-line file must not.
+  return Array.from(line).slice(0, 120).join('').trimEnd();
+}
+
 export async function generateBackgroundSessionTitle(params: Readonly<{
   credentials: StoredCredentials;
   requester: EphemeralExecutionRunTextPromptRequester;
@@ -49,9 +56,12 @@ export async function generateBackgroundSessionTitle(params: Readonly<{
     requester: params.requester, signal: params.signal,
     permissionMode: readLlmTaskPermissionModeV1(task),
     prompt: '',
+  }).catch((error: unknown) => {
+    if (currentTitle !== null) throw error;
+    return '';
   });
   params.signal.throwIfAborted();
-  const title = text.trim();
+  const title = text.trim() || (currentTitle === null ? readFirstMessageTitle(params.userText) : '');
   if (!title || /[\r\n]/u.test(title) || (currentTitle !== null && (title === 'KEEP' || title === currentTitle)) || !params.isCurrent()) return;
   const result = await setSessionTitle({ credentials: params.credentials, idOrPrefix: params.sessionId, title,
     backgroundTask: { startedAt, expectedTitle: currentTitle },
