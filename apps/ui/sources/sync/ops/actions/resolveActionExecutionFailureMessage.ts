@@ -33,6 +33,7 @@ import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCo
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
+import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
 import { resolveApprovalNotSupportedDescriptionKey, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
@@ -511,6 +512,13 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'invalid_response') return t('errors.unreadableReply');
     // A read of the Home that got no answer: a lost connection, or a Home that is down behind its proxy.
     if (code === 'network_error' || code === 'http_error') return t('server.homes.unavailableDescription');
+    // The Action executor wraps a fetch rejection in a generic failure and carries its original error class.
+    if (code == null || code === 'action_failed') {
+        const fetchMessage = record instanceof TypeError ? record.message
+            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
+                ? record.error : null;
+        if (fetchMessage !== null && isFetchTransportFailure(fetchMessage, true)) return t('errors.networkError');
+    }
     if (options?.closedCodesOnly) return null;
     // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.

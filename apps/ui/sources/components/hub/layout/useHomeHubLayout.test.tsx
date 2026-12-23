@@ -10,6 +10,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
+import { t } from '@/text';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 installDisconnectedServerSocketBoundary();
@@ -22,7 +23,7 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { useHomeHubLayout, useHomeHubLayoutReading } = await import('./useHomeHubLayout');
 const { useHomeHubArtifactLayout } = await import('./useHomeHubArtifactLayout');
 const { useHomeSetupDismissals } = await import('./useHomeSetupDismissals');
-const { readPresentationNotice, readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
 afterEach(async () => {
@@ -133,7 +134,11 @@ describe('Home layout write feedback without Sections', () => {
         }
     });
 
-    it('surfaces a refused edit and retries the queue-owned intent through its notice', async () => {
+    it.each([
+        ['HTTP permission refusal', null, null],
+        ['Chromium fetch rejection', 'Failed to fetch', 'errors.networkError'],
+        ['WebKit fetch rejection', 'Load failed', 'errors.networkError'],
+    ] as const)('presents a %s and retries the queue-owned intent through its notice', async (_case, fetchError, copyKey) => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
         artifact.seed({ v: 1, items: [], order: ['setup'], hidden: ['setup'] });
         let failWrite = true;
@@ -142,6 +147,7 @@ describe('Home layout write feedback without Sections', () => {
         connection = await restoreServerAccountForTest({ serverUrl: 'https://home-page-write.test', accountId: 'account-a', request: async (url, init) => {
             if (failWrite && init?.method === 'POST' && new URL(String(url)).pathname.startsWith('/v1/artifacts')) {
                 refusedWrites++;
+                if (fetchError) throw new TypeError(fetchError);
                 return Response.json({ error: 'forbidden' }, { status: 403 });
             }
             return artifact.request(url, init);
@@ -154,10 +160,10 @@ describe('Home layout write feedback without Sections', () => {
         expect(refusedWrites).toBeGreaterThan(0);
         expect(hook.getCurrent().status).toBe('error');
         expect(artifact.layout()).toMatchObject({ order: ['setup'], hidden: ['setup'] });
-        expect(readPresentationNotice()).toMatchObject({ severity: 'error', undo: { label: expect.any(String), run: expect.any(Function) } });
+        const layoutNotice = () => readPresentationNotices().find(notice => notice.key.startsWith('home-layout-write:'));
+        expect(layoutNotice()).toMatchObject({ severity: 'error', message: copyKey ? t(copyKey) : expect.any(String), undo: { label: t('common.retry'), run: expect.any(Function) } });
         // The real shared notice host retires its current notice immediately after activating Retry.
-        const firstNotice = readPresentationNotice()!;
-        const layoutNotice = () => readPresentationNotices().find(notice => notice.key === firstNotice.key);
+        const firstNotice = layoutNotice()!;
         await act(async () => { firstNotice.undo!.run(); retirePresentationNotice(firstNotice.key); });
         await vi.waitFor(() => expect(layoutNotice()).toMatchObject({ severity: 'error', undo: { run: expect.any(Function) } }));
         await act(async () => { await expect(hook.getCurrent().setHidden('setup', false)).rejects.toBeInstanceOf(Error); });

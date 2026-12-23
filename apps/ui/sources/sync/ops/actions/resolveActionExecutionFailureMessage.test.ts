@@ -418,6 +418,14 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.networkError'));
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
     });
+    it.each(['Failed to fetch', 'Load failed'])('uses shared network copy for %s and keeps typed refusals', error => {
+        const rejection = new TypeError(error);
+        const failure = { ok: false as const, ...normalizeActionExecutorThrownError(rejection) };
+        expect(resolveActionExecutionErrorMessage(rejection, 'fallback')).toBe(t('errors.networkError'));
+        expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.networkError'));
+        expect(resolveActionExecutionFailureMessage({ ...failure, errorCode: 'action_forbidden' }, 'fallback'))
+            .toBe(t('errors.permissionDenied'));
+    });
     it('explains how to retry a question answer when the Home could not be reached', () => {
         const options = { retryIntent: 'send-question-answer' } as const;
         const offline = new HappyError('server_unreachable', true, { code: 'server_unreachable', kind: 'network' });

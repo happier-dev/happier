@@ -7,12 +7,13 @@ export function isBrowserOffline(): boolean {
     return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isFetchTransportFailure(error: Error, message = error.message.trim().toLowerCase()): boolean {
-    return message === 'failed to fetch' || (error instanceof TypeError && message === 'network request failed');
+export function isFetchTransportFailure(message: string, isTypeError: boolean): boolean {
+    const text = message.trim().toLowerCase();
+    return text === 'failed to fetch' || (isTypeError && (text === 'network request failed' || text === 'load failed'));
 }
 
 export function readServerUnreachableFetchCode(error: unknown): typeof SERVER_UNREACHABLE_ERROR_CODE | null {
-    return (error instanceof Error && isFetchTransportFailure(error))
+    return (error instanceof Error && isFetchTransportFailure(error.message, error instanceof TypeError))
         || (error instanceof HappyError && error.kind === 'network' && error.code === 'endpoint_offline')
         ? SERVER_UNREACHABLE_ERROR_CODE : null;
 }
@@ -79,7 +80,7 @@ export function isTransientConnectivityError(error: unknown): boolean {
         return true;
     }
     const message = error.message.trim().toLowerCase();
-    return isFetchTransportFailure(error, message)
+    return isFetchTransportFailure(message, error instanceof TypeError)
         || message === 'socket connect timeout'
         || message.includes('connect_error');
 }
