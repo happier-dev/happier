@@ -76,7 +76,7 @@ export const actionFieldLabelsPl = {
     "Intent": "Zamiar",
     "Io mode": "Tryb wejścia i wyjścia",
     "Isolation override": "Zmiana ustawienia izolacji",
-    "Launch profile id": "Identyfikator profilu uruchamiania",
+    "Launch profile id": "Identyfikator ustawienia wstępnego",
     "Machine id": "Identyfikator komputera",
     "Machine software setup": "Konfiguracja oprogramowania komputera",
     "Managed creation": "Tworzenie zarządzane",

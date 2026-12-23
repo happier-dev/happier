@@ -82,7 +82,6 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
         importOriginal,
         overrides: {
             useSetting: ((key: string) => {
-                if (key === 'useProfiles') return false;
                 return null;
             }) as any,
             useLocalSetting: ((key: string) => {

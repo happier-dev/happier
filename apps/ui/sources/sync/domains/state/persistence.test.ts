@@ -1318,7 +1318,7 @@ describe('persistence', () => {
                 }),
             );
 
-            expect(loadNewSessionDraft()?.modelSelection).toBeNull();
+            expect(loadNewSessionDraft()?.modelSelection).toBeUndefined();
         });
 
         it('keeps the draft but drops a stored selection whose agent target does not match the draft target', () => {
@@ -1349,7 +1349,7 @@ describe('persistence', () => {
 
             const draft = loadNewSessionDraft();
             expect(draft?.input).toBe('keep this draft');
-            expect(draft?.modelSelection).toBeNull();
+            expect(draft?.modelSelection).toBeUndefined();
             expect(consoleError).not.toHaveBeenCalled();
             consoleError.mockRestore();
         });
@@ -1813,7 +1813,7 @@ describe('persistence', () => {
             );
 
             const draft = loadNewSessionDraft();
-            expect(draft?.modelSelection).toBeNull();
+            expect(draft?.modelSelection).toBeUndefined();
         });
 
         it('roundtrips automation draft when automation is enabled', () => {
@@ -1948,8 +1948,8 @@ describe('persistence', () => {
                 ...canonicalLegacyDraft,
                 selectedSecretIdByProfileIdByEnvVarName: null,
                 sessionOnlySecretValueEncByProfileIdByEnvVarName: null,
-                modelSelection: null,
             });
+            expect(loadNewSessionDraft(sessionLocalScopeB)?.modelSelection).toBeUndefined();
             expect(loadNewSessionDraft(sessionLocalScopeB)).not.toHaveProperty('modelMode');
             expect(store.get(sessionDraftValuesStorageKey())).toBeUndefined();
             expect(store.get(sessionDraftValuesStorageKey(sessionLocalScopeB))).toBe(legacyStructuredDraftValues);

@@ -37,7 +37,6 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
     useColumnLayout?: NewSessionWizardParams['useColumnLayout'];
     profiles: Pick<
         NewSessionWizardParams,
-        | 'useProfiles'
         | 'profiles'
         | 'favoriteProfileIds'
         | 'setFavoriteProfileIds'

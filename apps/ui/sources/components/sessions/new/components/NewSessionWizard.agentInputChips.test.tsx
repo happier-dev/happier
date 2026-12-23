@@ -34,7 +34,7 @@ const profile = AIBackendProfileSchema.parse({
 
 function buildProps() {
     const base = createNewSessionWizardTestProps();
-    return { ...base, profiles: { ...base.profiles, useProfiles: true, profiles: [profile],
+    return { ...base, profiles: { ...base.profiles, profiles: [profile],
         selectedProfileId: profile.id, openProfileEnvVarsPreview: vi.fn() } };
 }
 
@@ -98,7 +98,7 @@ describe('NewSessionWizard real AgentInput composition', () => {
             permissionModeLock: { organization: 'Example' }, handlePermissionModeChange: () => {},
             modelMode: 'default', setModelMode: () => {}, modelOptions: [], connectionStatus: undefined,
             machineName: undefined, selectedPath: '', showResumePicker: false, resumeSessionId: null,
-            isResumeSupportChecking: false, useProfiles: false, selectedProfileId: null,
+            isResumeSupportChecking: false, selectedProfileId: null,
         };
         const screen = await renderScreen(<runtime.Wrapper><NewSessionComposerCard panelProps={panelProps} layout="embedded" /></runtime.Wrapper>);
         expect(screen.findAllByType(OrganizationPolicyManagedLine)).toHaveLength(1);

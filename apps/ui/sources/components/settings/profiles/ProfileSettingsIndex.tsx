@@ -7,9 +7,6 @@ import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import { Switch } from '@/components/ui/forms/Switch';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CollectionLandingState } from '@/components/ui/lists/collection/CollectionLandingState';
@@ -25,14 +22,12 @@ import { ProfileBulkSelection, profileSelectionToggle, useProfileBulkSelection }
 import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 
 /**
- * `/settings/profiles`. With profiles off, the page is the one switch that turns them on. Beside the
- * rail a profile is always selected, so the index lands on one. Where no rail shows, the index is the
+ * `/settings/profiles`. Beside the rail a profile is always selected, so the index lands on one. Where no rail shows, the index is the
  * profile list and each profile pushes its detail.
  */
 export const ProfileSettingsIndex = React.memo(function ProfileSettingsIndex() {
     const view = useHappierCollectionIndexView();
     const collection = useProfilesCollection();
-    if (!collection.useProfiles) return <ProfilesOffPage collection={collection} />;
     if (view === 'pending') return null;
     if (collection.isInitialLoading && view === 'land') return (
         <CollectionLandingState testID="settings.profiles.collection.loading" kind="loading" title={t('common.loading')} />
@@ -59,28 +54,6 @@ export const ProfileSettingsIndex = React.memo(function ProfileSettingsIndex() {
     );
     if (view === 'land') return <ProfileCollectionLanding collection={collection} />;
     return <ProfileCollectionPage collection={collection} />;
-});
-
-const ProfilesOffPage = React.memo(function ProfilesOffPage(props: Readonly<{ collection: ProfilesCollection }>) {
-    const { useProfiles, setUseProfiles } = props.collection;
-    return (
-        <ItemList style={{ paddingTop: 0 }}>
-            <SettingsPageHeader description={t('settingsProfilesPage.pageDescription')} />
-            <ItemGroup
-                title={t('settingsProfilesPage.useProfilesSection')}
-                description={t('settingsProfilesPage.useProfilesSectionDescription')}
-            >
-                <Item
-                    testID="settings.profiles.useProfiles"
-                    title={t('settingsProfilesPage.useProfiles')}
-                    subtitle={t('settingsProfilesPage.useProfilesOffDescription')}
-                    onPress={() => setUseProfiles(true)}
-                    rightElement={<Switch value={useProfiles} onValueChange={setUseProfiles} />}
-                    showChevron={false}
-                />
-            </ItemGroup>
-        </ItemList>
-    );
 });
 
 const ProfileCollectionLanding = React.memo(function ProfileCollectionLanding(props: Readonly<{ collection: ProfilesCollection }>) {

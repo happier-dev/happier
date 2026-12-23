@@ -226,7 +226,7 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
         handlePermissionModeChange: undefined, modelMode: 'default', setModelMode: undefined,
         modelOptions: [], connectionStatus: undefined, machineName: undefined,
         selectedMachineId: 'machine-a', selectedPath: '/repo', targetServerId: account.serverId,
-        useProfiles: false, selectedProfileId: null, showResumePicker: false, resumeSessionId: null,
+        selectedProfileId: null, showResumePicker: false, resumeSessionId: null,
         isResumeSupportChecking: false,
     } satisfies NewSessionSimplePanelProps;
     let workflowChip: ReturnType<typeof useNewSessionWorkflowStart>['chip'] | undefined;

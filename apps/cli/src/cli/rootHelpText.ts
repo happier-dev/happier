@@ -7,7 +7,7 @@ const HELP_LABEL_WIDTH = 27;
 const EXAMPLES = [
   { label: 'happier', description: 'Start session' },
   { label: 'happier --refresh-settings', description: 'Force-refresh account settings before starting' },
-  { label: 'happier --launch-profile <id-or-name>', description: 'Start with a launch profile from your settings' },
+  { label: 'happier --launch-profile <id-or-name>', description: 'Start with a preset from your settings' },
   { label: 'happier --auth cs:<id>', description: 'Start with an exact Connected Services profile or pool' },
   { label: 'happier --auth native', description: 'Start with native provider authentication' },
   { label: 'happier opencode --auto', description: 'Automatically approve reads and edits', detail: 'Alias for --permission-mode auto; other tools may still require approval. Use --yolo for full access.' },

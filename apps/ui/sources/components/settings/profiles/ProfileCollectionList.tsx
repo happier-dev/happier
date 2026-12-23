@@ -111,7 +111,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         <CollectionRowSelectionScope store={selectionStore}>
         <CollectionList
             testID="settings.profiles.rail"
-            title={t('settingsFeatures.profiles')}
+            title={t('settings.profiles')}
             // The machine environment and an open draft are collection choices too.
             // Unknown is not zero: a failed first read leaves the count open.
             count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
@@ -198,7 +198,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                                 rightElement={state ? <CollectionStatusGlyph status={state.status} label={state.label} /> : undefined}
                                 icon={(
                                     <HappierCollectionListMark rowRole="catalogRow" dimmed={!enabled}>
-                                        <ProfileCompatibilityIcon profile={profile} backendEntries={model.resolvedBackendEntries} size={24} />
+                                        <ProfileCompatibilityIcon profile={profile} backendEntries={model.resolvedBackendEntries} size={20} />
                                     </HappierCollectionListMark>
                                 )}
                                 selected={selectedProfileId === profile.id}
@@ -249,7 +249,7 @@ const ProfileDraftRow = React.memo(function ProfileDraftRow() {
             placeholder={t('profilesPage.newProfileTitle')}
             mark={(
                 <HappierCollectionListMark>
-                    <Icon name="user-circle" size={20} color={theme.colors.text.secondary} />
+                    <Icon name="sliders-horizontal" size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}
         />

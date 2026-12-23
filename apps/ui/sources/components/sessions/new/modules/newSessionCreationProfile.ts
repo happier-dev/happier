@@ -83,7 +83,6 @@ export function useNewSessionPanelPropsForCreationProfile(
             // The host binds the machine: nothing here chooses where, or with which profile.
             machinePopover: undefined,
             profilePopover: undefined,
-            useProfiles: false,
             showResumePicker: false,
             resumePopover: undefined,
             ...(fixedAgent ? {

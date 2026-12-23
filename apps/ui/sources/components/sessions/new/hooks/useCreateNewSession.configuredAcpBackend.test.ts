@@ -68,7 +68,6 @@ async function mount(overrides: Partial<CreateParams> = {}) {
         selectedMachine: machine,
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],

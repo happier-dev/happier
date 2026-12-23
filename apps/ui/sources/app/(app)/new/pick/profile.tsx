@@ -5,15 +5,12 @@ import { AppHeaderCloseButton } from '@/components/navigation/AppHeaderCloseButt
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
 import { Platform } from 'react-native';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import {
     useCurrentSecretBindingsByProfileIdMutable,
-    useSetting,
     useSettingsSelector,
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { getProfileEnvironmentVariables, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { Modal } from '@/modal';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -40,10 +37,8 @@ import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePr
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { Icon } from '@/components/ui/icons/Icon';
 
 export default React.memo(function ProfilePickerScreen() {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const returnToHost = useNewSessionPickerReturnHost();
     const navigation = useNavigation();
@@ -60,7 +55,6 @@ export default React.memo(function ProfilePickerScreen() {
         secretRequirementResultId?: string;
         spawnServerId?: string;
     }>();
-    const useProfiles = useSetting('useProfiles');
     const { personalSecrets: secrets } = useSavedSecretCatalog({ includeMaterial: true });
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable();
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
@@ -482,64 +476,47 @@ export default React.memo(function ProfilePickerScreen() {
     return (
         <PopoverScope>
             <NewSessionPickerRouteScreen options={screenOptions}>
-                {!useProfiles ? (
-                    <ItemGroup description={t('settingsFeatures.profilesDisabled')}>
-                        <Item
-                            title={t('settingsFeatures.profiles')}
-                            subtitle={t('settingsFeatures.profilesDisabled')}
-                            icon={<Icon name="person" size={29} color={theme.colors.text.secondary} />}
-                            showChevron={false}
-                        />
-                        <Item
-                            title={t('settings.featuresTitle')}
-                            subtitle={t('settings.featuresSubtitle')}
-                            icon={<Icon name="flask" size={29} color={theme.colors.text.secondary} />}
-                            onPress={() => router.push('/settings/features')}
-                        />
-                    </ItemGroup>
-                ) : (
-                    <ProfilesList
-                        customProfiles={profiles}
-                        favoriteProfileIds={favoriteProfileIds}
-                        onFavoriteProfileIdsChange={setFavoriteProfileIds}
-                        selectedProfileId={selectedId || null}
-                        onPressProfile={handleProfilePress}
-                        includeDefaultEnvironmentRow
-                        onPressDefaultEnvironment={handleDefaultEnvironmentPress}
-                        includeAddProfileRow
-                        onAddProfilePress={handleAddProfile}
-                        machineId={machineId ?? null}
-                        getSecretOverrideReady={(profile) => {
-                            const requiredSecretNames = getRequiredSecretEnvVarNames(profile);
-                            if (requiredSecretNames.length === 0) return false;
-                            const satisfaction = getSecretSatisfaction({
-                                profile,
-                                secrets,
-                                defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
-                                machineEnvReadyByName: null,
-                            });
-                            if (!satisfaction.isSatisfied) return false;
-                            const required = satisfaction.items.filter((i) => i.required);
-                            if (required.length == 0) return false;
-                            return required.some((i) => i.satisfiedBy !== 'machineEnv');
-                        }}
-                        getSecretMachineEnvOverride={getSecretMachineEnvOverride}
-                        onEditProfile={(p) => openProfileEdit(p.id)}
-                        onDuplicateProfile={(p) => openProfileDuplicate(p.id)}
-                        onDeleteProfile={handleDeleteProfile}
-                        onSecretBadgePress={(profile) => {
-                            const missing = getSecretSatisfaction({
-                                profile,
-                                secrets,
-                                defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
-                                machineEnvReadyByName: machineEnvPresence.meta
-                                    ? Object.fromEntries(Object.entries(machineEnvPresence.meta).map(([k, v]) => [k, Boolean(v?.isSet)]))
-                                    : null,
-                            }).items.find((i) => i.required && !i.isSatisfied)?.envVarName ?? null;
-                            openSecretModal(profile, missing ?? (getRequiredSecretEnvVarNames(profile)[0] ?? ''));
-                        }}
-                    />
-                )}
+                <ProfilesList
+                    customProfiles={profiles}
+                    favoriteProfileIds={favoriteProfileIds}
+                    onFavoriteProfileIdsChange={setFavoriteProfileIds}
+                    selectedProfileId={selectedId || null}
+                    onPressProfile={handleProfilePress}
+                    includeDefaultEnvironmentRow
+                    onPressDefaultEnvironment={handleDefaultEnvironmentPress}
+                    includeAddProfileRow
+                    onAddProfilePress={handleAddProfile}
+                    machineId={machineId ?? null}
+                    getSecretOverrideReady={(profile) => {
+                        const requiredSecretNames = getRequiredSecretEnvVarNames(profile);
+                        if (requiredSecretNames.length === 0) return false;
+                        const satisfaction = getSecretSatisfaction({
+                            profile,
+                            secrets,
+                            defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
+                            machineEnvReadyByName: null,
+                        });
+                        if (!satisfaction.isSatisfied) return false;
+                        const required = satisfaction.items.filter((i) => i.required);
+                        if (required.length == 0) return false;
+                        return required.some((i) => i.satisfiedBy !== 'machineEnv');
+                    }}
+                    getSecretMachineEnvOverride={getSecretMachineEnvOverride}
+                    onEditProfile={(p) => openProfileEdit(p.id)}
+                    onDuplicateProfile={(p) => openProfileDuplicate(p.id)}
+                    onDeleteProfile={handleDeleteProfile}
+                    onSecretBadgePress={(profile) => {
+                        const missing = getSecretSatisfaction({
+                            profile,
+                            secrets,
+                            defaultBindings: secretBindingsByProfileId[profile.id] ?? null,
+                            machineEnvReadyByName: machineEnvPresence.meta
+                                ? Object.fromEntries(Object.entries(machineEnvPresence.meta).map(([k, v]) => [k, Boolean(v?.isSet)]))
+                                : null,
+                        }).items.find((i) => i.required && !i.isSatisfied)?.envVarName ?? null;
+                        openSecretModal(profile, missing ?? (getRequiredSecretEnvVarNames(profile)[0] ?? ''));
+                    }}
+                />
             </NewSessionPickerRouteScreen>
         </PopoverScope>
     );

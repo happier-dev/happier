@@ -738,7 +738,8 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                 backendTarget ?? { kind: 'backend', backendId: agentType },
             );
             const rawCanonicalSelection = (parsed as any).modelSelection;
-            if (rawCanonicalSelection === null) return null;
+            // This retired store wrote null for every draft without a model; only the draft repository records Automatic.
+            if (rawCanonicalSelection === null) return undefined;
             const canonical = createStoredReadSchema(SessionModelSelectionSchema).safeParse(rawCanonicalSelection);
             if (canonical.success) {
                 const canonicalSelectionTargetKey = (() => {
@@ -756,7 +757,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                     // here. Drop it so the draft falls back to its Agent's default
                     // model, keeping the rest of the draft.
                     log.log(`[new-session-draft] dropped a stored model selection for ${canonical.data.ref.agentTargetKey}; the draft targets ${targetKey}`);
-                    return null;
+                    return undefined;
                 }
                 const selection = { ...canonical.data };
                 selection.ref = { ...selection.ref, agentTargetKey: targetKey };
@@ -768,7 +769,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             const legacyModelMode: ModelMode = isModelMode(parsed.modelMode)
                 ? String(parsed.modelMode).trim()
                 : 'default';
-            if (legacyModelMode === 'default') return null;
+            if (legacyModelMode === 'default') return undefined;
             return SessionModelSelectionSchema.parse({
                 v: 1,
                 updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
@@ -872,7 +873,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(backendTarget ? { backendTarget } : {}),
             ...(transcriptStorage ? { transcriptStorage } : {}),
             permissionMode,
-            modelSelection,
+            ...(modelSelection ? { modelSelection } : {}),
             acpSessionModeId,
             ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),

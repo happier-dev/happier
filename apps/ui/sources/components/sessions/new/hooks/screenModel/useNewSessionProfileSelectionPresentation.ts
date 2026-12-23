@@ -9,7 +9,6 @@ import { t } from '@/text';
 type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
 
 export function useNewSessionProfileSelectionPresentation(params: Readonly<{
-    useProfiles: boolean;
     profileIdParam?: string | string[];
     selectedProfileId: string | null;
     setSelectedProfileId: React.Dispatch<React.SetStateAction<string | null>>;
@@ -65,10 +64,6 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
     }, [params.canSelectProfile, params.selectProfile]);
 
     React.useEffect(() => {
-        if (!params.useProfiles) {
-            return;
-        }
-
         const { nextSelectedProfileId, shouldClearParam } = consumeProfileIdParam({
             profileIdParam: params.profileIdParam,
             selectedProfileId: params.selectedProfileId,
@@ -93,7 +88,6 @@ export function useNewSessionProfileSelectionPresentation(params: Readonly<{
         params.selectProfile,
         params.selectedProfileId,
         params.setSelectedProfileId,
-        params.useProfiles,
     ]);
 
     return {

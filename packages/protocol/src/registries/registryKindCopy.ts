@@ -19,7 +19,7 @@ export const REGISTRY_KIND_WORDS_EN: Readonly<Record<RegistryKindV1, string>> = 
   prompt: 'Prompt',
   promptBundle: 'Prompt bundle',
   role: 'Role',
-  launchProfile: 'Launch profile',
+  launchProfile: 'Preset',
   board: 'Board',
   widget: 'Widget',
   approvalProfile: 'Approval profile',

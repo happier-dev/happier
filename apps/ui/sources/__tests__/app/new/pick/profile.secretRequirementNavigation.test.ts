@@ -102,7 +102,7 @@ async function renderProfilePicker() {
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
         compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
     });
-    storage.getState().applySettingsLocal(settingsParse({ ...settingsState.current, useProfiles: true }));
+    storage.getState().applySettingsLocal(settingsParse({ ...settingsState.current }));
     const scope = picker.accountScope;
     picker.homeBoundary.answer(scope.serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: AcpCatalogRowReadResponseV1Schema.parse({
         status: 'present', revision: 3, content: { t: 'plain', v: { v: 1,

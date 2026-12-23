@@ -20,7 +20,7 @@ export function createNewSessionWizardTestProps(): NewSessionWizardTestProps {
         layout: { theme: createThemeFixture(), styles: {}, safeAreaTop: 0, safeAreaBottom: 34,
             headerHeight: 44, newSessionSidePadding: 16, newSessionBottomPadding: 12, shouldBottomAnchor: true },
         profiles: {
-            useProfiles: false, profiles: [], favoriteProfileIds: [], setFavoriteProfileIds: () => {},
+            profiles: [], favoriteProfileIds: [], setFavoriteProfileIds: () => {},
             selectedProfileId: null, onPressDefaultEnvironment: () => {}, onPressProfile: () => {},
             selectedMachineId: machine.id, getProfileDisabled: () => false, getProfileSubtitleExtra: () => null,
             handleAddProfile: () => {}, openProfileEdit: () => {}, handleDuplicateProfile: () => {}, handleDeleteProfile: () => {},

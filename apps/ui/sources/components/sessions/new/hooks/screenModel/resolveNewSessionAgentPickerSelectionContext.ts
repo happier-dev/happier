@@ -3,7 +3,6 @@ import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 
 type ResolveNewSessionAgentPickerSelectionContextParams = Readonly<{
-    useProfiles: boolean;
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
@@ -20,7 +19,7 @@ export type NewSessionAgentPickerSelectionContext = Readonly<{
 export function resolveNewSessionAgentPickerSelectionContext(
     params: ResolveNewSessionAgentPickerSelectionContextParams,
 ): NewSessionAgentPickerSelectionContext {
-    const profileForAgentSelection = !params.useProfiles || params.selectedProfileId === null
+    const profileForAgentSelection = params.selectedProfileId === null
         ? null
         : params.profileMap.get(params.selectedProfileId) || getBuiltInProfile(params.selectedProfileId);
 

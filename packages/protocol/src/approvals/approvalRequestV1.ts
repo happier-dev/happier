@@ -991,11 +991,11 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   // The settled receipt retains the admitted version even when the Action withholds its operands.
   if (value.launchProfile && !(terminal && value.actionArgs === null)
     && value.launchProfile.profileId !== readStartLaunchProfileIdV1(value.actionId, value.actionArgs)) {
-    ctx.addIssue({ code: 'custom', path: ['launchProfile'], message: 'The recorded launch Profile must be the one this start names' });
+    ctx.addIssue({ code: 'custom', path: ['launchProfile'], message: 'The recorded preset must be the one this start names' });
   }
   const nestedStart = value.launchProfile?.nested;
   if (nestedStart && nestedStart.kind !== readNestedSessionStartKindV1(value.actionId)) {
-    ctx.addIssue({ code: 'custom', path: ['launchProfile', 'nested'], message: 'The admitted selection must belong to this launch Profile and Action' });
+    ctx.addIssue({ code: 'custom', path: ['launchProfile', 'nested'], message: 'The admitted selection must belong to this preset and Action' });
   }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });

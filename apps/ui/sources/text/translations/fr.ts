@@ -3094,10 +3094,10 @@ export const fr: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `Un fichier de ${skill}, exporté à côté de son SKILL.md.`,
           foldersPageDescription: 'Comment tes prompts et skills sont classés. Les mêmes dossiers rangent tout dans Artefacts.',
           foldersSectionDescription: 'Supprimer un dossier conserve ses éléments ; ils quittent seulement le dossier.',
-          profileStacksDescription: 'Des prompts en plus pour les sessions lancées avec un profil.',
-          profileStacksPageDescription: 'Prompts et skills ajoutés aux sessions lancées avec chaque profil.',
-          profileStackEditorDescription: 'Ajoutés aux sessions lancées avec ce profil.',
-          profilesSection: 'Profils',
+          profileStacksDescription: 'Des prompts en plus pour les sessions lancées avec un préréglage.',
+          profileStacksPageDescription: 'Prompts et skills ajoutés aux sessions lancées avec chaque préréglage.',
+          profileStackEditorDescription: 'Ajoutés aux sessions lancées avec ce préréglage.',
+          profilesSection: 'Préréglages',
           stackEntriesDescription: 'Ajoutés dans cet ordre. Désactives-en un pour le garder sans l’utiliser.',
           registriesPageDescription: 'Trouve des skills dans des registres et importe-les dans ta bibliothèque.',
           projectSection: 'Projet',
@@ -3163,11 +3163,11 @@ export const fr: TranslationStructure = {
     codingStackSubtitle: "Ajoutés au system prompt de l’agent de code",
     voiceStack: "Ajouts pour l’agent vocal",
     voiceStackSubtitle: "Ajoutés au system prompt de l’agent vocal",
-    profileStacks: "Ajouts par profil",
-    profileStacksSubtitle: ({ count }: { count: number }) => `${count} configuration de profil${count === 1 ? "" : "s"}`,
+    profileStacks: "Ajouts par préréglage",
+    profileStacksSubtitle: ({ count }: { count: number }) => `${count} configuration de préréglage${count === 1 ? "" : "s"}`,
     profileStackCount: ({ count }: { count: number }) => `${count} élément${count === 1 ? "" : "s"}`,
-    noProfilesTitle: "Aucun profil",
-    noProfilesSubtitle: "Crée un profil pour utiliser les stacks de profil.",
+    noProfilesTitle: "Aucun préréglage",
+    noProfilesSubtitle: "Crée un préréglage pour utiliser les stacks de préréglage.",
     stackEntries: "Entrées de la stack",
     stackPlacementSkill: "Instructions du skill",
     stackPlacementComposer: "Insertion dans le composer",
@@ -4908,9 +4908,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     usageSubtitle: 'Jetons et coûts de tes sessions, agents et modèles.',
     deploymentsSubtitle: 'Valeurs par défaut des nouveaux environnements de projet.',
     reportIssueSubtitle: 'Dis-nous ce qui n’a pas marché.',
-    profiles: "Profils de lancement",
+    profiles: "Préréglages de session",
     profilesSubtitle:
-      "Gère les profils de variables d’environnement pour les sessions",
+      "Gère les préréglages de variables d’environnement pour les sessions",
     secrets: "Secrets",
     secretsSubtitle:
       "Gère les secrets enregistrés (jamais réaffichés après saisie)",
@@ -8453,11 +8453,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     groupInactiveSessionsByProjectSubtitle:
       "Organiser les chats inactifs sous chaque projet",
     enhancedSessionWizard: "Assistant de session amélioré",
-    enhancedSessionWizardEnabled: "Lanceur de session orienté profil actif",
+    enhancedSessionWizardEnabled: "Lanceur de session orienté préréglage actif",
     enhancedSessionWizardDisabled: "Lanceur de session standard utilisé",
-    profiles: "Profils de lancement",
-    profilesEnabled: "Sélection de profil activée",
-    profilesDisabled: "Sélection de profil désactivée",
     pickerSearch: "Recherche dans les sélecteurs",
     pickerSearchSubtitle:
       "Afficher un champ de recherche dans les sélecteurs de machine et de chemin",
@@ -8732,6 +8729,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     crewStart: {
       search: "Rechercher des préréglages, des rôles et des équipes",
       keepRunningAsBot: "Continuer en tant que bot",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name} : ${count} agents travailleront dans tout votre dossier personnel.`,
       botDescription: "Le responsable reste actif avec un nom et un visage",
       useCrew: "Utiliser cette équipe",
       project: "Ce projet",
@@ -8942,25 +8940,25 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
     wizardSection: {
       startAs: "Démarrer en tant que",
-      profile: "Profil",
+      profile: "Préréglage",
       agent: "Agent",
       model: "Modèle",
       machine: "Machine",
       folder: "Dossier",
       permission: "Permissions",
     },
-    selectAiProfileTitle: "Choisir un profil",
+    selectAiProfileTitle: "Choisir un préréglage",
     selectAiProfileDescription:
-      "Un profil applique des variables d’environnement et des valeurs par défaut à cette session.",
-    changeProfile: "Changer de profil",
+      "Un préréglage applique des variables d’environnement et des valeurs par défaut à cette session.",
+    changeProfile: "Changer de préréglage",
     aiBackendSelectedByProfile:
-      "Ton profil définit l’agent. Pour en changer, choisis un autre profil.",
+      "Ton préréglage définit l’agent. Pour en changer, choisis un autre préréglage.",
     selectAiBackendTitle: "Choisir un agent",
     aiBackendLimitedByProfileAndMachineClis:
-      "Limité par ton profil et les agents installés sur cette machine.",
+      "Limité par ton préréglage et les agents installés sur cette machine.",
     aiBackendSelectWhichAiRuns: "Choisis quel agent exécute cette session.",
     aiBackendNotCompatibleWithSelectedProfile:
-      "Incompatible avec le profil sélectionné.",
+      "Incompatible avec le préréglage sélectionné.",
     pluginLimitedToOtherProjects: 'Limité à d’autres projets',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `CLI non détecté pour ${cli} CLI non détecté sur cette machine.`,
@@ -8977,8 +8975,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     recipeComposerNoEligibleAgents: "Aucun agent disponible ne peut s’exécuter sur cette machine.",
     recipeComposerFolderRetained: "Conservé tel qu’enregistré. Ce dossier ne peut pas être chargé ici pour le moment.",
     recipeComposerDirectory: "Répertoire de travail",
-    profileUnavailableTurnedOff: "Les profils sont désactivés. Activez-les dans Réglages → Fonctionnalités pour en choisir un.",
-    profileUnavailableNoneYet: "Aucun profil pour l’instant. Ajoutez-en un dans Réglages → Profils pour le choisir ici.",
+    profileUnavailableNoneYet: "Aucun préréglage pour l’instant. Ajoutez-en un dans Réglages → Préréglages pour le choisir ici.",
     chooseAgentFirst: "Choisissez un agent pour régler ces options.",
     selectWorkingDirectoryDescription:
       "Choisis le dossier utilisé pour les commandes et le contexte.",
@@ -9205,8 +9202,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             preparing_encryption: 'Préparation de la Session chiffrée…',
             creating_session: 'Création de la Session…',
             canceling: 'Annulation…',
-            profile_changed: 'Le profil sélectionné a changé ou a été supprimé, cette demande n’a donc pas été envoyée. Vérifie la configuration de cette session.',
-            profile_environment_unavailable: 'Un secret requis par ce profil n’est pas disponible pour ce compte, cette demande n’a donc pas été envoyée. Vérifie la configuration de cette session.',
+            profile_changed: 'Le préréglage sélectionné a changé ou a été supprimé, cette demande n’a donc pas été envoyée. Vérifie la configuration de cette session.',
+            profile_environment_unavailable: 'Un secret requis par ce préréglage n’est pas disponible pour ce compte, cette demande n’a donc pas été envoyée. Vérifie la configuration de cette session.',
             cancel_failed: 'Impossible d’annuler hors ligne. Cette demande reste visible.',
             failed: 'La configuration de l’ordinateur temporaire demande ton attention.',
             succeeded: 'La session est prête.',
@@ -9821,7 +9818,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         project_association_unavailable: "Impossible de lire le projet de cette session. Vérifie ta connexion au Home et ton accès au chiffrement du compte, puis réessaie.",
         project_source_unavailable: "Impossible de lire la source de projet sélectionnée. Vérifie que tu y as accès, puis réessaie.",
         project_prompt_entry_unavailable: "Impossible de lire une instruction requise du projet. Vérifie la bibliothèque d’instructions du projet, puis réessaie la session.",
-        project_environment_binding_unavailable: "Les liaisons requises pour l’environnement du projet sont indisponibles. Vérifie les variables du projet et le profil sélectionné, puis réessaie la session.",
+        project_environment_binding_unavailable: "Les liaisons requises pour l’environnement du projet sont indisponibles. Vérifie les variables du projet et le préréglage sélectionné, puis réessaie la session.",
         agent_cli_not_runnable: "Cet Agent ne peut pas s’exécuter avec ce membre. Installe son environnement d’exécution géré par Happier.",
         agent_runtime_daemon_service_generation_not_current: "La génération de l’agent du runner n’est plus à jour. Réessaie la session sur la machine cible.",
         plugin_disabled: "Ce plugin Agent est désactivé. Réactive-le dans Plugins pour reprendre cette session.",
@@ -11588,7 +11585,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     claudeCodeSessionId: "ID de session Claude Code",
     claudeCodeSessionIdCopied:
       "ID de session Claude Code copié dans le presse-papiers",
-    aiProfile: "Profil IA",
+    aiProfile: "Préréglage",
     aiProvider: "Provider IA",
     failedToCopyClaudeCodeSessionId:
       "Échec de la copie de l’ID de session Claude Code",
@@ -12072,7 +12069,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       files: "Fichiers",
       stop: "Arrêter",
     },
-    profile: { sectionTitle: 'Profil' },
+    profile: { sectionTitle: 'Préréglage' },
     runOn: "Exécuter sur…",
     chipRail: {
       accessibilityLabel: "Commandes de rédaction",
@@ -14388,7 +14385,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
         intent: "Intention",
         permissions: "Autorisations",
         backends: "Backends",
-        profiles: "Profils de lancement",
+        profiles: "Préréglages",
         instructions: "Instructions",
       },
       intents: {
@@ -14412,7 +14409,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
           `Sélectionner l’intention ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) =>
           `Sélectionner permissionMode ${mode}`,
-        selectProfile: ({ profile }: { profile: string }) => `Sélectionner le profil ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `Sélectionner le préréglage ${profile}`,
         toggleBackend: ({ backendId }: { backendId: string }) =>
           `Activer/désactiver le backend ${backendId}`,
       },
@@ -14595,7 +14592,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
                 allowPermissionModeOverride: { title: 'Mode de permission', subtitle: 'Autoriser des surcharges de permission inférieures ou égales. L’escalade reste refusée.' },
                 allowAgentModeOverride: { title: 'Mode agent', subtitle: 'Autoriser le choix d’un mode d’agent ou de session.' },
                 allowConfigOptionOverrides: { title: 'Options de config', subtitle: 'Autoriser les options de provider comme l’effort de réflexion et les workflows.' },
-                allowProfileOverride: { title: 'Profil', subtitle: 'Autoriser la sélection d’un profil par id sans exposer ses secrets.' },
+                allowProfileOverride: { title: 'Préréglage', subtitle: 'Autoriser la sélection d’un préréglage par id sans exposer ses secrets.' },
                 allowEnvironmentVariables: { title: 'Variables d’environnement', subtitle: 'Autoriser des variables d’environnement explicites sur les nouvelles sessions.' },
                 allowConnectedServicesOverride: { title: 'Services connectés', subtitle: 'Autoriser la sélection de liaisons de services connectés par référence.' },
                 allowMcpSelectionOverride: { title: 'Sélection MCP', subtitle: 'Autoriser la surcharge de la sélection de serveurs MCP héritée.' },
@@ -15569,7 +15566,7 @@ settingsSession: {
       defaultPermissions: {
         title: "Permissions par défaut",
         footer:
-          "S’applique au démarrage d’une nouvelle session. Les profils peuvent la surcharger.",
+          "S’applique au démarrage d’une nouvelle session. Les préréglages peuvent la surcharger.",
         applyPermissionChangesTitle: "Appliquer les changements de permission",
         applyPermissionChangesImmediateSubtitle:
           "Applique immédiatement aux sessions en cours (met à jour les métadonnées de session).",
@@ -20314,14 +20311,14 @@ settingsSession: {
       `Secret manquant (${env ?? "secret"}). Configure-le sur la machine ou sélectionne/saisis un secret.`,
     defaultForProfileTitle: "Secret par défaut",
     defineDefaultForProfileTitle:
-      "Définir le secret par défaut pour ce profil",
+      "Définir le secret par défaut pour ce préréglage",
     addSubtitle: "Ajouter un secret enregistré",
     noneTitle: "Aucun",
     noneSubtitle:
       "Utiliser l’environnement de la machine ou saisir un secret pour cette session",
     emptyTitle: "Aucune clé enregistrée",
     emptySubtitle:
-      "Ajoutes-en une pour utiliser les profils nécessitant un secret sans définir de variables d’environnement sur la machine.",
+      "Ajoutes-en une pour utiliser les préréglages nécessitant un secret sans définir de variables d’environnement sur la machine.",
     savedHiddenSubtitle: "Enregistré (valeur masquée)",
     defaultLabel: "Par défaut",
     fields: {
@@ -20355,10 +20352,10 @@ settingsSession: {
   },
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Supprimer 1 profil ?" : `Supprimer ${count} profils ?`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Supprimer 1 préréglage ?" : `Supprimer ${count} préréglages ?`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "Ce profil ne sera plus proposé au démarrage d’une session."
-      : `Ces ${count} profils ne seront plus proposés au démarrage d’une session.`,
+      ? "Ce préréglage ne sera plus proposé au démarrage d’une session."
+      : `Ces ${count} préréglages ne seront plus proposés au démarrage d’une session.`,
       launchPlacement: {
           title: 'Où les sessions s’exécutent',
           footer: 'Une préférence, résolue au démarrage de la session. Elle n’enregistre jamais une machine comme réponse.',
@@ -20378,18 +20375,18 @@ settingsSession: {
           ask: 'Toujours demander',
       },
     // Profile management feature
-    title: "Profils",
-    subtitle: "Gère les profils de variables d’environnement pour les sessions",
+    title: "Préréglages de session",
+    subtitle: "Gère les préréglages de variables d’environnement pour les sessions",
     sessionUses: ({ profile }: { profile: string }) =>
       `Cette session utilise : ${profile}`,
     profilesFixedPerSession:
-      "Les profils sont fixés par session. Pour utiliser un autre profil, démarre une nouvelle session.",
+      "Les préréglages sont fixés par session. Pour utiliser un autre préréglage, démarre une nouvelle session.",
     noProfile: "Environnement par défaut",
-    noProfileDescription: "Utilise l’environnement de la machine sans variables de profil",
+    noProfileDescription: "Utilise l’environnement de la machine sans variables de préréglage",
     defaultModel: "Modèle par défaut",
-    addProfile: "Ajouter un profil de lancement",
-    profileName: "Nom du profil",
-    enterName: "Saisis le nom du profil",
+    addProfile: "Ajouter un préréglage",
+    profileName: "Nom du préréglage",
+    enterName: "Saisis le nom du préréglage",
     baseURL: "URL de base",
     authToken: "Token d’auth",
     enterToken: "Saisis le token d’auth",
@@ -20399,15 +20396,15 @@ settingsSession: {
     tmuxTempDir: "Répertoire temporaire tmux",
     enterTmuxTempDir: "Saisis le chemin du répertoire temporaire",
     tmuxUpdateEnvironment: "Mettre à jour l’environnement automatiquement",
-    nameRequired: "Le nom du profil est obligatoire",
+    nameRequired: "Le nom du préréglage est obligatoire",
     deleteConfirm: ({ name }: { name: string }) =>
-      `Veux-tu vraiment supprimer le profil "${name}"?`,
-    editProfile: "Modifier le profil de lancement",
-    addProfileTitle: "Ajouter un profil de lancement",
+      `Veux-tu vraiment supprimer le préréglage "${name}"?`,
+    editProfile: "Modifier le préréglage",
+    addProfileTitle: "Ajouter un préréglage",
     builtIn: "Intégré",
     custom: "Personnalisé",
     builtInSaveAsHint:
-      "Enregistrer un profil intégré crée un nouveau profil personnalisé.",
+      "Enregistrer un préréglage intégré crée un nouveau préréglage personnalisé.",
     builtInNames: {
       anthropic: "Anthropic (par défaut)",
       deepseek: "DeepSeek (Reasoner)",
@@ -20421,19 +20418,19 @@ settingsSession: {
     },
     groups: {
       favorites: "Favoris",
-      custom: "Tes profils",
-      builtIn: "Profils intégrés",
+      custom: "Tes préréglages",
+      builtIn: "Préréglages intégrés",
     },
     actions: {
       viewEnvironmentVariables: "Variables d’environnement",
       addToFavorites: "Ajouter aux favoris",
       removeFromFavorites: "Retirer des favoris",
-      editProfile: "Modifier le profil de lancement",
-      duplicateProfile: "Dupliquer le profil",
-      deleteProfile: "Supprimer le profil",
+      editProfile: "Modifier le préréglage",
+      duplicateProfile: "Dupliquer le préréglage",
+      deleteProfile: "Supprimer le préréglage",
     },
     copySuffix: "(copie)",
-    duplicateName: "Un profil portant ce nom existe déjà",
+    duplicateName: "Un préréglage portant ce nom existe déjà",
     setupInstructions: {
       title: "Instructions de configuration",
       viewCloudGuide: "Voir le guide de configuration Happier Cloud",
@@ -20441,7 +20438,7 @@ settingsSession: {
     machineLogin: {
       title: "Connexion CLI",
       subtitle:
-        "Ce profil s’appuie sur un cache de connexion CLI sur la machine sélectionnée.",
+        "Ce préréglage s’appuie sur un cache de connexion CLI sur la machine sélectionnée.",
       status: {
         loggedIn: "Connecté",
         notLoggedIn: "Non connecté",
@@ -20464,19 +20461,19 @@ settingsSession: {
       notConfigured: "Non configuré",
       checking: "Vérification…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `Ce profil nécessite que ${env} soit configuré sur la machine.`,
+        `Ce préréglage nécessite que ${env} soit configuré sur la machine.`,
       modalTitle: "Secret requis",
       modalBody:
-        "Ce profil nécessite un secret.\n\nOptions possibles :\n• Utiliser l’environnement de la machine (recommandé)\n• Utiliser un secret enregistré dans les réglages de l’app\n• Saisir un secret pour cette session uniquement",
+        "Ce préréglage nécessite un secret.\n\nOptions possibles :\n• Utiliser l’environnement de la machine (recommandé)\n• Utiliser un secret enregistré dans les réglages de l’app\n• Saisir un secret pour cette session uniquement",
       sectionTitle: "Prérequis",
       sectionSubtitle:
         "Ces champs servent à vérifier que tout est prêt en amont et à éviter les échecs surprises.",
       secretEnvVarPromptDescription:
         "Saisis le nom de la variable d’environnement du secret requis (par ex. OPENAI_API_KEY).",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `Ce profil a besoin de ${env}. Choisis une option ci-dessous.`,
+        `Ce préréglage a besoin de ${env}. Choisis une option ci-dessous.`,
       modalHelpGeneric:
-        "Ce profil a besoin d’un secret. Choisis une option ci-dessous.",
+        "Ce préréglage a besoin d’un secret. Choisis une option ci-dessous.",
       chooseOptionTitle: "Choisis une option",
       manageSavedSecrets: 'Gérer les secrets enregistrés',
       manageSavedSecretsSubtitle: "Ouvre les Réglages et quitte cette étape sans rien choisir.",
@@ -20551,7 +20548,7 @@ settingsSession: {
     },
     sessionStart: {
       title: 'Au démarrage d’une session',
-      description: 'Ce avec quoi une nouvelle session démarre quand tu choisis ce profil. Tu peux tout modifier avant de démarrer.',
+      description: 'Ce avec quoi une nouvelle session démarre quand tu choisis ce préréglage. Tu peux tout modifier avant de démarrer.',
     },
     agentDefaults: {
       title: 'Agents',
@@ -20561,7 +20558,7 @@ settingsSession: {
     defaultPermissions: {
       title: "Permissions par défaut",
       footer:
-        "Remplace les permissions par défaut du compte pour les nouvelles sessions quand ce profil est sélectionné.",
+        "Remplace les permissions par défaut du compte pour les nouvelles sessions quand ce préréglage est sélectionné.",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `Défaut du compte : ${label}`,
       useAccountDefault: "Utiliser le défaut du compte",
@@ -20569,14 +20566,14 @@ settingsSession: {
     },
     defaultStorage: {
       title: 'Type de session par défaut',
-      footer: 'Remplace le type de session Happier/direct par défaut du compte pour les nouvelles sessions quand ce profil est sélectionné.',
+      footer: 'Remplace le type de session Happier/direct par défaut du compte pour les nouvelles sessions quand ce préréglage est sélectionné.',
       accountDefaultSubtitle: ({ label }: { label: string }) => `Défaut du compte : ${label}`,
       useAccountDefault: 'Utiliser le défaut du compte',
       currently: ({ label }: { label: string }) => `Actuellement : ${label}`,
     },
     preferredAgent: {
       title: 'Agent préféré',
-      footer: 'Démarre avec cet agent quand ce profil est sélectionné. Tu peux encore le changer avant de commencer.',
+      footer: 'Démarre avec cet agent quand ce préréglage est sélectionné. Tu peux encore le changer avant de commencer.',
       none: 'Choisir au démarrage',
     },
     preferredModel: {
@@ -20706,7 +20703,7 @@ settingsSession: {
         descriptionFallbackMachine: "la machine sélectionnée",
         descriptionSuffix: ".",
         emptyMessage:
-          "Aucune variable d’environnement définie pour ce profil.",
+          "Aucune variable d’environnement définie pour ce préréglage.",
         checkingSuffix: "(vérification…)",
         detail: {
           fixed: "Fixe",
@@ -20718,7 +20715,7 @@ settingsSession: {
       },
     },
     delete: {
-      title: "Supprimer le profil",
+      title: "Supprimer le préréglage",
       message: ({ name }: { name: string }) =>
         `Veux-tu vraiment supprimer "${name}" ? Cette action est irréversible.`,
       confirm: "Supprimer",
@@ -23632,8 +23629,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} actifs`,
         contextDescription: 'Lu avant chaque tour, dans cet ordre. Un interrupteur ici ne change que cette session.',
         fromAccount: 'De ton compte',
-        fromProfile: ({ name }: { name: string }) => `Du profil ${name}`,
-        fromProfileUnnamed: 'Du profil',
+        fromProfile: ({ name }: { name: string }) => `Du préréglage ${name}`,
+        fromProfileUnnamed: 'Du préréglage',
         fromProject: ({ name }: { name: string }) => `De ${name}`,
         fromProjectUnnamed: 'Du projet',
         addedHere: 'Ajouté ici',
@@ -23690,7 +23687,7 @@ settingsSession: {
         stackEmpty: "Aucun document pour l’instant. Ajoute un prompt ou un skill que chaque session lira en premier.",
         otherTitle: "Autres sessions",
         voiceTitle: "Sessions vocales",
-        profilesTitle: "Profils de lancement",
+        profilesTitle: "Préréglages",
         profileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'profil' : 'profils'}`,
       },
       project: {

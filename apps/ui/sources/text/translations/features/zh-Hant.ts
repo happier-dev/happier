@@ -2549,13 +2549,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const zhHant: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: '此設定檔新增的技能',
-  description: '新增至使用此設定檔的工作階段，疊加在你的規則所提供的內容之上。',
+  title: '此預設新增的技能',
+  description: '新增至使用此預設的工作階段，疊加在你的規則所提供的內容之上。',
   add: '新增',
   addTitle: '新增技能',
   searchPlaceholder: '搜尋你的技能',
   nothingToAdd: '你資料庫中的所有技能都已新增。',
-  empty: '尚無。使用此設定檔的工作階段會獲得你的規則所提供的內容。',
+  empty: '尚無。使用此預設的工作階段會獲得你的規則所提供的內容。',
   emptyLibrary: '你的資料庫中還沒有技能。',
   openSkills: '開啟技能',
   missing: '不在你的資料庫中',
@@ -3408,7 +3408,7 @@ const actionFamilyTranslations = { 'zh-Hant': translated({
             app_shell: 'Workspace',
             roles: '角色',
             crews: zhHantCrews.title,
-            launch_profiles: '啟動設定檔',
+            launch_profiles: '工作階段預設',
             discovery: '動作探索',
             computer: '電腦控制',
             artifact_access: '產物分享',
@@ -3759,7 +3759,7 @@ const zhHant: typeof en = {
         addTriggerTitle: '新增觸發器…',
         addTriggerSubtitle: '每次發生某事時在這裡執行',
         advancedTitle: '進階…',
-        advancedSubtitle: '多個代理、權限、設定檔',
+        advancedSubtitle: '多個代理、權限、預設',
         builtIn: '內建',
         allWorkflows: '所有工作流程…',
     },
@@ -4068,7 +4068,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             widget: '小工具',
             workflow: '工作流程',
             role: '角色',
-            launchProfile: '啟動設定檔',
+            launchProfile: '預設',
         },
         kindOne: {
             document: '文件',
@@ -4080,7 +4080,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             widget: '小工具',
             workflow: '工作流程',
             role: '角色',
-            launchProfile: '啟動設定檔',
+            launchProfile: '預設',
             dashboard: '儀表板',
         },
         sort: {
@@ -4164,7 +4164,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             widget: '開啟小工具',
             workflow: '開啟工作流程',
             role: '開啟角色',
-            launchProfile: '開啟啟動設定檔',
+            launchProfile: '開啟預設',
         },
         openAsPage: '以頁面開啟',
         actions: {
@@ -14098,7 +14098,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hant': { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `自訂${surface}操作列`, selectionBarSurfaces: {"sessions": "工作階段", "transcript": "對話記錄", "sessionChooser": "工作階段選擇", "codeSelection": "程式碼選取", "discussions": "討論", "inbox": "收件匣", "workflows": "工作流程", "artifacts": "成品", "accountStorage": "帳戶儲存空間", "profiles": "設定檔", "apiTokens": "API 權杖", "reviewFindings": "審查結果", "reviewDecision": "審查決定"}, customizeBar: "自訂操作列…", customizeBarTitle: "自訂操作列", inBar: "在操作列中", selectionBarDescription: "選擇將哪些操作放在操作列或⋯中。拖曳以重新排序。儲存在此裝置上。", auto: '自動', customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', keepInBar: "保留在列中", moveToMore: "移到更多", hide: "隱藏", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · 來自 ${source}`, appRail: '導覽', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', projectTabBar: '專案分頁列', phoneLauncher: '手機捷徑', composer: '輸入框', composerDescription: '選擇哪些留在列中、放入 + 或隱藏。拖曳以重新排序。儲存在此裝置上。', shown: '顯示', inPlus: '在 + 中', always: '一律', customizeTabs: '自訂分頁…', customizeComposer: '自訂輸入框…', plusMenuListed: '顯示位置', sessionHeader: "工作階段標題列", sessionHeaderDescription: "選擇哪些工作階段操作以圖示顯示在標題列中，其餘留在 ⋯ 中。拖曳以重新排序。儲存在此裝置上。", inMenu: "在 ⋯ 中", customizeHeader: "自訂標題列…", inField: '在輸入框中', alwaysReachable: '一律可用', stopNote: '回合執行時顯示', pendingNote: '需要你處理時顯示在列中', menuOnly: '從 + 開啟', preview: '預覽', linkedFiles: "連結的檔案", attachmentsUnavailable: "此 Home 或此版本不支援附件上傳。", contextSession: "工作階段", contextProject: "專案", contextNewSession: "新工作階段", contextWorkflow: "工作流程", contextDiscussion: "討論", workflowStepTargets: "步驟目標", workflowRunTarget: "執行目標", railArrival: ({ title }: { title: string }) => `${title}已加入側欄`, railBandWork: "工作", railBandTogether: "協作", railBandLibrary: "資料庫", railBandPlugins: "外掛", railBandFooter: "底部" , detailDescription: "選擇每個項目在桌面和手機上的位置。儲存在此裝置上。", desktop: "桌面", phone: "手機", deviceLabel: "裝置", topTabs: "頂部分頁", topTabsDescription: "切換主視圖的頁面。多於一個時顯示。", rail: "右側欄", railDescription: "在頁面旁開啟的伴隨面板。", phoneBar: "分頁列", phoneBarDescription: "在列上、更多中或隱藏。", bar: "列", pageTabsTitle: "頁面分頁", pageTabsDescription: "在頂部時，列上的頁面在頁面上方的條帶中捲動；工具留在下方。", pageTabsRow: "頁面顯示位置", pageTabsBottom: "底部", pageTabsTop: "頂部", railGroupSession: "工作階段", railGroupCode: "程式碼", railGroupMachine: "機器", railGroupPlugins: "外掛程式", detailTitle: ({ name }: { name: string }) => `${name}導覽` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
+const navigationPlacementTranslations = { 'zh-Hant': { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `自訂${surface}操作列`, selectionBarSurfaces: {"sessions": "工作階段", "transcript": "對話記錄", "sessionChooser": "工作階段選擇", "codeSelection": "程式碼選取", "discussions": "討論", "inbox": "收件匣", "workflows": "工作流程", "artifacts": "成品", "accountStorage": "帳戶儲存空間", "profiles": "工作階段預設", "apiTokens": "API 權杖", "reviewFindings": "審查結果", "reviewDecision": "審查決定"}, customizeBar: "自訂操作列…", customizeBarTitle: "自訂操作列", inBar: "在操作列中", selectionBarDescription: "選擇將哪些操作放在操作列或⋯中。拖曳以重新排序。儲存在此裝置上。", auto: '自動', customize: '自訂…', title: '導覽', description: '選擇保持顯示、放入「更多」或隱藏的項目。拖曳以排序。儲存在此裝置上。', pinned: '固定', overflow: '更多', hidden: '隱藏', reset: '重設', keepInBar: "保留在列中", moveToMore: "移到更多", hide: "隱藏", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · 來自 ${source}`, appRail: '導覽', sessionRail: '工作階段側欄', workspaceRail: '工作區側欄', sessionTabBar: '手機分頁列', projectTabBar: '專案分頁列', phoneLauncher: '手機捷徑', composer: '輸入框', composerDescription: '選擇哪些留在列中、放入 + 或隱藏。拖曳以重新排序。儲存在此裝置上。', shown: '顯示', inPlus: '在 + 中', always: '一律', customizeTabs: '自訂分頁…', customizeComposer: '自訂輸入框…', plusMenuListed: '顯示位置', sessionHeader: "工作階段標題列", sessionHeaderDescription: "選擇哪些工作階段操作以圖示顯示在標題列中，其餘留在 ⋯ 中。拖曳以重新排序。儲存在此裝置上。", inMenu: "在 ⋯ 中", customizeHeader: "自訂標題列…", inField: '在輸入框中', alwaysReachable: '一律可用', stopNote: '回合執行時顯示', pendingNote: '需要你處理時顯示在列中', menuOnly: '從 + 開啟', preview: '預覽', linkedFiles: "連結的檔案", attachmentsUnavailable: "此 Home 或此版本不支援附件上傳。", contextSession: "工作階段", contextProject: "專案", contextNewSession: "新工作階段", contextWorkflow: "工作流程", contextDiscussion: "討論", workflowStepTargets: "步驟目標", workflowRunTarget: "執行目標", railArrival: ({ title }: { title: string }) => `${title}已加入側欄`, railBandWork: "工作", railBandTogether: "協作", railBandLibrary: "資料庫", railBandPlugins: "外掛", railBandFooter: "底部" , detailDescription: "選擇每個項目在桌面和手機上的位置。儲存在此裝置上。", desktop: "桌面", phone: "手機", deviceLabel: "裝置", topTabs: "頂部分頁", topTabsDescription: "切換主視圖的頁面。多於一個時顯示。", rail: "右側欄", railDescription: "在頁面旁開啟的伴隨面板。", phoneBar: "分頁列", phoneBarDescription: "在列上、更多中或隱藏。", bar: "列", pageTabsTitle: "頁面分頁", pageTabsDescription: "在頂部時，列上的頁面在頁面上方的條帶中捲動；工具留在下方。", pageTabsRow: "頁面顯示位置", pageTabsBottom: "底部", pageTabsTop: "頂部", railGroupSession: "工作階段", railGroupCode: "程式碼", railGroupMachine: "機器", railGroupPlugins: "外掛程式", detailTitle: ({ name }: { name: string }) => `${name}導覽` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hant">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15053,28 +15053,28 @@ const profilesPageTranslations = { 'zh-Hant': translated({
             folderChangedInNewSession: '已在新工作階段中變更',
             lastUsed: '最近使用',
             startSession: '開始工作階段',
-            searchPlaceholder: "搜尋啟動設定檔",
-            emptyTitle: "尚無啟動設定檔",
-            newProfileTitle: "新啟動設定檔",
-            notFoundTitle: '此設定檔已不存在',
+            searchPlaceholder: "搜尋預設",
+            emptyTitle: "尚無預設",
+            newProfileTitle: "新預設",
+            notFoundTitle: '此預設已不存在',
             notFoundDescription: '它可能已在另一台裝置上被刪除。',
-            backToProfiles: "返回啟動設定檔",
-            readFailedTitle: "無法載入此設定檔",
+            backToProfiles: "返回預設",
+            readFailedTitle: "無法載入此預設",
             readFailedDescription: "沒有任何變更。請重試，或確認你的 Home 是否在線上。",
-            listReadFailedTitle: "無法載入你的設定檔",
+            listReadFailedTitle: "無法載入你的預設",
             discardDraft: '捨棄',
-            detailDescription: '新工作階段使用此設定檔啟動時生效。',
-            builtInDetailDescription: '預設設定檔。儲存變更會建立你自己的副本。',
-            enabledHint: '為新工作階段選擇設定檔時提供。',
-            showInPickers: '在設定檔選擇中顯示',
-            hideFromPickers: '從設定檔選擇中隱藏',
-            pickerSection: '設定檔選擇',
+            detailDescription: '新工作階段使用此預設啟動時生效。',
+            builtInDetailDescription: '現成的預設。儲存變更會建立你自己的副本。',
+            enabledHint: '為新工作階段選擇預設時提供。',
+            showInPickers: '在預設選擇中顯示',
+            hideFromPickers: '從預設選擇中隱藏',
+            pickerSection: '預設選擇',
             pickerSectionDescription: '啟動工作階段時此選項出現的位置。',
             showFirst: '優先顯示',
             showFirstDescription: '在收藏中顯示機器環境。',
-            environmentDescription: '使用此設定檔啟動工作階段時設定的環境變數。值可以參照機器上的變數。',
+            environmentDescription: '使用此預設啟動工作階段時設定的環境變數。值可以參照機器上的變數。',
             descriptionTitle: '描述',
-            descriptionHint: '選填。選擇此設定檔時顯示。',
+            descriptionHint: '選填。選擇此預設時顯示。',
             modelRequiresAgent: '請先選擇偏好的代理，再選擇其模型。',
             anyAgent: '任何代理',
             variableCount: ({ count }: { count: number }) => `${count}個變數`,
@@ -15082,7 +15082,7 @@ const profilesPageTranslations = { 'zh-Hant': translated({
             offlineReadOnly: '重新連線之前，預設為唯讀。',
             saveConflictTitle: '此預設已在別處變更',
             saveConflictDescription: '你輸入的內容仍在。可將其保留到新版本上，或捨棄。',
-            saveNeedsName: '為設定檔命名後即可儲存。',
+            saveNeedsName: '為預設命名後即可儲存。',
             editedFrom: ({ name }: { name: string }) => `以 ${name} 為基礎編輯`,
             saveAsPreset: "另存為預設",
         },
@@ -15788,10 +15788,10 @@ const rolesTranslations = { 'zh-Hant': {
             enabledTitle: '可用',
             enabledDescription: '在角色列中和向可委派的角色提供。',
             advancedTitle: '進階',
-            launchProfileTitle: '啟動設定檔',
+            launchProfileTitle: '預設',
             launchProfileDescription: '環境、權限、機器',
             launchProfileNone: '無',
-            profileUnavailable: '設定檔無法使用',
+            profileUnavailable: '預設無法使用',
             previewTitle: '代理讀到的內容',
             previewDescription: '每輪傳送的內容區塊，原樣呈現。',
             deleteRole: '刪除角色',
@@ -15867,11 +15867,11 @@ const rolesTranslations = { 'zh-Hant': {
         },
         profiles: {
             sharedWithYouTitle: '與你共用',
-            sharedWithYouDescription: '他人和團隊與你共用的設定檔。機密值仍由其擁有者保管。',
+            sharedWithYouDescription: '他人和團隊與你共用的預設。機密值仍由其擁有者保管。',
             share: '共用…',
-            shareFailedTitle: '無法共用此設定檔',
-            shareNeedsSavedSecrets: '機密值永不傳輸。請將此設定檔中的每個值移到已儲存的機密並連結，然後再次共用。',
-            shareAwaitingApproval: '此設定檔的發佈正在等待核准。核准後，請再次選擇「共用…」。',
+            shareFailedTitle: '無法共用此預設',
+            shareNeedsSavedSecrets: '機密值永不傳輸。請將此預設中的每個值移到已儲存的機密並連結，然後再次共用。',
+            shareAwaitingApproval: '此預設的發佈正在等待核准。核准後，請再次選擇「共用…」。',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "zh-Hant">;
 
@@ -16220,7 +16220,7 @@ const zhHant: SecretsSettingsCopy = {
     usedByEmptyDetail: "在 Happier 需要金鑰的地方都可以選擇它。",
     pickTitle: "選擇一個密鑰",
     pickDescription: "在旁邊清單的「機密」中開啟一個，查看它的值、使用它的內容以及誰可以使用它。",
-    usedByKindProfile: "啟動設定檔",
+    usedByKindProfile: "預設",
     usedByKindVoice: "語音",
     usedByKindMcp: "MCP 伺服器",
     usedByKindAgent: "代理",
@@ -16397,7 +16397,7 @@ const zhHant: typeof en = {
             reviewDescription: '檢查目前為止的變更',
             planDescription: '規劃接下來的步驟',
             delegateDescription: '交出任務並取回完成結果',
-            advancedDescription: '選擇代理、權限和設定檔',
+            advancedDescription: '選擇代理、權限和預設',
         },
         empty: {
             title: '為此工作階段加入更多代理',
@@ -18296,10 +18296,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hant': translated({
         settingsProfilesPage: {
             pageDescription: '新工作階段可以使用的啟動設定：代理、模型、環境變數以及執行位置。',
-            useProfilesSection: '設定檔選擇',
-            useProfilesSectionDescription: '開始工作階段時選擇一個設定檔，或讓每個工作階段都使用機器的環境。',
-            useProfiles: '使用設定檔',
-            useProfilesOffDescription: '已關閉。新工作階段使用機器的環境。',
             favoritesDescription: '選擇設定檔時最先顯示。',
             customDescription: '你建立的設定檔。編輯內建設定檔時，會在這裡儲存你自己的副本。',
             builtInDescription: '為每個代理準備的現成設定檔。',
@@ -18389,7 +18385,7 @@ const providerFirstSessionValidationTranslations = { zhHant: '此供應商不支
 
 const providerMigrationTranslations = { zhHant: { reviewTitle: '檢查供應商遷移', reviewFooter: '套用變更前，請檢查端點、API 格式、憑證和模型。', legacyProfileDescription: '確認前，此設定檔會繼續使用舊路由。', credentialTitle: '憑證', credentialFooter: '只會移動已儲存密鑰的參照；密鑰值不會顯示或複製。', noCredential: '無 API 密鑰', credentialMoveDescription: '將此憑證移至新連線', noCredentialDescription: '建立無憑證連線', actionsTitle: '遷移', preview: '檢查變更', previewDescription: '驗證設定而不變更偏好', confirm: '建立供應商連線', confirmDescription: '以不可分割方式套用變更並保留啟動偏好', reviewAction: '檢查供應商遷移', reviewActionDescription: '將舊端點與模型移至供應商連線', retainedTitle: '已保留舊設定', retainedDescription: '在能夠無損遷移前，此設定會保持可用。' } } as const;
 
-const providerMigrationPreviewTranslations = { zhHant: { willMoveTitle: '將移至供應商', willMoveFooter: '只會移動這些路由和憑證名稱。密鑰值絕不會顯示。', willKeepTitle: '將保留在啟動設定檔中', willKeepFooter: '這些僅用於啟動的設定會在遷移後保留在設定檔中。', permissionDefaults: '預設權限', persistenceDefaults: '預設工作階段儲存空間' } } as const;
+const providerMigrationPreviewTranslations = { zhHant: { willMoveTitle: '將移至供應商', willMoveFooter: '只會移動這些路由和憑證名稱。密鑰值絕不會顯示。', willKeepTitle: '將保留在預設中', willKeepFooter: '這些僅用於啟動的設定會在遷移後保留在設定檔中。', permissionDefaults: '預設權限', persistenceDefaults: '預設工作階段儲存空間' } } as const;
 
 const providerMigrationConflictTranslations = { zhHant: { conflictReviewTitle: '解決供應商遷移衝突', conflictReviewFooter: '選擇保留現有連線，或將此設定檔儲存為獨立連線。不會顯示任何密鑰值。', conflictCredential: '已儲存的憑證不同', conflictModels: '模型設定不同', conflictEditedConnection: '現有連線已被修改', keepExisting: '保留現有連線', keepExistingDescription: '保留其目前憑證和模型，並在不取代它們的情況下完成遷移。', modelOutcomeTitle: '選擇要保留的模型', modelOutcomeFooter: '完成遷移前請確認確切模型。做出選擇前不會變更任何內容。', useExistingModel: '使用連線目前的模型', useExistingModelDescription: '保留此供應商連線已選擇的模型。', preserveLegacyModel: '使用設定檔的模型', preserveLegacyModelDescription: '將此設定檔的確切模型選擇移到現有連線。', discardLegacyModel: '移除設定檔的模型選擇', discardLegacyModelDescription: '完成遷移，但不保留此設定檔的模型選擇或收藏意圖。', createNamed: '建立獨立連線', createNamedDescription: '在新的命名連線中保留此設定檔的供應商設定。', separateConnectionName: '連線名稱', conflictReviewAction: '解決供應商衝突', conflictReviewActionDescription: '選擇如何保留衝突的憑證或模型' } } as const;
 
@@ -18626,7 +18622,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: '寬螢幕',
                 stepsSection: '每個步驟如何呈現選項',
                 steps: {
-                    profiles: '設定檔',
+                    profiles: '預設',
                     backends: '代理',
                     models: '模型',
                     machines: '機器',
@@ -18872,7 +18868,7 @@ const shareSheetTranslations = { 'zh-Hant': {
                 personalRuns: '執行與觸發器歸啟動它們的人所有。',
                 teamRuns: '團隊能看到每次執行。',
                 roleLive: '你的變更會同步給所有共享對象。',
-                profileSecrets: '設定檔參照已儲存的機密；機密值不會傳輸。',
+                profileSecrets: '預設參照已儲存的機密；機密值不會傳輸。',
                 dashboardAccess: '要開啟此專案的儀表板，需要擁有該專案的存取權限。你新增的人會以自己的身分開啟它。元件、定義、連線、機器及儲存庫各自需要獨立的存取權限。',
             },
             privateChoices: {
@@ -18883,9 +18879,9 @@ const shareSheetTranslations = { 'zh-Hant': {
                 authoredInput: ({ widget }) => `編輯 ${widget}，在分享前移除私人輸入。`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `也要與 ${audience} 分享此設定檔的工作流程嗎？`,
+                title: ({ audience }) => `也要與 ${audience} 分享此預設的工作流程嗎？`,
                 shared: '已分享',
-                loadFailed: '無法載入使用此設定檔的工作流程。',
+                loadFailed: '無法載入使用此預設的工作流程。',
                 notNow: '暫時不要',
             },
             usedByCrew: {
@@ -24745,7 +24741,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             detachedExecutionUnavailable: "選取的代理程式無法在背景執行此工作流程步驟。",
             materializationUnavailable: "Happier 無法準備啟動此工作流程。",
             connectedAccountPreparationBlocked: "Happier 無法為這次執行準備已連結帳戶。",
-            profileUnavailable: "此工作流程選取的啟動設定檔無法使用。",
+            profileUnavailable: "此工作流程選取的預設無法使用。",
             engineUnavailable: "為此角色選取的代理程式無法使用。",
         },
         commandFailed: '命令執行失敗。',

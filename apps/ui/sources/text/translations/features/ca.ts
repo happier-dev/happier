@@ -2613,13 +2613,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const ca: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: 'Habilitats que afegeix aquest perfil',
-  description: 'S’afegeixen a les sessions amb aquest perfil, a sobre del que donen les teves regles.',
+  title: 'Habilitats que afegeix aquest preajust',
+  description: 'S’afegeixen a les sessions amb aquest preajust, a sobre del que donen les teves regles.',
   add: 'Afegeix',
   addTitle: 'Afegeix una habilitat',
   searchPlaceholder: 'Cerca a les teves habilitats',
   nothingToAdd: 'Totes les habilitats de la teva biblioteca ja s’han afegit.',
-  empty: 'Encara cap. Les sessions amb aquest perfil reben el que donen les teves regles.',
+  empty: 'Encara cap. Les sessions amb aquest preajust reben el que donen les teves regles.',
   emptyLibrary: 'La teva biblioteca encara no té habilitats.',
   openSkills: 'Obre Habilitats',
   missing: 'No és a la teva biblioteca',
@@ -3484,7 +3484,7 @@ const actionFamilyTranslations = { ca: translated({
             app_shell: 'Workspace',
             roles: 'Rols',
             crews: caCrews.title,
-            launch_profiles: 'Perfils d’inici',
+            launch_profiles: 'Preajustos de sessió',
             discovery: 'Descobriment d’accions',
             computer: 'Control de l’ordinador',
             artifact_access: 'Compartició d’artefactes',
@@ -3835,7 +3835,7 @@ const ca: typeof en = {
         addTriggerTitle: 'Afegeix un activador…',
         addTriggerSubtitle: 'S’executa aquí cada cop que passa alguna cosa',
         advancedTitle: 'Avançat…',
-        advancedSubtitle: 'Diversos agents, permisos, perfil',
+        advancedSubtitle: 'Diversos agents, permisos, preajust',
         builtIn: 'Integrats',
         allWorkflows: 'Tots els fluxos de treball…',
     },
@@ -4144,7 +4144,7 @@ const artifactsBrowserTranslations = { ca: {
             widget: 'Ginys',
             workflow: 'Fluxos de treball',
             role: 'Rols',
-            launchProfile: 'Perfils d’inici',
+            launchProfile: 'Preajustos',
         },
         kindOne: {
             document: 'Document',
@@ -4156,7 +4156,7 @@ const artifactsBrowserTranslations = { ca: {
             widget: 'Giny',
             workflow: 'Flux de treball',
             role: 'Rol',
-            launchProfile: 'Perfil d’inici',
+            launchProfile: 'Preajust',
             dashboard: 'Tauler',
         },
         sort: {
@@ -4240,7 +4240,7 @@ const artifactsBrowserTranslations = { ca: {
             widget: 'Obre el giny',
             workflow: 'Obre el flux de treball',
             role: 'Obre el rol',
-            launchProfile: 'Obre el perfil d’inici',
+            launchProfile: 'Obre el preajust',
         },
         openAsPage: 'Obre com a pàgina',
         actions: {
@@ -14184,7 +14184,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ca: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Personalitza la barra de ${surface}`, selectionBarSurfaces: {"sessions": "Sessions", "transcript": "Transcripció", "sessionChooser": "Selector de sessions", "codeSelection": "Selecció de codi", "discussions": "Debats", "inbox": "Safata d’entrada", "workflows": "Fluxos de treball", "artifacts": "Artefactes", "accountStorage": "Emmagatzematge del compte", "profiles": "Perfils", "apiTokens": "Tokens d’API", "reviewFindings": "Resultats de la revisió", "reviewDecision": "Decisió de revisió"}, customizeBar: "Personalitza la barra…", customizeBarTitle: "Personalitza la barra", inBar: "A la barra", selectionBarDescription: "Tria quines accions es queden a la barra o a ⋯. Arrossega per reordenar. Es desa en aquest dispositiu.", auto: 'Automàtic', customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', keepInBar: "Mantén a la barra", moveToMore: "Mou a Més", hide: "Amaga", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · de ${source}`, appRail: 'Navegació', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', projectTabBar: 'Pestanyes del projecte', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor', composerDescription: 'Tria què es queda a la barra, va a + o queda ocult. Arrossega per reordenar. Desat en aquest dispositiu.', shown: 'Visible', inPlus: 'A +', always: 'Sempre', customizeTabs: 'Personalitza les pestanyes…', customizeComposer: 'Personalitza el compositor…', plusMenuListed: 'On apareix', sessionHeader: "Capçalera de la sessió", sessionHeaderDescription: "Tria quines accions de la sessió es mostren com a icones a la capçalera. La resta queden a ⋯. Arrossega per reordenar. Es desa en aquest dispositiu.", inMenu: "A ⋯", customizeHeader: "Personalitza la capçalera…", inField: 'Al camp', alwaysReachable: 'Sempre accessible', stopNote: 'Visible mentre corre un torn', pendingNote: 'A la barra mentre et necessita', menuOnly: 'S’obre des de +', preview: 'Previsualització', linkedFiles: "Fitxers enllaçats", attachmentsUnavailable: "La pujada d’adjunts no està disponible en aquesta Home o versió.", contextSession: "Sessió", contextProject: "Projecte", contextNewSession: "Sessió nova", contextWorkflow: "Flux de treball", contextDiscussion: "Discussió", workflowStepTargets: "Destinacions dels passos", workflowRunTarget: "Destinació de l’execució", railArrival: ({ title }: { title: string }) => `${title} ara és a la barra`, railBandWork: "Feina", railBandTogether: "Junts", railBandLibrary: "Biblioteca", railBandPlugins: "Connectors", railBandFooter: "Peu" , detailDescription: "Tria on va cada element a l’escriptori i al telèfon. Es desa en aquest dispositiu.", desktop: "Escriptori", phone: "Telèfon", deviceLabel: "Dispositiu", topTabs: "Pestanyes superiors", topTabsDescription: "Pàgines que canvien la vista principal. Es mostren quan n’hi ha més d’una.", rail: "Barra dreta", railDescription: "Acompanyants que s’obren al costat de la pàgina.", phoneBar: "Barra de pestanyes", phoneBarDescription: "A la barra, a Més o amagat.", bar: "Barra", pageTabsTitle: "Pestanyes de pàgina", pageTabsDescription: "A dalt, les pàgines de la barra es desplacen en una franja sobre la pàgina; les eines es queden a baix.", pageTabsRow: "Mostra les pàgines", pageTabsBottom: "A baix", pageTabsTop: "A dalt", railGroupSession: "Sessió", railGroupCode: "Codi", railGroupMachine: "Màquina", railGroupPlugins: "Connectors", detailTitle: ({ name }: { name: string }) => `Navegació de ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
+const navigationPlacementTranslations = { ca: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Personalitza la barra de ${surface}`, selectionBarSurfaces: {"sessions": "Sessions", "transcript": "Transcripció", "sessionChooser": "Selector de sessions", "codeSelection": "Selecció de codi", "discussions": "Debats", "inbox": "Safata d’entrada", "workflows": "Fluxos de treball", "artifacts": "Artefactes", "accountStorage": "Emmagatzematge del compte", "profiles": "Preajustos de sessió", "apiTokens": "Tokens d’API", "reviewFindings": "Resultats de la revisió", "reviewDecision": "Decisió de revisió"}, customizeBar: "Personalitza la barra…", customizeBarTitle: "Personalitza la barra", inBar: "A la barra", selectionBarDescription: "Tria quines accions es queden a la barra o a ⋯. Arrossega per reordenar. Es desa en aquest dispositiu.", auto: 'Automàtic', customize: 'Personalitza…', title: 'Navegació', description: 'Tria què és visible, va a Més o queda ocult. Arrossega per ordenar. Es desa en aquest dispositiu.', pinned: 'Fixat', overflow: 'Més', hidden: 'Ocult', reset: 'Restableix', keepInBar: "Mantén a la barra", moveToMore: "Mou a Més", hide: "Amaga", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · de ${source}`, appRail: 'Navegació', sessionRail: 'Barra de sessió', workspaceRail: 'Barra de l’espai de treball', sessionTabBar: 'Pestanyes del telèfon', projectTabBar: 'Pestanyes del projecte', phoneLauncher: 'Dreceres del telèfon', composer: 'Compositor', composerDescription: 'Tria què es queda a la barra, va a + o queda ocult. Arrossega per reordenar. Desat en aquest dispositiu.', shown: 'Visible', inPlus: 'A +', always: 'Sempre', customizeTabs: 'Personalitza les pestanyes…', customizeComposer: 'Personalitza el compositor…', plusMenuListed: 'On apareix', sessionHeader: "Capçalera de la sessió", sessionHeaderDescription: "Tria quines accions de la sessió es mostren com a icones a la capçalera. La resta queden a ⋯. Arrossega per reordenar. Es desa en aquest dispositiu.", inMenu: "A ⋯", customizeHeader: "Personalitza la capçalera…", inField: 'Al camp', alwaysReachable: 'Sempre accessible', stopNote: 'Visible mentre corre un torn', pendingNote: 'A la barra mentre et necessita', menuOnly: 'S’obre des de +', preview: 'Previsualització', linkedFiles: "Fitxers enllaçats", attachmentsUnavailable: "La pujada d’adjunts no està disponible en aquesta Home o versió.", contextSession: "Sessió", contextProject: "Projecte", contextNewSession: "Sessió nova", contextWorkflow: "Flux de treball", contextDiscussion: "Discussió", workflowStepTargets: "Destinacions dels passos", workflowRunTarget: "Destinació de l’execució", railArrival: ({ title }: { title: string }) => `${title} ara és a la barra`, railBandWork: "Feina", railBandTogether: "Junts", railBandLibrary: "Biblioteca", railBandPlugins: "Connectors", railBandFooter: "Peu" , detailDescription: "Tria on va cada element a l’escriptori i al telèfon. Es desa en aquest dispositiu.", desktop: "Escriptori", phone: "Telèfon", deviceLabel: "Dispositiu", topTabs: "Pestanyes superiors", topTabsDescription: "Pàgines que canvien la vista principal. Es mostren quan n’hi ha més d’una.", rail: "Barra dreta", railDescription: "Acompanyants que s’obren al costat de la pàgina.", phoneBar: "Barra de pestanyes", phoneBarDescription: "A la barra, a Més o amagat.", bar: "Barra", pageTabsTitle: "Pestanyes de pàgina", pageTabsDescription: "A dalt, les pàgines de la barra es desplacen en una franja sobre la pàgina; les eines es queden a baix.", pageTabsRow: "Mostra les pàgines", pageTabsBottom: "A baix", pageTabsTop: "A dalt", railGroupSession: "Sessió", railGroupCode: "Codi", railGroupMachine: "Màquina", railGroupPlugins: "Connectors", detailTitle: ({ name }: { name: string }) => `Navegació de ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ca">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15141,28 +15141,28 @@ const profilesPageTranslations = { ca: translated({
             folderChangedInNewSession: 'Canviat a Nova sessió',
             lastUsed: 'Últim ús',
             startSession: 'Inicia la sessió',
-            searchPlaceholder: "Cerca perfils de llançament",
-            emptyTitle: "Encara no hi ha perfils de llançament",
-            newProfileTitle: "Nou perfil de llançament",
-            notFoundTitle: 'Aquest perfil ja no existeix',
+            searchPlaceholder: "Cerca preajustos de llançament",
+            emptyTitle: "Encara no hi ha preajustos de llançament",
+            newProfileTitle: "Nou preajust de llançament",
+            notFoundTitle: 'Aquest preajust ja no existeix',
             notFoundDescription: 'Potser s\'ha suprimit des d\'un altre dispositiu.',
-            backToProfiles: "Torna als perfils de llançament",
-            readFailedTitle: "No s'ha pogut carregar aquest perfil",
+            backToProfiles: "Torna als preajustos de llançament",
+            readFailedTitle: "No s'ha pogut carregar aquest preajust",
             readFailedDescription: "No s'ha canviat res. Torna-ho a provar o comprova que la teva Home estigui en línia.",
-            listReadFailedTitle: "No s'han pogut carregar els teus perfils",
+            listReadFailedTitle: "No s'han pogut carregar els teus preajustos",
             discardDraft: 'Descarta',
-            detailDescription: 'S\'utilitza quan una sessió nova comença amb aquest perfil.',
-            builtInDetailDescription: 'Un perfil ja preparat. Si deses els canvis, se\'n crea una còpia teva.',
-            enabledHint: 'S\'ofereix quan tries un perfil per a una sessió nova.',
-            showInPickers: 'Mostra als selectors de perfil',
-            hideFromPickers: 'Amaga dels selectors de perfil',
-            pickerSection: 'Selector de perfil',
+            detailDescription: 'S\'utilitza quan una sessió nova comença amb aquest preajust.',
+            builtInDetailDescription: 'Un preajust ja preparat. Si deses els canvis, se\'n crea una còpia teva.',
+            enabledHint: 'S\'ofereix quan tries un preajust per a una sessió nova.',
+            showInPickers: 'Mostra als selectors de preajust',
+            hideFromPickers: 'Amaga dels selectors de preajust',
+            pickerSection: 'Selector de preajust',
             pickerSectionDescription: 'On apareix aquesta opció quan comences una sessió.',
             showFirst: 'Mostra primer',
             showFirstDescription: 'Mostra l\'entorn de la màquina entre els teus preferits.',
-            environmentDescription: 'Variables d\'entorn que es defineixen quan una sessió comença amb aquest perfil. Els valors poden fer referència a les variables de la màquina.',
+            environmentDescription: 'Variables d\'entorn que es defineixen quan una sessió comença amb aquest preajust. Els valors poden fer referència a les variables de la màquina.',
             descriptionTitle: 'Descripció',
-            descriptionHint: 'Opcional. Es mostra quan tries aquest perfil.',
+            descriptionHint: 'Opcional. Es mostra quan tries aquest preajust.',
             modelRequiresAgent: 'Tria un agent preferit primer per triar-ne el model.',
             anyAgent: 'Qualsevol agent',
             variableCount: ({ count }: { count: number }) => (count === 1 ? `${count} variable` : `${count} variables`),
@@ -15170,7 +15170,7 @@ const profilesPageTranslations = { ca: translated({
             offlineReadOnly: 'Els predefinits són de només lectura fins que et tornis a connectar.',
             saveConflictTitle: 'Aquest predefinit s’ha canviat en un altre lloc',
             saveConflictDescription: 'El que has escrit encara és aquí. Conserva-ho sobre la versió nova o descarta-ho.',
-            saveNeedsName: 'Posa un nom al perfil per desar-lo.',
+            saveNeedsName: 'Posa un nom al preajust per desar-lo.',
             editedFrom: ({ name }: { name: string }) => `Editat a partir de ${name}`,
             saveAsPreset: "Desa com a predefinit",
         },
@@ -15878,10 +15878,10 @@ const rolesTranslations = { ca: {
             enabledTitle: 'Disponible',
             enabledDescription: 'S’ofereix al tauler de rols i als rols que deleguen.',
             advancedTitle: 'Avançat',
-            launchProfileTitle: 'Perfil d’inici',
+            launchProfileTitle: 'Preajust',
             launchProfileDescription: 'Entorn, permisos, màquina',
             launchProfileNone: 'Cap',
-            profileUnavailable: 'Perfil no disponible',
+            profileUnavailable: 'Preajust no disponible',
             previewTitle: 'El que llegeixen els agents',
             previewDescription: 'El bloc que s’envia a cada torn, exactament.',
             deleteRole: 'Suprimeix el rol',
@@ -15959,11 +15959,11 @@ const rolesTranslations = { ca: {
         },
         profiles: {
             sharedWithYouTitle: 'Compartits amb tu',
-            sharedWithYouDescription: 'Perfils que persones i equips comparteixen amb tu. Els valors secrets es queden amb els propietaris.',
+            sharedWithYouDescription: 'Preajustos que persones i equips comparteixen amb tu. Els valors secrets es queden amb els propietaris.',
             share: 'Comparteix…',
-            shareFailedTitle: 'No s’ha pogut compartir aquest perfil',
-            shareNeedsSavedSecrets: 'Els valors secrets no viatgen mai. Mou cada valor d’aquest perfil a un Secret desat, enllaça’l i torna a compartir.',
-            shareAwaitingApproval: 'La publicació d’aquest perfil espera aprovació. Un cop aprovada, torna a triar «Comparteix…».',
+            shareFailedTitle: 'No s’ha pogut compartir aquest preajust',
+            shareNeedsSavedSecrets: 'Els valors secrets no viatgen mai. Mou cada valor d’aquest preajust a un Secret desat, enllaça’l i torna a compartir.',
+            shareAwaitingApproval: 'La publicació d’aquest preajust espera aprovació. Un cop aprovada, torna a triar «Comparteix…».',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "ca">;
 
@@ -16312,7 +16312,7 @@ const ca: SecretsSettingsCopy = {
     usedByEmptyDetail: "Tria'l on Happier demani una clau.",
     pickTitle: "Tria un secret",
     pickDescription: "Obre'n un a «Secrets» a la llista del costat per veure'n el valor, què l'utilitza i qui el pot utilitzar.",
-    usedByKindProfile: "Perfil d'inici",
+    usedByKindProfile: "Preajust",
     usedByKindVoice: "Veu",
     usedByKindMcp: "Servidor MCP",
     usedByKindAgent: "Agent",
@@ -16489,7 +16489,7 @@ const ca: typeof en = {
             reviewDescription: 'Revisa els canvis fins ara',
             planDescription: 'Planifica els passos següents',
             delegateDescription: 'Delega una tasca i recupera-la feta',
-            advancedDescription: 'Tria agents, permisos i perfil',
+            advancedDescription: 'Tria agents, permisos i preajust',
         },
         empty: {
             title: 'Posa més agents en aquesta sessió',
@@ -18392,10 +18392,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { ca: translated({
         settingsProfilesPage: {
             pageDescription: "Configuració d'inici amb què pot començar una sessió nova: l'agent, el model, les variables d'entorn i on s'executa.",
-            useProfilesSection: 'Selecció de perfil',
-            useProfilesSectionDescription: "Tria un perfil quan comencis una sessió, o comença totes les sessions amb l'entorn de la màquina.",
-            useProfiles: 'Fes servir perfils',
-            useProfilesOffDescription: "Desactivat. Les sessions noves fan servir l'entorn de la màquina.",
             favoritesDescription: 'Es mostren primer quan tries un perfil.',
             customDescription: "Perfils que has creat. Si edites un perfil integrat, se'n desa aquí una còpia teva.",
             builtInDescription: 'Perfils preparats per a cada agent.',
@@ -18507,7 +18503,7 @@ const providerFirstSessionValidationTranslations = { ca: 'Aquest proveïdor no o
 
 const providerMigrationTranslations = { ca: { reviewTitle: 'Revisa la migració del proveïdor', reviewFooter: 'Comprova l’endpoint, el format de l’API, la credencial i els models abans d’aplicar canvis.', legacyProfileDescription: 'Aquest perfil conserva l’encaminament antic fins que confirmis la revisió.', credentialTitle: 'Credencial', credentialFooter: 'Només es mou la referència al Secret desat; el valor no es mostra ni es copia.', noCredential: 'Sense clau API', credentialMoveDescription: 'Mou aquesta credencial a la connexió nova', noCredentialDescription: 'Crea la connexió sense credencials', actionsTitle: 'Migració', preview: 'Revisa els canvis', previewDescription: 'Valida aquesta configuració sense canviar els ajustos', confirm: 'Crea la connexió del proveïdor', confirmDescription: 'Aplica els canvis atòmicament i conserva les preferències d’inici', reviewAction: 'Revisa la migració del proveïdor', reviewActionDescription: 'Mou l’endpoint i els models antics a una connexió', retainedTitle: 'Configuració antiga conservada', retainedDescription: 'Aquesta configuració continuarà disponible fins que es pugui migrar sense perdre comportament.' } } as const;
 
-const providerMigrationPreviewTranslations = { ca: { willMoveTitle: 'Es mourà al proveïdor', willMoveFooter: 'Només es mouen aquests noms d’encaminament i credencials. Els valors secrets no es mostren mai.', willKeepTitle: 'Es mantindrà al perfil d’inici', willKeepFooter: 'Aquests ajustos exclusius de l’inici es mantenen al perfil després de la migració.', permissionDefaults: 'Permisos predeterminats', persistenceDefaults: 'Emmagatzematge de sessió predeterminat' } } as const;
+const providerMigrationPreviewTranslations = { ca: { willMoveTitle: 'Es mourà al proveïdor', willMoveFooter: 'Només es mouen aquests noms d’encaminament i credencials. Els valors secrets no es mostren mai.', willKeepTitle: 'Es mantindrà al preajust', willKeepFooter: 'Aquests ajustos exclusius de l’inici es mantenen al perfil després de la migració.', permissionDefaults: 'Permisos predeterminats', persistenceDefaults: 'Emmagatzematge de sessió predeterminat' } } as const;
 
 const providerMigrationConflictTranslations = { ca: { conflictReviewTitle: 'Resol el conflicte de migració', conflictReviewFooter: 'Tria si vols conservar la connexió existent o desar aquest perfil com una connexió independent. No es mostren valors secrets.', conflictCredential: 'La credencial desada és diferent', conflictModels: 'Els ajustos dels models són diferents', conflictEditedConnection: 'La connexió existent s’ha modificat', keepExisting: 'Conserva la connexió existent', keepExistingDescription: 'Mantén les credencials i els models actuals i completa la migració sense substituir-los.', modelOutcomeTitle: 'Tria quin model vols conservar', modelOutcomeFooter: 'Revisa el model exacte abans de completar la migració. No canvia res fins que triïs.', useExistingModel: 'Usa el model actual de la connexió', useExistingModelDescription: 'Conserva el model ja seleccionat per a aquesta connexió del proveïdor.', preserveLegacyModel: 'Usa el model del perfil', preserveLegacyModelDescription: 'Mou la selecció exacta d’aquest perfil a la connexió existent.', discardLegacyModel: 'Elimina la selecció de model del perfil', discardLegacyModelDescription: 'Completa la migració sense la selecció de model ni el favorit d’aquest perfil.', createNamed: 'Crea una connexió independent', createNamedDescription: 'Conserva els ajustos del proveïdor d’aquest perfil en una connexió nova.', separateConnectionName: 'Nom de la connexió', conflictReviewAction: 'Resol el conflicte del proveïdor', conflictReviewActionDescription: 'Tria com conservar les credencials o els models en conflicte' } } as const;
 
@@ -18744,7 +18740,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: 'Pantalles amples',
                 stepsSection: 'Com mostra cada pas les opcions',
                 steps: {
-                    profiles: 'Perfil',
+                    profiles: 'Preajust',
                     backends: 'Agent',
                     models: 'Model',
                     machines: 'Màquina',
@@ -18990,7 +18986,7 @@ const shareSheetTranslations = { ca: {
                 personalRuns: 'Les execucions i els activadors queden amb qui els inicia.',
                 teamRuns: 'L’equip veu cada execució.',
                 roleLive: 'Els teus canvis arriben a tothom amb qui es comparteix.',
-                profileSecrets: 'Els perfils fan referència a Secrets desats; els seus valors no es transmeten.',
+                profileSecrets: 'Els preajustos fan referència a Secrets desats; els seus valors no es transmeten.',
                 dashboardAccess: 'Per obrir el tauler d’aquest projecte, cal tenir accés al projecte. Les persones que afegeixes l’obren amb la seva identitat. Els widgets, les definicions, les connexions, les màquines i els repositoris necessiten accés independent.',
             },
             privateChoices: {
@@ -19001,9 +18997,9 @@ const shareSheetTranslations = { ca: {
                 authoredInput: ({ widget }) => `Edita ${widget} per eliminar les entrades privades abans de compartir.`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `Vols compartir també els fluxos de treball d’aquest perfil amb ${audience}?`,
+                title: ({ audience }) => `Vols compartir també els fluxos de treball d’aquest preajust amb ${audience}?`,
                 shared: 'Compartit',
-                loadFailed: 'No s’han pogut carregar els fluxos de treball que fan servir aquest perfil.',
+                loadFailed: 'No s’han pogut carregar els fluxos de treball que fan servir aquest preajust.',
                 notNow: 'Ara no',
             },
             usedByCrew: {
@@ -24867,7 +24863,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             detachedExecutionUnavailable: "L’agent seleccionat no pot executar aquest pas del flux de treball en segon pla.",
             materializationUnavailable: "Happier no ha pogut preparar l’inici d’aquest flux de treball.",
             connectedAccountPreparationBlocked: "Happier no ha pogut preparar el compte connectat per a aquesta execució.",
-            profileUnavailable: "El perfil d’inici seleccionat per a aquest flux de treball no està disponible.",
+            profileUnavailable: "El preajust seleccionat per a aquest flux de treball no està disponible.",
             engineUnavailable: "L’agent seleccionat per a aquest rol no està disponible.",
         },
         commandFailed: 'L’ordre ha fallat.',
@@ -24920,7 +24916,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             workspace_unavailable: "Aquesta conversa no té cap carpeta de treball disponible.",
             agentTarget: "La selecció de l’agent no coincideix amb aquesta conversa.",
             modelSelection: "La selecció de model no coincideix amb aquesta conversa.",
-            profileId: "La selecció de perfil no coincideix amb aquesta conversa.",
+            profileId: "La selecció de preajust no coincideix amb aquesta conversa.",
             permissionMode: "La selecció de permisos no coincideix amb aquesta conversa.",
             acpSessionModeId: "La selecció de mode de l’agent no coincideix amb aquesta conversa.",
             sessionConfigOptionOverrides: "La selecció de configuració de l’agent no coincideix amb aquesta conversa.",

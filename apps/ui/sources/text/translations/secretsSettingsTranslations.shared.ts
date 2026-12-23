@@ -135,7 +135,7 @@ export const en = {
     usedByEmptyDetail: "Pick it wherever Happier asks for a key.",
     pickTitle: "Choose a secret",
     pickDescription: "Open one under Secrets in the list beside this page to see its value, what uses it and who can use it.",
-    usedByKindProfile: "Launch profile",
+    usedByKindProfile: "Preset",
     usedByKindVoice: "Voice",
     usedByKindMcp: "MCP server",
     usedByKindAgent: "Agent",

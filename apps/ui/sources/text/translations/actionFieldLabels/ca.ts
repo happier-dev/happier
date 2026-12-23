@@ -76,7 +76,7 @@ export const actionFieldLabelsCa = {
     "Intent": "Intenció",
     "Io mode": "Mode d'entrada i sortida",
     "Isolation override": "Ajust d'aïllament",
-    "Launch profile id": "ID del perfil d'inici",
+    "Launch profile id": "ID del preajust",
     "Machine id": "ID de la màquina",
     "Machine software setup": "Configuració del programari de la màquina",
     "Managed creation": "Creació gestionada",

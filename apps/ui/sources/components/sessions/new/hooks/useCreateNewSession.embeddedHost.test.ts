@@ -167,7 +167,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     allowedTargetServerIds: ['server-a'],
     setIsCreating: vi.fn(),
     setIsResumeSupportChecking: vi.fn(),
-    useProfiles: false,
     selectedProfileId: null,
     profileMap: new Map(),
     recentMachinePaths: [],
@@ -265,7 +264,7 @@ describe('useCreateNewSession (embedded new chat)', () => {
       directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId,
     });
     const params = createRetryParams(storageState.settings, {
-      useProfiles: true, selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
+      selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
       transcriptStorage: 'persisted', promptStore: createNewSessionPromptStore('Summarize the document'),
     });
     const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({

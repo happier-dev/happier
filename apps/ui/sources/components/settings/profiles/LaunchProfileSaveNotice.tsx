@@ -7,15 +7,15 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { t } from '@/text';
 
 /** Why a Preset was not saved. The page keeps what was typed; a version saved elsewhere also offers both ways on. */
-export function LaunchProfileSaveNotice({ refusal, testID, onKeepMine, onShowTheirs }: Readonly<{
-    refusal: LaunchProfileSaveRefusal; testID: string; onKeepMine?: () => void; onShowTheirs?: () => void;
+export function LaunchProfileSaveNotice({ refusal, testID, placement, onKeepMine, onShowTheirs }: Readonly<{
+    refusal: LaunchProfileSaveRefusal; testID: string; placement?: 'inline' | 'page-section'; onKeepMine?: () => void; onShowTheirs?: () => void;
 }>) {
     if (onShowTheirs && isLaunchProfileSaveConflict(refusal)) {
-        return <SaveRefusalNotice testID={testID} title={t('profilesPage.saveConflictTitle')}
+        return <SaveRefusalNotice placement={placement} testID={testID} title={t('profilesPage.saveConflictTitle')}
             description={t('profilesPage.saveConflictDescription')} conflict={{ onKeepMine, onShowTheirs }} />;
     }
     const code = describeLaunchProfileSaveRefusal(refusal);
     const title = isActionExecuteFailure(refusal) ? presentActionExecutionFailure(refusal, t('crews.saveFailed'), { closedCodesOnly: true }).reason
         : refusal.status === 'invalid' && refusal.reason === 'duplicate-name' ? code : t('crews.saveFailed');
-    return <SaveRefusalNotice testID={testID} title={title} details={code === title ? undefined : [code]} />;
+    return <SaveRefusalNotice placement={placement} testID={testID} title={title} details={code === title ? undefined : [code]} />;
 }

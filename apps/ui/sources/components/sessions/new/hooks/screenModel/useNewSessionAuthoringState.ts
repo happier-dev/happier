@@ -86,7 +86,6 @@ export function useNewSessionAuthoringState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null;
     agentTarget: AgentExecutionTargetV1 | null;
     transcriptStorage: BuildResolvedInputs['transcriptStorage'];
-    useProfiles: boolean;
     selectedProfileId: string | null;
     authoredAgentChoice?: BuildResolvedInputs['authoredAgentChoice'];
     keepRunningAsBot?: true;
@@ -198,7 +197,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         displayText: sessionPrompt,
         agentTarget: params.agentTarget,
         transcriptStorage: params.transcriptStorage ?? null,
-        profileId: params.useProfiles ? (params.selectedProfileId ?? null) : null,
+        profileId: params.selectedProfileId ?? null,
         authoredAgentChoice: params.authoredAgentChoice,
         keepRunningAsBot: params.keepRunningAsBot,
         approvalProfileId: params.approvalProfileId,
@@ -268,7 +267,6 @@ export function useNewSessionAuthoringState(params: Readonly<{
         promptStore,
         params.settings,
         params.transcriptStorage,
-        params.useProfiles,
     ]);
 
     const authoringContext = React.useMemo(() => buildNewSessionAuthoringContext({

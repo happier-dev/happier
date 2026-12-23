@@ -139,7 +139,6 @@ const testSettingsDefaults = vi.hoisted(() => ({
     newSessionDefaultPersistenceModeV1: 'persisted' as 'persisted' | 'direct',
     newSessionDefaultPersistenceModeByTargetKeyV1: {} as Record<string, 'persisted' | 'direct'>,
     useEnhancedSessionWizard: false,
-    useProfiles: false,
     sessionDefaultPermissionModeByTargetKey: {},
     actionsSettingsV1: {},
     experiments: false,
@@ -765,7 +764,6 @@ describe('useNewSessionScreenModel (installables)', () => {
         settingsState.useEnhancedSessionWizard = false;
         settingsState.newSessionDefaultPersistenceModeV1 = 'persisted';
         settingsState.newSessionDefaultPersistenceModeByTargetKeyV1 = {};
-        settingsState.useProfiles = false;
         settingsState.profiles = [];
         settingsState.codexBackendMode = 'acp';
         settingsState.sessionWindowsRemoteSessionLaunchMode = 'hidden';
@@ -1546,7 +1544,6 @@ describe('useNewSessionScreenModel (installables)', () => {
     });
 
     it('switches to a configured ACP backend when the selected profile is only compatible with that backend target', async () => {
-        settingsState.useProfiles = true;
         settingsState.lastUsedAgent = 'claude';
         settingsState.lastUsedBackendTarget = { kind: 'backend', backendId: 'claude' };
         settingsState.acpCatalogSettingsV1 = {
@@ -1707,7 +1704,6 @@ describe('useNewSessionScreenModel (installables)', () => {
         settingsState.lastUsedAgent = 'codex';
         settingsState.newSessionDefaultPersistenceModeV1 = 'direct';
         settingsState.newSessionDefaultPersistenceModeByTargetKeyV1 = {};
-        settingsState.useProfiles = false;
         settingsState.profiles = [];
         persistedDraft.agentType = 'codex';
         persistedDraft.selectedProfileId = null;
@@ -1758,7 +1754,6 @@ describe('useNewSessionScreenModel (installables)', () => {
         settingsState.newSessionDefaultPersistenceModeByTargetKeyV1 = {
             [buildBuiltInBackendTargetKey('codex')]: 'persisted',
         };
-        settingsState.useProfiles = true;
         settingsState.profiles = [{
             id: 'profile-1',
             name: 'Profile One',

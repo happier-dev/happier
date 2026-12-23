@@ -49,7 +49,6 @@ const openNoForm = () => {};
 
 export function useNewSessionAgentPickerControls(params: Readonly<{
     engineSelectionState: ReturnType<typeof useNewSessionAgentPickerEngineSelectionState>;
-    useProfiles: boolean;
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
@@ -246,7 +245,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         agentPickerOptions,
         selectableBackendEntries,
     } = React.useMemo(() => buildNewSessionAgentPickerOptions({
-        useProfiles: params.useProfiles,
         selectedProfileId: params.selectedProfileId,
         profileMap: params.profileMap,
         resolvedBackendEntries: params.resolvedBackendEntries,
@@ -331,7 +329,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.setFavoriteBackendTargetKeys,
         params.setFavoriteModelSelections,
         selectedBackendTargetKey,
-        params.useProfiles,
         rememberAgentPickerView,
         params.experimentalConfirmation,
         handleSelectFavoriteModel,

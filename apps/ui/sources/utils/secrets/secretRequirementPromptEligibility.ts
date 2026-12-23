@@ -1,5 +1,4 @@
 export type SecretRequirementAutoPromptEligibilityParams = Readonly<{
-    useProfiles: boolean;
     selectedProfileId: string | null;
     shouldShowSecretSection: boolean;
     isModalOpen: boolean;
@@ -20,7 +19,6 @@ export type SecretRequirementAutoPromptEligibilityParams = Readonly<{
  * if there is no machine selected, users must still satisfy secrets via a saved secret or session-only value.
  */
 export function shouldAutoPromptSecretRequirement(params: SecretRequirementAutoPromptEligibilityParams): boolean {
-    if (!params.useProfiles) return false;
     if (!params.selectedProfileId) return false;
     if (!params.shouldShowSecretSection) return false;
     if (params.isModalOpen) return false;

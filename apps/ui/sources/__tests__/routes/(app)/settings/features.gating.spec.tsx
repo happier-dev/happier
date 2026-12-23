@@ -78,7 +78,7 @@ describe('FeaturesSettingsScreen gating', () => {
         useEffectiveServerSelectionMock.mockReturnValue({ serverIds: [] });
         useServerFeaturesMainSelectionSnapshotMock.mockReturnValue({ status: 'ready', serverIds: [], snapshotsByServerId: {} });
 
-        settingsFixture = { experiments: true, featureToggles: {}, useProfiles: false, agentInputEnterToSend: false,
+        settingsFixture = { experiments: true, featureToggles: {}, agentInputEnterToSend: false,
             agentInputHistoryScope: 'perSession', hideInactiveSessions: false, groupInactiveSessionsByProject: false,
             useEnhancedSessionWizard: false, useMachinePickerSearch: false, usePathPickerSearch: false };
         localSettingsFixture = { commandPaletteEnabled: false, devModeEnabled: false };

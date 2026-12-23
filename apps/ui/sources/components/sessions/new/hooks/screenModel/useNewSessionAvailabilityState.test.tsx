@@ -173,7 +173,7 @@ describe('machine launch readiness', () => {
             const { applyNewSessionDraftAgentIntent } = await import('./useNewSessionAgentPickerEngineSelectionState');
             const draftPlacements = new Map<string, 'machine' | 'cloud'>();
             const picker = buildNewSessionAgentPickerOptions({
-                useProfiles: false, projectionCurrent: true, resolvedBackendEntries: entries,
+                projectionCurrent: true, resolvedBackendEntries: entries,
                 selectedProfileId: null, profileMap: new Map(), selectedMachineId: machine.id, capabilityServerId: home.id,
                 selectedPath: null, selectedBackendTargetKey: 'none', selectedModelId: 'default',
                 getCompatibleProfileBackendEntries: availability.getCompatibleProfileBackendEntries,

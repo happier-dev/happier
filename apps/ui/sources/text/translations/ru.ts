@@ -3099,10 +3099,10 @@ export const ru: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `Файл навыка ${skill}, экспортируемый рядом с его SKILL.md.`,
           foldersPageDescription: 'Как разложены ваши промпты и навыки. В тех же папках хранится всё в Артефактах.',
           foldersSectionDescription: 'При удалении папки её элементы сохраняются, они просто покидают папку.',
-          profileStacksDescription: 'Дополнительные промпты для сессий, запущенных с профилем.',
-          profileStacksPageDescription: 'Промпты и навыки, добавляемые в сессии, запущенные с каждым профилем.',
-          profileStackEditorDescription: 'Добавляются в сессии, запущенные с этим профилем.',
-          profilesSection: 'Профили',
+          profileStacksDescription: 'Дополнительные промпты для сессий, запущенных с набором настроек.',
+          profileStacksPageDescription: 'Промпты и навыки, добавляемые в сессии, запущенные с каждым набором настроек.',
+          profileStackEditorDescription: 'Добавляются в сессии, запущенные с этим набором настроек.',
+          profilesSection: 'Наборы настроек',
           stackEntriesDescription: 'Добавляются в этом порядке. Отключите элемент, чтобы сохранить его, не используя.',
           registriesPageDescription: 'Находите навыки в реестрах и импортируйте их в библиотеку.',
           projectSection: 'Проект',
@@ -3168,13 +3168,13 @@ export const ru: TranslationStructure = {
     codingStackSubtitle: "Применяется к сессиям кодинга",
     voiceStack: "Стек голоса",
     voiceStackSubtitle: "Применяется к Happier Voice",
-    profileStacks: "Стеки профилей",
+    profileStacks: "Стеки наборов настроек",
     profileStacksSubtitle: ({ count }: { count: number }) => {
       const mod10 = count % 10;
       const mod100 = count % 100;
-      if (mod10 === 1 && mod100 !== 11) return `${count} профиль`;
-      if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} профиля`;
-      return `${count} профилей`;
+      if (mod10 === 1 && mod100 !== 11) return `${count} набор настроек`;
+      if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} набора настроек`;
+      return `${count} наборов настроек`;
     },
     profileStackCount: ({ count }: { count: number }) => {
       const mod10 = count % 10;
@@ -3183,8 +3183,8 @@ export const ru: TranslationStructure = {
       if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} элемента`;
       return `${count} элементов`;
     },
-    noProfilesTitle: "Нет профилей",
-    noProfilesSubtitle: "Создайте профиль, чтобы использовать стеки профиля.",
+    noProfilesTitle: "Нет наборов настроек",
+    noProfilesSubtitle: "Создайте набор настроек, чтобы использовать стеки набора настроек.",
     stackEntries: "Элементы стека",
     stackPlacementSkill: "Инструкции навыка",
     stackPlacementComposer: "Вставка в композер",
@@ -4808,8 +4808,8 @@ export const ru: TranslationStructure = {
     usageSubtitle: 'Токены и расходы по вашим сессиям, агентам и моделям.',
     deploymentsSubtitle: 'Настройки новых окружений проектов.',
     reportIssueSubtitle: 'Расскажите, что пошло не так.',
-    profiles: "Профили запуска",
-    profilesSubtitle: "Управление профилями переменных окружения для сессий",
+    profiles: "Наборы настроек сеанса",
+    profilesSubtitle: "Управление наборами настроек переменных окружения для сессий",
     secrets: "Секреты",
     secretsSubtitle:
       "Управление сохранёнными секретами (после ввода больше не показываются)",
@@ -8386,11 +8386,8 @@ export const ru: TranslationStructure = {
     groupInactiveSessionsByProjectSubtitle:
       "Организовать неактивные чаты по проектам",
     enhancedSessionWizard: "Улучшенный мастер сессий",
-    enhancedSessionWizardEnabled: "Лаунчер с профилем активен",
+    enhancedSessionWizardEnabled: "Лаунчер с набором настроек активен",
     enhancedSessionWizardDisabled: "Используется стандартный лаунчер",
-    profiles: "Профили запуска",
-    profilesEnabled: "Выбор профилей включён",
-    profilesDisabled: "Выбор профилей отключён",
     pickerSearch: "Поиск в выборе",
     pickerSearchSubtitle: "Показывать поле поиска в выборе машины и пути",
     machinePickerSearch: "Поиск машин",
@@ -8659,6 +8656,7 @@ export const ru: TranslationStructure = {
     crewStart: {
       search: "Поиск настроек, ролей и команд",
       keepRunningAsBot: "Продолжать работу как бот",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: агенты (${count}) будут работать во всей вашей домашней папке.`,
       botDescription: "Руководитель останется активным с именем и аватаром",
       useCrew: "Использовать команду",
       project: "Этот проект",
@@ -8868,26 +8866,26 @@ export const ru: TranslationStructure = {
     },
     wizardSection: {
       startAs: "Запустить от имени",
-      profile: "Профиль",
+      profile: "Набор настроек",
       agent: "Агент",
       model: "Модель",
       machine: "Машина",
       folder: "Папка",
       permission: "Разрешения",
     },
-    selectAiProfileTitle: "Выбрать профиль",
+    selectAiProfileTitle: "Выбрать набор настроек",
     selectAiProfileDescription:
-      "Профиль применяет переменные окружения и настройки по умолчанию к этой сессии.",
-    changeProfile: "Сменить профиль",
+      "Набор настроек применяет переменные окружения и настройки по умолчанию к этой сессии.",
+    changeProfile: "Сменить набор настроек",
     aiBackendSelectedByProfile:
-      "Агент задаётся вашим профилем. Чтобы изменить его, выберите другой профиль.",
+      "Агент задаётся вашим набором настроек. Чтобы изменить его, выберите другой набор настроек.",
     selectAiBackendTitle: "Выбрать агента",
     aiBackendLimitedByProfileAndMachineClis:
-      "Ограничено вашим профилем и агентами, установленными на этой машине.",
+      "Ограничено вашим набором настроек и агентами, установленными на этой машине.",
     aiBackendSelectWhichAiRuns:
       "Выберите агента, который запустит эту сессию.",
     aiBackendNotCompatibleWithSelectedProfile:
-      "Несовместимо с выбранным профилем.",
+      "Несовместимо с выбранным набором настроек.",
     pluginLimitedToOtherProjects: 'Доступно только в других проектах',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `${cli} CLI не обнаружен на этой машине.`,
@@ -8904,8 +8902,7 @@ export const ru: TranslationStructure = {
     recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",
     recipeComposerFolderRetained: "Сохранено как было. Эту папку сейчас нельзя загрузить здесь.",
     recipeComposerDirectory: "Рабочая директория",
-    profileUnavailableTurnedOff: "Профили выключены. Включите их в Настройки → Функции, чтобы выбрать профиль.",
-    profileUnavailableNoneYet: "Профилей пока нет. Добавьте профиль в Настройки → Профили, чтобы выбрать его здесь.",
+    profileUnavailableNoneYet: "Наборов настроек пока нет. Добавьте набор настроек в Настройки → Наборы настроек, чтобы выбрать его здесь.",
     chooseAgentFirst: "Выберите агента, чтобы настроить эти параметры.",
     selectWorkingDirectoryDescription:
       "Выберите папку, используемую для команд и контекста.",
@@ -9121,8 +9118,8 @@ export const ru: TranslationStructure = {
             preparing_encryption: 'Подготовка зашифрованной Сессии…',
             creating_session: 'Создание Сессии…',
             canceling: 'Отмена…',
-            profile_changed: 'Выбранный профиль изменился или был удалён, поэтому запрос не отправлен. Проверьте настройки этой сессии.',
-            profile_environment_unavailable: 'Секрет, необходимый этому профилю, недоступен для этого аккаунта, поэтому запрос не отправлен. Проверьте настройки этой сессии.',
+            profile_changed: 'Выбранный набор настроек изменился или был удалён, поэтому запрос не отправлен. Проверьте настройки этой сессии.',
+            profile_environment_unavailable: 'Секрет, необходимый этому набору настроек, недоступен для этого аккаунта, поэтому запрос не отправлен. Проверьте настройки этой сессии.',
             cancel_failed: 'Не удалось отменить без сети. Запрос по-прежнему виден.',
             failed: 'Настройка временного компьютера требует внимания.',
             succeeded: 'Сессия готова.',
@@ -9846,7 +9843,7 @@ export const ru: TranslationStructure = {
     claudeCodeSessionId: "ID сессии Claude Code",
     claudeCodeSessionIdCopied:
       "ID сессии Claude Code скопирован в буфер обмена",
-    aiProfile: "Профиль ИИ",
+    aiProfile: "Набор настроек",
     aiProvider: "Поставщик ИИ",
     failedToCopyClaudeCodeSessionId:
       "Не удалось скопировать ID сессии Claude Code",
@@ -10532,7 +10529,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         project_association_unavailable: "Не удалось прочитать проект этого сеанса. Проверьте подключение к Home и доступ к шифрованию аккаунта, затем повторите попытку.",
         project_source_unavailable: "Не удалось прочитать выбранный источник проекта. Проверьте, есть ли у вас доступ к источнику, и повторите попытку.",
         project_prompt_entry_unavailable: "Не удалось прочитать обязательную инструкцию проекта. Проверьте библиотеку инструкций проекта и повторите запуск сеанса.",
-        project_environment_binding_unavailable: "Обязательные привязки окружения проекта недоступны. Проверьте переменные проекта и выбранный профиль, затем повторите запуск сессии.",
+        project_environment_binding_unavailable: "Обязательные привязки окружения проекта недоступны. Проверьте переменные проекта и выбранный набор настроек, затем повторите запуск сессии.",
         agent_cli_not_runnable: "Этот агент не может работать от имени этого участника. Установите его среду выполнения под управлением Happier.",
         agent_runtime_daemon_service_generation_not_current: "Поколение агента раннера больше не актуально. Повторите запуск сессии на целевом компьютере.",
         plugin_disabled: "Этот плагин агента отключён. Включите его в разделе «Плагины», чтобы возобновить сессию.",
@@ -11807,7 +11804,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
             hint: "Удерживайте, чтобы выбрать способ отправки",
         },
         profile: {
-            sectionTitle: 'Профиль',
+            sectionTitle: 'Набор настроек',
         },
         promptPicker: promptPickerTranslations['ru'],
         expressions: expressionTranslations['ru'],
@@ -14406,7 +14403,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
         intent: "Назначение",
         permissions: "Разрешения",
         backends: "Бэкенды",
-        profiles: "Профили запуска",
+        profiles: "Наборы настроек",
         instructions: "Инструкции",
       },
       intents: {
@@ -14430,7 +14427,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
           `Выбрать назначение ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) =>
           `Выбрать разрешения ${mode}`,
-        selectProfile: ({ profile }: { profile: string }) => `Выбрать профиль ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `Выбрать набор настроек ${profile}`,
         toggleBackend: ({ backendId }: { backendId: string }) =>
           `Переключить бэкенд ${backendId}`,
       },
@@ -14613,7 +14610,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
                 allowPermissionModeOverride: { title: "Режим разрешений", subtitle: "Разрешить равные или более низкие переопределения. Повышение прав все равно отклоняется." },
                 allowAgentModeOverride: { title: "Режим агента", subtitle: "Разрешить выбрать режим агента или сессии." },
                 allowConfigOptionOverrides: { title: "Параметры конфигурации", subtitle: "Разрешить параметры провайдера, например усилие рассуждения и workflow." },
-                allowProfileOverride: { title: "Профиль", subtitle: "Разрешить выбор профиля по id без раскрытия секретов." },
+                allowProfileOverride: { title: "Набор настроек", subtitle: "Разрешить выбор набора настроек по id без раскрытия секретов." },
                 allowEnvironmentVariables: { title: "Переменные окружения", subtitle: "Разрешить явные переменные окружения в новых сессиях." },
                 allowConnectedServicesOverride: { title: "Подключенные сервисы", subtitle: "Разрешить выбор привязок подключенных сервисов по ссылке." },
                 allowMcpSelectionOverride: { title: "Выбор MCP", subtitle: "Разрешить переопределить унаследованный выбор серверов MCP." },
@@ -15513,7 +15510,7 @@ settingsSession: {
       defaultPermissions: {
         title: "Разрешения по умолчанию",
         footer:
-          "Применяются при запуске новой сессии. Профили могут переопределять.",
+          "Применяются при запуске новой сессии. Наборы настроек могут переопределять.",
         applyPermissionChangesTitle: "Применение изменений разрешений",
         applyPermissionChangesImmediateSubtitle:
           "Применить немедленно для запущенных сессий (обновление метаданных сессии).",
@@ -20397,14 +20394,14 @@ settingsSession: {
       `Не хватает секрета (${env ?? "секрет"}). Настройте его на машине или выберите/введите секрет.`,
     defaultForProfileTitle: "Секрет по умолчанию",
     defineDefaultForProfileTitle:
-      "Установить секрет по умолчанию для этого профиля",
+      "Установить секрет по умолчанию для этого набора настроек",
     addSubtitle: "Добавить сохранённый секрет",
     noneTitle: "Нет",
     noneSubtitle:
       "Используйте окружение машины или введите секрет для этой сессии",
     emptyTitle: "Нет сохранённых ключей",
     emptySubtitle:
-      "Добавьте секрет, чтобы использовать профили с требованием секрета без переменных окружения на машине.",
+      "Добавьте секрет, чтобы использовать наборы настроек с требованием секрета без переменных окружения на машине.",
     savedHiddenSubtitle: "Сохранён (значение скрыто)",
     defaultLabel: "По умолчанию",
     fields: {
@@ -20438,13 +20435,13 @@ settingsSession: {
   },
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Удалить 1 профиль?" : `Удалить профили (${count})?`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Удалить 1 набор настроек?" : `Удалить наборы настроек (${count})?`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "Этот профиль больше не будет предлагаться при запуске сеанса."
-      : `Эти профили (${count}) больше не будут предлагаться при запуске сеанса.`,
+      ? "Этот набор настроек больше не будет предлагаться при запуске сеанса."
+      : `Эти наборы настроек (${count}) больше не будут предлагаться при запуске сеанса.`,
     preferredAgent: {
       title: 'Предпочитаемый агент',
-      footer: 'Начинать с этого агента при выборе профиля. Перед запуском его можно изменить.',
+      footer: 'Начинать с этого агента при выборе набора настроек. Перед запуском его можно изменить.',
       none: 'Выбрать при запуске',
     },
     preferredModel: {
@@ -20472,18 +20469,18 @@ settingsSession: {
           ask: 'Всегда спрашивать',
       },
     // Profile management feature
-    title: "Профили",
-    subtitle: "Управление профилями переменных окружения для сессий",
+    title: "Наборы настроек сеанса",
+    subtitle: "Управление наборами настроек переменных окружения для сессий",
     sessionUses: ({ profile }: { profile: string }) =>
       `Эта сессия использует: ${profile}`,
     profilesFixedPerSession:
-      "Профили фиксированы для каждой сессии. Чтобы использовать другой профиль, начните новую сессию.",
-    noProfile: "Без Профиля",
+      "Наборы настроек фиксированы для каждой сессии. Чтобы использовать другой набор настроек, начните новую сессию.",
+    noProfile: "Без набора настроек",
     noProfileDescription: "Использовать настройки окружения по умолчанию",
     defaultModel: "Модель по Умолчанию",
-    addProfile: "Добавить профиль запуска",
-    profileName: "Имя Профиля",
-    enterName: "Введите имя профиля",
+    addProfile: "Добавить набор настроек",
+    profileName: "Имя набора настроек",
+    enterName: "Введите имя набора настроек",
     baseURL: "Базовый URL",
     authToken: "Токен Аутентификации",
     enterToken: "Введите токен аутентификации",
@@ -20493,15 +20490,15 @@ settingsSession: {
     tmuxTempDir: "Временный каталог Tmux",
     enterTmuxTempDir: "Введите путь к временному каталогу",
     tmuxUpdateEnvironment: "Обновлять окружение автоматически",
-    nameRequired: "Имя профиля обязательно",
+    nameRequired: "Имя набора настроек обязательно",
     deleteConfirm: ({ name }: { name: string }) =>
-      `Вы уверены, что хотите удалить профиль "${name}"?`,
-    editProfile: "Изменить профиль запуска",
-    addProfileTitle: "Добавить профиль запуска",
+      `Вы уверены, что хотите удалить набор настроек "${name}"?`,
+    editProfile: "Изменить набор настроек",
+    addProfileTitle: "Добавить набор настроек",
     builtIn: "Встроенный",
     custom: "Пользовательский",
     builtInSaveAsHint:
-      "Сохранение встроенного профиля создаёт новый пользовательский профиль.",
+      "Сохранение встроенного набора настроек создаёт новый пользовательский набор настроек.",
     builtInNames: {
       anthropic: "Anthropic (по умолчанию)",
       deepseek: "DeepSeek (Рассуждение)",
@@ -20515,26 +20512,26 @@ settingsSession: {
     },
     groups: {
       favorites: "Избранное",
-      custom: "Ваши профили",
-      builtIn: "Встроенные профили",
+      custom: "Ваши наборы настроек",
+      builtIn: "Встроенные наборы настроек",
     },
     actions: {
       viewEnvironmentVariables: "Переменные окружения",
       addToFavorites: "Добавить в избранное",
       removeFromFavorites: "Убрать из избранного",
-      editProfile: "Изменить профиль запуска",
-      duplicateProfile: "Дублировать профиль",
-      deleteProfile: "Удалить профиль",
+      editProfile: "Изменить набор настроек",
+      duplicateProfile: "Дублировать набор настроек",
+      deleteProfile: "Удалить набор настроек",
     },
     copySuffix: "(Копия)",
-    duplicateName: "Профиль с таким названием уже существует",
+    duplicateName: "Набор настроек с таким названием уже существует",
     setupInstructions: {
       title: "Инструкции по настройке",
       viewCloudGuide: "Открыть официальное руководство",
     },
     machineLogin: {
       title: "Требуется вход на машине",
-      subtitle: "Этот профиль использует кэш входа CLI на выбранной машине.",
+      subtitle: "Этот набор настроек использует кэш входа CLI на выбранной машине.",
       status: {
         loggedIn: "Вход выполнен",
         notLoggedIn: "Вход не выполнен",
@@ -20557,19 +20554,19 @@ settingsSession: {
       notConfigured: "Не настроен",
       checking: "Проверка…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `Этот профиль требует настройки ${env} на машине.`,
+        `Этот набор настроек требует настройки ${env} на машине.`,
       modalTitle: "Требуется секрет",
       modalBody:
-        "Для этого профиля требуется секрет.\n\nДоступные варианты:\n• Использовать окружение машины (рекомендуется)\n• Использовать сохранённый секрет из настроек приложения\n• Ввести секрет только для этой сессии",
+        "Для этого набора настроек требуется секрет.\n\nДоступные варианты:\n• Использовать окружение машины (рекомендуется)\n• Использовать сохранённый секрет из настроек приложения\n• Ввести секрет только для этой сессии",
       sectionTitle: "Требования",
       sectionSubtitle:
         "Эти поля используются для предварительной проверки готовности и чтобы избежать неожиданных ошибок.",
       secretEnvVarPromptDescription:
         "Введите имя обязательной секретной переменной окружения (например, OPENAI_API_KEY).",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `Для этого профиля требуется ${env}. Выберите один вариант ниже.`,
+        `Для этого набора настроек требуется ${env}. Выберите один вариант ниже.`,
       modalHelpGeneric:
-        "Для этого профиля требуется секрет. Выберите один вариант ниже.",
+        "Для этого набора настроек требуется секрет. Выберите один вариант ниже.",
       chooseOptionTitle: "Выберите вариант",
       manageSavedSecrets: 'Управление сохранёнными секретами',
       manageSavedSecretsSubtitle: "Открывает настройки и закрывает этот шаг без выбора.",
@@ -20645,7 +20642,7 @@ settingsSession: {
     },
     sessionStart: {
       title: 'При запуске сессии',
-      description: 'С чем начинается новая сессия, когда вы выбираете этот профиль. До запуска всё можно изменить.',
+      description: 'С чем начинается новая сессия, когда вы выбираете этот набор настроек. До запуска всё можно изменить.',
     },
     agentDefaults: {
       title: 'Агенты',
@@ -20655,7 +20652,7 @@ settingsSession: {
     defaultPermissions: {
       title: "Разрешения по умолчанию",
       footer:
-        "Переопределяет разрешения по умолчанию на уровне аккаунта для новых сессий, когда выбран этот профиль.",
+        "Переопределяет разрешения по умолчанию на уровне аккаунта для новых сессий, когда выбран этот набор настроек.",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `По умолчанию для аккаунта: ${label}`,
       useAccountDefault: "Использовать значение аккаунта",
@@ -20663,7 +20660,7 @@ settingsSession: {
     },
     defaultStorage: {
       title: "Тип сеанса по умолчанию",
-      footer: "Переопределяет тип сеанса Happier/прямого сеанса по умолчанию на уровне учетной записи для новых сеансов, когда выбран этот профиль.",
+      footer: "Переопределяет тип сеанса Happier/прямого сеанса по умолчанию на уровне учетной записи для новых сеансов, когда выбран этот набор настроек.",
       accountDefaultSubtitle: ({ label }: { label: string }) => `Account default: ${label}`,
       useAccountDefault: "Использовать учетную запись по умолчанию",
       currently: ({ label }: { label: string }) => `Currently: ${label}`,
@@ -20788,7 +20785,7 @@ settingsSession: {
           "Эти переменные окружения отправляются при запуске сессии. Значения разрешаются демоном на",
         descriptionFallbackMachine: "выбранной машине",
         descriptionSuffix: ".",
-        emptyMessage: "Для этого профиля не заданы переменные окружения.",
+        emptyMessage: "Для этого набора настроек не заданы переменные окружения.",
         checkingSuffix: "(проверка…)",
         detail: {
           fixed: "Фиксированное",
@@ -20800,7 +20797,7 @@ settingsSession: {
       },
     },
     delete: {
-      title: "Удалить Профиль",
+      title: "Удалить набор настроек",
       message: ({ name }: { name: string }) =>
         `Вы уверены, что хотите удалить "${name}"? Это действие нельзя отменить.`,
       confirm: "Удалить",
@@ -23713,8 +23710,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} вкл.`,
         contextDescription: 'Читается перед каждым ходом в этом порядке. Переключатель здесь меняет только эту сессию.',
         fromAccount: 'Из вашего аккаунта',
-        fromProfile: ({ name }: { name: string }) => `Из профиля ${name}`,
-        fromProfileUnnamed: 'Из профиля',
+        fromProfile: ({ name }: { name: string }) => `Из набора настроек ${name}`,
+        fromProfileUnnamed: 'Из набора настроек',
         fromProject: ({ name }: { name: string }) => `Из ${name}`,
         fromProjectUnnamed: 'Из проекта',
         addedHere: 'Добавлено здесь',
@@ -23771,7 +23768,7 @@ settingsSession: {
         stackEmpty: "Документов пока нет. Добавьте промпт или скилл, который каждая сессия прочитает первым.",
         otherTitle: "Другие сессии",
         voiceTitle: "Голосовые сессии",
-        profilesTitle: "Профили запуска",
+        profilesTitle: "Наборы настроек",
         profileCount: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'профиль' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'профиля' : 'профилей'}`,
       },
       project: {

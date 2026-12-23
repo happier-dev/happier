@@ -150,7 +150,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 beforeEach(() => {
-    storage.setState({ settings: { ...settingsDefaults, useProfiles: false },
+    storage.setState({ settings: { ...settingsDefaults },
         profile: { ...profileDefaults, id: 'prof_1' }, machines: {},
         machineListByServerId: {}, machineListStatusByServerId: {} });
 });

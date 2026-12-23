@@ -76,7 +76,7 @@ export const actionFieldLabelsRu = {
     "Intent": "Намерение",
     "Io mode": "Режим ввода и вывода",
     "Isolation override": "Переопределение изоляции",
-    "Launch profile id": "Идентификатор профиля запуска",
+    "Launch profile id": "Идентификатор набора настроек",
     "Machine id": "Идентификатор компьютера",
     "Machine software setup": "Настройка ПО компьютера",
     "Managed creation": "Управляемое создание",

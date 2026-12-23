@@ -104,7 +104,6 @@ export type SettingsPageGate = Readonly<{
     featureId?: FeatureId;
     /** The page exists while any of these features is enabled (Plans: `plans` or `supporter`). */
     anyOfFeatureIds?: readonly FeatureId[];
-    requiresProfiles?: boolean;
     requiresDevMode?: boolean;
     requiresTauriDesktop?: boolean;
 }>;

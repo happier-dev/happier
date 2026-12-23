@@ -149,7 +149,6 @@ describe('NewSessionWizard (attachments.uploads)', () => {
                         newSessionBottomPadding: 0,
                     },
                     profiles: {
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -258,7 +257,6 @@ describe('NewSessionWizard (attachments.uploads)', () => {
                 newSessionBottomPadding: 0,
             },
             profiles: {
-                useProfiles: false,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},
@@ -345,7 +343,6 @@ describe('NewSessionWizard (attachments.uploads)', () => {
                         newSessionBottomPadding: 0,
                     },
                     profiles: {
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -476,7 +473,6 @@ describe('NewSessionWizard (attachments.uploads)', () => {
                         newSessionBottomPadding: 0,
                     },
                     profiles: {
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -598,7 +594,6 @@ describe('NewSessionWizard (attachments.uploads)', () => {
                         newSessionBottomPadding: 0,
                     },
                     profiles: {
-                        useProfiles: true,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},

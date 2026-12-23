@@ -548,7 +548,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
     {
         q: 'How do brokered model credentials and usage limits protect our API keys?',
         a: [
-            'Admins share Anthropic, OpenAI, Google or private gateway connections with a Team or Group through Happier’s broker, with limits on requests, tokens or cost. Bedrock and Vertex AI connect through launch profiles or Claude Code’s own settings.',
+            'Admins share Anthropic, OpenAI, Google or private gateway connections with a Team or Group through Happier’s broker, with limits on requests, tokens or cost. Bedrock and Vertex AI connect through presets or Claude Code’s own settings.',
             'Brokered use runs through the machine that holds the key, so members never receive it. Each brokered request checks current access and the use recorded so far, so removing someone stops their next request; requests already running at the same moment can take a limit slightly over. Giving someone the value itself is a separate choice, made as an end-to-end encrypted saved secret.',
         ],
     },

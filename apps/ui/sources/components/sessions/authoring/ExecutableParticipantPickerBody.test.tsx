@@ -186,6 +186,7 @@ describe('inline executable participant selection', () => {
     await screen.pressByTestIdAsync('contextual-start-add-agent');
     const { SessionServerStartDraftComposerBody } = await import('@/components/sessions/new/SessionServerStartDraftComposerBody');
     await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftComposerBody)).toHaveLength(1));
+    expect(screen.findByTestId('participant-recipe-save-as-preset')).not.toBeNull();
     expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
     expect(vi.mocked(Modal.show).mock.calls).toHaveLength(before);
     expect(resolved).not.toHaveBeenCalled();

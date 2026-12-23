@@ -4,17 +4,20 @@ import type { Href, ImperativeRouter } from 'expo-router';
 
 import { buildBackendTargetRouteParams, type SerializedBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import {
     useNewSessionDraftAutoPersist,
     type NewSessionDraftTextSource,
 } from '@/components/sessions/new/hooks/useNewSessionDraftAutoPersist';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
+import { newProfileFromComposerRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import { useNewSessionHostFocused } from '@/components/sessions/new/navigation/newSessionHost';
 
 export function useNewSessionProfileEditPersistence(params: Readonly<{
     router: ImperativeRouter;
     draftId: string;
+    draftScope: ServerAccountScope | null;
     selectedMachineId: string | null;
     backendTargetRouteParams: SerializedBackendTargetRouteParams;
     buildCurrentPersistedDraft: () => NewSessionDraft;
@@ -26,6 +29,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
 }>): Readonly<{
     openProfileEdit: (args: Readonly<{ profileId?: string; cloneFromProfileId?: string }>) => void;
     handleAddProfile: () => void;
+    saveSetupAsPreset: () => void;
     handleDuplicateProfile: (profile: AIBackendProfile) => void;
 }> {
     const openProfileEdit = React.useCallback((next: Readonly<{ profileId?: string; cloneFromProfileId?: string }>) => {
@@ -80,6 +84,12 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
         params.persistDraftIfEnabled(params.buildCurrentPersistedDraft());
     }, [params.buildCurrentPersistedDraft, params.persistDraftIfEnabled]);
 
+    const saveSetupAsPreset = React.useCallback(() => {
+        if (!params.draftPersistenceEnabled || !params.draftScope) return;
+        persistDraftNow();
+        params.router.push(newProfileFromComposerRoute(params.draftId, params.draftScope) as Href);
+    }, [params.draftId, params.draftPersistenceEnabled, params.draftScope, params.router, persistDraftNow]);
+
     // The host owns draft activity: a docked composer stays active across navigation,
     // while an unfocused route instance must not overwrite the live draft.
     const isFocused = useNewSessionHostFocused();
@@ -95,6 +105,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     return {
         openProfileEdit,
         handleAddProfile,
+        saveSetupAsPreset,
         handleDuplicateProfile,
     };
 }

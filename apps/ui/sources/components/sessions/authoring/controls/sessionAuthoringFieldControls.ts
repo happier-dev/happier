@@ -260,7 +260,6 @@ export type SessionAuthoringControlFacts = Readonly<{
     contextualDefaultAgentTarget?: AgentExecutionTargetV1 | null;
     profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string }>>;
     /** The reader's Profiles setting; `false` means profiles are turned off, not merely absent. */
-    profilesEnabled?: boolean;
     /** The Account's profile read has not answered yet: an empty list is not an answer. */
     profilesLoading?: boolean;
     profilesUnavailableReason?: Extract<ProfileCatalogSnapshotV1, { status: 'unavailable' }>['reason'];
@@ -583,7 +582,6 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
 
         case 'profileId': {
             const profiles = facts.profiles ?? [];
-            if (facts.profilesEnabled === false) return unavailable(field, 'feature_disabled');
             if (profiles.length === 0) {
                 if (facts.profilesLoading === true) return unavailable(field, 'loading');
                 if (facts.profilesUnavailableReason) return unavailable(field, 'profile_catalog_unavailable');

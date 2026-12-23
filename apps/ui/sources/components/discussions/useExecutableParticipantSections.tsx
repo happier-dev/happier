@@ -440,7 +440,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       target: { serverId, machineId }, onChoose });
   }, [consumerSessionId, hostDirectory, hostMachineId, launchMachines, onChoose, preferredMachineId, seedProfileId, serverId]);
   const recipeEditor = input.enabled && recipe ? <SessionServerStartDraftRecipeEditor
-    seed={recipe.seed} target={recipe.target}
+    seed={recipe.seed} target={recipe.target} accountLifetime={input.accountLifetime}
     requireWorkspaceWriteDenial={input.requireWorkspaceWriteDenial}
     onResolve={draft => {
       setRecipe(null);

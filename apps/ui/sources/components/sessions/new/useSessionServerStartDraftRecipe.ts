@@ -233,7 +233,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     }, [canSubmit, directory, directoryEdited, edited, existingDraft, noFolderSelected, organization.placement, props, selectedTarget, selection]);
     // The candidate this draft names stays drawn even when its Machine is no longer a launch choice.
     const placementRows = useSessionPlacementCandidateRows(props.seed.candidates, directoryCandidateIndex < 0 ? undefined : directoryCandidateIndex);
-    return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, noFolderSelected, setDirectory,
+    return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, directoryEdited, noFolderSelected, setDirectory,
         setDirectoryEdited, directoryCandidateIndex, setSelectedCandidateIndex, error, setError, facts, agentTargets,
         selection, changeFields, changeField, organization, folderMenuOpen, setFolderMenuOpen, folderOptions,
         retainedFolderId, folderResolved, folderChoosable, showFolder,

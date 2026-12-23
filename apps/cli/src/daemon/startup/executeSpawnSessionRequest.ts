@@ -507,7 +507,7 @@ export async function executeSpawnSessionRequest(
         const refuseScopedPreset = (profileId: string) => scopedSessionRequester
             ? refuseSpawnLaunchProfile({
                 profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
-            }, `Launch profile '${profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`)
+            }, `Preset '${profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`)
             : projectSpawnValidationFailure('credential_scope_denied');
         const readProfileValues = async (profileId: string): Promise<SpawnSessionResult | undefined> => {
             try {

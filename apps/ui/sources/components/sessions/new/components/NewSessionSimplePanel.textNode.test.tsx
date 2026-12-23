@@ -286,7 +286,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
                 containerStyle={{ flex: 0 }}
             />,
@@ -330,7 +329,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
                 containerStyle={{ flex: 0 }}
             />,
@@ -401,7 +399,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
                 containerStyle={{ flex: 0 }}
             />,
@@ -445,7 +442,6 @@ describe('NewSessionSimplePanel', () => {
             showResumePicker={false}
             resumeSessionId={null}
             isResumeSupportChecking={false}
-            useProfiles={false}
             selectedProfileId={null}
             connectionStatus={undefined}
             providerLaunchError={providerLaunchError}
@@ -490,7 +486,6 @@ describe('NewSessionSimplePanel', () => {
             showResumePicker={false}
             resumeSessionId={null}
             isResumeSupportChecking={false}
-            useProfiles={false}
             selectedProfileId={null}
             connectionStatus={undefined}
             creationReviewSummary={summary}
@@ -548,7 +543,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
                 containerStyle={{ flex: 0 }}
             />,
@@ -593,7 +587,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -641,7 +634,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
                 shouldBottomAnchor={true}
             />,
@@ -686,7 +678,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -736,7 +727,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -780,7 +770,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -822,7 +811,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -864,7 +852,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />,
         );
@@ -913,7 +900,6 @@ describe('NewSessionSimplePanel', () => {
                 showResumePicker={false}
                 resumeSessionId={null}
                 isResumeSupportChecking={false}
-                useProfiles={false}
                 selectedProfileId={null}
             />
         );
@@ -966,7 +952,6 @@ describe('NewSessionSimplePanel', () => {
                     showResumePicker={false}
                     resumeSessionId={null}
                     isResumeSupportChecking={false}
-                    useProfiles={false}
                     selectedProfileId={null}
         />);
 

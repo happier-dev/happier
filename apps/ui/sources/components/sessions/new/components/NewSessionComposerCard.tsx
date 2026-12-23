@@ -359,7 +359,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         // An embedding host's column supplies the card's width (Docked may be widened past the
                         // reading width); only the `/new` screen keeps the conversation column's cap.
                         {...(embedded ? { maxWidthCap: null } : {})}
-                        {...(props.useProfiles || props.profilePopover
+                        {...(props.profilePopover
                             ? {
                                 profileId: props.selectedProfileId,
                                 profileSelectionLabel: props.startAsLabel,

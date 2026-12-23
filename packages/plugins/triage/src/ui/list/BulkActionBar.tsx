@@ -422,11 +422,11 @@ const UNAVAILABLE_COPY: Readonly<Record<
   // before a single Session exists — which is the point of resolving first.
   profileMissing: {
     key: 'plugins.triage.surface.bulk.profileMissing',
-    fallback: 'This action\u2019s launch profile no longer exists, so nothing was started. Pick another one in Configure actions.',
+    fallback: 'This action\u2019s preset no longer exists, so nothing was started. Pick another one in Configure actions.',
   },
   profileUnavailable: {
     key: 'plugins.triage.surface.bulk.profileUnavailable',
-    fallback: 'Happier could not read your launch profiles, so nothing was started. Try again in a moment.',
+    fallback: 'Happier could not read your presets, so nothing was started. Try again in a moment.',
   },
   promptMissing: {
     key: 'plugins.triage.surface.bulk.promptMissing',

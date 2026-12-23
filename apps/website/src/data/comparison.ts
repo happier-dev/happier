@@ -278,7 +278,7 @@ export const RC_SECTION = {
             when: 'You run on Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             rc: 'Anthropic’s docs list Remote Control as not available on Amazon Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             happier:
-                'Happier has no first-party Bedrock or Microsoft Foundry integration. A custom backend profile can set the environment variables your deployment needs, including the Bedrock and Foundry selectors, and you configure and support that setup yourself. For Google Cloud, Happier offers Gemini models on Vertex AI through a launch profile.',
+                'Happier has no first-party Bedrock or Microsoft Foundry integration. A custom backend profile can set the environment variables your deployment needs, including the Bedrock and Foundry selectors, and you configure and support that setup yourself. For Google Cloud, Happier offers Gemini models on Vertex AI through a preset.',
         },
         {
             id: 'telemetry',

@@ -3322,7 +3322,7 @@ describe('DocumentShareSheet', () => {
 
         expect(host.requests[0]).toEqual({ method: 'GET' });
         await screen.pressByTestIdAsync('document-share-help');
-        expect(screen.getTextContent()).toContain('Profiles refer to Saved Secrets; their values never travel.');
+        expect(screen.getTextContent()).toContain('Presets refer to Saved Secrets; their values never travel.');
     });
 
     it('keeps the sheet explaining itself when this device cannot reach document sharing', async () => {

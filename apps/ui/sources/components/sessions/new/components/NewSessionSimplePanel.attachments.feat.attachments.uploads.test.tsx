@@ -171,7 +171,6 @@ describe('NewSessionSimplePanel (attachments.uploads)', () => {
                     showResumePicker: false,
                     resumeSessionId: null,
                     isResumeSupportChecking: false,
-                    useProfiles: false,
                     selectedProfileId: null,
                 }));
 
@@ -250,7 +249,6 @@ describe('NewSessionSimplePanel (attachments.uploads)', () => {
             showResumePicker: false,
             resumeSessionId: null,
             isResumeSupportChecking: false,
-            useProfiles: false,
             selectedProfileId: null,
         }));
 
@@ -306,7 +304,6 @@ describe('NewSessionSimplePanel (attachments.uploads)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     }))).tree;
 
@@ -397,7 +394,6 @@ describe('NewSessionSimplePanel (attachments.uploads)', () => {
                     showResumePicker: false,
                     resumeSessionId: null,
                     isResumeSupportChecking: false,
-                    useProfiles: true,
                     selectedProfileId: 'profile-work',
                     targetServerId: 'server-b',
                 }));
@@ -500,7 +496,6 @@ describe('NewSessionSimplePanel (attachments.uploads)', () => {
             showResumePicker: false,
             resumeSessionId: null,
             isResumeSupportChecking: false,
-            useProfiles: false,
             selectedProfileId: null,
             targetServerId: 'server-b',
         } satisfies React.ComponentProps<typeof NewSessionSimplePanel> & { selectedMachineHomeDir: string };

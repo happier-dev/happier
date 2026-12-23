@@ -1,40 +1,34 @@
 ---
-title: Profiles
-description: Use Agent profiles to reuse environment variables, secret bindings, and session-launch defaults across the app and CLI.
+title: Session presets
+description: Use Presets to reuse environment variables, secret bindings, and session-start defaults across the app and CLI.
 ---
 
 Save reusable session-launch configurations—environment variables, required secret bindings, and per-Agent defaults—and apply them consistently across the Happier app, daemon, and CLI.
 
-Use profiles when you want to:
+Use presets when you want to:
 
 - configure an Agent to use a specific model-provider endpoint or auth scheme
 - reuse the same environment variables across multiple sessions
 - bind required secrets once instead of re-entering them
-- share the same account-synced profile definitions across the app UI, daemon, and CLI
-- target built-in Agents or configured **Custom ACP** backends with the same profile model
+- share the same account-synced preset definitions across the app UI, daemon, and CLI
+- target built-in Agents or configured **Custom ACP** backends with the same preset model
 
 Examples:
 
 - run Claude against **DeepSeek** or **Z.AI**
 - run Codex against **OpenAI API keys** or **Azure OpenAI**
 - run Gemini with an **API key** or **Vertex AI**
-- create a custom “Work Codex” or “Staging Claude” profile with your own environment variables
+- create a custom “Work Codex” or “Staging Claude” preset with your own environment variables
 
-## Enable profiles
+## Find your presets
 
-Profiles are opt-in in the app UI:
+In unreleased 0.3 development source, open **Settings → Session presets**. There is nothing to turn on. A new Session starts as **Code** until you choose a preset under **Start as**.
 
-1. Open **Settings → Features**
-2. Turn on **Launch profiles**
-3. Open **Settings → Launch profiles**
+In released 0.2, presets are called profiles: turn on **AI Profiles** under **Features**, then open **Settings → Profiles**. The CLI keeps the word profile in its commands and flags, such as `--launch-profile`.
 
-Those are the 0.3 development labels. In released 0.2, turn on **AI Profiles** under **Features**, then open **Settings → Profiles**. The rest of this guide refers to the settings page as **Launch profiles**.
+## What a preset contains
 
-When **Launch profiles** is off, an ordinary new Session uses the machine environment and does not restore a previously used Profile. In unreleased 0.3 development source, a Profile explicitly supplied by a configured action still applies, and that action's composer lets you choose or change its Profile without changing the general setting.
-
-## What a profile contains
-
-A profile can include:
+A preset can include:
 
 - **environment variables** to inject at session start
 - **requirements** for variables that must exist before the session starts
@@ -42,45 +36,45 @@ A profile can include:
 - **compatibility** with one or more Agent choices, including configured ACP backends
 - **default per-Agent startup preferences**, such as permission and transcript-storage defaults where supported
 
-Profiles are applied **only when starting a new session** and stay **fixed per session** after launch. Start a new session to use a different profile.
+Presets are applied **only when starting a new session** and stay **fixed per session** after launch. Start a new session to use a different preset.
 
 In unreleased 0.3 development source:
 
-- **Preferred agent:** choose the Agent a profile supplies when a launch has no explicit Agent choice, or select **Choose when starting** to clear it (even when only one compatible Agent is available). A preference for an Agent hidden on the current client survives unrelated edits; making that Agent incompatible clears it. Imported 0.2 profile defaults carry into this model.
-- **Secret binding precedence:** a selected Profile's secret bindings override Project defaults, and an explicit launch binding overrides both. A declared secret uses your selected secret reference even if a local environment file defines the same variable name.
-- **Skills:** under **Skills this Profile adds**, choose [library skills](/extending/skills#existing-library-and-profile-skills) to include when a Session starts with this Profile.
-- **Starts as:** choose the Role whose instructions a new Session uses. Upgrading from 0.2 moves an existing Profile's prompt attachments to a Role and selects that Role on the Profile.
+- **Preferred agent:** choose the Agent a preset supplies when a launch has no explicit Agent choice, or select **Choose when starting** to clear it (even when only one compatible Agent is available). A preference for an Agent hidden on the current client survives unrelated edits; making that Agent incompatible clears it. Imported 0.2 profile defaults carry into this model.
+- **Secret binding precedence:** a selected Preset's secret bindings override Project defaults, and an explicit launch binding overrides both. A declared secret uses your selected secret reference even if a local environment file defines the same variable name.
+- **Skills:** under **Skills this Preset adds**, choose [library skills](/extending/skills#existing-library-and-profile-skills) to include when a Session starts with this Preset.
+- **Starts as:** choose the Role whose instructions a new Session uses. Upgrading from 0.2 moves an existing Preset's prompt attachments to a Role and selects that Role on the Preset.
 
-## Built-in vs custom profiles
+## Built-in vs custom presets
 
-Happier ships with built-in profiles for common setups, plus your own custom profiles:
+Happier ships with built-in presets for common setups, plus your own custom presets:
 
 - **Anthropic (Default)**, **Codex (Default)**, **Gemini (Default)** for CLI-login setups
 - **DeepSeek (Reasoner)** and **Z.AI (GLM-4.6)** for Claude-compatible routing
 - **OpenAI (GPT-5)** and **Azure OpenAI** for Codex
 - **Gemini (API key)** and **Gemini (Vertex AI)**
 
-Editing a built-in profile in the UI creates a **custom copy** and leaves the built-in unchanged.
+Editing a built-in preset in the UI creates a **custom copy** and leaves the built-in unchanged.
 
-## Create a profile in the app
+## Create a preset in the app
 
-1. Open **Settings → Launch profiles**
-2. Click **Add Profile**
-3. Give the profile a clear name
+1. Open **Settings → Session presets**
+2. Click **Add preset**
+3. Give the preset a clear name
 4. Choose which Agents it should be compatible with
 5. Add the environment variables Happier should inject when the session starts
 6. On each variable's card, turn on **Required** to block session creation when the variable is missing, or turn on **Use secret vault** to resolve credentials through saved secrets (which also marks the variable required)
-7. Save the profile
+7. Save the preset
 
 Recommended pattern:
 
-- put model-provider selection, base URLs, and model ids directly in the profile
+- put model-provider selection, base URLs, and model ids directly in the preset
 - mark API keys and tokens as **required secrets**
 - use saved secrets for credentials you want to reuse across devices
 
-In unreleased 0.3 development builds, use **Automations** in a custom profile to run a task or Workflow when a session starts from that profile. Save the profile to apply the change to future starts.
+In unreleased 0.3 development builds, use **Automations** in a custom preset to run a task or Workflow when a session starts from that preset. Save the preset to apply the change to future starts.
 
-## What the profile editor sets (unreleased 0.3 development)
+## What the preset editor sets (unreleased 0.3 development)
 
 | Part of the editor | What it changes |
 | --- | --- |
@@ -102,35 +96,33 @@ preset’s name. Choose **Save as preset** to open the editor with the reusable 
 filled in. After you save, the draft switches to the new preset and keeps your
 message in New Session.
 
-## Delete saved profiles (unreleased 0.3 development)
+## Delete saved presets (unreleased 0.3 development)
 
-In unreleased 0.3 development source, the list in **Settings → Launch profiles** lets you select multiple custom profiles and choose **Delete** in the selection bar, confirming the count before deletion. Built-in profiles cannot be deleted, and failed deletions remain visible with their individual reasons.
+In unreleased 0.3 development source, the list in **Settings → Session presets** lets you select multiple custom presets and choose **Delete** in the selection bar, confirming the count before deletion. Built-in presets cannot be deleted, and failed deletions remain visible with their individual reasons.
 
 Keyboard shortcuts in the list: **x** or **Space** toggles the focused row, **Shift+Arrow** extends the selection, **Cmd/Ctrl+A** selects eligible rows, and **Escape** clears the selection.
 
-## Use profiles in the app UI
-
-When launch profiles are enabled:
+## Use presets in the app UI
 
 1. Start a new session from the app.
-2. Open **Start as** and choose a profile. **Code** starts with your normal defaults. **Work** starts as Assistant with no selected folder and hides ordinary tool steps.
+2. Open **Start as** and choose a preset. **Code** starts with your normal defaults. **Work** starts as Assistant with no selected folder and hides ordinary tool steps.
 3. Adjust the agent or other setup for this session and complete any missing requirements if Happier asks.
 
 For UI-started or remote-started sessions, Happier satisfies required secrets from:
 
 - the **machine environment** on the daemon host
-- a **saved secret** bound to that profile
+- a **saved secret** bound to that preset
 - a **session-only secret** entered at start time
 
-If a required config variable is missing on the target machine, the app blocks the start instead of launching a broken session. After launch, the chosen profile appears in **Session Info → AI Profile**. Configured ACP backends participate in this flow just like built-in Agents.
+If a required config variable is missing on the target machine, the app blocks the start instead of launching a broken session. After launch, the chosen preset appears in **Session Info**. Configured ACP backends participate in this flow just like built-in Agents.
 
-In unreleased 0.3 development source, a composer opened from a configured action offers **Save as this action’s default**, saving the action name, instructions, Profile, computer/folder, checkout, and launch mode. The action copies the selected instructions and Profile so the originals stay unchanged; later saves update the action's copies. A target that cannot be reused (such as a computer still being acquired) explains what to change before saving. If saving fails partway, check the action's copies before retrying.
+In unreleased 0.3 development source, a composer opened from a configured action offers **Save as this action’s default**, saving the action name, instructions, Preset, computer/folder, checkout, and launch mode. The action copies the selected instructions and Preset so the originals stay unchanged; later saves update the action's copies. A target that cannot be reused (such as a computer still being acquired) explains what to change before saving. If saving fails partway, check the action's copies before retrying.
 
-## Use profiles in the CLI
+## Use presets in the CLI
 
-The CLI reads the same account settings as the app, so saved custom profiles are available after login.
+The CLI reads the same account settings as the app, so saved custom presets are available after login.
 
-### List available profiles
+### List available presets
 
 ```bash
 happier profiles list
@@ -144,9 +136,9 @@ happier profiles list --json
 happier profiles list --refresh-settings
 ```
 
-If you are not logged in, the CLI shows built-in profiles only.
+If you are not logged in, the CLI shows built-in presets only.
 
-### Start a session with a profile
+### Start a session with a preset
 
 Pass `--profile <id-or-name>` when starting a session:
 
@@ -158,19 +150,19 @@ happier codex --profile "Work Codex"
 happier gemini --profile gemini-vertex
 ```
 
-In unreleased 0.3 development source, bare `happier --profile <profile>` (and `happier session create --launch-profile <profile>` without `--backend`) uses the profile's preferred Agent, including configured ACP and installed plugin Agents. An explicit Agent command or `--backend` takes precedence. Use `--refresh-settings` to select and apply the profile from refreshed settings.
+In unreleased 0.3 development source, bare `happier --profile <profile>` (and `happier session create --launch-profile <profile>` without `--backend`) uses the preset's preferred Agent, including configured ACP and installed plugin Agents. An explicit Agent command or `--backend` takes precedence. Use `--refresh-settings` to select and apply the preset from refreshed settings.
 
-Profile lookup rules:
+Preset lookup rules:
 
-- exact **profile id** match wins first
+- exact **preset id** match wins first
 - otherwise Happier matches by **case-insensitive name**
-- if multiple profiles share the same name, Happier asks you to use the id
+- if multiple presets share the same name, Happier asks you to use the id
 
-The CLI does **not** auto-apply your last-used profile. Pass `--profile` explicitly.
+The CLI does **not** auto-apply your last-used preset. Pass `--profile` explicitly.
 
 ### How CLI secret resolution works
 
-When a profile requires secrets, the CLI resolves them in this order:
+When a preset requires secrets, the CLI resolves them in this order:
 
 1. current shell environment
 2. saved secret binding from your Happier settings
@@ -182,7 +174,7 @@ If the CLI runs non-interactively and a required secret is still missing, it fai
 
 ### Claude via DeepSeek
 
-Use the built-in **DeepSeek (Reasoner)** profile to route Claude sessions through DeepSeek’s Anthropic-compatible endpoint:
+Use the built-in **DeepSeek (Reasoner)** preset to route Claude sessions through DeepSeek’s Anthropic-compatible endpoint:
 
 - **App UI:** start a Claude session and choose **DeepSeek (Reasoner)**
 - **CLI:** `happier claude --profile deepseek`
@@ -194,43 +186,43 @@ Use **OpenAI (GPT-5)** when you want Codex to use an OpenAI API key instead of a
 - **App UI:** start a Codex session and choose **OpenAI (GPT-5)**
 - **CLI:** `happier codex --profile openai`
 
-### Custom work profile
+### Custom work preset
 
-Create a custom profile such as **Work Codex** when you want a fixed endpoint, fixed model, reusable token binding, and a clear label in session history and Session Info.
+Create a custom preset such as **Work Codex** when you want a fixed endpoint, fixed model, reusable token binding, and a clear label in session history and Session Info.
 
-### Profile for a Custom ACP backend
+### Preset for a Custom ACP backend
 
-Create a profile compatible only with a specific Custom ACP backend (such as **Review Bot**) when you want backend-specific endpoints, environment setup, permission defaults, or transcript-storage defaults without showing that profile for unrelated Agents.
+Create a preset compatible only with a specific Custom ACP backend (such as **Review Bot**) when you want backend-specific endpoints, environment setup, permission defaults, or transcript-storage defaults without showing that preset for unrelated Agents.
 
-## Share a launch profile in 0.3 development
+## Share a preset in 0.3 development
 
-In unreleased 0.3 development source, open a saved profile's menu in **Settings → Launch profiles** and choose **Share…** (save or discard pending edits first). Happier publishes its saved definition as a launch-profile document and opens the same share sheet used for roles and workflows so you can choose people, Teams, or Groups and access levels. Publishing alone does not grant access.
+In unreleased 0.3 development source, open a saved preset's menu in **Settings → Session presets** and choose **Share…** (save or discard pending edits first). Happier publishes its saved definition as a preset document and opens the same share sheet used for roles and workflows so you can choose people, Teams, or Groups and access levels. Publishing alone does not grant access.
 
 - Private prompt attachments and your Saved Secret bindings stay private; recipients still need a compatible Agent and their own startup configuration.
-- Granted profiles appear in profile choices and in **Shared with you** in Settings (or **Favorites** if you star them).
-- Published profiles contain requirements and variable names, never environment values. Publication refuses any nonempty inline environment value; remove inline values and satisfy requirements from machine configuration or Saved Secrets before retrying.
-- **Send a copy** exports the profile document as JSON without private attachments, bindings, or credentials; later edits do not sync to exported copies. If publication requires approval, complete approval and reopen **Share…** afterward.
+- Granted presets appear in preset choices and in **Shared with you** in Settings (or **Favorites** if you star them).
+- Published presets contain requirements and variable names, never environment values. Publication refuses any nonempty inline environment value; remove inline values and satisfy requirements from machine configuration or Saved Secrets before retrying.
+- **Send a copy** exports the preset document as JSON without private attachments, bindings, or credentials; later edits do not sync to exported copies. If publication requires approval, complete approval and reopen **Share…** afterward.
 - For programmatic publishing and grant management, see the [host Action reference](/plugins/api/host-actions) and [Roles](/agents/roles).
 
 ## Saved secrets and bindings
 
-Profiles work best with saved secrets: save a credential once in **Settings → Secrets**, bind it to a profile's required variable (such as `OPENAI_API_KEY`, `DEEPSEEK_AUTH_TOKEN`, or `GEMINI_API_KEY`), and reuse that binding from both the app and CLI.
+Presets work best with saved secrets: save a credential once in **Settings → Secrets**, bind it to a preset's required variable (such as `OPENAI_API_KEY`, `DEEPSEEK_AUTH_TOKEN`, or `GEMINI_API_KEY`), and reuse that binding from both the app and CLI.
 
 ### Bind a saved secret on iOS, Android, and web
 
 In unreleased 0.3 development source, **Add Variable** uses the same full editor as an existing variable so you can bind a saved secret before adding the variable to the draft:
 
 1. Save the credential in **Settings → Secrets** (or create it from the picker below).
-2. Open **Settings → Launch profiles** and add or edit a profile.
+2. Open **Settings → Session presets** and add or edit a preset.
 3. Under **Environment Variables**, tap **Add Variable** and enter the variable name (for example, `OPENAI_API_KEY`).
 4. Turn on **Use secret vault**. This also turns on **Required** and replaces the value input with a **Default secret** picker.
 5. Tap **Default secret** and select or create a saved secret. The card shows the secret's name rather than its value.
-6. Tap **Save** to add the variable, then save the profile (editing a built-in profile saves a custom copy).
-7. Start a new session, select the daemon machine and profile, and review the secret selection before starting.
+6. Tap **Save** to add the variable, then save the preset (editing a built-in preset saves a custom copy).
+7. Start a new session, select the daemon machine and preset, and review the secret selection before starting.
 
-Canceling **Add Variable** discards the variable configuration, while any secret created in the picker stays in **Settings → Secrets**. **Hide value in UI** only masks a literal value; use **Use secret vault** to bind a saved secret without storing its value in the profile. Changing a binding affects future starts only.
+Canceling **Add Variable** discards the variable configuration, while any secret created in the picker stays in **Settings → Secrets**. **Hide value in UI** only masks a literal value; use **Use secret vault** to bind a saved secret without storing its value in the preset. Changing a binding affects future starts only.
 
-On older builds where **Add Variable** shows only **Name** and **Value**, save the variable with an empty value first, then enable **Use secret vault** and choose **Default secret** on its card before saving the profile. Do not paste credentials into profile values, issues, or session messages.
+On older builds where **Add Variable** shows only **Name** and **Value**, save the variable with an empty value first, then enable **Use secret vault** and choose **Default secret** on its card before saving the preset. Do not paste credentials into preset values, issues, or session messages.
 
 ### Link a personal secret to 1Password (development)
 
@@ -267,9 +259,9 @@ If you save the value, the name defaults to the site and you can edit it. If sub
 
 ## Troubleshooting
 
-### “My profile does not appear in the CLI”
+### “My preset does not appear in the CLI”
 
-Check that you are logged in with `happier auth login`, the profile exists in **Launch profiles**, and you are targeting the same Happier account and server. Then refresh settings:
+Check that you are logged in with `happier auth login`, the preset exists in **Session presets**, and you are targeting the same Happier account and server. Then refresh settings:
 
 ```bash
 happier profiles list --refresh-settings
@@ -277,11 +269,11 @@ happier profiles list --refresh-settings
 
 ### “The CLI says a secret is missing”
 
-Either export the required environment variable in your shell, bind a saved secret to the profile in the app, or rerun the command in an interactive terminal so Happier can prompt for it.
+Either export the required environment variable in your shell, bind a saved secret to the preset in the app, or rerun the command in an interactive terminal so Happier can prompt for it.
 
-### “The app says a profile is not ready”
+### “The app says a preset is not ready”
 
-Open the profile in **Launch profiles** to check for a missing required secret, config environment variable, or CLI login on the selected machine.
+Open the preset in **Session presets** to check for a missing required secret, config environment variable, or CLI login on the selected machine.
 
 If an imported default conflicts with the favorite model's Agent, review the migration and choose which Agent to use before retrying.
 

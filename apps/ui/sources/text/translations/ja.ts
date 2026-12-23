@@ -3247,10 +3247,10 @@ export const ja: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `${skill} のファイル。SKILL.md と一緒に書き出されます。`,
           foldersPageDescription: 'プロンプトとスキルの整理先です。同じフォルダーにアーティファクトのすべてが入ります。',
           foldersSectionDescription: 'フォルダを削除しても項目は残り、フォルダから外れるだけです。',
-          profileStacksDescription: 'プロファイルで開始したセッションに追加するプロンプト。',
-          profileStacksPageDescription: '各プロファイルで開始したセッションに追加されるプロンプトとスキル。',
-          profileStackEditorDescription: 'このプロファイルで開始したセッションに追加されます。',
-          profilesSection: 'プロファイル',
+          profileStacksDescription: 'プリセットで開始したセッションに追加するプロンプト。',
+          profileStacksPageDescription: '各プリセットで開始したセッションに追加されるプロンプトとスキル。',
+          profileStackEditorDescription: 'このプリセットで開始したセッションに追加されます。',
+          profilesSection: 'プリセット',
           stackEntriesDescription: 'この順番で追加されます。オフにすると使わずに残せます。',
           registriesPageDescription: 'レジストリでスキルを探してライブラリに取り込みます。',
           projectSection: 'プロジェクト',
@@ -3316,11 +3316,11 @@ export const ja: TranslationStructure = {
     codingStackSubtitle: "コーディングセッションに適用",
     voiceStack: "音声スタック",
     voiceStackSubtitle: "Happier Voice に適用",
-    profileStacks: "プロフィールスタック",
-    profileStacksSubtitle: ({ count }: { count: number }) => `${count}件のプロフィール`,
+    profileStacks: "プリセットスタック",
+    profileStacksSubtitle: ({ count }: { count: number }) => `${count}件のプリセット`,
     profileStackCount: ({ count }: { count: number }) => `${count}件`,
-    noProfilesTitle: "プロフィールがありません",
-    noProfilesSubtitle: "プロフィールスタックを使うにはプロフィールを作成してください。",
+    noProfilesTitle: "プリセットがありません",
+    noProfilesSubtitle: "プリセットスタックを使うにはプリセットを作成してください。",
     stackEntries: "スタック項目",
     stackPlacementSkill: "スキル指示",
     stackPlacementComposer: "コンポーザーに挿入",
@@ -4097,13 +4097,13 @@ export const ja: TranslationStructure = {
   },
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "1 個のプロファイルを削除しますか？" : `${count} 個のプロファイルを削除しますか？`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "1 個のプリセットを削除しますか？" : `${count} 個のプリセットを削除しますか？`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "このプロファイルは、新しいセッションの開始時に表示されなくなります。"
-      : `これら ${count} 個のプロファイルは、新しいセッションの開始時に表示されなくなります。`,
+      ? "このプリセットは、新しいセッションの開始時に表示されなくなります。"
+      : `これら ${count} 個のプリセットは、新しいセッションの開始時に表示されなくなります。`,
     preferredAgent: {
       title: '優先エージェント',
-      footer: 'このプロファイルを選択したときに使用するエージェントです。開始前に変更することもできます。',
+      footer: 'このプリセットを選択したときに使用するエージェントです。開始前に変更することもできます。',
       none: '開始時に選択',
     },
     preferredModel: {
@@ -4130,18 +4130,18 @@ export const ja: TranslationStructure = {
           createWorktree: 'worktree を作成',
           ask: '常に確認する',
       },
-    title: "プロファイル",
-    subtitle: "セッション用の環境変数プロファイルを管理",
+    title: "セッションプリセット",
+    subtitle: "セッション用の環境変数プリセットを管理",
     sessionUses: ({ profile }: { profile: string }) =>
       `このセッションは次を使用しています: ${profile}`,
     profilesFixedPerSession:
-      "プロファイルはセッションごとに固定です。別のプロファイルを使うには新しいセッションを開始してください。",
-    noProfile: "プロファイルなし",
+      "プリセットはセッションごとに固定です。別のプリセットを使うには新しいセッションを開始してください。",
+    noProfile: "プリセットなし",
     noProfileDescription: "デフォルトの環境設定を使用",
     defaultModel: "デフォルトモデル",
-    addProfile: "起動プロファイルを追加",
-    profileName: "プロファイル名",
-    enterName: "プロファイル名を入力",
+    addProfile: "プリセットを追加",
+    profileName: "プリセット名",
+    enterName: "プリセット名を入力",
     baseURL: "ベースURL",
     authToken: "認証トークン",
     enterToken: "認証トークンを入力",
@@ -4151,15 +4151,15 @@ export const ja: TranslationStructure = {
     tmuxTempDir: "Tmux一時ディレクトリ",
     enterTmuxTempDir: "一時ディレクトリのパスを入力",
     tmuxUpdateEnvironment: "環境を自動更新",
-    nameRequired: "プロファイル名は必須です",
+    nameRequired: "プリセット名は必須です",
     deleteConfirm: ({ name }: { name: string }) =>
-      `プロファイル「${name}」を削除してもよろしいですか？`,
-    editProfile: "起動プロファイルを編集",
-    addProfileTitle: "起動プロファイルを追加",
+      `プリセット「${name}」を削除してもよろしいですか？`,
+    editProfile: "プリセットを編集",
+    addProfileTitle: "プリセットを追加",
     builtIn: "組み込み",
     custom: "カスタム",
     builtInSaveAsHint:
-      "組み込みプロファイルを保存すると、新しいカスタムプロファイルが作成されます。",
+      "組み込みプリセットを保存すると、新しいカスタムプリセットが作成されます。",
     builtInNames: {
       anthropic: "Anthropic（デフォルト）",
       deepseek: "DeepSeek（推論）",
@@ -4173,19 +4173,19 @@ export const ja: TranslationStructure = {
     },
     groups: {
       favorites: "お気に入り",
-      custom: "あなたのプロファイル",
-      builtIn: "組み込みプロファイル",
+      custom: "あなたのプリセット",
+      builtIn: "組み込みプリセット",
     },
     actions: {
       viewEnvironmentVariables: "環境変数",
       addToFavorites: "お気に入りに追加",
       removeFromFavorites: "お気に入りから削除",
-      editProfile: "起動プロファイルを編集",
-      duplicateProfile: "プロファイルを複製",
-      deleteProfile: "プロファイルを削除",
+      editProfile: "プリセットを編集",
+      duplicateProfile: "プリセットを複製",
+      deleteProfile: "プリセットを削除",
     },
     copySuffix: "(コピー)",
-    duplicateName: "同じ名前のプロファイルが既に存在します",
+    duplicateName: "同じ名前のプリセットが既に存在します",
     setupInstructions: {
       title: "セットアップ手順",
       viewCloudGuide: "公式セットアップガイドを表示",
@@ -4193,7 +4193,7 @@ export const ja: TranslationStructure = {
     machineLogin: {
       title: "マシンでのログインが必要",
       subtitle:
-        "このプロファイルは、選択したマシン上の CLI ログインキャッシュに依存します。",
+        "このプリセットは、選択したマシン上の CLI ログインキャッシュに依存します。",
       status: {
         loggedIn: "ログイン済み",
         notLoggedIn: "未ログイン",
@@ -4216,19 +4216,19 @@ export const ja: TranslationStructure = {
       notConfigured: "未設定",
       checking: "確認中…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `このプロファイルを使用するには、マシンで ${env} を設定する必要があります。`,
+        `このプリセットを使用するには、マシンで ${env} を設定する必要があります。`,
       modalTitle: "シークレットが必要です",
       modalBody:
-        "このプロファイルにはシークレットが必要です。\n\n利用可能な選択肢:\n• マシン環境を使用（推奨）\n• アプリ設定の保存済みシークレットを使用\n• このセッションのみシークレットを入力",
+        "このプリセットにはシークレットが必要です。\n\n利用可能な選択肢:\n• マシン環境を使用（推奨）\n• アプリ設定の保存済みシークレットを使用\n• このセッションのみシークレットを入力",
       sectionTitle: "要件",
       sectionSubtitle:
         "これらの項目は事前チェックのために使用され、予期しない失敗を避けます。",
       secretEnvVarPromptDescription:
         "必要な秘密環境変数名を入力してください（例: OPENAI_API_KEY）。",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `このプロファイルには${env}が必要です。以下から1つ選択してください。`,
+        `このプリセットには${env}が必要です。以下から1つ選択してください。`,
       modalHelpGeneric:
-        "このプロファイルにはシークレットが必要です。以下から1つ選択してください。",
+        "このプリセットにはシークレットが必要です。以下から1つ選択してください。",
       chooseOptionTitle: "選択してください",
       manageSavedSecrets: '保存済みシークレットを管理',
       manageSavedSecretsSubtitle: "設定を開き、選ばずにこの手順を離れます。",
@@ -4305,7 +4305,7 @@ export const ja: TranslationStructure = {
     },
     sessionStart: {
       title: 'セッション開始時',
-      description: 'このプロファイルを選んだとき、新しいセッションが使う設定です。開始前に変更できます。',
+      description: 'このプリセットを選んだとき、新しいセッションが使う設定です。開始前に変更できます。',
     },
     agentDefaults: {
       title: 'エージェント',
@@ -4315,7 +4315,7 @@ export const ja: TranslationStructure = {
     defaultPermissions: {
       title: "既定の権限",
       footer:
-        "このプロファイルを選択したとき、新規セッションのアカウント既定権限を上書きします。",
+        "このプリセットを選択したとき、新規セッションのアカウント既定権限を上書きします。",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `アカウントの既定: ${label}`,
       useAccountDefault: "アカウントの既定を使用",
@@ -4324,7 +4324,7 @@ export const ja: TranslationStructure = {
     defaultStorage: {
       title: "既定のセッションタイプ",
       footer:
-        "このプロフィールを選択したとき、新しいセッションに対してアカウント既定の Happier/直接セッションタイプを上書きします。",
+        "このプリセットを選択したとき、新しいセッションに対してアカウント既定の Happier/直接セッションタイプを上書きします。",
       accountDefaultSubtitle: ({ label }: { label: string }) => `アカウント既定: ${label}`,
       useAccountDefault: "アカウント既定を使用",
       currently: ({ label }: { label: string }) => `現在: ${label}`,
@@ -4449,7 +4449,7 @@ export const ja: TranslationStructure = {
           "これらの環境変数はセッション開始時に送信されます。値はデーモンが",
         descriptionFallbackMachine: "選択したマシン",
         descriptionSuffix: "で解決します。",
-        emptyMessage: "このプロファイルには環境変数が設定されていません。",
+        emptyMessage: "このプリセットには環境変数が設定されていません。",
         checkingSuffix: "(確認中…)",
         detail: {
           fixed: "固定",
@@ -4461,7 +4461,7 @@ export const ja: TranslationStructure = {
       },
     },
     delete: {
-      title: "プロファイルを削除",
+      title: "プリセットを削除",
       message: ({ name }: { name: string }) =>
         `「${name}」を削除してもよろしいですか？この操作は元に戻せません。`,
       confirm: "削除",
@@ -5420,8 +5420,8 @@ localTailscale: {
     usageSubtitle: 'セッション、エージェント、モデルごとのトークンとコストです。',
     deploymentsSubtitle: '新しいプロジェクト環境の既定値です。',
     reportIssueSubtitle: '問題の内容をお知らせください。',
-    profiles: "起動プロファイル",
-    profilesSubtitle: "セッション用の環境変数プロファイルを管理",
+    profiles: "セッションプリセット",
+    profilesSubtitle: "セッション用の環境変数プリセットを管理",
     secrets: "シークレット",
     secretsSubtitle: "保存したシークレットを管理（入力後は再表示されません）",
     terminal: "ターミナル",
@@ -8950,11 +8950,8 @@ localTailscale: {
     groupInactiveSessionsByProjectSubtitle:
       "非アクティブなチャットをプロジェクトごとに整理",
     enhancedSessionWizard: "拡張セッションウィザード",
-    enhancedSessionWizardEnabled: "プロファイル優先セッションランチャーが有効",
+    enhancedSessionWizardEnabled: "プリセット優先セッションランチャーが有効",
     enhancedSessionWizardDisabled: "標準セッションランチャーを使用",
-    profiles: "起動プロファイル",
-    profilesEnabled: "プロファイル選択を有効化",
-    profilesDisabled: "プロファイル選択を無効化",
     pickerSearch: "ピッカー検索",
     pickerSearchSubtitle: "マシンとパスのピッカーに検索欄を表示",
     machinePickerSearch: "マシン検索",
@@ -9224,6 +9221,7 @@ localTailscale: {
     crewStart: {
       search: "プリセット、ロール、クルーを検索",
       keepRunningAsBot: "ボットとして稼働を続ける",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 個のエージェントがホームフォルダ全体で作業します。`,
       botDescription: "リードが名前と顔を持つボットとして稼働を続けます",
       useCrew: "このクルーを使う",
       project: "このプロジェクト",
@@ -9433,25 +9431,25 @@ localTailscale: {
     },
     wizardSection: {
       startAs: "起動時のプロフィール",
-      profile: "プロファイル",
+      profile: "プリセット",
       agent: "エージェント",
       model: "モデル",
       machine: "マシン",
       folder: "フォルダ",
       permission: "権限",
     },
-    selectAiProfileTitle: "プロファイルを選択",
+    selectAiProfileTitle: "プリセットを選択",
     selectAiProfileDescription:
-      "プロファイルは、環境変数とデフォルト設定をこのセッションに適用します。",
-    changeProfile: "プロファイルを変更",
+      "プリセットは、環境変数とデフォルト設定をこのセッションに適用します。",
+    changeProfile: "プリセットを変更",
     aiBackendSelectedByProfile:
-      "エージェントはプロファイルで決まります。変更するには別のプロファイルを選択してください。",
+      "エージェントはプリセットで決まります。変更するには別のプリセットを選択してください。",
     selectAiBackendTitle: "エージェントを選択",
     aiBackendLimitedByProfileAndMachineClis:
-      "プロファイルと、このマシンにインストールされているエージェントによって制限されます。",
+      "プリセットと、このマシンにインストールされているエージェントによって制限されます。",
     aiBackendSelectWhichAiRuns: "このセッションを実行するエージェントを選択します。",
     aiBackendNotCompatibleWithSelectedProfile:
-      "選択したプロファイルと互換性がありません。",
+      "選択したプリセットと互換性がありません。",
     pluginLimitedToOtherProjects: '他のプロジェクトに限定されています',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `このマシンで${cli} CLIが検出されませんでした。`,
@@ -9468,8 +9466,7 @@ localTailscale: {
     recipeComposerNoEligibleAgents: "このマシンで実行できるエージェントはありません。",
     recipeComposerFolderRetained: "保存されたまま保持されます。このフォルダーは現在ここで読み込めません。",
     recipeComposerDirectory: "作業ディレクトリ",
-    profileUnavailableTurnedOff: "プロフィールはオフです。選ぶには 設定 → 機能 でオンにしてください。",
-    profileUnavailableNoneYet: "プロフィールはまだありません。ここで選ぶには 設定 → プロフィール で追加してください。",
+    profileUnavailableNoneYet: "プリセットはまだありません。ここで選ぶには 設定 → プリセット で追加してください。",
     chooseAgentFirst: "これらを設定するにはエージェントを選んでください。",
     selectWorkingDirectoryDescription:
       "コマンドとコンテキストに使用するフォルダを選択してください。",
@@ -9694,8 +9691,8 @@ localTailscale: {
             preparing_encryption: '暗号化セッションを準備しています…',
             creating_session: 'セッションを作成しています…',
             canceling: 'キャンセルしています…',
-            profile_changed: '選択したプロファイルが変更または削除されたため、このリクエストは送信されませんでした。このセッションの設定を確認してください。',
-            profile_environment_unavailable: 'このプロファイルに必要なシークレットがこのアカウントでは利用できないため、このリクエストは送信されませんでした。このセッションの設定を確認してください。',
+            profile_changed: '選択したプリセットが変更または削除されたため、このリクエストは送信されませんでした。このセッションの設定を確認してください。',
+            profile_environment_unavailable: 'このプリセットに必要なシークレットがこのアカウントでは利用できないため、このリクエストは送信されませんでした。このセッションの設定を確認してください。',
             cancel_failed: 'オフラインのためキャンセルできませんでした。このリクエストは表示されたままです。',
             failed: '一時的なコンピュータの設定に対応が必要です。',
             succeeded: 'セッションの準備ができました。',
@@ -10290,7 +10287,7 @@ localTailscale: {
         project_association_unavailable: "このセッションのプロジェクトを読み取れませんでした。Home への接続とアカウントの暗号化へのアクセスを確認してから、もう一度お試しください。",
         project_source_unavailable: "選択したプロジェクトソースを読み取れませんでした。ソースへのアクセス権を確認してから、もう一度お試しください。",
         project_prompt_entry_unavailable: "プロジェクトに必要なプロンプトを読み込めませんでした。プロジェクトのプロンプトライブラリを確認してから、セッションをもう一度試してください。",
-        project_environment_binding_unavailable: "プロジェクトに必要な環境変数のバインディングを利用できません。プロジェクトの変数と選択したプロファイルを確認してから、セッションを再試行してください。",
+        project_environment_binding_unavailable: "プロジェクトに必要な環境変数のバインディングを利用できません。プロジェクトの変数と選択したプリセットを確認してから、セッションを再試行してください。",
         agent_cli_not_runnable: "このメンバーではこのエージェントを実行できません。Happier が管理するランタイムをインストールしてください。",
         agent_runtime_daemon_service_generation_not_current: "ランナーのエージェント世代が最新ではありません。対象のマシンでセッションを再試行してください。",
         plugin_disabled: "このエージェントのプラグインは無効です。「プラグイン」で再度有効にすると、このセッションを再開できます。",
@@ -12050,7 +12047,7 @@ localTailscale: {
     claudeCodeSessionId: "Claude Code セッション ID",
     claudeCodeSessionIdCopied:
       "Claude Code セッション ID をクリップボードにコピーしました",
-    aiProfile: "AIプロファイル",
+    aiProfile: "プリセット",
     aiProvider: "AIプロバイダー",
     failedToCopyClaudeCodeSessionId:
       "Claude Code セッション ID のコピーに失敗しました",
@@ -12256,7 +12253,7 @@ localTailscale: {
           hint: "長押しして送信方法を選択",
       },
     profile: {
-      sectionTitle: 'プロファイル',
+      sectionTitle: 'プリセット',
     },
       promptPicker: promptPickerTranslations['ja'],
       expressions: expressionTranslations['ja'],
@@ -14850,7 +14847,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
         intent: "目的",
         permissions: "権限",
         backends: "バックエンド",
-        profiles: "起動プロファイル",
+        profiles: "プリセット",
         instructions: "指示",
       },
       intents: {
@@ -14874,7 +14871,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
           `目的を選択 ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) =>
           `権限を選択 ${mode}`,
-        selectProfile: ({ profile }: { profile: string }) => `プロファイルを選択 ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `プリセットを選択 ${profile}`,
         toggleBackend: ({ backendId }: { backendId: string }) =>
           `バックエンドを切り替え ${backendId}`,
       },
@@ -15057,7 +15054,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
               allowPermissionModeOverride: { title: "権限モード", subtitle: "同等または低い権限の上書きを許可します。昇格は引き続き拒否されます。" },
               allowAgentModeOverride: { title: "エージェントモード", subtitle: "エージェントまたはセッションモードを選べるようにします。" },
               allowConfigOptionOverrides: { title: "設定オプション", subtitle: "思考 effort や workflow などのプロバイダー設定を許可します。" },
-              allowProfileOverride: { title: "プロファイル", subtitle: "秘密情報を公開せずに profile id を選べるようにします。" },
+              allowProfileOverride: { title: "プリセット", subtitle: "秘密情報を公開せずにプリセット ID を選べるようにします。" },
               allowEnvironmentVariables: { title: "環境変数", subtitle: "新しいセッションで明示的な環境変数を許可します。" },
               allowConnectedServicesOverride: { title: "接続済みサービス", subtitle: "接続済みサービスのバインディングを参照で選べるようにします。" },
               allowMcpSelectionOverride: { title: "MCP 選択", subtitle: "継承した MCP サーバー選択を上書きできるようにします。" },
@@ -15953,7 +15950,7 @@ settingsSession: {
       defaultPermissions: {
         title: "デフォルト権限",
         footer:
-          "新しいセッション開始時に適用されます。プロファイルで上書きすることもできます。",
+          "新しいセッション開始時に適用されます。プリセットで上書きすることもできます。",
         applyPermissionChangesTitle: "権限変更を適用",
         applyPermissionChangesImmediateSubtitle:
           "実行中セッションにすぐ適用（セッションメタデータを更新）。",
@@ -20713,14 +20710,14 @@ settingsSession: {
       `シークレットがありません（${env ?? "シークレット"}）。マシンで設定するか、シークレットを選択/入力してください。`,
     defaultForProfileTitle: "デフォルトのシークレット",
     defineDefaultForProfileTitle:
-      "このプロフィールのデフォルトシークレットを設定",
+      "このプリセットのデフォルトシークレットを設定",
     addSubtitle: "保存済みシークレットを追加",
     noneTitle: "なし",
     noneSubtitle:
       "マシン環境を使用するか、このセッション用にシークレットを入力してください",
     emptyTitle: "保存済みシークレットがありません",
     emptySubtitle:
-      "マシンの環境変数を設定せずにシークレットが必要なプロファイルを使うには、追加してください。",
+      "マシンの環境変数を設定せずにシークレットが必要なプリセットを使うには、追加してください。",
     savedHiddenSubtitle: "保存済み（値は非表示）",
     defaultLabel: "デフォルト",
     fields: {
@@ -23667,8 +23664,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} 件オン`,
         contextDescription: '各ターンの前にこの順で読み込まれます。ここのスイッチはこのセッションだけを変更します。',
         fromAccount: 'アカウントから',
-        fromProfile: ({ name }: { name: string }) => `${name} プロファイルから`,
-        fromProfileUnnamed: 'プロファイルから',
+        fromProfile: ({ name }: { name: string }) => `${name} プリセットから`,
+        fromProfileUnnamed: 'プリセットから',
         fromProject: ({ name }: { name: string }) => `${name} から`,
         fromProjectUnnamed: 'プロジェクトから',
         addedHere: 'ここで追加',
@@ -23725,7 +23722,7 @@ settingsSession: {
         stackEmpty: "ドキュメントはまだありません。すべてのセッションが最初に読むプロンプトやスキルを追加しましょう。",
         otherTitle: "その他のセッション",
         voiceTitle: "音声セッション",
-        profilesTitle: "起動プロファイル",
+        profilesTitle: "プリセット",
         profileCount: ({ count }: { count: number }) => `${count}件のプロファイル`,
       },
       project: {

@@ -22,7 +22,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     readOnly: { title: "唯讀" },
     full: { title: "完整存取", description: "你能做的一切。仍受你的帳戶設定限制。" },
     limited: { title: "受限", description: "僅限你選擇的動作、工作階段和模型。" },
-    profiles: { notOwnerExclusive: "其他人可以編輯此設定檔，或已編輯過它。", profileUnavailable: "此連線無法使用此設定檔。" },
+    profiles: { notOwnerExclusive: "其他人可以編輯此預設，或已編輯過它。", profileUnavailable: "此連線無法使用此預設。" },
     approveOn: "{app} 可以在你的工作階段中回應它們。",
     encryptedAccount: "在加密帳戶上，助理暫時還不能使用外掛操作。",
     summaryApprove: "可以回應權限請求",

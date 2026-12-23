@@ -9,8 +9,15 @@ import { PluginProjectionV2Schema, buildDeferredDaemonProjectionSections } from 
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+    ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, ProfileRowReadRequestV1Schema,
+    ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema,
+    type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SessionServerStartSpawnDraftV1Schema, type SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -95,6 +102,12 @@ async function chooseRecipeFolder(screen: Awaited<ReturnType<typeof renderScreen
     await act(async () => { screen.findByType(NewSessionPathSelectionContent).props.onSubmitSelectedPath(path); });
 }
 
+function fixtureAccountLifetime() {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Missing fixture Account');
+    return lifetime;
+}
+
 function RecipeRequestingPlugin({ api, request }: Readonly<{ api: PluginUiHostApi; request(): void }>) {
     return <RoundButton title="Choose recipe" onPress={request} disabled={!api.version().methods.includes('selectActionInput')} />;
 }
@@ -128,18 +141,56 @@ describe('mounted Session server-start recipe composer', () => {
     let foldersEnabled = true;
     let homeSequence = 0;
     let readAcpCatalog: (() => Promise<Response>) | undefined;
+    let profileRequests: ReturnType<typeof ProfileRowMutationV1Schema.parse>[];
+    let refuseFirstPresetWrite: boolean;
     beforeEach(async () => {
         foldersEnabled = true;
         readAcpCatalog = undefined;
+        profileRequests = [];
+        refuseFirstPresetWrite = false;
         network.resetRequests();
         storage.setState(storage.getInitialState(), true);
         const profilesByOrigin = new Map<string, ReturnType<typeof AccountProfileSchema.parse>>();
+        const savedRowsByOrigin = new Map<string, {
+            id: string;
+            revision: number;
+            content: NonNullable<ProfileRowMutationV1['content']>;
+        }>();
         network.setHttpResponder(async (input, init) => {
             const url = new URL(String(input));
+            const saved = savedRowsByOrigin.get(url.origin);
+            const guardRevision = saved?.revision ?? 3;
+            const transferControl = { status: 'absent' } as const;
             if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 && readAcpCatalog) return readAcpCatalog();
             if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { sessions: { folders: { enabled: foldersEnabled } } },
             }));
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') return createArtifactListHttpResponse(url, []);
+            if (url.pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: guardRevision });
+            if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json(transferControl);
+            if (url.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json(ProfileRowsListResponseV1Schema.parse({
+                status: 'listed', rows: saved ? [saved] : [], nextCursor: null, complete: true,
+                diagnostics: [], referenceGuardRevision: guardRevision, transferControl,
+            }));
+            if (url.pathname === PROFILE_RECORD_READ_ROUTE_V1 && init?.method === 'POST') {
+                const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init.body)));
+                const row = ProfileRowReadResponseV1Schema.parse(saved?.id === id
+                    ? { status: 'present', content: saved.content, revision: saved.revision } : { status: 'absent' });
+                return Response.json(includeTransferControl ? ProfileRowReadWithTransferV1Schema.parse({ row, transferControl }) : row);
+            }
+            if (url.pathname === PROFILE_RECORDS_ROUTE_V1 && init?.method === 'POST') {
+                const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+                profileRequests.push(mutation);
+                if (refuseFirstPresetWrite && profileRequests.length === 1) {
+                    return Response.json(ProfileRowMutationResponseV1Schema.parse({ status: 'conflict', revision: 1 }));
+                }
+                if (!mutation.content) throw new Error('Expected the mounted Save to write Preset content');
+                const revision = guardRevision + 1;
+                savedRowsByOrigin.set(url.origin, { id: mutation.id, revision, content: mutation.content });
+                return Response.json(ProfileRowMutationResponseV1Schema.parse({
+                    status: 'updated', revision, cursor: revision, referenceGuardRevision: revision,
+                }));
+            }
             // This fixture restores the real Sync singleton. Its core bootstrap
             // must settle before a later restoration can acquire Machine data.
             if (url.pathname === '/v2/account/settings') return Response.json(AccountSettingsV2GetResponseSchema.parse({
@@ -201,7 +252,7 @@ describe('mounted Session server-start recipe composer', () => {
         const onResolve = vi.fn();
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
             seed={{ directory: '/repo' }}
-            target={{ serverId, machineId: 'machine-1' }}
+            target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()}
             requireWorkspaceWriteDenial
             onResolve={onResolve}
         />);
@@ -224,7 +275,7 @@ describe('mounted Session server-start recipe composer', () => {
             .mockReturnValueOnce(firstRead.promise).mockReturnValue(retryRead.promise);
         readAcpCatalog = read;
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
-            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }}
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()}
             requireWorkspaceWriteDenial onResolve={vi.fn()}
         />);
         const status = () => screen.findAllByType(SurfaceStateCard)
@@ -268,7 +319,7 @@ describe('mounted Session server-start recipe composer', () => {
         }));
         const onResolve = vi.fn();
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
-            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} onResolve={onResolve}
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={onResolve}
         />);
         await waitForHomeGovernance(() => expect(screen.findByType(SessionServerStartDraftComposerBody).props.model.machineReady).toBe(true));
 
@@ -306,7 +357,7 @@ describe('mounted Session server-start recipe composer', () => {
         try {
             await waitForHomeGovernance(() => expect(summary.getCurrent().phase).toBe('ready'));
             const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
-                seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }}
+                seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()}
                 requireWorkspaceWriteDenial onResolve={vi.fn()}
             />);
             await waitForHomeGovernance(() => expect(sectionRequested).toHaveBeenCalled());
@@ -335,7 +386,7 @@ describe('mounted Session server-start recipe composer', () => {
                 } : {}) };
         });
         const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
-            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} onResolve={vi.fn()}
+            seed={{ directory: '/repo' }} target={{ serverId, machineId: 'machine-1' }} accountLifetime={fixtureAccountLifetime()} onResolve={vi.fn()}
         />);
         const readStatus = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'server-start-draft-agents-status');
         await waitForHomeGovernance(() => expect(readStatus()?.props).toMatchObject({ kind: 'error', diagnosticCode, title }));
@@ -385,6 +436,59 @@ describe('mounted Session server-start recipe composer', () => {
         }
         return { screen, submit, submitButton };
     }
+
+    it('keeps the name and Custom agent setup after a refused Preset save, then selects the acknowledged Preset', async () => {
+        refuseFirstPresetWrite = true;
+        const draft = recipe();
+        const accountLifetime = fixtureAccountLifetime();
+        const onResolve = vi.fn();
+        const accountScope = { accountLifetime };
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{ existingDraft: draft }}
+            target={draft.executionTarget} {...accountScope} onResolve={onResolve} />);
+        const save = 'participant-recipe-save-as-preset';
+        const saveButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === save);
+        const refusalCode = () => screen.findAllByType(AttentionBanner)
+            .find(card => card.props.testID === 'participant-recipe-preset-refusal')?.props.details?.[0];
+        await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(save);
+        await act(async () => screen.changeTextByTestId('participant-recipe-preset-name', 'Release checks'));
+        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(saveButton()?.props.disabled).toBe(false);
+        const beforeSave = network.httpRequests.length;
+        vi.mocked(Modal.alert).mockClear();
+        vi.mocked(Modal.confirm).mockClear();
+        await act(async () => { saveButton()!.props.onPress(); });
+        const saveOutcome = () => ({
+            writes: profileRequests.length,
+            refusal: refusalCode(),
+            draftInvalid: screen.findByType(SessionServerStartDraftComposerBody).props.model.error,
+            alerts: vi.mocked(Modal.alert).mock.calls.map(([, message]) => message),
+            confirmationRequests: vi.mocked(Modal.confirm).mock.calls.length,
+            routes: [...new Set(network.httpRequests.slice(beforeSave)
+                .map(request => `${request.method} ${new URL(request.url).pathname}`))],
+        });
+        await waitForHomeGovernance(() => expect(saveOutcome()).toMatchObject({
+            writes: 1, refusal: 'profile_revision_conflict', draftInvalid: false, alerts: [], routes: expect.any(Array),
+            confirmationRequests: expect.any(Number),
+        }));
+        expect(screen.findByTestId('participant-recipe-preset-name')?.props.value).toBe('Release checks');
+        expect(onResolve).not.toHaveBeenCalled();
+        await waitForHomeGovernance(() => expect(saveButton()?.props.disabled).toBe(false));
+        await act(async () => { saveButton()!.props.onPress(); });
+        await waitForHomeGovernance(() => expect(onResolve).toHaveBeenCalledTimes(1));
+        expect(profileRequests).toHaveLength(2);
+        const written = profileRequests[1]!;
+        expect(written.content).toMatchObject({ t: 'plain', v: { definition: { kind: 'inline', profile: {
+            name: 'Release checks',
+            defaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'read-only' },
+            capabilitySelection: draft.capabilitySelection,
+        } } } });
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            profileId: written.id, directory: draft.directory, permissionMode: draft.permissionMode,
+            capabilitySelection: draft.capabilitySelection,
+        }));
+        await screen.unmount();
+    });
 
     it('shows a saved Team recipe model and carries a replacement binding out of the chooser', async () => {
         const teamBinding = { v: 1 as const, slot: { kind: 'provider_model' as const },

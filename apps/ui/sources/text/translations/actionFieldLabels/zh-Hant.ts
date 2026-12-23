@@ -76,7 +76,7 @@ export const actionFieldLabelsZhHant = {
     "Intent": "意圖",
     "Io mode": "輸入輸出模式",
     "Isolation override": "隔離覆寫設定",
-    "Launch profile id": "啟動設定檔 ID",
+    "Launch profile id": "預設 ID",
     "Machine id": "電腦 ID",
     "Machine software setup": "電腦軟體設定",
     "Managed creation": "受管理的建立作業",

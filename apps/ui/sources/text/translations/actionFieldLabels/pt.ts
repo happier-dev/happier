@@ -76,7 +76,7 @@ export const actionFieldLabelsPt = {
     "Intent": "Intenção",
     "Io mode": "Modo de entrada e saída",
     "Isolation override": "Ajuste de isolamento",
-    "Launch profile id": "ID do perfil de inicialização",
+    "Launch profile id": "ID da predefinição",
     "Machine id": "ID da máquina",
     "Machine software setup": "Configuração do software da máquina",
     "Managed creation": "Criação gerenciada",

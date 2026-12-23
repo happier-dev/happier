@@ -32,7 +32,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
     const experiments = useSetting('experiments');
     const writeSetting = useSettingActionWriter();
     const featureToggles = useSetting('featureToggles');
-    const [useProfiles, setUseProfiles] = useSettingMutable('useProfiles');
     const [terminalRendererPreference, setTerminalRendererPreference] = useLocalSettingMutable('terminalRendererPreference');
     const [useMachinePickerSearch, setUseMachinePickerSearch] = useSettingMutable('useMachinePickerSearch');
     const [usePathPickerSearch, setUsePathPickerSearch] = useSettingMutable('usePathPickerSearch');
@@ -250,14 +249,6 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                 <SettingRow
                     setting={FEATURES_SETTINGS.settings.pathPickerSearch}
                     rightElement={<Switch value={usePathPickerSearch} onValueChange={setUsePathPickerSearch} />}
-                    showChevron={false}
-                />
-                <SettingRow
-                    setting={FEATURES_SETTINGS.settings.profiles}
-                    subtitle={useProfiles
-                        ? t('settingsFeatures.profilesEnabled')
-                        : t('settingsFeatures.profilesDisabled')}
-                    rightElement={<Switch value={useProfiles} onValueChange={setUseProfiles} />}
                     showChevron={false}
                 />
             </ItemGroup>

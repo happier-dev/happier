@@ -24,12 +24,11 @@ export function SettingsPageFeatureGate(props: Readonly<{ pageId: string; childr
 function GatedPage(props: Readonly<{ gate: SettingsPageGate; featureId: FeatureId; children: React.ReactNode }>) {
     const decision = useFeatureDecision(props.featureId);
     const enabled = decision?.state === 'enabled';
-    const useProfiles = Boolean(useSetting('useProfiles'));
     const devModeEnabled = Boolean(useLocalSetting('devModeEnabled'));
     const experimentsEnabled = useSetting('experiments') === true;
     const router = useRouter();
     const unavailable = resolveSettingsPageGateUnavailableReason(props.gate, {
-        useProfiles, devModeEnabled, tauriDesktop: resolveSettingsHost().desktop,
+        devModeEnabled, tauriDesktop: resolveSettingsHost().desktop,
         features: { [props.featureId]: enabled },
     });
     if (!unavailable) return <>{props.children}</>;

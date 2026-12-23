@@ -2221,7 +2221,7 @@ describe('multi-Home Session creation composition', () => {
             const path = new URL(url).pathname;
             return path === '/v1/machines' ? Response.json([]) : coreHttp(path);
         };
-        accountHttpSettings = { useEnhancedSessionWizard: true, useProfiles: true };
+        accountHttpSettings = { useEnhancedSessionWizard: true };
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('gemini-provider-restore', { applyConnectionManager: true }));
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();

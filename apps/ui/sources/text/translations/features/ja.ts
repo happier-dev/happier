@@ -2576,13 +2576,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const ja: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: 'このプロファイルが追加するスキル',
-  description: 'このプロファイルのセッションに、ルールで決まる内容に加えて追加されます。',
+  title: 'このプリセットが追加するスキル',
+  description: 'このプリセットのセッションに、ルールで決まる内容に加えて追加されます。',
   add: '追加',
   addTitle: 'スキルを追加',
   searchPlaceholder: 'スキルを検索',
   nothingToAdd: 'ライブラリのスキルはすべて追加済みです。',
-  empty: 'まだありません。このプロファイルのセッションには、ルールで決まる内容が適用されます。',
+  empty: 'まだありません。このプリセットのセッションには、ルールで決まる内容が適用されます。',
   emptyLibrary: 'ライブラリにはまだスキルがありません。',
   openSkills: 'スキルを開く',
   missing: 'ライブラリにありません',
@@ -3442,7 +3442,7 @@ const actionFamilyTranslations = { ja: translated({
             app_shell: 'Workspace',
             roles: 'ロール',
             crews: jaCrews.title,
-            launch_profiles: '起動プロファイル',
+            launch_profiles: 'セッションプリセット',
             discovery: 'アクションの検出',
             computer: 'コンピューター操作',
             artifact_access: 'アーティファクト共有',
@@ -3793,7 +3793,7 @@ const ja: typeof en = {
         addTriggerTitle: 'トリガーを追加…',
         addTriggerSubtitle: '何かが起きるたびにここで実行',
         advancedTitle: '詳細…',
-        advancedSubtitle: '複数のエージェント、権限、プロファイル',
+        advancedSubtitle: '複数のエージェント、権限、プリセット',
         builtIn: '組み込み',
         allWorkflows: 'すべてのワークフロー…',
     },
@@ -4102,7 +4102,7 @@ const artifactsBrowserTranslations = { ja: {
             widget: 'ウィジェット',
             workflow: 'ワークフロー',
             role: 'ロール',
-            launchProfile: '起動プロファイル',
+            launchProfile: 'プリセット',
         },
         kindOne: {
             document: 'ドキュメント',
@@ -4114,7 +4114,7 @@ const artifactsBrowserTranslations = { ja: {
             widget: 'ウィジェット',
             workflow: 'ワークフロー',
             role: 'ロール',
-            launchProfile: '起動プロファイル',
+            launchProfile: 'プリセット',
             dashboard: 'ダッシュボード',
         },
         sort: {
@@ -4198,7 +4198,7 @@ const artifactsBrowserTranslations = { ja: {
             widget: 'ウィジェットを開く',
             workflow: 'ワークフローを開く',
             role: 'ロールを開く',
-            launchProfile: '起動プロファイルを開く',
+            launchProfile: 'プリセットを開く',
         },
         openAsPage: 'ページとして開く',
         actions: {
@@ -14138,7 +14138,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ja: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `${surface}バーをカスタマイズ`, selectionBarSurfaces: {"sessions": "セッション", "transcript": "トランスクリプト", "sessionChooser": "セッション選択", "codeSelection": "コード選択", "discussions": "ディスカッション", "inbox": "受信トレイ", "workflows": "ワークフロー", "artifacts": "アーティファクト", "accountStorage": "アカウントストレージ", "profiles": "プロファイル", "apiTokens": "APIトークン", "reviewFindings": "レビュー結果", "reviewDecision": "レビュー判断"}, customizeBar: "バーをカスタマイズ…", customizeBarTitle: "バーをカスタマイズ", inBar: "バー内", selectionBarDescription: "バーまたは⋯に置くアクションを選びます。ドラッグして並べ替えます。このデバイスに保存されます。", auto: '自動', customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', keepInBar: "バーに残す", moveToMore: "その他へ移動", hide: "非表示", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · ${source} から`, appRail: 'ナビゲーション', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', projectTabBar: 'プロジェクトのタブ', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄', composerDescription: 'バーに残すもの、+ に入れるもの、非表示にするものを選びます。ドラッグで並べ替え。このデバイスに保存されます。', shown: '表示', inPlus: '+ 内', always: '常に', customizeTabs: 'タブをカスタマイズ…', customizeComposer: '入力欄をカスタマイズ…', plusMenuListed: '表示される場所', sessionHeader: "セッションヘッダー", sessionHeaderDescription: "ヘッダーにアイコンとして表示するセッション操作を選びます。その他は ⋯ に残ります。ドラッグで並べ替え。このデバイスに保存されます。", inMenu: "⋯ 内", customizeHeader: "ヘッダーをカスタマイズ…", inField: '入力欄内', alwaysReachable: '常に利用可能', stopNote: 'ターン実行中に表示', pendingNote: '対応が必要な間はバーに表示', menuOnly: '+ から開く', preview: 'プレビュー', linkedFiles: "リンクしたファイル", attachmentsUnavailable: "この Home またはビルドでは添付ファイルのアップロードを利用できません。", contextSession: "セッション", contextProject: "プロジェクト", contextNewSession: "新しいセッション", contextWorkflow: "ワークフロー", contextDiscussion: "ディスカッション", workflowStepTargets: "ステップの実行先", workflowRunTarget: "実行先", railArrival: ({ title }: { title: string }) => `${title}をレールに追加しました`, railBandWork: "作業", railBandTogether: "共同", railBandLibrary: "ライブラリ", railBandPlugins: "プラグイン", railBandFooter: "フッター" , detailDescription: "各項目をデスクトップと電話のどこに置くかを選びます。このデバイスに保存されます。", desktop: "デスクトップ", phone: "電話", deviceLabel: "デバイス", topTabs: "上部タブ", topTabsDescription: "メインの表示を切り替えるページ。複数あるときに表示されます。", rail: "右レール", railDescription: "ページの横に開くコンパニオン。", phoneBar: "タブバー", phoneBarDescription: "バー、その他、または非表示。", bar: "バー", pageTabsTitle: "ページタブ", pageTabsDescription: "上にすると、バーのページはページ上部のストリップでスクロールし、ツールは下に残ります。", pageTabsRow: "ページの表示位置", pageTabsBottom: "下", pageTabsTop: "上", railGroupSession: "セッション", railGroupCode: "コード", railGroupMachine: "マシン", railGroupPlugins: "プラグイン", detailTitle: ({ name }: { name: string }) => `${name}のナビゲーション` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
+const navigationPlacementTranslations = { ja: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `${surface}バーをカスタマイズ`, selectionBarSurfaces: {"sessions": "セッション", "transcript": "トランスクリプト", "sessionChooser": "セッション選択", "codeSelection": "コード選択", "discussions": "ディスカッション", "inbox": "受信トレイ", "workflows": "ワークフロー", "artifacts": "アーティファクト", "accountStorage": "アカウントストレージ", "profiles": "セッションプリセット", "apiTokens": "APIトークン", "reviewFindings": "レビュー結果", "reviewDecision": "レビュー判断"}, customizeBar: "バーをカスタマイズ…", customizeBarTitle: "バーをカスタマイズ", inBar: "バー内", selectionBarDescription: "バーまたは⋯に置くアクションを選びます。ドラッグして並べ替えます。このデバイスに保存されます。", auto: '自動', customize: 'カスタマイズ…', title: 'ナビゲーション', description: '表示、「その他」、非表示を選択します。ドラッグして並べ替え。このデバイスに保存されます。', pinned: '固定', overflow: 'その他', hidden: '非表示', reset: 'リセット', keepInBar: "バーに残す", moveToMore: "その他へ移動", hide: "非表示", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · ${source} から`, appRail: 'ナビゲーション', sessionRail: 'セッションレール', workspaceRail: 'ワークスペースレール', sessionTabBar: 'スマートフォンのタブバー', projectTabBar: 'プロジェクトのタブ', phoneLauncher: 'スマートフォンのショートカット', composer: '入力欄', composerDescription: 'バーに残すもの、+ に入れるもの、非表示にするものを選びます。ドラッグで並べ替え。このデバイスに保存されます。', shown: '表示', inPlus: '+ 内', always: '常に', customizeTabs: 'タブをカスタマイズ…', customizeComposer: '入力欄をカスタマイズ…', plusMenuListed: '表示される場所', sessionHeader: "セッションヘッダー", sessionHeaderDescription: "ヘッダーにアイコンとして表示するセッション操作を選びます。その他は ⋯ に残ります。ドラッグで並べ替え。このデバイスに保存されます。", inMenu: "⋯ 内", customizeHeader: "ヘッダーをカスタマイズ…", inField: '入力欄内', alwaysReachable: '常に利用可能', stopNote: 'ターン実行中に表示', pendingNote: '対応が必要な間はバーに表示', menuOnly: '+ から開く', preview: 'プレビュー', linkedFiles: "リンクしたファイル", attachmentsUnavailable: "この Home またはビルドでは添付ファイルのアップロードを利用できません。", contextSession: "セッション", contextProject: "プロジェクト", contextNewSession: "新しいセッション", contextWorkflow: "ワークフロー", contextDiscussion: "ディスカッション", workflowStepTargets: "ステップの実行先", workflowRunTarget: "実行先", railArrival: ({ title }: { title: string }) => `${title}をレールに追加しました`, railBandWork: "作業", railBandTogether: "共同", railBandLibrary: "ライブラリ", railBandPlugins: "プラグイン", railBandFooter: "フッター" , detailDescription: "各項目をデスクトップと電話のどこに置くかを選びます。このデバイスに保存されます。", desktop: "デスクトップ", phone: "電話", deviceLabel: "デバイス", topTabs: "上部タブ", topTabsDescription: "メインの表示を切り替えるページ。複数あるときに表示されます。", rail: "右レール", railDescription: "ページの横に開くコンパニオン。", phoneBar: "タブバー", phoneBarDescription: "バー、その他、または非表示。", bar: "バー", pageTabsTitle: "ページタブ", pageTabsDescription: "上にすると、バーのページはページ上部のストリップでスクロールし、ツールは下に残ります。", pageTabsRow: "ページの表示位置", pageTabsBottom: "下", pageTabsTop: "上", railGroupSession: "セッション", railGroupCode: "コード", railGroupMachine: "マシン", railGroupPlugins: "プラグイン", detailTitle: ({ name }: { name: string }) => `${name}のナビゲーション` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ja">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15093,28 +15093,28 @@ const profilesPageTranslations = { ja: translated({
             folderChangedInNewSession: '新しいセッションで変更',
             lastUsed: '前回使用',
             startSession: 'セッションを開始',
-            searchPlaceholder: "起動プロファイルを検索",
-            emptyTitle: "起動プロファイルはまだありません",
-            newProfileTitle: "新しい起動プロファイル",
-            notFoundTitle: 'このプロファイルはもう存在しません',
+            searchPlaceholder: "プリセットを検索",
+            emptyTitle: "プリセットはまだありません",
+            newProfileTitle: "新しいプリセット",
+            notFoundTitle: 'このプリセットはもう存在しません',
             notFoundDescription: '別のデバイスで削除された可能性があります。',
-            backToProfiles: "起動プロファイルに戻る",
-            readFailedTitle: "このプロファイルを読み込めませんでした",
+            backToProfiles: "プリセットに戻る",
+            readFailedTitle: "このプリセットを読み込めませんでした",
             readFailedDescription: "何も変更されていません。もう一度試すか、Home がオンラインか確認してください。",
-            listReadFailedTitle: "プロファイルを読み込めませんでした",
+            listReadFailedTitle: "プリセットを読み込めませんでした",
             discardDraft: '破棄',
-            detailDescription: '新しいセッションをこのプロファイルで開始するときに使われます。',
-            builtInDetailDescription: '用意済みのプロファイルです。変更を保存すると自分用のコピーが作成されます。',
-            enabledHint: '新しいセッションのプロファイルを選ぶときに表示されます。',
-            showInPickers: 'プロファイル選択に表示',
-            hideFromPickers: 'プロファイル選択から隠す',
-            pickerSection: 'プロファイルの選択',
+            detailDescription: '新しいセッションをこのプリセットで開始するときに使われます。',
+            builtInDetailDescription: '用意済みのプリセットです。変更を保存すると自分用のコピーが作成されます。',
+            enabledHint: '新しいセッションのプリセットを選ぶときに表示されます。',
+            showInPickers: 'プリセット選択に表示',
+            hideFromPickers: 'プリセット選択から隠す',
+            pickerSection: 'プリセットの選択',
             pickerSectionDescription: 'セッションを開始するときにこの選択肢が表示される場所です。',
             showFirst: '先頭に表示',
             showFirstDescription: 'マシンの環境をお気に入りに表示します。',
-            environmentDescription: 'このプロファイルでセッションを開始するときに設定される環境変数です。値にはマシンの変数を参照できます。',
+            environmentDescription: 'このプリセットでセッションを開始するときに設定される環境変数です。値にはマシンの変数を参照できます。',
             descriptionTitle: '説明',
-            descriptionHint: '任意。このプロファイルを選ぶときに表示されます。',
+            descriptionHint: '任意。このプリセットを選ぶときに表示されます。',
             modelRequiresAgent: 'モデルを選ぶには、先に優先エージェントを選んでください。',
             anyAgent: 'すべてのエージェント',
             variableCount: ({ count }: { count: number }) => `${count}個の変数`,
@@ -15122,7 +15122,7 @@ const profilesPageTranslations = { ja: translated({
             offlineReadOnly: '再接続するまで、プリセットは読み取り専用です。',
             saveConflictTitle: 'このプリセットは別の場所で変更されました',
             saveConflictDescription: '入力した内容は残っています。新しいバージョンに重ねて保持するか、破棄してください。',
-            saveNeedsName: '保存するにはプロファイルに名前を付けてください。',
+            saveNeedsName: '保存するにはプリセットに名前を付けてください。',
             editedFrom: ({ name }: { name: string }) => `${name} から編集`,
             saveAsPreset: "プリセットとして保存",
         },
@@ -15828,10 +15828,10 @@ const rolesTranslations = { ja: {
             enabledTitle: '利用可能',
             enabledDescription: 'ロール一覧と委任できるロールに表示されます。',
             advancedTitle: '詳細',
-            launchProfileTitle: '起動プロファイル',
+            launchProfileTitle: 'プリセット',
             launchProfileDescription: '環境、権限、マシン',
             launchProfileNone: 'なし',
-            profileUnavailable: 'プロファイルを利用できません',
+            profileUnavailable: 'プリセットを利用できません',
             previewTitle: 'エージェントが読む内容',
             previewDescription: '各ターンで送られるブロックそのものです。',
             deleteRole: 'ロールを削除',
@@ -15907,11 +15907,11 @@ const rolesTranslations = { ja: {
         },
         profiles: {
             sharedWithYouTitle: 'あなたと共有',
-            sharedWithYouDescription: '人やチームがあなたと共有したプロファイル。シークレットの値は所有者のもとに残ります。',
+            sharedWithYouDescription: '人やチームがあなたと共有したプリセット。シークレットの値は所有者のもとに残ります。',
             share: '共有…',
-            shareFailedTitle: 'このプロファイルを共有できませんでした',
-            shareNeedsSavedSecrets: 'シークレットの値は送られません。このプロファイルの各値を保存済みシークレットに移してリンクし、もう一度共有してください。',
-            shareAwaitingApproval: 'このプロファイルの公開は承認待ちです。承認されたら、もう一度「共有…」を選んでください。',
+            shareFailedTitle: 'このプリセットを共有できませんでした',
+            shareNeedsSavedSecrets: 'シークレットの値は送られません。このプリセットの各値を保存済みシークレットに移してリンクし、もう一度共有してください。',
+            shareAwaitingApproval: 'このプリセットの公開は承認待ちです。承認されたら、もう一度「共有…」を選んでください。',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "ja">;
 
@@ -16260,7 +16260,7 @@ const ja: SecretsSettingsCopy = {
     usedByEmptyDetail: "Happier がキーを求める場所で選択できます。",
     pickTitle: "シークレットを選択",
     pickDescription: "このページ横の一覧の「シークレット」から開くと、値、使用しているもの、使用できる人を確認できます。",
-    usedByKindProfile: "起動プロファイル",
+    usedByKindProfile: "プリセット",
     usedByKindVoice: "音声",
     usedByKindMcp: "MCP サーバー",
     usedByKindAgent: "エージェント",
@@ -16437,7 +16437,7 @@ const ja: typeof en = {
             reviewDescription: 'ここまでの変更を確認する',
             planDescription: '次の手順を計画する',
             delegateDescription: 'タスクを任せて完了した状態で受け取る',
-            advancedDescription: 'エージェント、権限、プロファイルを選ぶ',
+            advancedDescription: 'エージェント、権限、プリセットを選ぶ',
         },
         empty: {
             title: 'このセッションにエージェントを追加',
@@ -18336,10 +18336,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { ja: translated({
         settingsProfilesPage: {
             pageDescription: '新しいセッションの開始設定です：エージェント、モデル、環境変数、実行場所。',
-            useProfilesSection: 'プロファイルの選択',
-            useProfilesSectionDescription: 'セッション開始時にプロファイルを選ぶか、すべてのセッションをマシンの環境で開始します。',
-            useProfiles: 'プロファイルを使用',
-            useProfilesOffDescription: 'オフ。新しいセッションはマシンの環境を使います。',
             favoritesDescription: 'プロファイルを選ぶときに最初に表示されます。',
             customDescription: '作成したプロファイルです。組み込みプロファイルを編集すると、ここに自分用のコピーが保存されます。',
             builtInDescription: '各エージェント用の既製プロファイルです。',
@@ -18429,7 +18425,7 @@ const providerFirstSessionValidationTranslations = { ja: 'このプロバイダ�
 
 const providerMigrationTranslations = { ja: { reviewTitle: 'プロバイダー移行を確認', reviewFooter: '変更前にエンドポイント、API 形式、認証情報、モデルを確認してください。', legacyProfileDescription: '確認するまで、このプロファイルは従来のルーティングで動作します。', credentialTitle: '認証情報', credentialFooter: '保存済みシークレットの参照だけを移動します。値は表示もコピーもされません。', noCredential: 'API キーなし', credentialMoveDescription: 'この認証情報を新しい接続へ移動', noCredentialDescription: '認証情報なしで接続を作成', actionsTitle: '移行', preview: '変更を確認', previewDescription: '設定を変更せずに内容を検証', confirm: 'プロバイダー接続を作成', confirmDescription: '変更を一括適用し、起動設定を保持', reviewAction: 'プロバイダー移行を確認', reviewActionDescription: '従来のエンドポイントとモデルを接続へ移動', retainedTitle: '従来設定を保持', retainedDescription: '動作を失わずに移行できるまで、この設定は利用できます。' } } as const;
 
-const providerMigrationPreviewTranslations = { ja: { willMoveTitle: 'プロバイダーへ移動する項目', willMoveFooter: '移動するのは、ここに示すルーティング名と認証情報名だけです。シークレットの値は表示されません。', willKeepTitle: '起動プロファイルに残る項目', willKeepFooter: '起動時だけ使用するこれらの設定は、移行後もプロファイルに残ります。', permissionDefaults: '既定の権限', persistenceDefaults: '既定のセッション保存設定' } } as const;
+const providerMigrationPreviewTranslations = { ja: { willMoveTitle: 'プロバイダーへ移動する項目', willMoveFooter: '移動するのは、ここに示すルーティング名と認証情報名だけです。シークレットの値は表示されません。', willKeepTitle: 'プリセットに残る項目', willKeepFooter: '起動時だけ使用するこれらの設定は、移行後もプロファイルに残ります。', permissionDefaults: '既定の権限', persistenceDefaults: '既定のセッション保存設定' } } as const;
 
 const providerMigrationConflictTranslations = { ja: { conflictReviewTitle: 'プロバイダー移行の競合を解決', conflictReviewFooter: '既存の接続を維持するか、このプロファイルを別の接続として保存するか選択してください。シークレットの値は表示されません。', conflictCredential: '保存済み認証情報が異なります', conflictModels: 'モデル設定が異なります', conflictEditedConnection: '既存の接続が編集されています', keepExisting: '既存の接続を維持', keepExistingDescription: '現在の認証情報とモデルを維持し、置き換えずに移行を完了します。', modelOutcomeTitle: '保持するモデルを選択', modelOutcomeFooter: '移行を完了する前に正確なモデルを確認してください。選択するまで変更されません。', useExistingModel: '接続の現在のモデルを使用', useExistingModelDescription: 'このプロバイダー接続ですでに選択されているモデルを保持します。', preserveLegacyModel: 'プロファイルのモデルを使用', preserveLegacyModelDescription: 'このプロファイルの正確なモデル選択を既存の接続へ移します。', discardLegacyModel: 'プロファイルのモデル選択を削除', discardLegacyModelDescription: 'このプロファイルのモデル選択やお気に入り設定を保持せずに移行を完了します。', createNamed: '別の接続を作成', createNamedDescription: 'このプロファイルのプロバイダー設定を新しい接続に保持します。', separateConnectionName: '接続名', conflictReviewAction: 'プロバイダーの競合を解決', conflictReviewActionDescription: '競合する認証情報やモデルの保持方法を選択します' } } as const;
 
@@ -18666,7 +18662,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: 'ワイド画面',
                 stepsSection: '各ステップでの選択肢の表示',
                 steps: {
-                    profiles: 'プロファイル',
+                    profiles: 'プリセット',
                     backends: 'エージェント',
                     models: 'モデル',
                     machines: 'マシン',
@@ -18912,7 +18908,7 @@ const shareSheetTranslations = { ja: {
                 personalRuns: '実行とトリガーは開始した人に残ります。',
                 teamRuns: 'チームはすべての実行を見られます。',
                 roleLive: 'あなたの変更は共有先の全員に届きます。',
-                profileSecrets: 'プロファイルは保存済みシークレットを参照します。値は送信されません。',
+                profileSecrets: 'プリセットは保存済みシークレットを参照します。値は送信されません。',
                 dashboardAccess: 'このプロジェクトのダッシュボードを開くには、プロジェクトへのアクセス権が必要です。追加された人は自分のアカウントで開きます。ウィジェット、定義、接続、マシン、リポジトリにはそれぞれ個別のアクセス権が必要です。',
             },
             privateChoices: {
@@ -18923,9 +18919,9 @@ const shareSheetTranslations = { ja: {
                 authoredInput: ({ widget }) => `${widget} を編集し、共有前に個人用の入力を削除してください。`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `このプロファイルのワークフローも ${audience} と共有しますか？`,
+                title: ({ audience }) => `このプリセットのワークフローも ${audience} と共有しますか？`,
                 shared: '共有済み',
-                loadFailed: 'このプロファイルを使うワークフローを読み込めませんでした。',
+                loadFailed: 'このプリセットを使うワークフローを読み込めませんでした。',
                 notNow: '今はしない',
             },
             usedByCrew: {
@@ -24785,7 +24781,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             detachedExecutionUnavailable: "選択したエージェントは、このステップをバックグラウンドで実行できません。",
             materializationUnavailable: "Happier はこのワークフローを開始する準備ができませんでした。",
             connectedAccountPreparationBlocked: "Happier はこの実行に使用する接続済みアカウントを準備できませんでした。",
-            profileUnavailable: "このワークフローで選択した起動プロファイルは利用できません。",
+            profileUnavailable: "このワークフローで選択したプリセットは利用できません。",
             engineUnavailable: "このロールに選択したエージェントは利用できません。",
         },
         commandFailed: 'コマンドが失敗しました。',
@@ -24838,7 +24834,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             workspace_unavailable: "この会話には利用できる作業フォルダがありません。",
             agentTarget: "指定されたエージェントはこの会話と一致しません。",
             modelSelection: "指定されたモデルはこの会話と一致しません。",
-            profileId: "指定されたプロファイルはこの会話と一致しません。",
+            profileId: "指定されたプリセットはこの会話と一致しません。",
             permissionMode: "指定された権限はこの会話と一致しません。",
             acpSessionModeId: "指定されたエージェントモードはこの会話と一致しません。",
             sessionConfigOptionOverrides: "指定されたエージェント設定はこの会話と一致しません。",

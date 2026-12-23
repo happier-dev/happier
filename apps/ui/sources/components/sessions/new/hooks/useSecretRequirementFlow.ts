@@ -21,7 +21,6 @@ export function useSecretRequirementFlow(params: Readonly<{
         machineId?: string;
         spawnServerId?: string;
     }>;
-    useProfiles: boolean;
     selectedProfileId: string | null;
     selectedProfile: AIBackendProfile | null;
     setSelectedProfileId: (id: string | null) => void;
@@ -226,7 +225,6 @@ export function useSecretRequirementFlow(params: Readonly<{
     // prompt immediately and revert selection on cancel (so the profile isn't "selected" without a key).
     React.useEffect(() => {
         const isEligible = shouldAutoPromptSecretRequirement({
-            useProfiles: params.useProfiles,
             selectedProfileId: params.selectedProfileId,
             shouldShowSecretSection: params.shouldShowSecretSection,
             isModalOpen: params.isSecretRequirementModalOpenRef.current,
@@ -289,7 +287,6 @@ export function useSecretRequirementFlow(params: Readonly<{
         params.sessionOnlySecretValueByProfileIdByEnvVarName,
         params.shouldShowSecretSection,
         params.suppressNextSecretAutoPromptKeyRef,
-        params.useProfiles,
     ]);
 
     // Handle secret requirement results from the native modal route (value stored in-memory only).

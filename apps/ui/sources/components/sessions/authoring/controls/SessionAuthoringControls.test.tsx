@@ -349,7 +349,7 @@ describe('SessionAuthoringControls', () => {
     await screen.unmount();
   });
   it('leaves an unset Profile out of the fields form and retains an authored Profile', async () => {
-    const facts = { profilesEnabled: true, profiles: [{ id: 'available-profile', label: 'Release' }] };
+    const facts = { profiles: [{ id: 'available-profile', label: 'Release' }] };
     const { screen } = await renderControls({ presentation: 'fields', fields: ['profileId'], values: baseValues(), facts });
     expect(screen.findAllByTestId('session-authoring-control-profileId-row')).toHaveLength(0);
     const { SessionAuthoringControls } = await import('./SessionAuthoringControls');
@@ -446,15 +446,15 @@ describe('SessionAuthoringControls', () => {
     const { screen } = await renderControls({
       presentation: 'fields',
       fields: ['windowsTerminalWindowName', 'windowsRemoteSessionConsole', 'capabilitySelection', 'approvalProfileId', 'profileId'],
-      values: { ...baseValues(), profileId: 'retained-profile' },
-      facts: { targetIsWindows: false, profilesEnabled: false, profiles: [] },
+      facts: { targetIsWindows: false, profiles: [] },
     });
     expect(screen.findByTestId('session-authoring-control-windowsTerminalWindowName-row')).toBeNull();
     expect(screen.findByTestId('session-authoring-control-windowsRemoteSessionConsole-row')).toBeNull();
     // A control this host never supplies is not a decision this form has (owner 2026-11-06).
     expect(screen.findByTestId('session-authoring-control-capabilitySelection-row')).toBeNull();
     expect(screen.findByTestId('session-authoring-control-approvalProfileId-row')).toBeNull();
-    expect(screen.findByTestId('session-authoring-control-profileId-unavailable')).toBeTruthy();
+    // A Preset is chosen where the Session starts; a form that holds none has no row for it.
+    expect(screen.findByTestId('session-authoring-control-profileId-row')).toBeNull();
     await screen.unmount();
   });
 
@@ -466,7 +466,7 @@ describe('SessionAuthoringControls', () => {
       presentation: 'chips',
       engineChipBeside: true,
       fields: ['permissionMode', 'unlistedTools', 'transcriptStorage', 'profileId'],
-      facts: { agentTargets: [directCapableClaude()], profilesEnabled: false, profiles: [] },
+      facts: { agentTargets: [directCapableClaude()], profiles: [] },
     });
     for (const field of ['permissionMode', 'unlistedTools', 'transcriptStorage']) {
       const chip = screen.root.find((node) => node.props?.testID === `session-authoring-control-${field}`
@@ -478,20 +478,9 @@ describe('SessionAuthoringControls', () => {
   });
 
   it('says why the Profile choice is unavailable and what to do about it', async () => {
-    // A bare "Unavailable" left the reader guessing whether profiles were off or simply missing.
-    const off = await renderControls({
-      fields: ['profileId'],
-      facts: { profilesEnabled: false, profiles: [] },
-    });
-    expect(
-      off.screen.findByTestId('session-authoring-control-profileId-unavailable')
-        ?.props.children,
-    ).toBe('newSession.profileUnavailableTurnedOff');
-    await off.screen.unmount();
-
     const none = await renderControls({
       fields: ['profileId'],
-      facts: { profilesEnabled: true, profiles: [] },
+      facts: { profiles: [] },
     });
     expect(
       none.screen.findByTestId(
@@ -502,7 +491,7 @@ describe('SessionAuthoringControls', () => {
 
     const failed = await renderControls({
       fields: ['profileId'],
-      facts: { profilesEnabled: true, profiles: [], profilesUnavailableReason: 'scope-retired' },
+      facts: { profiles: [], profilesUnavailableReason: 'scope-retired' },
     });
     expect(failed.screen.findByTestId('session-authoring-control-profileId-unavailable')?.props.children)
       .toBe('common.unavailable');
@@ -511,7 +500,7 @@ describe('SessionAuthoringControls', () => {
     // A profile read that has not answered yet is not "none yet": it reads as loading.
     const loading = await renderControls({
       fields: ['profileId'],
-      facts: { profilesEnabled: true, profiles: [], profilesLoading: true },
+      facts: { profiles: [], profilesLoading: true },
     });
     expect(
       loading.screen.findByTestId(

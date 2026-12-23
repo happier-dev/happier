@@ -1945,7 +1945,7 @@ describe('editor workflow composer', () => {
                 machineName: 'Current machine', selectedMachineId: props.machineId, selectedPath: props.path,
                 onChangeDirectory: () => {},
                 targetServerId: appliedHome.serverId, agentInputExtraActionChips: [agentChip],
-                useProfiles: false, selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
+                selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
             } as unknown as Panel;
             const result = useNewSessionWorkflowStart({ panelProps, prompt });
             chip = result.chip;

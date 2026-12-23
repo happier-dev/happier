@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
-import { useSetting } from '@/sync/domains/state/storage';
 
 import { ProfileCollectionRail } from './ProfileCollectionList';
 import { PROFILES_COLLECTION_ROOT, resolveProfilesChildRoute } from './profileCollectionRoutes';
@@ -10,16 +9,15 @@ const PROFILE_DETAIL_MIN_WIDTH_PX = 480;
 
 /**
  * Profiles as a collection beside the selected profile's editor. Narrow: the list page pushes each
- * profile. With profiles turned off the page is only the switch that turns them on, so no rail shows.
+ * profile.
  */
 export const ProfileSettingsLayout = React.memo(function ProfileSettingsLayout() {
-    const useProfiles = useSetting('useProfiles');
     return (
         <SettingsCollectionLayout
             navigator="profiles"
             rootPathname={PROFILES_COLLECTION_ROOT}
             resolveChildRoute={resolveProfilesChildRoute}
-            rail={useProfiles ? <ProfileCollectionRail /> : null}
+            rail={<ProfileCollectionRail />}
             railWidth="standard"
             detailMinWidthPx={PROFILE_DETAIL_MIN_WIDTH_PX}
             testID="settings-profiles"

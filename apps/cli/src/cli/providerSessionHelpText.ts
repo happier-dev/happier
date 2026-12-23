@@ -6,7 +6,7 @@ Happier session options:
   --model <model-id>              Select the session model
   --permission-mode <mode>       Set Happier permission intent (read_only, default, auto, yolo)
   --agent-mode <mode-id>          Select a provider session mode
-  --launch-profile <id-or-name>  Apply a saved launch profile
+  --launch-profile <id-or-name>  Apply a saved preset
   --auth <default|native|cs:id>   Choose session authentication
   --refresh-settings            Refresh account settings before starting
   --resume <session-id>          Resume a provider session

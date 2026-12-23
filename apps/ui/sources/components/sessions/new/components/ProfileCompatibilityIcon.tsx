@@ -83,13 +83,12 @@ export function ProfileCompatibilityIcon({ profile, backendEntries: backendEntri
                 glyph: '',
             });
         }
-        if (items.length === 0) items.push({ key: 'none', agentId: null, glyph: '•' });
         return items;
     }, [backendEntries, profile]);
 
-    // Compatibility is described beside the profile. A broad profile gets one recognizable
-    // configuration mark instead of shrinking Agent identities and an ellipsis into one slot.
-    if (glyphs.length > 2) {
+    // Compatibility is described beside the Preset. One that names no Agent here, or many, gets one
+    // recognizable configuration mark instead of a dot or Agent identities shrunk into one slot.
+    if (glyphs.length === 0 || glyphs.length > 2) {
         return <Icon name="sliders-horizontal" size={size} color={theme.colors.text.secondary} style={style} />;
     }
     const cellSize = glyphs.length === 1 ? size : size / 2;

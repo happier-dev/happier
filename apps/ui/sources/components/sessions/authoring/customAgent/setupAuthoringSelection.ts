@@ -45,9 +45,9 @@ export function readSetupAuthoringSelection(setup: SessionSetupBodyV1): Workflow
     };
 }
 
-function writeSetupConfiguration(
+export function writeSetupConfiguration(
     current: SessionSetupBodyV1['configuration'],
-    selection: WorkflowStepExecutionSelection,
+    selection: Pick<WorkflowStepExecutionSelection, 'acpSessionModeId' | 'sessionConfigOptionOverrides'>,
     now: number,
 ): SessionSetupBodyV1['configuration'] {
     const { mode: _mode, options: _options, model, permissionIntent, ...kept } = current ?? {};

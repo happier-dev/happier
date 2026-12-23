@@ -22,7 +22,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     readOnly: { title: "只读" },
     full: { title: "完全访问", description: "你能做的一切。仍受你的帐户设置限制。" },
     limited: { title: "受限", description: "仅限你选择的操作、会话和模型。" },
-    profiles: { notOwnerExclusive: "其他人可以编辑此配置文件，或已编辑过它。", profileUnavailable: "此连接无法使用此配置文件。" },
+    profiles: { notOwnerExclusive: "其他人可以编辑此预设，或已编辑过它。", profileUnavailable: "此连接无法使用此预设。" },
     approveOn: "{app} 可以在你的会话中回应它们。",
     encryptedAccount: "在加密帐户上，助手暂时还不能使用插件操作。",
     summaryApprove: "可以回应权限请求",

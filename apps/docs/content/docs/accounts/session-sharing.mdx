@@ -39,7 +39,7 @@ Removing Machine access refuses the next request, scheduled occurrence, or recon
 
 ### Full and Restricted Account access
 
-Open a person, Team, or Group grant and choose **Account access**. Starting work can send your Account-wide sign-in credential to a **Full** Machine. **Restricted** keeps that credential off the Machine and allows supported work with scoped Session material and secrets the recipient chooses. On another person's Machine, a Restricted Session never uses that person's Agent sign-in, connected accounts or Settings: choose a saved secret for the Agent when you start. Other variables set on that Machine aren't passed to the Agent either. Your own connected accounts and launch profiles don't work there yet. Some Actions require Full access. Existing grants without a class start as Full.
+Open a person, Team, or Group grant and choose **Account access**. Starting work can send your Account-wide sign-in credential to a **Full** Machine. **Restricted** keeps that credential off the Machine and allows supported work with scoped Session material and secrets the recipient chooses. On another person's Machine, a Restricted Session never uses that person's Agent sign-in, connected accounts or Settings: choose a saved secret for the Agent when you start. Other variables set on that Machine aren't passed to the Agent either. Your own connected accounts and Presets don't work there yet. Some Actions require Full access. Existing grants without a class start as Full.
 
 If your Account uses post-quantum encryption, starting a Session on another person's **Full** Machine doesn't send your Account-wide sign-in credential. Choose one connected account for the Agent, not a pool, and Happier sends that account to this Session only. For an API key, the Machine receives the key. The Machine's owner may be able to read what the Machine receives, and an API key keeps working after the Session until you revoke it with its provider. For a subscription sign-in, the Machine receives a temporary token without the part that renews it. Happier can't renew that token there, so if it expires during the Session, reconnect the account and start a new Session. A few sign-ins can't be used this way; Happier tells you before the Session starts, and you can choose an API key or start on your own Machine.
 
@@ -75,7 +75,7 @@ When separate users are off or unavailable (including on macOS and Windows), a g
 ## Share reusable work (0.3 development)
 
 Open a saved workflow and choose **Share** from its menu, or an Account role and
-choose **Share…**. For a saved custom Launch Profile, open its detail page and
+choose **Share…**. For a saved custom Preset, open its detail page and
 choose **Share…**. The first share publishes a value-free profile document;
 publication can require approval.
 Built-in or plugin-owned definitions do not become editable shared originals:
@@ -91,7 +91,7 @@ owner can assign **Admin**. The roster can be read without permission to edit it
 | Session | **Can view**: read the session | **Can steer**: contribute input and pending messages | Manage session access; runtime approval delegation is separate |
 | Workflow | **Can use**: see and run it | **Can edit**: change the shared original | Edit and manage document grants |
 | Role | **Can use**: use it, with personal overrides in your own Settings | **Can edit**: change it for everyone it is shared with | Edit and manage document grants |
-| Launch Profile | **Can use**: start sessions with it | **Can edit**: change the shared original | Edit and manage document grants |
+| Preset | **Can use**: start sessions with it | **Can edit**: change the shared original | Edit and manage document grants |
 | Saved Secret | **Can use**: use the referenced secret in supported launches | No edit level in the audience sheet | No Admin level in the audience sheet |
 | Project Source | **Can use**: read repository metadata and selected protected setup | No edit level in the audience sheet | The owner, or people who manage the settings of a Team it belongs to or is shared with, manage the Source separately |
 
@@ -206,9 +206,9 @@ for E2EE Accounts, or stored with the layout for Plain Accounts. Older dashboard
 without a saved widget name can still show **Widget** until an owner shares or
 edits the layout with a current client.
 
-### Launch Profiles and Saved Secret references
+### Presets and Saved Secret references
 
-A shared Launch Profile carries variable requirements and Saved Secret
+A shared Preset carries variable requirements and Saved Secret
 references, never stored environment-variable values. Publication refuses a
 profile with nonempty configured values. Replace those values with requirements
 and appropriate secret bindings before trying **Share…** again. This restriction
@@ -681,5 +681,5 @@ addresses.
 - [Encryption model](/security/encryption)
 - [Work Boards](/organize/work-boards)
 - [Work glossary](/organize/work-glossary)
-- [Profiles](/agents/profiles)
+- [Session presets](/agents/profiles)
 - [Teams](/accounts/teams)

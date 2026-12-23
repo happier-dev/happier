@@ -9,13 +9,9 @@ export function translated(value: typeof english): typeof english {
 export const english = {
     settingsProfilesPage: {
         pageDescription: 'Launch settings a new session can start with: the agent, model, environment variables and where it runs.',
-        useProfilesSection: 'Profile selection',
-        useProfilesSectionDescription: "Pick a profile when you start a session, or start every session with the machine's environment.",
-        useProfiles: 'Use profiles',
-        useProfilesOffDescription: "Off. New sessions use the machine's environment.",
-        favoritesDescription: 'Shown first when you pick a profile.',
-        customDescription: 'Profiles you made. Editing a built-in profile saves your own copy here.',
-        builtInDescription: 'Ready-made profiles for each agent.',
+        favoritesDescription: 'Shown first when you pick a preset.',
+        customDescription: 'Presets you made. Editing a built-in preset saves your own copy here.',
+        builtInDescription: 'Ready-made presets for each agent.',
     },
     settingsRemoteHostsPage: {
         pageDescription: 'SSH hosts this machine can set up as machines, use folders on, connect to, or run a relay on.',

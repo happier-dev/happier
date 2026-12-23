@@ -36,7 +36,6 @@ export function buildNewSessionLaunchScopeKey(params: Readonly<{
     selectedPath: string;
     directoryKind?: 'path' | 'managed';
     selectedMachineMetadata?: NewSessionLaunchScopeMachineMetadata;
-    useProfiles: boolean;
     selectedProfileId: string | null;
 }>): string {
     return [
@@ -45,7 +44,6 @@ export function buildNewSessionLaunchScopeKey(params: Readonly<{
         params.directoryKind === 'managed'
             ? 'directory:managed'
             : `path:${normalizeNewSessionLaunchPath(params.selectedPath, params.selectedMachineMetadata)}`,
-        `profiles:${params.useProfiles ? 'on' : 'off'}`,
         `profile:${normalizeLaunchScopePart(params.selectedProfileId)}`,
     ].join('|');
 }

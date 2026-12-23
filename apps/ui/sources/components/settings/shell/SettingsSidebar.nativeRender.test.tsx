@@ -63,9 +63,9 @@ let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = 
 
 beforeEach(async () => {
     browser = await installBrowserRuntimeForTests({ url: 'https://settings-sidebar.test/settings' });
-    await account.restore({ settings: { useProfiles: false } });
+    await account.restore({ settings: {} });
     storageStore.setState({
-        settings: settingsParse({ useProfiles: false }),
+        settings: settingsParse({}),
         localSettings: localSettingsParse({ devModeEnabled: false, uiFontScale: 1 }),
     });
 });

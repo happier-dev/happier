@@ -33,6 +33,8 @@ type SimpleOption = Readonly<{
 
 type SharedContentPopoverLike = Readonly<{
     renderContent: AgentInputContentPopoverConfig['renderContent'];
+    header?: AgentInputContentPopoverConfig['header'];
+    phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
     onRequestClose?: AgentInputContentPopoverConfig['onRequestClose'];
     boundaryRef?: AgentInputContentPopoverConfig['boundaryRef'];
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'];
@@ -53,6 +55,7 @@ type AgentInputContentPopoverEntry = Readonly<{
     boundaryRef?: React.RefObject<View | null> | null;
     content: AgentInputContentPopoverConfig['renderContent'];
     header?: AgentInputContentPopoverConfig['header'];
+    phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
     onRequestClose: () => void;
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'] | null;
     /** See `AgentInputContentPopover`'s `fit`. */
@@ -93,6 +96,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry, place: Place
             boundaryRef={entry.boundaryRef}
             content={entry.content}
             header={entry.header}
+            {...(entry.phonePresentation && !entry.submenu ? { phonePresentation: entry.phonePresentation } : {})}
             onRequestClose={entry.onRequestClose}
             maxHeightCap={entry.maxHeightCap}
             {...(entry.fit ? { fit: entry.fit } : {})}
@@ -118,8 +122,12 @@ function resolveSharedContentPopoverOptions(
     | 'edgeFades'
     | 'edgeIndicators'
     | 'initialVisibility'
+    | 'header'
+    | 'phonePresentation'
 > {
     return {
+        // A phone sheet is named by its header; a composer picker otherwise leads with its own first control.
+        ...(popover.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, header: popover.header } : {}),
         boundaryRef: popover.boundaryRef as React.RefObject<View | null> | null | undefined,
         maxHeightCap: popover.maxHeightCap,
         maxWidthCap: popover.maxWidthCap,

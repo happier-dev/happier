@@ -3078,10 +3078,10 @@ export const zhHans: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `${skill} 的一个文件，与其 SKILL.md 一起导出。`,
           foldersPageDescription: '你的提示词和技能如何归档。同样的文件夹也收纳工件中的一切。',
           foldersSectionDescription: '删除文件夹会保留其中条目，它们只是离开该文件夹。',
-          profileStacksDescription: '为使用某个配置启动的会话额外添加的提示词。',
-          profileStacksPageDescription: '添加到使用各配置启动的会话中的提示词和技能。',
-          profileStackEditorDescription: '添加到使用此配置启动的会话中。',
-          profilesSection: '配置',
+          profileStacksDescription: '为使用某个预设启动的会话额外添加的提示词。',
+          profileStacksPageDescription: '添加到使用各预设启动的会话中的提示词和技能。',
+          profileStackEditorDescription: '添加到使用此预设启动的会话中。',
+          profilesSection: '预设',
           stackEntriesDescription: '按此顺序添加。关闭某项可保留但不使用。',
           registriesPageDescription: '在注册表中查找技能并导入到你的资料库。',
           projectSection: '项目',
@@ -4849,8 +4849,8 @@ export const zhHans: TranslationStructure = {
     usageSubtitle: '你的会话、智能体和模型的令牌用量与费用。',
     deploymentsSubtitle: '新项目环境的默认设置。',
     reportIssueSubtitle: '告诉我们出了什么问题。',
-    profiles: "启动配置",
-    profilesSubtitle: "管理环境配置文件和变量",
+    profiles: "会话预设",
+    profilesSubtitle: "管理环境预设和变量",
     secrets: "机密",
     secretsSubtitle: "管理已保存的机密（输入后将不再显示）",
     terminal: "终端",
@@ -8358,11 +8358,8 @@ export const zhHans: TranslationStructure = {
     groupInactiveSessionsByProject: "按项目分组非活跃会话",
     groupInactiveSessionsByProjectSubtitle: "按项目整理非活跃聊天",
     enhancedSessionWizard: "增强会话向导",
-    enhancedSessionWizardEnabled: "配置文件优先启动器已激活",
+    enhancedSessionWizardEnabled: "预设优先启动器已激活",
     enhancedSessionWizardDisabled: "使用标准会话启动器",
-    profiles: "启动配置",
-    profilesEnabled: "已启用配置文件选择",
-    profilesDisabled: "已禁用配置文件选择",
     pickerSearch: "选择器搜索",
     pickerSearchSubtitle: "在机器和路径选择器中显示搜索框",
     machinePickerSearch: "机器搜索",
@@ -8627,6 +8624,7 @@ export const zhHans: TranslationStructure = {
     crewStart: {
       search: "搜索预设、角色和小队",
       keepRunningAsBot: "以机器人身份继续运行",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}：${count} 个代理将在你的整个主文件夹中工作。`,
       botDescription: "领队将以有名字和头像的机器人身份保持运行",
       useCrew: "使用小队",
       project: "此项目",
@@ -8836,24 +8834,24 @@ export const zhHans: TranslationStructure = {
     },
     wizardSection: {
       startAs: "启动身份",
-      profile: "配置",
+      profile: "预设",
       agent: "智能体",
       model: "模型",
       machine: "机器",
       folder: "文件夹",
       permission: "权限",
     },
-    selectAiProfileTitle: "选择配置",
+    selectAiProfileTitle: "选择预设",
     selectAiProfileDescription:
-      "配置会将环境变量和默认值应用到此会话。",
-    changeProfile: "更改配置",
+      "预设会将环境变量和默认值应用到此会话。",
+    changeProfile: "更改预设",
     aiBackendSelectedByProfile:
-      "智能体由你的配置决定。要更改，请选择其他配置。",
+      "智能体由你的预设决定。要更改，请选择其他预设。",
     selectAiBackendTitle: "选择智能体",
     aiBackendLimitedByProfileAndMachineClis:
-      "受你的配置和此机器上已安装的智能体限制。",
+      "受你的预设和此机器上已安装的智能体限制。",
     aiBackendSelectWhichAiRuns: "选择运行此会话的智能体。",
-    aiBackendNotCompatibleWithSelectedProfile: "与所选配置不兼容。",
+    aiBackendNotCompatibleWithSelectedProfile: "与所选预设不兼容。",
     pluginLimitedToOtherProjects: '仅限其他项目',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `此机器未检测到 ${cli} CLI。`,
@@ -8870,8 +8868,7 @@ export const zhHans: TranslationStructure = {
     recipeComposerNoEligibleAgents: "没有符合条件的代理可在这台机器上运行。",
     recipeComposerFolderRetained: "按已保存的内容保留。此文件夹当前无法在这里加载。",
     recipeComposerDirectory: "工作目录",
-    profileUnavailableTurnedOff: "配置文件已关闭。在 设置 → 功能 中开启后即可选择。",
-    profileUnavailableNoneYet: "还没有配置文件。在 设置 → 配置文件 中添加后即可在这里选择。",
+    profileUnavailableNoneYet: "还没有预设。在 设置 → 预设 中添加后即可在这里选择。",
     chooseAgentFirst: "选择一个智能体后即可设置这些选项。",
     selectWorkingDirectoryDescription: "选择用于命令和上下文的文件夹。",
     selectPermissionModeTitle: "选择权限模式",
@@ -9080,8 +9077,8 @@ export const zhHans: TranslationStructure = {
             preparing_encryption: '正在准备加密会话…',
             creating_session: '正在创建会话…',
             canceling: '正在取消…',
-            profile_changed: '所选配置文件已更改或被删除，因此未发送此请求。请检查此会话的设置。',
-            profile_environment_unavailable: '此配置文件所需的密钥在该账户中不可用，因此未发送此请求。请检查此会话的设置。',
+            profile_changed: '所选预设已更改或被删除，因此未发送此请求。请检查此会话的设置。',
+            profile_environment_unavailable: '此预设所需的密钥在该账户中不可用，因此未发送此请求。请检查此会话的设置。',
             cancel_failed: '离线状态下无法取消。此请求仍然可见。',
             failed: '临时电脑的设置需要处理。',
             succeeded: '会话已就绪。',
@@ -9668,7 +9665,7 @@ export const zhHans: TranslationStructure = {
         project_association_unavailable: "无法读取此会话的项目。请检查与 Home 的连接和帐户加密访问权限，然后重试。",
         project_source_unavailable: "无法读取所选项目来源。请检查你是否有权访问该来源，然后重试。",
         project_prompt_entry_unavailable: "无法读取项目所需的提示词。请检查项目提示词库，然后重试会话。",
-        project_environment_binding_unavailable: "项目所需的环境绑定不可用。请检查项目变量和所选配置，然后重试会话。",
+        project_environment_binding_unavailable: "项目所需的环境绑定不可用。请检查项目变量和所选预设，然后重试会话。",
         agent_cli_not_runnable: "此智能体无法以此成员身份运行。请安装由 Happier 管理的运行时。",
         agent_runtime_daemon_service_generation_not_current: "运行器的智能体代次已不是最新。请在目标机器上重试会话。",
         plugin_disabled: "此智能体插件已禁用。在“插件”中重新启用它以恢复此会话。",
@@ -11413,7 +11410,7 @@ export const zhHans: TranslationStructure = {
     happySessionId: "Happier 会话 ID",
     claudeCodeSessionId: "Claude Code 会话 ID",
     claudeCodeSessionIdCopied: "Claude Code 会话 ID 已复制到剪贴板",
-    aiProfile: "AI 配置文件",
+    aiProfile: "预设",
     aiProvider: "AI 提供商",
     failedToCopyClaudeCodeSessionId: "复制 Claude Code 会话 ID 失败",
     codexSessionId: "Codex 会话 ID",
@@ -11892,7 +11889,7 @@ export const zhHans: TranslationStructure = {
       settings: '设置',
     },
     profile: {
-      sectionTitle: '配置文件',
+      sectionTitle: '预设',
     },
     runOn: "运行于…",
 
@@ -14185,7 +14182,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
         intent: "意图",
         permissions: "权限",
         backends: "后端",
-        profiles: "启动配置",
+        profiles: "预设",
         instructions: "指令",
       },
       intents: {
@@ -14208,7 +14205,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
         selectIntent: ({ intent }: { intent: string }) => `选择意图 ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) => `选择权限 ${mode}`,
         toggleBackend: ({ backendId }: { backendId: string }) => `切换后端 ${backendId}`,
-        selectProfile: ({ profile }: { profile: string }) => `选择配置文件 ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `选择预设 ${profile}`,
       },
     },
     details: {
@@ -14389,7 +14386,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
                 allowPermissionModeOverride: { title: "权限模式", subtitle: "允许相同或更低权限的覆盖。权限提升仍会被拒绝。" },
                 allowAgentModeOverride: { title: "代理模式", subtitle: "允许选择代理或会话模式。" },
                 allowConfigOptionOverrides: { title: "配置选项", subtitle: "允许思考强度和 workflow 等提供方选项。" },
-                allowProfileOverride: { title: "配置档", subtitle: "允许按 id 选择配置档，且不暴露秘密。" },
+                allowProfileOverride: { title: "预设", subtitle: "允许按 id 选择预设，且不暴露秘密。" },
                 allowEnvironmentVariables: { title: "环境变量", subtitle: "允许在新会话中显式设置环境变量。" },
                 allowConnectedServicesOverride: { title: "已连接服务", subtitle: "允许按引用选择已连接服务绑定。" },
                 allowMcpSelectionOverride: { title: "MCP 选择", subtitle: "允许覆盖继承的 MCP 服务器选择。" },
@@ -15252,7 +15249,7 @@ settingsSession: {
     defaultPermissions: {
       title: "默认权限",
       footer:
-        "用于启动新会话。配置文件可选择覆盖。",
+        "用于启动新会话。预设可选择覆盖。",
       applyPermissionChangesTitle: "应用权限更改",
       applyPermissionChangesImmediateSubtitle:
         "对正在运行的会话立即应用（更新会话元数据）。",
@@ -19995,10 +19992,10 @@ settingsSession: {
     },},
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "删除 1 个配置？" : `删除 ${count} 个配置？`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "删除 1 个预设？" : `删除 ${count} 个预设？`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "启动新会话时将不再提供此配置。"
-      : `启动新会话时将不再提供这 ${count} 个配置。`,
+      ? "启动新会话时将不再提供此预设。"
+      : `启动新会话时将不再提供这 ${count} 个预设。`,
       launchPlacement: {
           title: '会话在哪里运行',
           footer: '这是一项偏好，在会话启动时解析，绝不会把某台机器存为答案。',
@@ -20017,18 +20014,18 @@ settingsSession: {
           createWorktree: '创建 worktree',
           ask: '总是询问',
       },
-    title: "配置文件",
-    subtitle: "管理您的配置文件",
+    title: "会话预设",
+    subtitle: "管理您的预设",
     sessionUses: ({ profile }: { profile: string }) => `此会话使用：${profile}`,
     profilesFixedPerSession:
-      "配置文件在每个会话中是固定的。要使用不同的配置文件，请启动新会话。",
-    noProfile: "无配置文件",
-    noProfileDescription: "创建配置文件以管理您的环境设置",
-    addProfile: "添加启动配置",
-    addProfileTitle: "添加启动配置",
-    editProfile: "编辑启动配置",
-    profileName: "配置文件名称",
-    enterName: "输入配置文件名称",
+      "预设在每个会话中是固定的。要使用不同的预设，请启动新会话。",
+    noProfile: "无预设",
+    noProfileDescription: "创建预设以管理您的环境设置",
+    addProfile: "添加预设",
+    addProfileTitle: "添加预设",
+    editProfile: "编辑预设",
+    profileName: "预设名称",
+    enterName: "输入预设名称",
     baseURL: "基础 URL",
     authToken: "认证令牌",
     enterToken: "输入认证令牌",
@@ -20040,11 +20037,11 @@ settingsSession: {
     enterTmuxTempDir: "输入 tmux 临时目录",
     tmuxUpdateEnvironment: "更新 tmux 环境",
     deleteConfirm: ({ name }: { name: string }) =>
-      `确定要删除配置文件“${name}”吗？`,
-    nameRequired: "配置文件名称为必填项",
+      `确定要删除预设“${name}”吗？`,
+    nameRequired: "预设名称为必填项",
     builtIn: "内置",
     custom: "自定义",
-    builtInSaveAsHint: "保存内置配置文件会创建一个新的自定义配置文件。",
+    builtInSaveAsHint: "保存内置预设会创建一个新的自定义预设。",
     builtInNames: {
       anthropic: "Anthropic（默认）",
       deepseek: "DeepSeek（推理）",
@@ -20058,26 +20055,26 @@ settingsSession: {
     },
     groups: {
       favorites: "收藏",
-      custom: "你的配置文件",
-      builtIn: "内置配置文件",
+      custom: "你的预设",
+      builtIn: "内置预设",
     },
     actions: {
       viewEnvironmentVariables: "环境变量",
       addToFavorites: "添加到收藏",
       removeFromFavorites: "从收藏中移除",
-      editProfile: "编辑启动配置",
-      duplicateProfile: "复制配置文件",
-      deleteProfile: "删除配置文件",
+      editProfile: "编辑预设",
+      duplicateProfile: "复制预设",
+      deleteProfile: "删除预设",
     },
     copySuffix: "(副本)",
-    duplicateName: "已存在同名配置文件",
+    duplicateName: "已存在同名预设",
     setupInstructions: {
       title: "设置说明",
       viewCloudGuide: "查看官方设置指南",
     },
     machineLogin: {
         title: "需要在机器上登录",
-      subtitle: "此配置文件依赖所选机器上的 CLI 登录缓存。",
+      subtitle: "此预设依赖所选机器上的 CLI 登录缓存。",
       status: {
         loggedIn: "已登录",
         notLoggedIn: "未登录",
@@ -20098,17 +20095,17 @@ settingsSession: {
       notConfigured: "未配置",
       checking: "检查中…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `此配置文件要求在本机配置 ${env}。`,
+        `此预设要求在本机配置 ${env}。`,
       modalTitle: "需要机密",
       modalBody:
-        "此配置需要机密。\n\n支持的选项：\n• 使用机器环境（推荐）\n• 使用应用设置中保存的机密\n• 仅为本次会话输入机密",
+        "此预设需要机密。\n\n支持的选项：\n• 使用机器环境（推荐）\n• 使用应用设置中保存的机密\n• 仅为本次会话输入机密",
       sectionTitle: "要求",
       sectionSubtitle: "这些字段用于预检查就绪状态，避免意外失败。",
       secretEnvVarPromptDescription:
         "输入所需的秘密环境变量名称（例如 OPENAI_API_KEY）。",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `此配置需要 ${env}。请选择下面的一个选项。`,
-      modalHelpGeneric: "此配置需要机密。请选择下面的一个选项。",
+        `此预设需要 ${env}。请选择下面的一个选项。`,
+      modalHelpGeneric: "此预设需要机密。请选择下面的一个选项。",
       chooseOptionTitle: "选择一个选项",
       manageSavedSecrets: '管理已保存的机密',
       manageSavedSecretsSubtitle: "打开设置，不做选择即离开此步骤。",
@@ -20179,7 +20176,7 @@ settingsSession: {
     },
     sessionStart: {
       title: '会话开始时',
-      description: '选择此配置时新会话使用的设置。开始前仍可更改。',
+      description: '选择此预设时新会话使用的设置。开始前仍可更改。',
     },
     agentDefaults: {
       title: '智能体',
@@ -20189,7 +20186,7 @@ settingsSession: {
     defaultPermissions: {
       title: "默认权限",
       footer:
-        "当选择此配置文件时，为新会话覆盖账号级默认权限。",
+        "当选择此预设时，为新会话覆盖账号级默认权限。",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `账号默认：${label}`,
       useAccountDefault: "使用账号默认",
@@ -20197,7 +20194,7 @@ settingsSession: {
     },
     preferredAgent: {
       title: '首选智能体',
-      footer: '选择此配置文件时，默认使用此智能体。开始前仍可更改。',
+      footer: '选择此预设时，默认使用此智能体。开始前仍可更改。',
       none: '开始时选择',
     },
     preferredModel: {
@@ -20208,7 +20205,7 @@ settingsSession: {
     },
     defaultStorage: {
       title: "默认会话类型",
-      footer: "当选择此配置文件时，为新会话覆盖账号级默认的 Happier/直连会话类型。",
+      footer: "当选择此预设时，为新会话覆盖账号级默认的 Happier/直连会话类型。",
       accountDefaultSubtitle: ({ label }: { label: string }) => `账号默认：${label}`,
       useAccountDefault: "使用账号默认值",
       currently: ({ label }: { label: string }) => `当前：${label}`,
@@ -20322,7 +20319,7 @@ settingsSession: {
           "这些环境变量会在启动会话时发送。值会通过守护进程解析于",
         descriptionFallbackMachine: "所选机器",
         descriptionSuffix: "。",
-        emptyMessage: "该配置文件未设置环境变量。",
+        emptyMessage: "该预设未设置环境变量。",
         checkingSuffix: "（检查中…）",
         detail: {
           fixed: "固定",
@@ -20334,7 +20331,7 @@ settingsSession: {
       },
     },
     delete: {
-      title: "删除配置",
+      title: "删除预设",
       message: ({ name }: { name: string }) =>
         `确定要删除"${name}"吗？此操作无法撤销。`,
       confirm: "删除",
@@ -20423,13 +20420,13 @@ settingsSession: {
     missingForProfile: ({ env }: { env: string | null }) =>
       `缺少机密（${env ?? "机密"}）。请在机器上配置，或选择/输入一个机密。`,
     defaultForProfileTitle: "默认机密",
-    defineDefaultForProfileTitle: "为此配置文件设置默认机密",
+    defineDefaultForProfileTitle: "为此预设设置默认机密",
     addSubtitle: "添加已保存的机密",
     noneTitle: "无",
     noneSubtitle: "使用机器环境，或为本次会话输入机密",
     emptyTitle: "没有已保存的机密",
     emptySubtitle:
-      "添加一个，以在不设置机器环境变量的情况下使用需要机密的配置。",
+      "添加一个，以在不设置机器环境变量的情况下使用需要机密的预设。",
     savedHiddenSubtitle: "已保存（值已隐藏）",
     defaultLabel: "默认",
     fields: {
@@ -23375,8 +23372,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} 项开启`,
         contextDescription: '每轮之前按此顺序读取。这里的开关只影响此会话。',
         fromAccount: '来自你的账户',
-        fromProfile: ({ name }: { name: string }) => `来自 ${name} 配置`,
-        fromProfileUnnamed: '来自配置',
+        fromProfile: ({ name }: { name: string }) => `来自 ${name} 预设`,
+        fromProfileUnnamed: '来自预设',
         fromProject: ({ name }: { name: string }) => `来自 ${name}`,
         fromProjectUnnamed: '来自项目',
         addedHere: '在此添加',
@@ -23433,7 +23430,7 @@ settingsSession: {
         stackEmpty: "还没有文档。添加一个提示词或技能，让每个会话最先读取。",
         otherTitle: "其他会话",
         voiceTitle: "语音会话",
-        profilesTitle: "启动配置",
+        profilesTitle: "预设",
         profileCount: ({ count }: { count: number }) => `${count} 个配置`,
       },
       project: {

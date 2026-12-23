@@ -1232,7 +1232,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
           agentType: 'codex', handleAgentClick: undefined, permissionMode: 'default', handlePermissionModeChange: undefined,
           modelMode: 'default', setModelMode: undefined, modelOptions: [], connectionStatus: undefined,
           machineName: selectedMachineId, selectedMachineId, targetServerId: lifetime.scope.serverId, selectedPath: '/project',
-          useProfiles: false, selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
+          selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
           ...{ onChooseWorkflowMachine: setSelectedMachineId },
         },
       });

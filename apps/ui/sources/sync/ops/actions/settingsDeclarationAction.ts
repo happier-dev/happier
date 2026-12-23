@@ -171,7 +171,6 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             || getActionSpec(domainReadAction).surfaces[context.surface] === true;
         const pageGate = owner.readPageGate(pageId);
         const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
-            useProfiles: pageGate.requiresProfiles ? (await owner.readAccountSettings()).useProfiles : false,
             devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
             tauriDesktop: owner.tauriDesktop,
             features: pageGate.featureId ? { [pageGate.featureId]: await owner.isFeatureEnabled(pageGate.featureId) } : {},

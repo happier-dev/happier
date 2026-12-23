@@ -293,7 +293,7 @@ describe('New Session selected credential launch gate', () => {
                 expect(selected.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
             }
             if (source === 'native') {
-                await act(async () => { storage.setState({ settings: { ...storage.getState().settings, useProfiles: true } }); });
+                await act(async () => { storage.setState({ settings: { ...storage.getState().settings } }); });
                 await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
             }
         } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
@@ -642,7 +642,7 @@ describe('New Session selected credential launch gate', () => {
                 if (nativePicker && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
                     content: { t: 'plain', v: { useEnhancedSessionWizard: true, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === '/v2/account/settings') return Promise.resolve(Response.json({ version: 1,
-                    content: { t: 'plain', v: { useProfiles: true, useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
+                    content: { t: 'plain', v: { useEnhancedSessionWizard: false, lastUsedAgent: 'claude' } } }));
                 if (lateDraft && path === PROFILE_ROWS_ROUTE_V1) return Promise.resolve(Response.json(ProfileRowsListResponseV1Schema.parse({
                     status: 'listed', rows: [{ id: profileId, revision: 1, content: { t: 'plain', v: profileRecord } }],
                     complete: true, nextCursor: null, referenceGuardRevision: 1, transferControl: profileTransfer, diagnostics: [],
@@ -663,7 +663,7 @@ describe('New Session selected credential launch gate', () => {
         const scope = { serverId: connection.home.id, accountId };
         mountedConnection = connection;
         rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: null });
-        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker, useProfiles: lateDraft },
+        storage.setState({ profileScope: scope, settingsScope: scope, settings: { ...settingsDefaults, lastUsedAgent: 'claude', useEnhancedSessionWizard: nativePicker },
             profile });
         const machine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
         storage.getState().applyMachines([machine], false, { sourceServerId: connection.home.id });
@@ -1125,7 +1125,6 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         serverIdentityId?: string;
         prepareHome?: Parameters<typeof restoreServerAccountForTest>[0]['prepareHome'];
         isolated?: boolean;
-        profilesPresentationEnabled?: boolean;
         seedProfile?: boolean;
         actionDefault?: NewSessionDraft['actionDefault'];
         actionsSettings?: import('@happier-dev/protocol/actions/actionSettings').ActionsSettingsV1;
@@ -1189,7 +1188,6 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         if (input.providersEnabled) features.features.providers.enabled = true;
         const serverUrl = `https://${accountId}.test`;
         const settingsSnapshot = { version: 1, content: { t: 'plain' as const, v: {
-            useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile),
             useEnhancedSessionWizard: false,
             lastUsedAgent: 'claude',
             lastUsedBackendTarget: input.target,
@@ -1229,7 +1227,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const scope = { serverId: resolveServerProfileScopeId(connection.home), accountId };
         rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'claude', lastUsedBackendTarget: input.target });
         storage.setState({ settingsScope: scope, profileScope: scope, profile: AccountProfileSchema.parse({ id: accountId }),
-            settings: { ...settingsDefaults, useEnhancedSessionWizard: false, useProfiles: input.profilesPresentationEnabled ?? Boolean(input.profile || input.rememberedProfile),
+            settings: { ...settingsDefaults, useEnhancedSessionWizard: false,
                 lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
                 ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } });
         storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
@@ -2049,14 +2047,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
     }
 
     it.each([
-        { surface: 'seeded-profile', seedDraft: true, seedProfile: true, configuredAction: false, contextual: true, presentationEnabled: false },
-        { surface: 'configured-action', seedDraft: true, seedProfile: false, configuredAction: true, contextual: true, presentationEnabled: false },
-        { surface: 'ordinary-remembered', seedDraft: false, seedProfile: false, configuredAction: false, contextual: false, presentationEnabled: false },
-        { surface: 'ordinary-remembered-enabled', seedDraft: false, seedProfile: false, configuredAction: false, contextual: true, presentationEnabled: true },
-        { surface: 'explicit-clear', seedDraft: true, seedProfile: false, configuredAction: false, contextual: true, presentationEnabled: true },
-    ])('keeps explicit Profile authoring with presentation disabled or explicitly cleared: $surface', async (scenario) => {
+        { surface: 'seeded-profile', seedDraft: true, seedProfile: true, configuredAction: false },
+        { surface: 'configured-action', seedDraft: true, seedProfile: false, configuredAction: true },
+        { surface: 'ordinary-remembered', seedDraft: false, seedProfile: false, configuredAction: false },
+        { surface: 'explicit-clear', seedDraft: true, seedProfile: false, configuredAction: false },
+    ])('lets a Preset be picked under Start as without a switch to turn on: $surface', async (scenario) => {
         const fixture = await restoreCatalogAuthoringFixture({ name: `presentation-${scenario.surface}`, target: bundledTarget,
-            profile: 'bundled-only', rememberedProfile: 'available', profilesPresentationEnabled: scenario.presentationEnabled,
+            profile: 'bundled-only', rememberedProfile: 'available',
             seedDraft: scenario.seedDraft, seedProfile: scenario.seedProfile,
             ...(scenario.configuredAction ? { actionDefault: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, configuredActionId: 'fix-check',
                 label: 'Fix check', launchMode: 'review' as const } } : {}),
@@ -2068,17 +2065,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             return model;
         };
         try {
-            expect(current().simpleProps.useProfiles).toBe(scenario.contextual);
             // A remembered Preset can appear in the picker. A fresh composer starts with sparse Code.
             expect(current().simpleProps.selectedProfileId).toBe(scenario.seedProfile ? fixture.profileId : null);
-            if (scenario.contextual) {
-                await chooseStartAsPreset(current, fixture.profileId);
-                expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
-                if (scenario.seedDraft) {
-                    await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.selectedProfileId).toBe(fixture.profileId));
-                }
+            await chooseStartAsPreset(current, fixture.profileId);
+            expect(current().simpleProps.selectedProfileId).toBe(fixture.profileId);
+            if (scenario.seedDraft) {
+                await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.selectedProfileId).toBe(fixture.profileId));
             }
-            expect(storage.getState().settings.useProfiles).toBe(scenario.presentationEnabled);
             expect(fixture.accountSettingsWrites()).toBe(0);
         } finally { await hook.unmount(); }
     });

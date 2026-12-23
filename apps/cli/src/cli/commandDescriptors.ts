@@ -366,7 +366,7 @@ export const staticCommandDescriptors: Readonly<Record<string, StaticCommandDesc
   agent: { handler: handleAgentsCliCommand, helpSubcommand: true, help: handleAgentsHelp, surface: { allowTmux: false } },
   providers: { handler: handleProvidersCliCommand, helpSubcommand: true, help: handleProvidersHelp, surface: { rootHelpLabel: 'happier providers', rootHelpDescription: 'Configure model providers and connections', allowTmux: false } },
   provider: { handler: handleProvidersCliCommand, helpSubcommand: true, help: handleProvidersHelp, surface: { allowTmux: false } },
-  profiles: { handler: handleProfilesCliCommand, helpSubcommand: true, help: handleProfilesHelp, surface: { rootHelpLabel: 'happier profiles', rootHelpDescription: 'Manage Agent launch profiles', allowTmux: false } },
+  profiles: { handler: handleProfilesCliCommand, helpSubcommand: true, help: handleProfilesHelp, surface: { rootHelpLabel: 'happier profiles', rootHelpDescription: 'Manage Agent presets', allowTmux: false } },
   profile: { handler: handleProfilesCliCommand, helpSubcommand: true, help: handleProfilesHelp, surface: { allowTmux: false } },
   plugins: { handler: handlePluginsCliCommand, helpSubcommand: true, help: handlePluginsHelp, surface: { rootHelpLabel: 'happier plugins', rootHelpDescription: 'Discover and manage plugins', allowTmux: false } },
   notify: { handler: handleNotifyCliCommand, surface: { rootHelpLabel: 'happier notify', rootHelpDescription: 'Send a notification using your delivery policy', allowTmux: false } },

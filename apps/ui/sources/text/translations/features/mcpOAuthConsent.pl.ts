@@ -22,7 +22,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     readOnly: { title: "Tylko odczyt" },
     full: { title: "Pełny dostęp", description: "Wszystko, co możesz zrobić Ty. Nadal w granicach ustawień konta." },
     limited: { title: "Ograniczony", description: "Tylko wybrane działania, sesje i modele." },
-    profiles: { notOwnerExclusive: "Inne osoby mogą edytować ten profil lub już go edytowały.", profileUnavailable: "Ten profil jest niedostępny dla tego połączenia." },
+    profiles: { notOwnerExclusive: "Inne osoby mogą edytować to ustawienie wstępne lub już go edytowały.", profileUnavailable: "To ustawienie wstępne jest niedostępne dla tego połączenia." },
     approveOn: "{app} może na nie odpowiadać w Twoich sesjach.",
     encryptedAccount: "Na kontach szyfrowanych asystenci nie mogą jeszcze używać akcji wtyczek.",
     summaryApprove: "może odpowiadać na prośby o uprawnienia",

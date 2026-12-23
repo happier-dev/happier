@@ -475,7 +475,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           }>>)
         | null = null;
       if (parsed.secretReferenceOverlay && !selectedProfile) {
-        throw new Error('--secret-ref requires a selected launch Profile');
+        throw new Error('--secret-ref requires a selected preset');
       }
       if (needsForegroundAdmission) {
         if (

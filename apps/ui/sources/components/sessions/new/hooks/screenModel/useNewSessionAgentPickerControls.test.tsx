@@ -141,7 +141,7 @@ describe('useNewSessionAgentPickerControls', () => {
         const other = createBuiltInBackendEntry('codex', 'Codex', null);
         const select = vi.fn();
         const params = {
-            useProfiles: false, selectedProfileId: null, profileMap: new Map(),
+            selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: [entry, other], getCompatibleProfileBackendEntries: () => [],
             isBackendEntrySelectable: () => true, selectedBackendEntry: entry,
             selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget: vi.fn(),
@@ -197,7 +197,7 @@ describe('useNewSessionAgentPickerControls', () => {
         };
         publish(initialRole);
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+            projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: [entry, createBuiltInBackendEntry('codex', 'Codex', null)], getCompatibleProfileBackendEntries: () => [],
             isBackendEntrySelectable: () => false, selectedBackendEntry: entry,
             selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget: vi.fn(),
@@ -236,7 +236,7 @@ describe('useNewSessionAgentPickerControls', () => {
             const [backendTarget, setBackendTarget] = React.useState<PersistedBackendTargetRefV2>(claude.backendTarget);
             const selectedEntry = formatBackendTargetKeyV2(backendTarget) === codex.backendTargetKey ? codex : claude;
             return useNewSessionAgentPickerControls({
-                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [claude, codex], getCompatibleProfileBackendEntries: () => [],
                 isBackendEntrySelectable: () => true, selectedBackendEntry: selectedEntry,
                 selectedBackendTargetKey: selectedEntry.backendTargetKey, setBackendTarget,
@@ -278,7 +278,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', 'Codex');
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: true,
             projectionCurrent: true,
             selectedProfileId: 'profile-1',
             profileMap: new Map([[
@@ -323,7 +322,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -375,7 +373,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -423,7 +420,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -465,7 +461,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const claudeEntry = createBuiltInBackendEntry('claude', 'Claude', null);
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
         const initialParams: Parameters<typeof useNewSessionAgentPickerControls>[0] = {
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -550,7 +545,6 @@ describe('useNewSessionAgentPickerControls', () => {
         });
         const setEngineSelectionForBackendTarget = vi.fn();
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -608,7 +602,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
                 inheritedStartModel: nativeSelection });
             const picker = useNewSessionAgentPickerControls({
-                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [codex, claude], getCompatibleProfileBackendEntries: () => [],
                 isBackendEntrySelectable: () => true, selectedBackendEntry: codex,
                 selectedBackendTargetKey: formatBackendTargetKeyV2(backendTarget), setBackendTarget,
@@ -659,7 +653,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: true,
             projectionCurrent: true,
             selectedProfileId: 'profile-1',
             profileMap: new Map([[
@@ -702,7 +695,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -759,7 +751,6 @@ describe('useNewSessionAgentPickerControls', () => {
         );
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -790,7 +781,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const configuredEntry = createConfiguredBackendEntry('review-bot', 'Review Bot', 'review-bot');
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -825,7 +815,6 @@ describe('useNewSessionAgentPickerControls', () => {
         );
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -858,7 +847,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -889,7 +877,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -927,7 +914,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -1013,7 +999,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const claudeEntry = createBuiltInBackendEntry('claude', 'Claude', null);
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -1044,7 +1029,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const claudeEntry = createBuiltInBackendEntry('claude', 'Claude', null);
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -1082,7 +1066,6 @@ describe('useNewSessionAgentPickerControls', () => {
         const codexEntry = createBuiltInBackendEntry('codex', 'Codex', null);
 
         const hook = await renderHook(() => useNewSessionAgentPickerControls({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -1158,7 +1141,7 @@ describe('useNewSessionAgentPickerControls', () => {
                 } }, groups: {} } } : undefined,
             });
             const picker = useNewSessionAgentPickerControls({
-                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [claude, codex], getCompatibleProfileBackendEntries: () => [],
                 isBackendEntrySelectable: () => true, selectedBackendEntry: entry,
                 selectedBackendTargetKey: entry.backendTargetKey, setBackendTarget,
@@ -1212,7 +1195,6 @@ describe('useNewSessionAgentPickerControls', () => {
                 rememberedEngineSelection: null,
             });
             const picker = useNewSessionAgentPickerControls({
-                useProfiles: false,
                 projectionCurrent: true,
                 selectedProfileId: null,
                 profileMap: new Map(),

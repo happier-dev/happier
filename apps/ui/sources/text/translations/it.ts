@@ -3080,10 +3080,10 @@ export const it: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `Un file di ${skill}, esportato accanto al suo SKILL.md.`,
           foldersPageDescription: 'Come sono archiviati i tuoi prompt e skill. Le stesse cartelle contengono tutto in Artefatti.',
           foldersSectionDescription: 'Eliminando una cartella i suoi elementi restano; escono solo dalla cartella.',
-          profileStacksDescription: 'Prompt aggiuntivi per le sessioni avviate con un profilo.',
-          profileStacksPageDescription: 'Prompt e skill aggiunti alle sessioni avviate con ciascun profilo.',
-          profileStackEditorDescription: 'Aggiunti alle sessioni avviate con questo profilo.',
-          profilesSection: 'Profili',
+          profileStacksDescription: 'Prompt aggiuntivi per le sessioni avviate con una preimpostazione.',
+          profileStacksPageDescription: 'Prompt e skill aggiunti alle sessioni avviate con ciascuna preimpostazione.',
+          profileStackEditorDescription: 'Aggiunti alle sessioni avviate con questa preimpostazione.',
+          profilesSection: 'Preimpostazioni',
           stackEntriesDescription: 'Aggiunti in questo ordine. Disattivane uno per tenerlo senza usarlo.',
           registriesPageDescription: 'Trova skill nei registri e importale nella libreria.',
           projectSection: 'Progetto',
@@ -3149,11 +3149,11 @@ export const it: TranslationStructure = {
     codingStackSubtitle: "Applicato alle sessioni di coding",
     voiceStack: "Stack voce",
     voiceStackSubtitle: "Applicato a Happier Voice",
-    profileStacks: "Stack profilo",
-    profileStacksSubtitle: ({ count }: { count: number }) => (count === 1 ? "1 profilo" : `${count} profili`),
+    profileStacks: "Stack di preimpostazioni",
+    profileStacksSubtitle: ({ count }: { count: number }) => (count === 1 ? "1 preimpostazione" : `${count} preimpostazioni`),
     profileStackCount: ({ count }: { count: number }) => (count === 1 ? "1 elemento" : `${count} elementi`),
-    noProfilesTitle: "Nessun profilo",
-    noProfilesSubtitle: "Crea un profilo per usare gli stack del profilo.",
+    noProfilesTitle: "Nessuna preimpostazione",
+    noProfilesSubtitle: "Crea una preimpostazione per usare gli stack della preimpostazione.",
     stackEntries: "Voci dello stack",
     stackPlacementSkill: "Istruzioni abilità",
     stackPlacementComposer: "Inserimento nel composer",
@@ -3933,13 +3933,13 @@ export const it: TranslationStructure = {
   },
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Eliminare 1 profilo?" : `Eliminare ${count} profili?`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Eliminare 1 preimpostazione?" : `Eliminare ${count} preimpostazioni?`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "Questo profilo non verrà più proposto all’avvio di una sessione."
-      : `Questi ${count} profili non verranno più proposti all’avvio di una sessione.`,
+      ? "Questa preimpostazione non verrà più proposta all’avvio di una sessione."
+      : `Questi ${count} preimpostazioni non verranno più proposte all’avvio di una sessione.`,
       preferredAgent: {
           title: 'Agente preferito',
-          footer: 'Avvia con questo agente quando il profilo è selezionato. Puoi comunque cambiarlo prima di iniziare.',
+          footer: 'Avvia con questo agente quando la preimpostazione è selezionata. Puoi comunque cambiarlo prima di iniziare.',
           none: 'Scegli all’avvio',
       },
       preferredModel: {
@@ -3966,18 +3966,18 @@ export const it: TranslationStructure = {
           createWorktree: 'Crea un worktree',
           ask: 'Chiedi sempre',
       },
-    title: "Profili",
-    subtitle: "Gestisci i profili delle variabili ambiente per le sessioni",
+    title: "Preimpostazioni di sessione",
+    subtitle: "Gestisci le preimpostazioni delle variabili ambiente per le sessioni",
     sessionUses: ({ profile }: { profile: string }) =>
       `Questa sessione usa: ${profile}`,
     profilesFixedPerSession:
-      "I profili sono fissi per sessione. Per usare un profilo diverso, avvia una nuova sessione.",
-    noProfile: "Nessun profilo",
+      "Le preimpostazioni sono fisse per sessione. Per usare una preimpostazione diversa, avvia una nuova sessione.",
+    noProfile: "Nessuna preimpostazione",
     noProfileDescription: "Usa le impostazioni ambiente predefinite",
     defaultModel: "Modello predefinito",
-    addProfile: "Aggiungi profilo di avvio",
-    profileName: "Nome profilo",
-    enterName: "Inserisci nome profilo",
+    addProfile: "Aggiungi preimpostazione",
+    profileName: "Nome preimpostazione",
+    enterName: "Inserisci nome preimpostazione",
     baseURL: "URL base",
     authToken: "Token di autenticazione",
     enterToken: "Inserisci token di autenticazione",
@@ -3987,15 +3987,15 @@ export const it: TranslationStructure = {
     tmuxTempDir: "Directory temporanea Tmux",
     enterTmuxTempDir: "Inserisci percorso directory temporanea",
     tmuxUpdateEnvironment: "Aggiorna ambiente automaticamente",
-    nameRequired: "Il nome del profilo è obbligatorio",
+    nameRequired: "Il nome della preimpostazione è obbligatorio",
     deleteConfirm: ({ name }: { name: string }) =>
-      `Sei sicuro di voler eliminare il profilo "${name}"?`,
-    editProfile: "Modifica profilo di avvio",
-    addProfileTitle: "Aggiungi profilo di avvio",
+      `Sei sicuro di voler eliminare la preimpostazione "${name}"?`,
+    editProfile: "Modifica preimpostazione",
+    addProfileTitle: "Aggiungi preimpostazione",
     builtIn: "Integrato",
     custom: "Personalizzato",
     builtInSaveAsHint:
-      "Salvare un profilo integrato crea un nuovo profilo personalizzato.",
+      "Salvare una preimpostazione integrata crea una nuova preimpostazione personalizzata.",
     builtInNames: {
       anthropic: "Anthropic (Predefinito)",
       deepseek: "DeepSeek (Ragionamento)",
@@ -4009,19 +4009,19 @@ export const it: TranslationStructure = {
     },
     groups: {
       favorites: "Preferiti",
-      custom: "I tuoi profili",
-      builtIn: "Profili integrati",
+      custom: "Le tue preimpostazioni",
+      builtIn: "Preimpostazioni integrate",
     },
     actions: {
       viewEnvironmentVariables: "Variabili ambiente",
       addToFavorites: "Aggiungi ai preferiti",
       removeFromFavorites: "Rimuovi dai preferiti",
-      editProfile: "Modifica profilo di avvio",
-      duplicateProfile: "Duplica profilo",
-      deleteProfile: "Elimina profilo",
+      editProfile: "Modifica preimpostazione",
+      duplicateProfile: "Duplica preimpostazione",
+      deleteProfile: "Elimina preimpostazione",
     },
     copySuffix: "(Copia)",
-    duplicateName: "Esiste già un profilo con questo nome",
+    duplicateName: "Esiste già una preimpostazione con questo nome",
     setupInstructions: {
       title: "Istruzioni di configurazione",
       viewCloudGuide: "Visualizza la guida ufficiale di configurazione",
@@ -4029,7 +4029,7 @@ export const it: TranslationStructure = {
     machineLogin: {
       title: "Login richiesto sulla macchina",
       subtitle:
-        "Questo profilo si basa su una cache di login del CLI sulla macchina selezionata.",
+        "Questa preimpostazione si basa su una cache di login del CLI sulla macchina selezionata.",
       status: {
         loggedIn: "Accesso effettuato",
         notLoggedIn: "Accesso non effettuato",
@@ -4051,19 +4051,19 @@ export const it: TranslationStructure = {
       notConfigured: "Non configurata",
       checking: "Verifica…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `Questo profilo richiede la configurazione di ${env} sulla macchina.`,
+        `Questa preimpostazione richiede la configurazione di ${env} sulla macchina.`,
       modalTitle: "Segreto richiesto",
       modalBody:
-        "Questo profilo richiede un segreto.\n\nOpzioni supportate:\n• Usa ambiente della macchina (consigliato)\n• Usa un segreto salvato nelle impostazioni dell’app\n• Inserisci un segreto solo per questa sessione",
+        "Questa preimpostazione richiede un segreto.\n\nOpzioni supportate:\n• Usa ambiente della macchina (consigliato)\n• Usa un segreto salvato nelle impostazioni dell’app\n• Inserisci un segreto solo per questa sessione",
       sectionTitle: "Requisiti",
       sectionSubtitle:
         "Questi campi servono per verificare lo stato e evitare fallimenti inattesi.",
       secretEnvVarPromptDescription:
         "Inserisci il nome della variabile d’ambiente segreta richiesta (es. OPENAI_API_KEY).",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `Questo profilo richiede ${env}. Scegli un’opzione qui sotto.`,
+        `Questa preimpostazione richiede ${env}. Scegli un’opzione qui sotto.`,
       modalHelpGeneric:
-        "Questo profilo richiede un segreto. Scegli un’opzione qui sotto.",
+        "Questa preimpostazione richiede un segreto. Scegli un’opzione qui sotto.",
       chooseOptionTitle: "Scegli un’opzione",
       manageSavedSecrets: 'Gestisci i segreti salvati',
       manageSavedSecretsSubtitle: "Apre le Impostazioni ed esce da questo passaggio senza scegliere.",
@@ -4140,7 +4140,7 @@ export const it: TranslationStructure = {
     },
     sessionStart: {
       title: 'All’avvio di una sessione',
-      description: 'Con cosa parte una nuova sessione quando scegli questo profilo. Puoi cambiare tutto prima di iniziare.',
+      description: 'Con cosa parte una nuova sessione quando scegli questa preimpostazione. Puoi cambiare tutto prima di iniziare.',
     },
     agentDefaults: {
       title: 'Agenti',
@@ -4150,7 +4150,7 @@ export const it: TranslationStructure = {
     defaultPermissions: {
       title: "Permessi predefiniti",
       footer:
-        "Sovrascrive i permessi predefiniti a livello account per le nuove sessioni quando questo profilo è selezionato.",
+        "Sovrascrive i permessi predefiniti a livello account per le nuove sessioni quando questa preimpostazione è selezionata.",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `Predefinito account: ${label}`,
       useAccountDefault: "Usa predefinito account",
@@ -4159,7 +4159,7 @@ export const it: TranslationStructure = {
     defaultStorage: {
       title: "Tipo di sessione predefinito",
       footer:
-        "Sovrascrive il tipo di sessione predefinito Happier/diretto a livello account per le nuove sessioni quando questo profilo è selezionato.",
+        "Sovrascrive il tipo di sessione predefinito Happier/diretto a livello account per le nuove sessioni quando questa preimpostazione è selezionata.",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `Predefinito account: ${label}`,
       useAccountDefault: "Usa predefinito account",
@@ -4285,7 +4285,7 @@ export const it: TranslationStructure = {
         descriptionFallbackMachine: "la macchina selezionata",
         descriptionSuffix: ".",
         emptyMessage:
-          "Nessuna variabile ambiente è impostata per questo profilo.",
+          "Nessuna variabile ambiente è impostata per questa preimpostazione.",
         checkingSuffix: "(verifica…)",
         detail: {
           fixed: "Fisso",
@@ -4297,7 +4297,7 @@ export const it: TranslationStructure = {
       },
     },
     delete: {
-      title: "Elimina profilo",
+      title: "Elimina preimpostazione",
       message: ({ name }: { name: string }) =>
         `Sei sicuro di voler eliminare "${name}"? Questa azione non può essere annullata.`,
       confirm: "Elimina",
@@ -5274,9 +5274,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     usageSubtitle: 'Token e costi di sessioni, agenti e modelli.',
     deploymentsSubtitle: 'Valori per i nuovi ambienti di progetto.',
     reportIssueSubtitle: 'Dicci cosa non ha funzionato.',
-    profiles: "Profili di avvio",
+    profiles: "Preimpostazioni di sessione",
     profilesSubtitle:
-      "Gestisci i profili delle variabili ambiente per le sessioni",
+      "Gestisci le preimpostazioni delle variabili ambiente per le sessioni",
     secrets: "Segreti",
     secretsSubtitle:
       "Gestisci i segreti salvati (non verranno più mostrati dopo l’inserimento)",
@@ -8861,11 +8861,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     groupInactiveSessionsByProjectSubtitle:
       "Organizza le chat inattive per progetto",
     enhancedSessionWizard: "Wizard sessione avanzato",
-    enhancedSessionWizardEnabled: "Avvio sessioni con profili attivo",
+    enhancedSessionWizardEnabled: "Avvio sessioni con preimpostazioni attivo",
     enhancedSessionWizardDisabled: "Usando avvio sessioni standard",
-    profiles: "Profili di avvio",
-    profilesEnabled: "Selezione profili abilitata",
-    profilesDisabled: "Selezione profili disabilitata",
     pickerSearch: "Ricerca nei selettori",
     pickerSearchSubtitle:
       "Mostra un campo di ricerca nei selettori di macchina e percorso",
@@ -9140,6 +9137,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     crewStart: {
       search: "Cerca preset, ruoli e squadre",
       keepRunningAsBot: "Continua come bot",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: ${count} agenti lavoreranno in tutta la tua cartella home.`,
       botDescription: "Il responsabile resta attivo con un nome e un volto",
       useCrew: "Usa squadra",
       project: "Questo progetto",
@@ -9349,25 +9347,25 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
     wizardSection: {
       startAs: "Avvia come",
-      profile: "Profilo",
+      profile: "Preimpostazione",
       agent: "Agente",
       model: "Modello",
       machine: "Macchina",
       folder: "Cartella",
       permission: "Permessi",
     },
-    selectAiProfileTitle: "Scegli un profilo",
+    selectAiProfileTitle: "Scegli una preimpostazione",
     selectAiProfileDescription:
-      "Un profilo applica variabili d’ambiente e valori predefiniti a questa sessione.",
-    changeProfile: "Cambia profilo",
+      "Una preimpostazione applica variabili d’ambiente e valori predefiniti a questa sessione.",
+    changeProfile: "Cambia preimpostazione",
     aiBackendSelectedByProfile:
-      "Il tuo profilo definisce l’agente. Per cambiarlo, scegli un altro profilo.",
+      "La tua preimpostazione definisce l’agente. Per cambiarlo, scegli un’altra preimpostazione.",
     selectAiBackendTitle: "Scegli un agente",
     aiBackendLimitedByProfileAndMachineClis:
-      "Limitato dal tuo profilo e dagli agenti installati su questa macchina.",
+      "Limitato dalla tua preimpostazione e dagli agenti installati su questa macchina.",
     aiBackendSelectWhichAiRuns: "Scegli quale agente esegue questa sessione.",
     aiBackendNotCompatibleWithSelectedProfile:
-      "Non compatibile con il profilo selezionato.",
+      "Non compatibile con la preimpostazione selezionata.",
     pluginLimitedToOtherProjects: 'Limitato ad altri progetti',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `CLI di ${cli} non rilevata su questa macchina.`,
@@ -9384,8 +9382,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     recipeComposerNoEligibleAgents: "Nessun agente disponibile può essere eseguito su questa macchina.",
     recipeComposerFolderRetained: "Mantenuta come salvata. Questa cartella al momento non può essere caricata qui.",
     recipeComposerDirectory: "Directory di lavoro",
-    profileUnavailableTurnedOff: "I profili sono disattivati. Attivali in Impostazioni → Funzionalità per sceglierne uno.",
-    profileUnavailableNoneYet: "Ancora nessun profilo. Aggiungine uno in Impostazioni → Profili per sceglierlo qui.",
+    profileUnavailableNoneYet: "Ancora nessuna preimpostazione. Aggiungine una in Impostazioni → Preimpostazioni per sceglierla qui.",
     chooseAgentFirst: "Scegli un agente per impostare queste opzioni.",
     selectWorkingDirectoryDescription:
       "Scegli la cartella usata per comandi e contesto.",
@@ -9612,8 +9609,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             preparing_encryption: 'Preparazione della Sessione crittografata…',
             creating_session: 'Creazione della Sessione…',
             canceling: 'Annullamento…',
-            profile_changed: 'Il profilo selezionato è cambiato o è stato rimosso, quindi questa richiesta non è stata inviata. Controlla la configurazione di questa sessione.',
-            profile_environment_unavailable: 'Un secret richiesto da questo profilo non è disponibile per questo account, quindi questa richiesta non è stata inviata. Controlla la configurazione di questa sessione.',
+            profile_changed: 'La preimpostazione selezionata è cambiata o è stata rimossa, quindi questa richiesta non è stata inviata. Controlla la configurazione di questa sessione.',
+            profile_environment_unavailable: 'Un secret richiesto da questa preimpostazione non è disponibile per questo account, quindi questa richiesta non è stata inviata. Controlla la configurazione di questa sessione.',
             cancel_failed: 'Non è stato possibile annullare offline. Questa richiesta resta visibile.',
             failed: 'La configurazione del computer temporaneo richiede attenzione.',
             succeeded: 'La sessione è pronta.',
@@ -10210,7 +10207,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         project_association_unavailable: "Impossibile leggere il progetto di questa sessione. Controlla la connessione al tuo Home e l’accesso alla crittografia dell’account, poi riprova.",
         project_source_unavailable: "Impossibile leggere la fonte del progetto selezionata. Controlla di avere accesso alla fonte, poi riprova.",
         project_prompt_entry_unavailable: "Impossibile leggere un prompt obbligatorio del progetto. Controlla la libreria dei prompt del progetto, poi riprova la sessione.",
-        project_environment_binding_unavailable: "Le associazioni richieste per l’ambiente del progetto non sono disponibili. Controlla le variabili del progetto e il profilo selezionato, poi riprova la sessione.",
+        project_environment_binding_unavailable: "Le associazioni richieste per l’ambiente del progetto non sono disponibili. Controlla le variabili del progetto e la preimpostazione selezionata, poi riprova la sessione.",
         agent_cli_not_runnable: "Questo Agente non può essere eseguito con questo membro. Installa il suo runtime gestito da Happier.",
         agent_runtime_daemon_service_generation_not_current: "La generazione dell’agente del runner non è più attuale. Riprova la sessione sulla macchina di destinazione.",
         plugin_disabled: "Questo plugin Agent è disattivato. Riattivalo in Plugin per riprendere questa sessione.",
@@ -11975,7 +11972,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     happySessionId: "ID sessione Happier",
     claudeCodeSessionId: "ID sessione Claude Code",
     claudeCodeSessionIdCopied: "ID sessione Claude Code copiato negli appunti",
-    aiProfile: "Profilo IA",
+    aiProfile: "Preimpostazione",
     aiProvider: "Provider IA",
     failedToCopyClaudeCodeSessionId:
       "Impossibile copiare l'ID sessione Claude Code",
@@ -12174,7 +12171,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           hint: "Tieni premuto per scegliere come inviare",
       },
       profile: {
-          sectionTitle: 'Profilo',
+          sectionTitle: 'Preimpostazione',
       },
       promptPicker: promptPickerTranslations['it'],
       expressions: expressionTranslations['it'],
@@ -14775,7 +14772,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
         intent: "Intento",
         permissions: "Permessi",
         backends: "Backend",
-        profiles: "Profili di avvio",
+        profiles: "Preimpostazioni",
         instructions: "Istruzioni",
       },
       intents: {
@@ -14799,7 +14796,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
           `Seleziona intento ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) =>
           `Seleziona permessi ${mode}`,
-        selectProfile: ({ profile }: { profile: string }) => `Seleziona profilo ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `Seleziona preimpostazione ${profile}`,
         toggleBackend: ({ backendId }: { backendId: string }) =>
           `Attiva/disattiva backend ${backendId}`,
       },
@@ -14982,7 +14979,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
                 allowPermissionModeOverride: { title: "Modalità permessi", subtitle: "Consenti sostituzioni uguali o inferiori. Le escalation vengono comunque rifiutate." },
                 allowAgentModeOverride: { title: "Modalità agente", subtitle: "Consenti di scegliere una modalità agente o sessione." },
                 allowConfigOptionOverrides: { title: "Opzioni di configurazione", subtitle: "Consenti opzioni provider come sforzo di ragionamento e workflow." },
-                allowProfileOverride: { title: "Profilo", subtitle: "Consenti di selezionare un profilo per id senza esporre segreti." },
+                allowProfileOverride: { title: "Preimpostazione", subtitle: "Consenti di selezionare una preimpostazione per id senza esporre segreti." },
                 allowEnvironmentVariables: { title: "Variabili d’ambiente", subtitle: "Consenti variabili d’ambiente esplicite nelle nuove sessioni." },
                 allowConnectedServicesOverride: { title: "Servizi connessi", subtitle: "Consenti di selezionare associazioni di servizi connessi per riferimento." },
                 allowMcpSelectionOverride: { title: "Selezione MCP", subtitle: "Consenti di sostituire la selezione MCP ereditata." },
@@ -15880,7 +15877,7 @@ settingsSession: {
       defaultPermissions: {
         title: "Permessi predefiniti",
         footer:
-          "Si applica quando avvii una nuova sessione. I profili possono sovrascriverlo facoltativamente.",
+          "Si applica quando avvii una nuova sessione. Le preimpostazioni possono sovrascriverlo facoltativamente.",
         applyPermissionChangesTitle: "Applica cambiamenti permessi",
         applyPermissionChangesImmediateSubtitle:
           "Applica subito alle sessioni in esecuzione (aggiorna i metadati della sessione).",
@@ -20805,14 +20802,14 @@ settingsSession: {
       `Segreto mancante (${env ?? "segreto"}). Configuralo sulla macchina oppure seleziona/inserisci un segreto.`,
     defaultForProfileTitle: "Segreto predefinito",
     defineDefaultForProfileTitle:
-      "Definisci segreto predefinito per questo profilo",
+      "Definisci segreto predefinito per questa preimpostazione",
     addSubtitle: "Aggiungi un segreto salvato",
     noneTitle: "Nessuna",
     noneSubtitle:
       "Usa l’ambiente della macchina o inserisci un segreto per questa sessione",
     emptyTitle: "Nessun segreto salvato",
     emptySubtitle:
-      "Aggiungine uno per usare profili con segreto senza impostare variabili d’ambiente sulla macchina.",
+      "Aggiungine uno per usare preimpostazioni con segreto senza impostare variabili d’ambiente sulla macchina.",
     savedHiddenSubtitle: "Salvata (valore nascosto)",
     defaultLabel: "Predefinita",
     fields: {
@@ -23760,8 +23757,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} attivi`,
         contextDescription: 'Letto prima di ogni turno, in quest’ordine. Un interruttore qui cambia solo questa sessione.',
         fromAccount: 'Dal tuo account',
-        fromProfile: ({ name }: { name: string }) => `Dal profilo ${name}`,
-        fromProfileUnnamed: 'Dal profilo',
+        fromProfile: ({ name }: { name: string }) => `Dalla preimpostazione ${name}`,
+        fromProfileUnnamed: 'Dalla preimpostazione',
         fromProject: ({ name }: { name: string }) => `Da ${name}`,
         fromProjectUnnamed: 'Dal progetto',
         addedHere: 'Aggiunto qui',
@@ -23818,7 +23815,7 @@ settingsSession: {
         stackEmpty: "Ancora nessun documento. Aggiungi un prompt o una skill che ogni sessione leggerà per prima.",
         otherTitle: "Altre sessioni",
         voiceTitle: "Sessioni vocali",
-        profilesTitle: "Profili di avvio",
+        profilesTitle: "Preimpostazioni",
         profileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'profilo' : 'profili'}`,
       },
       project: {

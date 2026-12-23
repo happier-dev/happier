@@ -3098,10 +3098,10 @@ export const pl: TranslationStructure = {
           supportingFileDescription: ({ skill }: { skill: string }) => `Plik skilla ${skill}, eksportowany obok jego SKILL.md.`,
           foldersPageDescription: 'Jak uporządkowane są Twoje prompty i skille. Te same foldery mieszczą wszystko w Artefaktach.',
           foldersSectionDescription: 'Usunięcie folderu zachowuje jego elementy; tylko opuszczają folder.',
-          profileStacksDescription: 'Dodatkowe prompty dla sesji uruchamianych z profilem.',
-          profileStacksPageDescription: 'Prompty i skille dodawane do sesji uruchamianych z każdym profilem.',
-          profileStackEditorDescription: 'Dodawane do sesji uruchamianych z tym profilem.',
-          profilesSection: 'Profile',
+          profileStacksDescription: 'Dodatkowe prompty dla sesji uruchamianych z ustawieniem wstępnym.',
+          profileStacksPageDescription: 'Prompty i skille dodawane do sesji uruchamianych z każdym ustawieniem wstępnym.',
+          profileStackEditorDescription: 'Dodawane do sesji uruchamianych z tym ustawieniem wstępnym.',
+          profilesSection: 'Ustawienia wstępne',
           stackEntriesDescription: 'Dodawane w tej kolejności. Wyłącz element, aby go zachować bez używania.',
           registriesPageDescription: 'Znajdź skille w rejestrach i zaimportuj je do biblioteki.',
           projectSection: 'Projekt',
@@ -3167,13 +3167,13 @@ export const pl: TranslationStructure = {
     codingStackSubtitle: "Stosowany w sesjach kodowania",
     voiceStack: "Stos głosu",
     voiceStackSubtitle: "Stosowany w Happier Voice",
-    profileStacks: "Stosy profili",
+    profileStacks: "Stosy ustawień wstępnych",
     profileStacksSubtitle: ({ count }: { count: number }) => {
-      if (count === 1) return "1 profil";
+      if (count === 1) return "1 ustawienie wstępne";
       const mod10 = count % 10;
       const mod100 = count % 100;
-      if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} profile`;
-      return `${count} profili`;
+      if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} ustawienia wstępne`;
+      return `${count} ustawień wstępnych`;
     },
     profileStackCount: ({ count }: { count: number }) => {
       if (count === 1) return "1 element";
@@ -3182,8 +3182,8 @@ export const pl: TranslationStructure = {
       if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) return `${count} elementy`;
       return `${count} elementów`;
     },
-    noProfilesTitle: "Brak profili",
-    noProfilesSubtitle: "Utwórz profil, aby używać stosów profili.",
+    noProfilesTitle: "Brak ustawień wstępnych",
+    noProfilesSubtitle: "Utwórz ustawienie wstępne, aby używać stosów ustawień wstępnych.",
     stackEntries: "Pozycje stosu",
     stackPlacementSkill: "Instrukcje umiejętności",
     stackPlacementComposer: "Wstaw do kompozytora",
@@ -4931,8 +4931,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     usageSubtitle: 'Tokeny i koszty w Twoich sesjach, agentach i modelach.',
     deploymentsSubtitle: 'Domyślne ustawienia nowych środowisk projektu.',
     reportIssueSubtitle: 'Napisz nam, co poszło nie tak.',
-    profiles: "Profile uruchamiania",
-    profilesSubtitle: "Zarządzaj profilami zmiennych środowiskowych dla sesji",
+    profiles: "Ustawienia wstępne sesji",
+    profilesSubtitle: "Zarządzaj ustawieniami wstępnymi zmiennych środowiskowych dla sesji",
     secrets: "Sekrety",
     secretsSubtitle:
       "Zarządzaj zapisanymi sekretami (po wpisaniu nie będą ponownie pokazywane)",
@@ -8484,11 +8484,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     groupInactiveSessionsByProjectSubtitle:
       "Porządkuj nieaktywne czaty według projektu",
     enhancedSessionWizard: "Ulepszony kreator sesji",
-    enhancedSessionWizardEnabled: "Aktywny launcher z profilem",
+    enhancedSessionWizardEnabled: "Aktywny launcher z ustawieniem wstępnym",
     enhancedSessionWizardDisabled: "Używanie standardowego launchera sesji",
-    profiles: "Profile uruchamiania",
-    profilesEnabled: "Wybór profili włączony",
-    profilesDisabled: "Wybór profili wyłączony",
     pickerSearch: "Wyszukiwanie w selektorach",
     pickerSearchSubtitle:
       "Pokaż pole wyszukiwania w selektorach maszyn i ścieżek",
@@ -8765,6 +8762,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     crewStart: {
       search: "Szukaj ustawień wstępnych, ról i zespołów",
       keepRunningAsBot: "Kontynuuj działanie jako bot",
+      wholeHomeFolder: ({ name, count }: { name: string; count: number }) => `${name}: agenci (${count}) będą pracować w całym Twoim folderze domowym.`,
       botDescription: "Lider pozostanie aktywny jako bot z nazwą i awatarem",
       useCrew: "Użyj zespołu",
       project: "Ten projekt",
@@ -8974,24 +8972,24 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
     wizardSection: {
       startAs: "Uruchom jako",
-      profile: "Profil",
+      profile: "Ustawienie wstępne",
       agent: "Agent",
       model: "Model",
       machine: "Maszyna",
       folder: "Folder",
       permission: "Uprawnienia",
     },
-    selectAiProfileTitle: "Wybierz profil",
+    selectAiProfileTitle: "Wybierz ustawienie wstępne",
     selectAiProfileDescription:
-      "Profil stosuje zmienne środowiskowe i ustawienia domyślne do tej sesji.",
-    changeProfile: "Zmień profil",
+      "Ustawienie wstępne stosuje zmienne środowiskowe i ustawienia domyślne do tej sesji.",
+    changeProfile: "Zmień ustawienie wstępne",
     aiBackendSelectedByProfile:
-      "Twój profil określa agenta. Aby go zmienić, wybierz inny profil.",
+      "Twoje ustawienie wstępne określa agenta. Aby go zmienić, wybierz inne ustawienie wstępne.",
     selectAiBackendTitle: "Wybierz agenta",
     aiBackendLimitedByProfileAndMachineClis:
-      "Ograniczone przez twój profil i agentów zainstalowanych na tej maszynie.",
+      "Ograniczone przez twoje ustawienie wstępne i agentów zainstalowanych na tej maszynie.",
     aiBackendSelectWhichAiRuns: "Wybierz agenta, który uruchomi tę sesję.",
-    aiBackendNotCompatibleWithSelectedProfile: "Niezgodne z wybranym profilem.",
+    aiBackendNotCompatibleWithSelectedProfile: "Niezgodne z wybranym ustawieniem wstępnym.",
     pluginLimitedToOtherProjects: 'Ograniczona do innych projektów',
     aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
       `Nie wykryto CLI ${cli} na tej maszynie.`,
@@ -9008,8 +9006,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     recipeComposerNoEligibleAgents: "Żaden dostępny agent nie może działać na tej maszynie.",
     recipeComposerFolderRetained: "Zachowano tak, jak zapisano. Tego folderu nie można teraz tutaj wczytać.",
     recipeComposerDirectory: "Katalog roboczy",
-    profileUnavailableTurnedOff: "Profile są wyłączone. Włącz je w Ustawienia → Funkcje, aby wybrać jeden.",
-    profileUnavailableNoneYet: "Nie ma jeszcze profili. Dodaj profil w Ustawienia → Profile, aby wybrać go tutaj.",
+    profileUnavailableNoneYet: "Nie ma jeszcze ustawień wstępnych. Dodaj ustawienie wstępne w Ustawienia → Ustawienia wstępne, aby wybrać je tutaj.",
     chooseAgentFirst: "Wybierz agenta, aby ustawić te opcje.",
     selectWorkingDirectoryDescription:
       "Wybierz folder używany dla poleceń i kontekstu.",
@@ -9225,8 +9222,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             preparing_encryption: 'Przygotowywanie zaszyfrowanej Sesji…',
             creating_session: 'Tworzenie Sesji…',
             canceling: 'Anulowanie…',
-            profile_changed: 'Wybrany profil zmienił się lub został usunięty, więc ta prośba nie została wysłana. Sprawdź konfigurację tej sesji.',
-            profile_environment_unavailable: 'Sekret wymagany przez ten profil jest niedostępny dla tego konta, więc ta prośba nie została wysłana. Sprawdź konfigurację tej sesji.',
+            profile_changed: 'Wybrane ustawienie wstępne zmieniło się lub zostało usunięte, więc ta prośba nie została wysłana. Sprawdź konfigurację tej sesji.',
+            profile_environment_unavailable: 'Sekret wymagany przez to ustawienie wstępne jest niedostępne dla tego konta, więc ta prośba nie została wysłana. Sprawdź konfigurację tej sesji.',
             cancel_failed: 'Nie udało się anulować w trybie offline. Ta prośba jest nadal widoczna.',
             failed: 'Konfiguracja komputera tymczasowego wymaga uwagi.',
             succeeded: 'Sesja jest gotowa.',
@@ -9821,7 +9818,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         project_association_unavailable: "Nie udało się odczytać projektu tej sesji. Sprawdź połączenie z Home i dostęp do szyfrowania konta, a potem spróbuj ponownie.",
         project_source_unavailable: "Nie udało się odczytać wybranego źródła projektu. Sprawdź, czy masz do niego dostęp, i spróbuj ponownie.",
         project_prompt_entry_unavailable: "Nie udało się odczytać wymaganej instrukcji projektu. Sprawdź bibliotekę instrukcji projektu i ponów próbę uruchomienia sesji.",
-        project_environment_binding_unavailable: "Wymagane powiązania środowiska projektu są niedostępne. Sprawdź zmienne projektu i wybrany profil, a następnie ponów próbę uruchomienia sesji.",
+        project_environment_binding_unavailable: "Wymagane powiązania środowiska projektu są niedostępne. Sprawdź zmienne projektu i wybrane ustawienie wstępne, a następnie ponów próbę uruchomienia sesji.",
         agent_cli_not_runnable: "Ten Agent nie może działać jako ten członek. Zainstaluj jego środowisko uruchomieniowe zarządzane przez Happier.",
         agent_runtime_daemon_service_generation_not_current: "Generacja agenta runnera nie jest już aktualna. Ponów próbę uruchomienia sesji na maszynie docelowej.",
         plugin_disabled: "Ta wtyczka agenta jest wyłączona. Włącz ją ponownie we Wtyczkach, aby wznowić tę sesję.",
@@ -11586,7 +11583,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     happySessionId: "ID sesji Happier",
     claudeCodeSessionId: "ID sesji Claude Code",
     claudeCodeSessionIdCopied: "ID sesji Claude Code skopiowane do schowka",
-    aiProfile: "Profil AI",
+    aiProfile: "Ustawienie wstępne",
     aiProvider: "Dostawca AI",
     failedToCopyClaudeCodeSessionId:
       "Nie udało się skopiować ID sesji Claude Code",
@@ -11787,7 +11784,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           hint: "Przytrzymaj, aby wybrać sposób wysłania",
       },
     profile: {
-      sectionTitle: 'Profil',
+      sectionTitle: 'Ustawienie wstępne',
     },
       promptPicker: promptPickerTranslations['pl'],
       expressions: expressionTranslations['pl'],
@@ -14384,7 +14381,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
         intent: "Cel",
         permissions: "Uprawnienia",
         backends: "Backendy",
-        profiles: "Profile uruchamiania",
+        profiles: "Ustawienia wstępne",
         instructions: "Instrukcje",
       },
       intents: {
@@ -14408,7 +14405,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
           `Wybierz cel ${intent}`,
         selectPermissionMode: ({ mode }: { mode: string }) =>
           `Wybierz uprawnienia ${mode}`,
-        selectProfile: ({ profile }: { profile: string }) => `Wybierz profil ${profile}`,
+        selectProfile: ({ profile }: { profile: string }) => `Wybierz ustawienie wstępne ${profile}`,
         toggleBackend: ({ backendId }: { backendId: string }) =>
           `Przełącz backend ${backendId}`,
       },
@@ -14591,7 +14588,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
                 allowPermissionModeOverride: { title: 'Tryb uprawnień', subtitle: 'Pozwala na nadpisania równe lub niższe. Eskalacje nadal są odrzucane.' },
                 allowAgentModeOverride: { title: 'Tryb agenta', subtitle: 'Pozwala wybrać tryb agenta lub sesji.' },
                 allowConfigOptionOverrides: { title: 'Opcje konfiguracji', subtitle: 'Pozwala na opcje dostawcy, takie jak wysiłek rozumowania i workflow.' },
-                allowProfileOverride: { title: 'Profil', subtitle: 'Pozwala wybrać profil po identyfikatorze bez ujawniania sekretów.' },
+                allowProfileOverride: { title: 'Ustawienie wstępne', subtitle: 'Pozwala wybrać ustawienie wstępne po identyfikatorze bez ujawniania sekretów.' },
                 allowEnvironmentVariables: { title: 'Zmienne środowiskowe', subtitle: 'Pozwala na jawne zmienne środowiskowe w nowych sesjach.' },
                 allowConnectedServicesOverride: { title: 'Połączone usługi', subtitle: 'Pozwala wybrać powiązania połączonych usług przez referencję.' },
                 allowMcpSelectionOverride: { title: 'Wybór MCP', subtitle: 'Pozwala nadpisać odziedziczony wybór serwerów MCP.' },
@@ -15493,7 +15490,7 @@ settingsSession: {
       defaultPermissions: {
         title: "Domyślne uprawnienia",
         footer:
-          "Stosowane przy uruchamianiu nowej sesji. Profile mogą to opcjonalnie nadpisać.",
+          "Stosowane przy uruchamianiu nowej sesji. Ustawienia wstępne mogą to opcjonalnie nadpisać.",
         applyPermissionChangesTitle: "Zastosuj zmiany uprawnień",
         applyPermissionChangesImmediateSubtitle:
           "Zastosuj od razu w działających sesjach (aktualizuje metadane sesji).",
@@ -20270,13 +20267,13 @@ settingsSession: {
     missingForProfile: ({ env }: { env: string | null }) =>
       `Brak sekretu (${env ?? "sekret"}). Skonfiguruj go na maszynie lub wybierz/wpisz sekret.`,
     defaultForProfileTitle: "Domyślny sekret",
-    defineDefaultForProfileTitle: "Ustaw domyślny sekret dla tego profilu",
+    defineDefaultForProfileTitle: "Ustaw domyślny sekret dla tego ustawienia wstępnego",
     addSubtitle: "Dodaj zapisany sekret",
     noneTitle: "Brak",
     noneSubtitle: "Użyj środowiska maszyny lub wpisz sekret dla tej sesji",
     emptyTitle: "Brak zapisanych sekretów",
     emptySubtitle:
-      "Dodaj jeden, aby używać profili z sekretem bez ustawiania zmiennych środowiskowych na maszynie.",
+      "Dodaj jeden, aby używać ustawień wstępnych z sekretem bez ustawiania zmiennych środowiskowych na maszynie.",
     savedHiddenSubtitle: "Zapisany (wartość ukryta)",
     defaultLabel: "Domyślny",
     fields: {
@@ -20310,13 +20307,13 @@ settingsSession: {
   },
 
   profiles: {
-    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Usunąć 1 profil?" : `Usunąć wybrane profile (${count})?`,
+    deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? "Usunąć 1 ustawienie wstępne?" : `Usunąć wybrane ustawienia wstępne (${count})?`,
     deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-      ? "Ten profil nie będzie już dostępny przy rozpoczynaniu sesji."
-      : `Te profile (${count}) nie będą już dostępne przy rozpoczynaniu sesji.`,
+      ? "To ustawienie wstępne nie będzie już dostępne przy rozpoczynaniu sesji."
+      : `Te ustawienia wstępne (${count}) nie będą już dostępne przy rozpoczynaniu sesji.`,
     preferredAgent: {
       title: 'Preferowany agent',
-      footer: 'Rozpoczynaj z tym agentem po wybraniu profilu. Nadal możesz zmienić go przed rozpoczęciem.',
+      footer: 'Rozpoczynaj z tym agentem po wybraniu ustawienia wstępnego. Nadal możesz zmienić go przed rozpoczęciem.',
       none: 'Wybierz przy rozpoczynaniu',
     },
     preferredModel: {
@@ -20344,18 +20341,18 @@ settingsSession: {
           ask: 'Zawsze pytaj',
       },
     // Profile management feature
-    title: "Profile",
-    subtitle: "Zarządzaj profilami zmiennych środowiskowych dla sesji",
+    title: "Ustawienia wstępne sesji",
+    subtitle: "Zarządzaj ustawieniami wstępnymi zmiennych środowiskowych dla sesji",
     sessionUses: ({ profile }: { profile: string }) =>
       `Ta sesja używa: ${profile}`,
     profilesFixedPerSession:
-      "Profile są stałe dla sesji. Aby użyć innego profilu, rozpocznij nową sesję.",
-    noProfile: "Brak Profilu",
+      "Ustawienia wstępne są stałe dla sesji. Aby użyć innego ustawienia wstępnego, rozpocznij nową sesję.",
+    noProfile: "Brak ustawienia wstępnego",
     noProfileDescription: "Użyj domyślnych ustawień środowiska",
     defaultModel: "Domyślny Model",
-    addProfile: "Dodaj profil uruchamiania",
-    profileName: "Nazwa Profilu",
-    enterName: "Wprowadź nazwę profilu",
+    addProfile: "Dodaj ustawienie wstępne",
+    profileName: "Nazwa ustawienia wstępnego",
+    enterName: "Wprowadź nazwę ustawienia wstępnego",
     baseURL: "Adres URL",
     authToken: "Token Autentykacji",
     enterToken: "Wprowadź token autentykacji",
@@ -20365,15 +20362,15 @@ settingsSession: {
     tmuxTempDir: "Katalog tymczasowy Tmux",
     enterTmuxTempDir: "Wprowadź ścieżkę do katalogu tymczasowego",
     tmuxUpdateEnvironment: "Aktualizuj środowisko automatycznie",
-    nameRequired: "Nazwa profilu jest wymagana",
+    nameRequired: "Nazwa ustawienia wstępnego jest wymagana",
     deleteConfirm: ({ name }: { name: string }) =>
-      `Czy na pewno chcesz usunąć profil "${name}"?`,
-    editProfile: "Edytuj profil uruchamiania",
-    addProfileTitle: "Dodaj profil uruchamiania",
+      `Czy na pewno chcesz usunąć ustawienie wstępne "${name}"?`,
+    editProfile: "Edytuj ustawienie wstępne",
+    addProfileTitle: "Dodaj ustawienie wstępne",
     builtIn: "Wbudowane",
     custom: "Niestandardowe",
     builtInSaveAsHint:
-      "Zapisanie wbudowanego profilu tworzy nowy profil niestandardowy.",
+      "Zapisanie wbudowanego ustawienia wstępnego tworzy nowe ustawienie wstępne niestandardowy.",
     builtInNames: {
       anthropic: "Anthropic (Domyślny)",
       deepseek: "DeepSeek (Reasoner)",
@@ -20387,19 +20384,19 @@ settingsSession: {
     },
     groups: {
       favorites: "Ulubione",
-      custom: "Twoje profile",
-      builtIn: "Profile wbudowane",
+      custom: "Twoje ustawienia wstępne",
+      builtIn: "Ustawienia wstępne wbudowane",
     },
     actions: {
       viewEnvironmentVariables: "Zmienne środowiskowe",
       addToFavorites: "Dodaj do ulubionych",
       removeFromFavorites: "Usuń z ulubionych",
-      editProfile: "Edytuj profil uruchamiania",
-      duplicateProfile: "Duplikuj profil",
-      deleteProfile: "Usuń profil",
+      editProfile: "Edytuj ustawienie wstępne",
+      duplicateProfile: "Duplikuj ustawienie wstępne",
+      deleteProfile: "Usuń ustawienie wstępne",
     },
     copySuffix: "(Kopia)",
-    duplicateName: "Profil o tej nazwie już istnieje",
+    duplicateName: "Ustawienie wstępne o tej nazwie już istnieje",
     setupInstructions: {
       title: "Instrukcje konfiguracji",
       viewCloudGuide: "Zobacz oficjalny przewodnik konfiguracji",
@@ -20407,7 +20404,7 @@ settingsSession: {
     machineLogin: {
       title: "Wymagane logowanie na maszynie",
       subtitle:
-        "Ten profil korzysta z pamięci podręcznej logowania CLI na wybranej maszynie.",
+        "To ustawienie wstępne korzysta z pamięci podręcznej logowania CLI na wybranej maszynie.",
       status: {
         loggedIn: "Zalogowano",
         notLoggedIn: "Nie zalogowano",
@@ -20430,19 +20427,19 @@ settingsSession: {
       notConfigured: "Nie skonfigurowano",
       checking: "Sprawdzanie…",
       missingConfigForProfile: ({ env }: { env: string }) =>
-        `Ten profil wymaga skonfigurowania ${env} na maszynie.`,
+        `To ustawienie wstępne wymaga skonfigurowania ${env} na maszynie.`,
       modalTitle: "Wymagany sekret",
       modalBody:
-        "Ten profil wymaga sekretu.\n\nDostępne opcje:\n• Użyj środowiska maszyny (zalecane)\n• Użyj zapisanego sekretu z ustawień aplikacji\n• Wpisz sekret tylko dla tej sesji",
+        "To ustawienie wstępne wymaga sekretu.\n\nDostępne opcje:\n• Użyj środowiska maszyny (zalecane)\n• Użyj zapisanego sekretu z ustawień aplikacji\n• Wpisz sekret tylko dla tej sesji",
       sectionTitle: "Wymagania",
       sectionSubtitle:
         "Te pola służą do wstępnej weryfikacji i aby uniknąć niespodziewanych błędów.",
       secretEnvVarPromptDescription:
         "Wpisz nazwę wymaganej tajnej zmiennej środowiskowej (np. OPENAI_API_KEY).",
       modalHelpWithEnv: ({ env }: { env: string }) =>
-        `Ten profil wymaga ${env}. Wybierz jedną z opcji poniżej.`,
+        `To ustawienie wstępne wymaga ${env}. Wybierz jedną z opcji poniżej.`,
       modalHelpGeneric:
-        "Ten profil wymaga sekretu. Wybierz jedną z opcji poniżej.",
+        "To ustawienie wstępne wymaga sekretu. Wybierz jedną z opcji poniżej.",
       chooseOptionTitle: "Wybierz opcję",
       manageSavedSecrets: 'Zarządzaj zapisanymi sekretami',
       manageSavedSecretsSubtitle: "Otwiera Ustawienia i opuszcza ten krok bez wyboru.",
@@ -20517,7 +20514,7 @@ settingsSession: {
     },
     sessionStart: {
       title: 'Przy starcie sesji',
-      description: 'Z czym startuje nowa sesja, gdy wybierzesz ten profil. Przed startem nadal możesz wszystko zmienić.',
+      description: 'Z czym startuje nowa sesja, gdy wybierzesz to ustawienie wstępne. Przed startem nadal możesz wszystko zmienić.',
     },
     agentDefaults: {
       title: 'Agenci',
@@ -20527,7 +20524,7 @@ settingsSession: {
     defaultPermissions: {
       title: "Domyślne uprawnienia",
       footer:
-        "Nadpisuje domyślne uprawnienia na poziomie konta dla nowych sesji, gdy ten profil jest wybrany.",
+        "Nadpisuje domyślne uprawnienia na poziomie konta dla nowych sesji, gdy to ustawienie wstępne jest wybrane.",
       accountDefaultSubtitle: ({ label }: { label: string }) =>
         `Domyślne dla konta: ${label}`,
       useAccountDefault: "Użyj domyślnego konta",
@@ -20535,7 +20532,7 @@ settingsSession: {
     },
     defaultStorage: {
       title: 'Domyślny typ sesji',
-      footer: 'Nadpisuje domyślny dla konta typ sesji Happier/bezpośredniej dla nowych sesji, gdy wybrany jest ten profil.',
+      footer: 'Nadpisuje domyślny dla konta typ sesji Happier/bezpośredniej dla nowych sesji, gdy wybrane jest to ustawienie wstępne.',
       accountDefaultSubtitle: ({ label }: { label: string }) => `Domyślne konto: ${label}`,
       useAccountDefault: 'Użyj domyślnego konta',
       currently: ({ label }: { label: string }) => `Aktualnie: ${label}`,
@@ -20661,7 +20658,7 @@ settingsSession: {
         descriptionFallbackMachine: "wybranej maszynie",
         descriptionSuffix: ".",
         emptyMessage:
-          "Dla tego profilu nie ustawiono zmiennych środowiskowych.",
+          "Dla tego ustawienia wstępnego nie ustawiono zmiennych środowiskowych.",
         checkingSuffix: "(sprawdzanie…)",
         detail: {
           fixed: "Stała",
@@ -20673,7 +20670,7 @@ settingsSession: {
       },
     },
     delete: {
-      title: "Usuń Profil",
+      title: "Usuń ustawienie wstępne",
       message: ({ name }: { name: string }) =>
         `Czy na pewno chcesz usunąć "${name}"? Tej czynności nie można cofnąć.`,
       confirm: "Usuń",
@@ -23587,8 +23584,8 @@ settingsSession: {
         contextOnCount: ({ count }: { count: number }) => `${count} wł.`,
         contextDescription: 'Czytane przed każdą turą, w tej kolejności. Przełącznik tutaj zmienia tylko tę sesję.',
         fromAccount: 'Z twojego konta',
-        fromProfile: ({ name }: { name: string }) => `Z profilu ${name}`,
-        fromProfileUnnamed: 'Z profilu',
+        fromProfile: ({ name }: { name: string }) => `Z ustawienia wstępnego ${name}`,
+        fromProfileUnnamed: 'Z ustawienia wstępnego',
         fromProject: ({ name }: { name: string }) => `Z ${name}`,
         fromProjectUnnamed: 'Z projektu',
         addedHere: 'Dodane tutaj',
@@ -23645,7 +23642,7 @@ settingsSession: {
         stackEmpty: "Nie ma jeszcze dokumentów. Dodaj prompt lub skill, który każda sesja przeczyta najpierw.",
         otherTitle: "Inne sesje",
         voiceTitle: "Sesje głosowe",
-        profilesTitle: "Profile uruchamiania",
+        profilesTitle: "Ustawienia wstępne",
         profileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'profil' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'profile' : 'profili'}`,
       },
       project: {

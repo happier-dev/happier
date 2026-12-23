@@ -7,7 +7,6 @@ export function readSettingsPageGateFeatureIds(gate: SettingsPageGate | undefine
 }
 
 type SettingsPageGateContext = Readonly<{
-    useProfiles: boolean;
     devModeEnabled: boolean;
     tauriDesktop: boolean;
     features: Readonly<Record<string, boolean>>;
@@ -21,7 +20,6 @@ export function resolveSettingsPageGateUnavailableReason(
     if (!gate) return undefined;
     if (gate.featureId && context.features[gate.featureId] !== true) return 'feature_disabled';
     if (gate.anyOfFeatureIds && !gate.anyOfFeatureIds.some(featureId => context.features[featureId] === true)) return 'feature_disabled';
-    if (gate.requiresProfiles && !context.useProfiles) return 'feature_disabled';
     if (gate.requiresDevMode && !context.devModeEnabled) return 'feature_disabled';
     if (gate.requiresTauriDesktop && !context.tauriDesktop) return 'unsupported_host';
     return undefined;

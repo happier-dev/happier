@@ -1299,7 +1299,7 @@ describe('selecting several PRs & Issues rows', () => {
 
         expect(harness.referenceReads).toEqual([]);
         expect(document.body.textContent).toContain('1 could not be used');
-        expect(document.body.textContent).not.toContain('launch profile no longer exists');
+        expect(document.body.textContent).not.toContain('preset no longer exists');
     });
 
     it('hands every selected entry to the host-owned New Session seed', async () => {

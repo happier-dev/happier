@@ -76,7 +76,7 @@ export const actionFieldLabelsZhHans = {
     "Intent": "意图",
     "Io mode": "输入输出模式",
     "Isolation override": "隔离覆盖设置",
-    "Launch profile id": "启动配置 ID",
+    "Launch profile id": "预设 ID",
     "Machine id": "计算机 ID",
     "Machine software setup": "计算机软件设置",
     "Managed creation": "托管创建",

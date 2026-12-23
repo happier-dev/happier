@@ -17,7 +17,6 @@ describe('useNewSessionProfileSelectionPresentation', () => {
         const selectProfile = vi.fn();
         const profileLaunchFailure = { profileId: 'profile-1', message: 'profile_overlay_mismatch' };
         const { getCurrent } = await renderHook(() => useNewSessionProfileSelectionPresentation({
-            useProfiles: true,
             selectedProfileId: profileLaunchFailure.profileId,
             setSelectedProfileId: () => {},
             selectProfile,
@@ -36,7 +35,6 @@ describe('useNewSessionProfileSelectionPresentation', () => {
 
     it('shows the logged-out advisory subtitle for logged-out profiles', async () => {
         const { getCurrent } = await renderHook(() => useNewSessionProfileSelectionPresentation({
-            useProfiles: false,
             selectedProfileId: null,
             setSelectedProfileId: () => {},
             selectProfile: () => {},
@@ -53,7 +51,6 @@ describe('useNewSessionProfileSelectionPresentation', () => {
     it('keeps structurally supported profiles selectable even when availability only has a logged-out advisory', async () => {
         const selectProfile = vi.fn();
         const { getCurrent } = await renderHook(() => useNewSessionProfileSelectionPresentation({
-            useProfiles: true,
             selectedProfileId: null,
             setSelectedProfileId: () => {},
             selectProfile,
@@ -76,7 +73,6 @@ describe('useNewSessionProfileSelectionPresentation', () => {
         const clearProfileRouteParam = vi.fn();
 
         await renderHook(() => useNewSessionProfileSelectionPresentation({
-            useProfiles: true,
             profileIdParam: 'profile-1',
             selectedProfileId: null,
             setSelectedProfileId: () => {},

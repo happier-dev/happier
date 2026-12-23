@@ -25,7 +25,7 @@ export const en = {
             wideScreensSection: 'Wide screens',
             stepsSection: 'How each step shows its choices',
             steps: {
-                profiles: 'Profile',
+                profiles: 'Preset',
                 backends: 'Agent',
                 models: 'Model',
                 machines: 'Machine',

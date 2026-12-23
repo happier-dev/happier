@@ -30,7 +30,6 @@ export const FEATURES_SETTINGS = defineSettingsPage({
             settings: {
                 machinePickerSearch: {},
                 pathPickerSearch: {},
-                profiles: {},
             },
         },
         optionalFeatures: {

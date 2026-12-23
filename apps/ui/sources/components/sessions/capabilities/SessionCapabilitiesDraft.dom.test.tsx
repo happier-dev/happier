@@ -70,7 +70,7 @@ it.each([390, 1440])('opens capabilities through the real /new route and recover
   await restoreConnectionToActiveServer(credentials);
   const scope = { serverId, accountId: 'owner' };
   storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: 'owner' });
-  storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false, useProfiles: false });
+  storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
   storage.getState().applyMachines([createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() })], true, { sourceServerId: serverId });
   await clearBrowserRecords();
   await prepareSessionDraftPersistenceStorage();

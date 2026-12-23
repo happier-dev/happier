@@ -215,7 +215,6 @@ function buildSimplePanel() {
             showResumePicker={false}
             resumeSessionId={null}
             isResumeSupportChecking={false}
-            useProfiles={false}
             selectedProfileId={null}
         />
     );
@@ -236,7 +235,6 @@ function buildWizard() {
                 newSessionBottomPadding: 0,
             }}
             profiles={{
-                useProfiles: false,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},

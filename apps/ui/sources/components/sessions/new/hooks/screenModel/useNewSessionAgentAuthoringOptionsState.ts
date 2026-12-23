@@ -93,16 +93,18 @@ function resolveAgentTargetKeySafe(agentTarget: AgentExecutionTargetV1 | null | 
     }
 }
 
-function resolveTargetScopedAuthoringDraft<Draft extends TempAuthoringDraftLike | PersistedAuthoringDraftLike>(params: Readonly<{
-    draft: Draft;
+function resolveTargetScopedAuthoringDraft(params: Readonly<{
+    draft: TempAuthoringDraftLike | PersistedAuthoringDraftLike;
     backendTargetKey?: string | null;
     allowTargetlessDraftEngineSelection?: boolean;
-}>): Draft | null {
+}>): NonNullable<TempAuthoringDraftLike | PersistedAuthoringDraftLike> | null {
     if (!params.draft) return null;
     const draftBackendTargetKey = resolveAgentTargetKeySafe(params.draft.agentTarget);
     if (!draftBackendTargetKey) {
         if (params.allowTargetlessDraftEngineSelection === false) return null;
-        return params.backendTargetKey ? null : params.draft;
+        if (!params.backendTargetKey) return params.draft;
+        // Automatic names no Agent, so it stays chosen under an inferred one. A draft without a choice omits the model.
+        return params.allowTargetlessDraftEngineSelection && params.draft.modelSelection === null ? { modelSelection: null } : null;
     }
     if (!params.backendTargetKey) return null;
     return backendTargetKeysMatch(draftBackendTargetKey, params.backendTargetKey) ? params.draft : null;
@@ -164,7 +166,7 @@ function resolveAuthoringModelState(params: Readonly<{
             ? persisted.selection
             : params.inheritedStartModel === undefined ? rememberedSelection : params.inheritedStartModel;
     const modelMode = coerceNewSessionModelMode({
-        modelMode: candidate?.ref.modelId ?? null,
+        modelMode: candidate?.ref.modelId ?? (temp.present || persisted.present ? 'default' : null),
         modelSelection: candidate,
         preflight: null,
         modelConfig: {
@@ -242,6 +244,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     sessionConfigOptionOverrides: AcpConfigOptionOverridesV1 | null;
     setSessionConfigOptionOverrides: React.Dispatch<React.SetStateAction<AcpConfigOptionOverridesV1 | null>>;
     setEngineSelectionForBackendTarget: (backendTargetKey: string, selection: TargetScopedEngineSelection) => void;
+    /** The mode and effort chosen in this composer; an inherited or remembered value is absent. */
+    authoredEngineOptions: Readonly<{ acpSessionModeId?: string | null; sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null }>;
     setAcpConfigOptionOverride: (configId: string, value: string) => void;
     capabilitySelection: SessionCapabilitySelectionV1;
     setCapabilitySelection: React.Dispatch<React.SetStateAction<SessionCapabilitySelectionV1>>;
@@ -415,7 +419,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         targetScopedPersistedAuthoringDraft?.acpSessionModeId,
         targetScopedTempAuthoringDraft?.acpSessionModeId,
     ]);
-    const [acpSessionModeId, setAcpSessionModeIdState] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedAcpSessionModeId);
+    const [acpSessionModeId, setAcpSessionModeIdState, acpSessionModeAuthored] = useTargetScopedAuthoringState(currentBackendTargetKey, resolvedAcpSessionModeId);
 
     const setAcpSessionModeId = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         setAcpSessionModeIdState((current) => {
@@ -449,6 +453,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     const [
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverridesState,
+        sessionConfigOptionsAuthored,
     ] = useTargetScopedAuthoringState(currentBackendTargetKey, initialSessionConfigOptionOverrides);
 
     const setSessionConfigOptionOverrides = React.useCallback<React.Dispatch<React.SetStateAction<AcpConfigOptionOverridesV1 | null>>>((next) => {
@@ -547,6 +552,11 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         }));
     }, [setSessionConfigOptionOverrides]);
 
+    const authoredEngineOptions = React.useMemo(() => ({
+        ...(acpSessionModeAuthored ? { acpSessionModeId } : {}),
+        ...(sessionConfigOptionsAuthored ? { sessionConfigOptionOverrides } : {}),
+    }), [acpSessionModeAuthored, acpSessionModeId, sessionConfigOptionOverrides, sessionConfigOptionsAuthored]);
+
     return {
         modelMode: teamCredentialModelRequirement.ready ? modelMode : 'default',
         setModelMode,
@@ -566,6 +576,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
+        authoredEngineOptions,
         setAcpConfigOptionOverride,
         capabilitySelection,
         setCapabilitySelection,

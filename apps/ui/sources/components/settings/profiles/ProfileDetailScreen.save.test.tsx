@@ -587,12 +587,12 @@ describe('Profile editor acknowledged save', () => {
     });
 
     it('isolates draft title publication and retirement between profile destinations', async () => {
-        await setupAcknowledgedSave({ useProfiles: true });
+        await setupAcknowledgedSave({});
         const { ProfileSettingsLayout } = await import('./ProfileSettingsLayout');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { WorkspaceRouteOutlet } = await import('@/components/appShell/workspace/WorkspaceRouteOutlet');
         const { router } = await import('expo-router');
-        storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
+        storage.setState(state => ({ settings: { ...state.settings } }));
         const renderDestination = async (id: string) => {
             const screen = await renderScreen(<DestinationInstanceHost tabId={id} ref={{ kind: 'settings', params: {} }}
                 pathname="/settings/profiles/new" navigation={router} focused visible>
@@ -638,8 +638,8 @@ describe('Profile editor acknowledged save', () => {
     });
 
     it('renders the standalone collection loading, then the default environment and built-ins for an empty Account', async () => {
-        const save = await setupAcknowledgedSave({ holdInitialCatalog: true, useProfiles: true });
-        storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
+        const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
+        storage.setState(state => ({ settings: { ...state.settings } }));
         const page = await renderScreen(<ProfileSettingsIndex />);
         const rail = await renderScreen(<ProfileCollectionRail />);
         expect(page.tree.findHostByTestId('settings.profiles.collection.loading'), page.getTextContent()).not.toBeNull();

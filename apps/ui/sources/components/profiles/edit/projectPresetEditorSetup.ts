@@ -1,15 +1,35 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { projectLaunchProfileAuthoringPreferencesV1, type LaunchProfileEditorSetupV1 } from '@happier-dev/protocol/profiles/v2/schema';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
+import { writeSetupConfiguration } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
+
+type PresetEngineOptions = Partial<Pick<NewSessionDraft, 'acpSessionModeId' | 'sessionConfigOptionOverrides'>>;
+
+/** The Preset's own mode and effort, unless the draft names another. */
+function projectPresetConfiguration(draft: PresetEngineOptions, current: LaunchProfileEditorSetupV1['configuration']) {
+    const kept = current ? buildSessionConfigOptionOverridesFromServerStart(current) : null;
+    const chosen = Object.entries(draft.sessionConfigOptionOverrides?.overrides ?? {})
+        .filter(([id, option]) => option.value !== kept?.overrides[id]?.value);
+    const modeId = draft.acpSessionModeId ?? current?.mode.value ?? null;
+    if (chosen.length === 0 && modeId === (current?.mode.value ?? null)) return current;
+    const overrides = { ...kept?.overrides, ...Object.fromEntries(chosen) };
+    return writeSetupConfiguration(current, { acpSessionModeId: modeId,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: Date.now(), overrides } }, Date.now());
+}
 
 /** Only reusable authoring fields from the source draft enter the Settings form. */
 export function projectPresetEditorSetup(draft: Readonly<Partial<Pick<NewSessionDraft,
     'agentTarget' | 'modelSelection' | 'permissionMode' | 'permissionModeExplicit' | 'approvalProfileId'
     | 'capabilitySelection' | 'executionTarget' | 'directoryKind' | 'selectedPath' | 'checkoutCreationDraft' | 'placementExplicit'
-    | 'managedMachineSelection' | 'managedMachineAcquisition'>>>, baseline?: LaunchProfileEditorSetupV1) {
+    | 'managedMachineSelection' | 'managedMachineAcquisition' | 'acpSessionModeId' | 'sessionConfigOptionOverrides'>>>, baseline?: LaunchProfileEditorSetupV1) {
     const targetKey = draft.agentTarget ? buildBackendTargetKeyV2(draft.agentTarget) : baseline?.preferredAgentTargetKey;
+    // Mode and effort belong to an Agent: another Agent starts without the Preset's.
+    const configuration = projectPresetConfiguration(draft,
+        targetKey === baseline?.preferredAgentTargetKey ? baseline?.configuration : undefined);
     const authoredSetup: LaunchProfileEditorSetupV1 = {
+        ...(configuration || baseline?.configuration ? { configuration } : {}),
         ...(draft.agentTarget && targetKey ? { preferredAgentTargetKey: targetKey } : {}),
         ...(draft.modelSelection !== undefined ? { preferredModelSelection: draft.modelSelection } : {}),
         ...(draft.permissionModeExplicit && draft.permissionMode !== undefined && targetKey ? { defaultPermissionModeByTargetKey: {

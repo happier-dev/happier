@@ -6,28 +6,28 @@ type BuildProfileSelectionPopoverParams = Parameters<typeof buildNewSessionProfi
 type ProfilePopover = ReturnType<typeof buildNewSessionProfileSelectionPopover>['profilePopover'];
 
 export function useNewSessionProfilePopover(params: Readonly<{
-    useProfiles: BuildProfileSelectionPopoverParams['useProfiles'];
     profilesProps: BuildProfileSelectionPopoverParams['profilesProps'];
     serverId: BuildProfileSelectionPopoverParams['serverId'];
     machineName: BuildProfileSelectionPopoverParams['machineName'];
+    folderLabel?: BuildProfileSelectionPopoverParams['folderLabel'];
     popoverBoundaryRef: BuildProfileSelectionPopoverParams['popoverBoundaryRef'];
 }>): Readonly<{
     profilePopover: ProfilePopover;
 }> {
     const { profilePopover } = React.useMemo(() => {
         return buildNewSessionProfileSelectionPopover({
-            useProfiles: params.useProfiles,
             profilesProps: params.profilesProps,
             serverId: params.serverId,
             machineName: params.machineName,
+            folderLabel: params.folderLabel,
             popoverBoundaryRef: params.popoverBoundaryRef,
         });
     }, [
+        params.folderLabel,
         params.machineName,
         params.popoverBoundaryRef,
         params.profilesProps,
         params.serverId,
-        params.useProfiles,
     ]);
 
     return { profilePopover };

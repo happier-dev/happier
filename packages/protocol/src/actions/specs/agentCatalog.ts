@@ -564,7 +564,7 @@ function createAgentCatalogActionSpecs() {
     id: 'sessions.spawn.profiles.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List spawn profiles',
     sideEffectClass: 'read',
-    description: 'List Agent launch profile references available for new sessions without exposing secret bindings.',
+    description: 'List Agent preset references available for new sessions without exposing secret bindings.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
@@ -581,7 +581,7 @@ function createAgentCatalogActionSpecs() {
       rpc: false,
       },
     inputHints: {
-      description: 'See available launch profiles for new Sessions without revealing secrets from those profiles.',
+      description: 'See available presets for new Sessions without revealing their secrets.',
       title: 'List spawn profiles',
       fields: [
         { path: 'agentId', title: 'Runtime agent id (optional filter)', widget: 'text' },

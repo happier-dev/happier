@@ -50,7 +50,7 @@ export const en = {
             reviewDescription: 'Check the changes so far',
             planDescription: 'Work out the next steps',
             delegateDescription: 'Hand off a task and get it back done',
-            advancedDescription: 'Choose agents, permissions and profile',
+            advancedDescription: 'Choose agents, permissions and preset',
         },
         empty: {
             title: 'Put more agents on this session',

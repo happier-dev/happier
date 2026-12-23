@@ -188,7 +188,6 @@ export function useNewSessionSimplePanelProps(
         resumeSessionId: params.resumeSessionId,
         resumePopover,
         isResumeSupportChecking: params.isResumeSupportChecking,
-        useProfiles: params.useProfiles,
         selectedProfileId: params.selectedProfileId,
         startAsLabel: params.startAsLabel,
         selectedMachineId: params.selectedMachineId,
@@ -291,6 +290,5 @@ export function useNewSessionSimplePanelProps(
         params.submitAccessibilityLabel,
         params.targetServerId,
         params.attachmentFlowId,
-        params.useProfiles,
     ]);
 }

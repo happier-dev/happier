@@ -3,7 +3,7 @@
 // sources (`#sources-wall`) → a 17-row feature index grouped by job (`#gets`) → the PRs & Issues window with a live session
 // beside the selected entry (`#handoff`, custom) → what Explain this PR, Review and Choose evidence each produce
 // (`#explain-evidence`, custom) → your own Actions run on many entries (`#custom-actions`, custom; triage Action fields:
-// prompt invocation, launch profile, appliesTo, delivery) → bulk backlog triage (`#bulk`, custom) → merge readiness with a failed check reproduced locally
+// prompt invocation, preset, appliesTo, delivery) → bulk backlog triage (`#bulk`, custom) → merge readiness with a failed check reproduced locally
 // (`#merge-readiness`, custom; plans forge-ci-and-pr-loop 06 and 08) → error to fix PR in five beats (`#error-to-fix`, walk) → three alternating
 // spotlights (Tasks, confirmed writes, security findings) → a five-tab showcase (`#more`) → fourteen link-out tiles → a
 // four-row ledger → ten FAQ → dusk. Custom section styles are scoped in /features/issues (.ho, .bk).
@@ -353,7 +353,7 @@ function mountHandoff(sec) {
     if (ask) { press('ask'); return; }
     if (ag) {
       agent = ag.dataset.hoAgent; root.dataset.agent = agent; renderActs(); header();
-      status(`${who()} runs this entry’s Actions, from your launch profile.`); return;
+      status(`${who()} runs this entry’s Actions, from your preset.`); return;
     }
     if (sd && draft) { clear(); confirm(); return; }
     if (cf) { clear(); confirm(); }
@@ -1079,7 +1079,7 @@ export default {
       id: 'custom-actions',
       eyebrow: 'CUSTOM PROMPTS & ACTIONS',
       title: 'Define how issues get fixed once, then run it on a whole&nbsp;backlog.',
-      lede: 'Save your prompt as an Action with its own agent, launch profile and the entries it is offered on. It sits next to Ask and Fix on each of them, and pressing it opens a session with the entry attached. Select several and run it as a session each or one session for all; with <a href="/features/reviews#cards-p-habits">Review after each turn</a> on, every turn is reviewed before fixes come back to you. Or label GitHub issues <code>agent-ok</code> and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request.',
+      lede: 'Save your prompt as an Action with its own agent, preset and the entries it is offered on. It sits next to Ask and Fix on each of them, and pressing it opens a session with the entry attached. Select several and run it as a session each or one session for all; with <a href="/features/reviews#cards-p-habits">Review after each turn</a> on, every turn is reviewed before fixes come back to you. Or label GitHub issues <code>agent-ok</code> and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request.',
       html: customActionsHTML(),
       mount: mountCustomActions,
     },
@@ -1122,7 +1122,7 @@ export default {
       lede: 'Watch a production error escalate into your inbox, hand off to an agent with stack traces attached, link its fix PR, and confirm resolution back in Sentry.',
       beats: [
         { time: '14:10', station: 'Escalates', title: 'One Inbox item when it escalates', text: 'The Sentry TypeError lands once in Needs you, marked Escalating, with 318 users affected beside it.', pic: { ...LIST, crop: [504, 140, 2376, 860], alt: 'Needs you in PRs & Issues: the escalating Sentry TypeError with 318 users, beside pull requests that want a review.' } },
-        { time: '14:12', station: 'Investigate', title: 'Investigate sends the evidence', text: 'Investigate starts a session with the stack trace, spread and release attached, on the agent your launch profile names.', pic: { ...DETAIL, crop: [1396, 120, 1484, 1080], alt: 'The TypeError in checkout-web with Investigate and Ask, the failing frame in CartSummary.tsx, and its spread: 1.2k events, 318 users, first seen in 4.12.0.' } },
+        { time: '14:12', station: 'Investigate', title: 'Investigate sends the evidence', text: 'Investigate starts a session with the stack trace, spread and release attached, on the agent your preset names.', pic: { ...DETAIL, crop: [1396, 120, 1484, 1080], alt: 'The TypeError in checkout-web with Investigate and Ask, the failing frame in CartSummary.tsx, and its spread: 1.2k events, 318 users, first seen in 4.12.0.' } },
         { time: '14:29', station: 'Root cause', title: 'The root cause on the timeline', text: 'Antigravity reports the cause on the error’s Activity: carts restored from the v1 cache have no currency.', pic: { ...ACTIVITY, crop: [1396, 510, 1484, 1050], alt: 'Activity for the TypeError: first seen in 4.12.0, escalated, Antigravity investigating on build-vps, the root cause found, and #2491 opened.' } },
         { time: '14:48', station: 'Linked Fix PR', title: 'The fix PR stays on the error', text: 'Fix #2491 is linked to the alert that started it, with its checks passed on the fix.', pic: { ...DETAIL, crop: [1396, 930, 1484, 870], alt: 'The error’s spread over 24 hours, then Fix #2491, Default cart currency for restored v1 carts, opened by Antigravity with all 6 checks passed, and Antigravity’s root cause.' } },
         { time: '15:02', station: 'Confirmed Sentry Resolve', title: 'Resolve in Sentry, confirmed', text: 'Once the fix ships, Resolve asks first, then changes the issue to Resolved in Sentry.', pic: { r11: 'issues/resolve-error', size: DESK, crop: [1396, 380, 1484, 1010], alt: 'Resolve this Sentry issue? Changes this issue to Resolved in Sentry. Requires event:write. Cancel and Resolve, over the error’s Activity.' } },
@@ -1204,7 +1204,7 @@ export default {
           points: [
             'Save custom filters and pins that sync end-to-end encrypted across every device',
             'Switch between List and Board views grouped by Needs you, With an agent, and In review',
-            'Customize each Action’s prompt, launch profile, and draft-in-composer vs send behavior',
+            'Customize each Action’s prompt, preset, and draft-in-composer vs send behavior',
           ],
           pic: { r11: 'issues/board', size: DESK, crop: [504, 0, 2376, 1800], alt: 'PRs & Issues as a Board: Needs you, With an agent, In review and Everything else, with GitHub, GitLab, Sentry, PostHog and Azure DevOps cards and the machines they run on.' } },
       ],

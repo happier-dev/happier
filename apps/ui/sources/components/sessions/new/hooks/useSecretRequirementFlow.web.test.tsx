@@ -56,7 +56,6 @@ describe('the web New Session profile secret prompt', () => {
                     navigation: {},
                     routeBackendParams: {},
                     routeContextParams: {},
-                    useProfiles: true,
                     selectedProfileId,
                     selectedProfile: profile,
                     setSelectedProfileId,

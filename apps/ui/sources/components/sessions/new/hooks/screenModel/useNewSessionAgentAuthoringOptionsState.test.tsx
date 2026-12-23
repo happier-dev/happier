@@ -310,18 +310,20 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['mode', 'selection'] as const)('keeps explicit native Automatic null while overriding unlocked defaults through %s', async (intent) => {
+    it.each(['mode', 'selection', 'reopened draft'] as const)('keeps explicit native Automatic null while overriding unlocked defaults through %s', async (intent) => {
         const agentTargetKey = 'agent:happier.agent.claude/claude';
         const hook = await renderHook(useNewSessionAgentAuthoringOptionsState, { initialProps: {
-            agentType: 'claude', backendTargetKey: agentTargetKey,
-            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            agentType: 'claude', backendTargetKey: agentTargetKey, allowTargetlessDraftEngineSelection: true,
+            hydratedTempAuthoringDraft: null,
+            hydratedPersistedAuthoringDraft: intent === 'reopened draft' ? { agentTarget: null, modelSelection: null } : { agentTarget: null },
             managedDefaults: { teamDefaults: { team: { modelByAgentTargetKey: {
                 [agentTargetKey]: nativeSelection(agentTargetKey, 'sonnet', 1),
             } }, groups: {} } },
         } });
         try {
+            if (intent !== 'reopened draft') expect(hook.getCurrent().modelMode).toBe('sonnet');
             act(() => { if (intent === 'mode') hook.getCurrent().setModelMode('default');
-                else hook.getCurrent().setModelSelection(null); });
+                else if (intent === 'selection') hook.getCurrent().setModelSelection(null); });
             expect(hook.getCurrent().modelMode).toBe('default');
             expect(hook.getCurrent().modelSelection).toBeNull();
         } finally { await hook.unmount(); }

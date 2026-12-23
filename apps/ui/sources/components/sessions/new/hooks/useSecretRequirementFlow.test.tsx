@@ -65,7 +65,6 @@ describe('useSecretRequirementFlow', () => {
                 machineId: 'machine-1',
                 spawnServerId: 'server-2',
             },
-            useProfiles: false,
             selectedProfileId: null,
             selectedProfile: null,
             setSelectedProfileId: vi.fn(),

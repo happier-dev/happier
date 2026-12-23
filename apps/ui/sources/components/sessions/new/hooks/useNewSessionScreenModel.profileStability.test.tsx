@@ -12,13 +12,17 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { newProfileFromComposerRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 
 // The hook does not render Markdown; this patched native package is an external rendering boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
     splitStreamingRevealTextParts: () => [],
 }));
 const explicitTargetKey = 'agent:happier.agent.claude/claude';
-installNewSessionScreenModelCommonModuleMocks({ routerConfig: { pathname: '/', params: { machineId: 'studio', backendTargetKey: explicitTargetKey } } });
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+installNewSessionScreenModelCommonModuleMocks({ routerConfig: {
+    pathname: '/', params: { machineId: 'studio', backendTargetKey: explicitTargetKey }, router: navigation,
+} });
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
@@ -52,7 +56,6 @@ describe('remembered launch profile through real New Session state', () => {
         await restoreConnectionToActiveServer({ token: home.token });
         const scope = { serverId: home.id, accountId: 'owner' };
         await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
-        storage.getState().applySettingsLocal({ useProfiles: false });
 
         const reads = () => network.httpRequests.filter(({ url, method }) =>
             method === 'GET' && new URL(url).pathname === PROFILE_ROWS_ROUTE_V1).length;
@@ -61,7 +64,7 @@ describe('remembered launch profile through real New Session state', () => {
             onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none" />);
         expect(reads()).toBe(0);
 
-        let presented = true;
+        let presented = false;
         const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'profile-demand' }), {
             wrapper: ({ children }) => (
                 <PluginSurfaceFocusEligibilityProvider active={presented}>{children}</PluginSurfaceFocusEligibilityProvider>
@@ -70,7 +73,8 @@ describe('remembered launch profile through real New Session state', () => {
         expect(reads()).toBe(0);
         expect(getProfileCatalogSnapshot(scope)).toBeNull();
 
-        await act(async () => storage.getState().applySettingsLocal({ useProfiles: true }));
+        presented = true;
+        await model.rerender();
         await vi.waitFor(() => expect(getProfileCatalogSnapshot(scope)?.catalog).toMatchObject({
             status: 'unavailable', reason: 'unsupported',
         }));
@@ -102,7 +106,7 @@ describe('remembered launch profile through real New Session state', () => {
         await restoreConnectionToActiveServer({ token: savedHome.token });
         const scope = { serverId: savedHome.id, accountId: 'owner' };
         await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
-        storage.getState().applySettingsLocal({ useProfiles: false, useEnhancedSessionWizard: false });
+        storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain' });
         storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
         observeMachinePresenceForTest(scope, ['studio']);
@@ -134,18 +138,38 @@ describe('remembered launch profile through real New Session state', () => {
         expect(launcher().selectedProfileId).toBe(profileId);
 
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId, enabled: true, promptStack: [], secretBindings: {},
-            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Issue review', createdAt: 1, updatedAt: 1 } } });
+            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Issue review', preferredAgentTargetKey: explicitTargetKey, createdAt: 1, updatedAt: 1 } } });
         await act(async () => applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination',
             records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 'absent', authority: 'inactive',
             control: null, controlRevision: 'absent',
         }, true));
         expect(launcher().selectedProfileId).toBe(profileId);
+        const beforeEdit = await renderScreen(<>{launcher().composerBottomContent}</>);
+        expect(Boolean(beforeEdit.findByTestId('new-session-save-as-preset'))).toBe(false);
+        await beforeEdit.unmount();
+
+        await act(async () => launcher().setAcpConfigOptionOverride?.('reasoning_effort', 'minimal'));
+        await vi.waitFor(() => {
+            expect(launcher().acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
+        });
+        expect(launcher().selectedProfileId).toBe(profileId);
+        const configured = await renderScreen(<>{launcher().composerBottomContent}</>);
+        expect(configured.findByTestId('new-session-save-as-preset')).not.toBeNull();
+        navigation.push.mockClear();
+        await configured.pressByTestIdAsync('new-session-save-as-preset');
+        expect(navigation.push).toHaveBeenCalledWith(newProfileFromComposerRoute(outcome.draftId, scope));
+        expect(readNewSessionDraftFromRepository({ scope, draftId: outcome.draftId })?.sessionConfigOptionOverrides
+            ?.overrides.reasoning_effort?.value).toBe('minimal');
+        await configured.unmount();
 
         const homeCalls = network.httpRequests.length;
         const daemonCalls = network.requests.length;
         await act(async () => launcher().handlePermissionModeChange('read-only'));
         expect(launcher().permissionMode).toBe('read-only');
         expect(launcher().selectedProfileId).toBe(profileId);
+        const edited = await renderScreen(<>{launcher().composerBottomContent}</>);
+        expect(Boolean(edited.findByTestId('new-session-save-as-preset'))).toBe(true);
+        await edited.unmount();
         expect(network.httpRequests).toHaveLength(homeCalls);
         expect(network.requests).toHaveLength(daemonCalls);
 
@@ -206,7 +230,7 @@ describe('remembered launch profile through real New Session state', () => {
         await projection.unmount();
     });
 
-    it.each(['route', 'cold-home'] as const)('settles a deleted remembered profile on %s', async surface => {
+    it.each(['route', 'cold-home'] as const)('settles a draft whose Preset was deleted on %s', async surface => {
         const savedHome = await network.addHome(`https://profile-stability-${surface}.test`, 'owner');
         network.setHttpResponder(async input => new URL(String(input)).pathname === '/v1/account/encryption'
             ? Response.json({ mode: 'plain', updatedAt: 1 }) : null);
@@ -221,10 +245,9 @@ describe('remembered launch profile through real New Session state', () => {
         });
         const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain' });
         storage.setState({ profileScope: scope, settingsScope: scope,
-            settings: { ...settingsDefaults, useProfiles: true, useEnhancedSessionWizard: false } });
+            settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
         storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
         observeMachinePresenceForTest(scope, ['studio']);
-        storage.getState().applyAuthoringMemory({ lastUsedProfile: 'deleted-profile' });
         // A cold Home can reuse this current projection without demanding any new Machine work.
         const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
         await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase, projection.getCurrent().failureReason).toBe('ready')); });
@@ -232,10 +255,14 @@ describe('remembered launch profile through real New Session state', () => {
             setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
         const wrapper = surface === 'cold-home' ? ({ children }: React.PropsWithChildren) =>
             <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider> : undefined;
+        const seeded = seedAndOpenNewSession({ seed: { profileId: 'deleted-profile',
+            directoryIntent: { kind: 'path', path: '/home/owner' } }, pluginId: 'happier.triage', scope,
+            isCurrent: () => true, navigateToNewSession: () => {} });
+        if (seeded.kind !== 'opened') throw new Error(`Expected the seeded draft to open, got ${seeded.kind}`);
         let renders = 0;
         const model = await renderHook(() => {
-            if (++renders > 64) throw new Error('Remembered profile restoration does not settle');
-            return useNewSessionScreenModel({ draftId: `profile-stability-${surface}` });
+            if (++renders > 64) throw new Error('A deleted Preset does not settle');
+            return useNewSessionScreenModel({ draftId: seeded.draftId });
         }, { wrapper });
         const selectedProfileId = () => {
             const current = model.getCurrent();
@@ -243,7 +270,7 @@ describe('remembered launch profile through real New Session state', () => {
             if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
             return current.simpleProps.selectedProfileId;
         };
-        // Pending catalogs cannot establish that the remembered profile has disappeared.
+        // Pending catalogs cannot establish that the Preset has disappeared.
         expect(selectedProfileId()).toBe('deleted-profile');
         await model.rerender();
         expect(selectedProfileId()).toBe('deleted-profile');
@@ -259,8 +286,9 @@ describe('remembered launch profile through real New Session state', () => {
         }, true));
         await model.rerender();
         expect(selectedProfileId()).toBeNull();
-        expect(storage.getState().authoringMemory.lastUsedProfile).toBe('deleted-profile');
         await act(async () => { await Promise.resolve(); });
+        await act(async () => { await vi.waitFor(() => expect(
+            readNewSessionDraftFromRepository({ scope, draftId: seeded.draftId })?.selectedProfileId ?? null).toBeNull()); });
         const settledRenders = renders;
         const previousThinkingDisplay = storage.getState().settings.sessionThinkingDisplayMode;
         await act(async () => {

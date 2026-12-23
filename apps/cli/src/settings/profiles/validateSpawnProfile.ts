@@ -65,7 +65,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
     return {
       ok: false,
       reason: 'profile_overlay_mismatch',
-      message: 'Canonical account settings are unavailable for launch profile validation',
+      message: 'Canonical account settings are unavailable for preset validation',
     };
   }
 
@@ -73,7 +73,7 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
     (Object.hasOwn(input, 'expectedProfileRecordRevision') && profile.profileRecordRevision !== input.expectedProfileRecordRevision)
     || !isSpawnProfileRevisionCurrent(profile, input.expectedRevision);
   const refuseChanged = () => ({ ok: false, reason: 'profile_changed',
-    message: `Launch profile '${profileId}' changed after selection` } as const);
+    message: `Preset '${profileId}' changed after selection` } as const);
 
   let collection;
   try {
@@ -109,20 +109,20 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       ok: false,
       reason: 'profile_resume_unavailable',
       message: completed
-        ? `Launch profile '${profileId}' was migrated; omit --profile and select its provider connection or Default Environment`
-        : `Launch profile '${profileId}' is not present in canonical account settings`,
+        ? `Preset '${profileId}' was migrated; omit --profile and select its provider connection or Default Environment`
+        : `Preset '${profileId}' is not present in canonical account settings`,
     };
   }
   if (matchingCount !== 1 || parsedMatches.length !== 1) {
     return {
       ok: false,
       reason: 'profile_overlay_mismatch',
-      message: `Launch profile '${profileId}' is ambiguous or malformed`,
+      message: `Preset '${profileId}' is ambiguous or malformed`,
     };
   }
   const profile = parsedMatches[0]!.profile;
   if (changedSinceSelection(profile)) return refuseChanged();
-  if (profile.enabled === false) return { ok: false, reason: 'profile_overlay_mismatch', message: `Launch profile '${profileId}' is disabled` };
+  if (profile.enabled === false) return { ok: false, reason: 'profile_overlay_mismatch', message: `Preset '${profileId}' is disabled` };
   return isLaunchProfileV2(profile)
     ? { ok: true, kind: 'slim', profile }
     : { ok: true, kind: 'legacy', profile };
@@ -151,7 +151,7 @@ export function validateSpawnProfileEnvironment(input: Readonly<{
     return {
       ok: false,
       reason: 'reserved_environment',
-      message: error instanceof Error ? error.message : 'Launch profile contains an agent-owned environment key',
+      message: error instanceof Error ? error.message : 'Preset contains an agent-owned environment key',
     };
   }
   return { ok: true, kind: 'slim' };

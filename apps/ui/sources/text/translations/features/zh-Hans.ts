@@ -2528,13 +2528,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const zhHans: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: '此配置添加的技能',
-  description: '在使用此配置的会话中添加，叠加在你的规则所提供的内容之上。',
+  title: '此预设添加的技能',
+  description: '在使用此预设的会话中添加，叠加在你的规则所提供的内容之上。',
   add: '添加',
   addTitle: '添加技能',
   searchPlaceholder: '搜索你的技能',
   nothingToAdd: '你库中的所有技能都已添加。',
-  empty: '暂无。使用此配置的会话会获得你的规则所提供的内容。',
+  empty: '暂无。使用此预设的会话会获得你的规则所提供的内容。',
   emptyLibrary: '你的库中还没有技能。',
   openSkills: '打开技能',
   missing: '不在你的库中',
@@ -3387,7 +3387,7 @@ const actionFamilyTranslations = { 'zh-Hans': translated({
             app_shell: 'Workspace',
             roles: '角色',
             crews: zhHansCrews.title,
-            launch_profiles: '启动配置',
+            launch_profiles: '会话预设',
             discovery: '操作发现',
             computer: '计算机控制',
             artifact_access: '制品共享',
@@ -3738,7 +3738,7 @@ const zhHans: typeof en = {
         addTriggerTitle: '添加触发器…',
         addTriggerSubtitle: '每次发生某事时在这里运行',
         advancedTitle: '高级…',
-        advancedSubtitle: '多个代理、权限、配置文件',
+        advancedSubtitle: '多个代理、权限、预设',
         builtIn: '内置',
         allWorkflows: '所有工作流…',
     },
@@ -4047,7 +4047,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             widget: '组件',
             workflow: '工作流',
             role: '角色',
-            launchProfile: '启动配置',
+            launchProfile: '预设',
         },
         kindOne: {
             document: '文档',
@@ -4059,7 +4059,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             widget: '组件',
             workflow: '工作流',
             role: '角色',
-            launchProfile: '启动配置',
+            launchProfile: '预设',
             dashboard: '仪表板',
         },
         sort: {
@@ -4143,7 +4143,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             widget: '打开组件',
             workflow: '打开工作流',
             role: '打开角色',
-            launchProfile: '打开启动配置',
+            launchProfile: '打开预设',
         },
         openAsPage: '作为页面打开',
         actions: {
@@ -14078,7 +14078,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { 'zh-Hans': { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `自定义${surface}栏`, selectionBarSurfaces: {"sessions": "会话", "transcript": "对话记录", "sessionChooser": "会话选择", "codeSelection": "代码选择", "discussions": "讨论", "inbox": "收件箱", "workflows": "工作流", "artifacts": "制品", "accountStorage": "账户存储", "profiles": "配置文件", "apiTokens": "API 令牌", "reviewFindings": "审查结果", "reviewDecision": "审查决定"}, customizeBar: "自定义操作栏…", customizeBarTitle: "自定义操作栏", inBar: "在操作栏中", selectionBarDescription: "选择将哪些操作放在操作栏或⋯中。拖动以重新排序。保存在此设备上。", auto: '自动', customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', keepInBar: "保留在栏中", moveToMore: "移到更多", hide: "隐藏", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · 来自 ${source}`, appRail: '导航', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', projectTabBar: '项目标签栏', phoneLauncher: '手机快捷方式', composer: '输入框', composerDescription: '选择哪些留在栏中、放入 + 或隐藏。拖动以重新排序。保存在此设备上。', shown: '显示', inPlus: '在 + 中', always: '始终', customizeTabs: '自定义标签页…', customizeComposer: '自定义输入框…', plusMenuListed: '显示位置', sessionHeader: "会话标题栏", sessionHeaderDescription: "选择哪些会话操作以图标显示在标题栏中，其余留在 ⋯ 中。拖动以重新排序。保存在此设备上。", inMenu: "在 ⋯ 中", customizeHeader: "自定义标题栏…", inField: '在输入框中', alwaysReachable: '始终可用', stopNote: '轮次运行时显示', pendingNote: '需要你处理时显示在栏中', menuOnly: '从 + 打开', preview: '预览', linkedFiles: "链接的文件", attachmentsUnavailable: "此 Home 或此版本不支持附件上传。", contextSession: "会话", contextProject: "项目", contextNewSession: "新会话", contextWorkflow: "工作流", contextDiscussion: "讨论", workflowStepTargets: "步骤目标", workflowRunTarget: "运行目标", railArrival: ({ title }: { title: string }) => `${title}已加入侧栏`, railBandWork: "工作", railBandTogether: "协作", railBandLibrary: "资料库", railBandPlugins: "插件", railBandFooter: "底部" , detailDescription: "选择每个项目在桌面和手机上的位置。保存在此设备上。", desktop: "桌面", phone: "手机", deviceLabel: "设备", topTabs: "顶部标签", topTabsDescription: "切换主视图的页面。多于一个时显示。", rail: "右侧栏", railDescription: "在页面旁打开的伴随面板。", phoneBar: "标签栏", phoneBarDescription: "在栏上、更多中或隐藏。", bar: "栏", pageTabsTitle: "页面标签", pageTabsDescription: "在顶部时，栏上的页面在页面上方的条带中滚动；工具留在下方。", pageTabsRow: "页面显示位置", pageTabsBottom: "底部", pageTabsTop: "顶部", railGroupSession: "会话", railGroupCode: "代码", railGroupMachine: "机器", railGroupPlugins: "插件", detailTitle: ({ name }: { name: string }) => `${name}导航` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
+const navigationPlacementTranslations = { 'zh-Hans': { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `自定义${surface}栏`, selectionBarSurfaces: {"sessions": "会话", "transcript": "对话记录", "sessionChooser": "会话选择", "codeSelection": "代码选择", "discussions": "讨论", "inbox": "收件箱", "workflows": "工作流", "artifacts": "制品", "accountStorage": "账户存储", "profiles": "会话预设", "apiTokens": "API 令牌", "reviewFindings": "审查结果", "reviewDecision": "审查决定"}, customizeBar: "自定义操作栏…", customizeBarTitle: "自定义操作栏", inBar: "在操作栏中", selectionBarDescription: "选择将哪些操作放在操作栏或⋯中。拖动以重新排序。保存在此设备上。", auto: '自动', customize: '自定义…', title: '导航', description: '选择保持显示、放入“更多”或隐藏的项目。拖动以排序。保存在此设备上。', pinned: '固定', overflow: '更多', hidden: '隐藏', reset: '重置', keepInBar: "保留在栏中", moveToMore: "移到更多", hide: "隐藏", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · 来自 ${source}`, appRail: '导航', sessionRail: '会话侧栏', workspaceRail: '工作区侧栏', sessionTabBar: '手机标签栏', projectTabBar: '项目标签栏', phoneLauncher: '手机快捷方式', composer: '输入框', composerDescription: '选择哪些留在栏中、放入 + 或隐藏。拖动以重新排序。保存在此设备上。', shown: '显示', inPlus: '在 + 中', always: '始终', customizeTabs: '自定义标签页…', customizeComposer: '自定义输入框…', plusMenuListed: '显示位置', sessionHeader: "会话标题栏", sessionHeaderDescription: "选择哪些会话操作以图标显示在标题栏中，其余留在 ⋯ 中。拖动以重新排序。保存在此设备上。", inMenu: "在 ⋯ 中", customizeHeader: "自定义标题栏…", inField: '在输入框中', alwaysReachable: '始终可用', stopNote: '轮次运行时显示', pendingNote: '需要你处理时显示在栏中', menuOnly: '从 + 打开', preview: '预览', linkedFiles: "链接的文件", attachmentsUnavailable: "此 Home 或此版本不支持附件上传。", contextSession: "会话", contextProject: "项目", contextNewSession: "新会话", contextWorkflow: "工作流", contextDiscussion: "讨论", workflowStepTargets: "步骤目标", workflowRunTarget: "运行目标", railArrival: ({ title }: { title: string }) => `${title}已加入侧栏`, railBandWork: "工作", railBandTogether: "协作", railBandLibrary: "资料库", railBandPlugins: "插件", railBandFooter: "底部" , detailDescription: "选择每个项目在桌面和手机上的位置。保存在此设备上。", desktop: "桌面", phone: "手机", deviceLabel: "设备", topTabs: "顶部标签", topTabsDescription: "切换主视图的页面。多于一个时显示。", rail: "右侧栏", railDescription: "在页面旁打开的伴随面板。", phoneBar: "标签栏", phoneBarDescription: "在栏上、更多中或隐藏。", bar: "栏", pageTabsTitle: "页面标签", pageTabsDescription: "在顶部时，栏上的页面在页面上方的条带中滚动；工具留在下方。", pageTabsRow: "页面显示位置", pageTabsBottom: "底部", pageTabsTop: "顶部", railGroupSession: "会话", railGroupCode: "代码", railGroupMachine: "机器", railGroupPlugins: "插件", detailTitle: ({ name }: { name: string }) => `${name}导航` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "zh-Hans">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15033,28 +15033,28 @@ const profilesPageTranslations = { 'zh-Hans': translated({
             folderChangedInNewSession: '已在新会话中更改',
             lastUsed: '最近使用',
             startSession: '开始会话',
-            searchPlaceholder: "搜索启动配置",
-            emptyTitle: "暂无启动配置",
-            newProfileTitle: "新建启动配置",
-            notFoundTitle: '此配置文件已不存在',
+            searchPlaceholder: "搜索预设",
+            emptyTitle: "暂无预设",
+            newProfileTitle: "新建预设",
+            notFoundTitle: '此预设已不存在',
             notFoundDescription: '它可能已在另一台设备上被删除。',
-            backToProfiles: "返回启动配置",
-            readFailedTitle: "无法加载此配置文件",
+            backToProfiles: "返回预设",
+            readFailedTitle: "无法加载此预设",
             readFailedDescription: "没有任何更改。请重试，或检查你的 Home 是否在线。",
-            listReadFailedTitle: "无法加载你的配置文件",
+            listReadFailedTitle: "无法加载你的预设",
             discardDraft: '放弃',
-            detailDescription: '新会话使用此配置文件启动时生效。',
-            builtInDetailDescription: '预设配置文件。保存更改会创建你自己的副本。',
-            enabledHint: '为新会话选择配置文件时提供。',
-            showInPickers: '在配置选择中显示',
-            hideFromPickers: '从配置选择中隐藏',
-            pickerSection: '配置文件选择',
+            detailDescription: '新会话使用此预设启动时生效。',
+            builtInDetailDescription: '现成的预设。保存更改会创建你自己的副本。',
+            enabledHint: '为新会话选择预设时提供。',
+            showInPickers: '在预设选择中显示',
+            hideFromPickers: '从预设选择中隐藏',
+            pickerSection: '预设选择',
             pickerSectionDescription: '启动会话时此选项出现的位置。',
             showFirst: '优先显示',
             showFirstDescription: '在收藏中显示机器环境。',
-            environmentDescription: '使用此配置文件启动会话时设置的环境变量。值可以引用机器上的变量。',
+            environmentDescription: '使用此预设启动会话时设置的环境变量。值可以引用机器上的变量。',
             descriptionTitle: '描述',
-            descriptionHint: '可选。选择此配置文件时显示。',
+            descriptionHint: '可选。选择此预设时显示。',
             modelRequiresAgent: '请先选择首选智能体，再选择其模型。',
             anyAgent: '任意智能体',
             variableCount: ({ count }: { count: number }) => `${count}个变量`,
@@ -15062,7 +15062,7 @@ const profilesPageTranslations = { 'zh-Hans': translated({
             offlineReadOnly: '重新连接之前，预设为只读。',
             saveConflictTitle: '此预设已在别处更改',
             saveConflictDescription: '你输入的内容仍在。可将其保留到新版本上，或放弃。',
-            saveNeedsName: '为配置文件命名后即可保存。',
+            saveNeedsName: '为预设命名后即可保存。',
             editedFrom: ({ name }: { name: string }) => `基于 ${name} 编辑`,
             saveAsPreset: "另存为预设",
         },
@@ -15768,10 +15768,10 @@ const rolesTranslations = { 'zh-Hans': {
             enabledTitle: '可用',
             enabledDescription: '在角色栏中和向可委派的角色提供。',
             advancedTitle: '高级',
-            launchProfileTitle: '启动配置',
+            launchProfileTitle: '预设',
             launchProfileDescription: '环境、权限、机器',
             launchProfileNone: '无',
-            profileUnavailable: '配置不可用',
+            profileUnavailable: '预设不可用',
             previewTitle: '智能体读到的内容',
             previewDescription: '每轮发送的内容块，原样呈现。',
             deleteRole: '删除角色',
@@ -15847,11 +15847,11 @@ const rolesTranslations = { 'zh-Hans': {
         },
         profiles: {
             sharedWithYouTitle: '与你共享',
-            sharedWithYouDescription: '他人和团队与你共享的配置。机密值仍由其所有者保管。',
+            sharedWithYouDescription: '他人和团队与你共享的预设。机密值仍由其所有者保管。',
             share: '共享…',
-            shareFailedTitle: '无法共享此配置档',
-            shareNeedsSavedSecrets: '机密值永不传输。请将此配置档中的每个值移到已保存的机密并关联，然后再次共享。',
-            shareAwaitingApproval: '此配置档的发布正在等待批准。批准后，请再次选择“共享…”。',
+            shareFailedTitle: '无法共享此预设',
+            shareNeedsSavedSecrets: '机密值永不传输。请将此预设中的每个值移到已保存的机密并关联，然后再次共享。',
+            shareAwaitingApproval: '此预设的发布正在等待批准。批准后，请再次选择“共享…”。',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "zh-Hans">;
 
@@ -16200,7 +16200,7 @@ const zhHans: SecretsSettingsCopy = {
     usedByEmptyDetail: "在 Happier 需要密钥的地方都可以选择它。",
     pickTitle: "选择一个密钥",
     pickDescription: "在旁边列表的“机密”中打开一个，查看它的值、使用它的内容以及谁可以使用它。",
-    usedByKindProfile: "启动配置",
+    usedByKindProfile: "预设",
     usedByKindVoice: "语音",
     usedByKindMcp: "MCP 服务器",
     usedByKindAgent: "智能体",
@@ -16377,7 +16377,7 @@ const zhHans: typeof en = {
             reviewDescription: '检查目前为止的更改',
             planDescription: '规划接下来的步骤',
             delegateDescription: '交出任务并取回完成结果',
-            advancedDescription: '选择代理、权限和配置文件',
+            advancedDescription: '选择代理、权限和预设',
         },
         empty: {
             title: '为此会话添加更多代理',
@@ -18276,10 +18276,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { 'zh-Hans': translated({
         settingsProfilesPage: {
             pageDescription: '新会话可以使用的启动设置：智能体、模型、环境变量以及运行位置。',
-            useProfilesSection: '配置文件选择',
-            useProfilesSectionDescription: '开始会话时选择一个配置文件，或让每个会话都使用机器的环境。',
-            useProfiles: '使用配置文件',
-            useProfilesOffDescription: '已关闭。新会话使用机器的环境。',
             favoritesDescription: '选择配置文件时最先显示。',
             customDescription: '你创建的配置文件。编辑内置配置文件时，会在这里保存你自己的副本。',
             builtInDescription: '为每个智能体准备的现成配置文件。',
@@ -18369,7 +18365,7 @@ const providerFirstSessionValidationTranslations = { zhHans: '此提供商不支
 
 const providerMigrationTranslations = { zhHans: { reviewTitle: '检查供应商迁移', reviewFooter: '应用更改前，请检查端点、API 格式、凭据和模型。', legacyProfileDescription: '确认前，此配置文件会继续使用旧路由。', credentialTitle: '凭据', credentialFooter: '仅移动已保存密钥的引用；密钥值不会显示或复制。', noCredential: '无 API 密钥', credentialMoveDescription: '将此凭据移到新连接', noCredentialDescription: '创建无凭据连接', actionsTitle: '迁移', preview: '检查更改', previewDescription: '验证配置而不更改设置', confirm: '创建供应商连接', confirmDescription: '以原子方式应用更改并保留启动偏好', reviewAction: '检查供应商迁移', reviewActionDescription: '将旧端点和模型移到供应商连接', retainedTitle: '已保留旧配置', retainedDescription: '在能够无损迁移之前，此配置会保持可用。' } } as const;
 
-const providerMigrationPreviewTranslations = { zhHans: { willMoveTitle: '将移至供应商', willMoveFooter: '只会移动这些路由和凭据名称。密钥值绝不会显示。', willKeepTitle: '将保留在启动配置文件中', willKeepFooter: '这些仅用于启动的设置会在迁移后保留在配置文件中。', permissionDefaults: '默认权限', persistenceDefaults: '默认会话存储' } } as const;
+const providerMigrationPreviewTranslations = { zhHans: { willMoveTitle: '将移至供应商', willMoveFooter: '只会移动这些路由和凭据名称。密钥值绝不会显示。', willKeepTitle: '将保留在预设中', willKeepFooter: '这些仅用于启动的设置会在迁移后保留在配置文件中。', permissionDefaults: '默认权限', persistenceDefaults: '默认会话存储' } } as const;
 
 const providerMigrationConflictTranslations = { zhHans: { conflictReviewTitle: '解决供应商迁移冲突', conflictReviewFooter: '选择保留现有连接，或将此配置文件保存为单独的连接。不会显示任何密钥值。', conflictCredential: '保存的凭据不同', conflictModels: '模型设置不同', conflictEditedConnection: '现有连接已被修改', keepExisting: '保留现有连接', keepExistingDescription: '保留其当前凭据和模型，并在不替换它们的情况下完成迁移。', modelOutcomeTitle: '选择要保留的模型', modelOutcomeFooter: '完成迁移前请确认具体模型。做出选择前不会更改任何内容。', useExistingModel: '使用连接当前的模型', useExistingModelDescription: '保留此供应商连接已选择的模型。', preserveLegacyModel: '使用配置文件的模型', preserveLegacyModelDescription: '将此配置文件的具体模型选择移到现有连接。', discardLegacyModel: '移除配置文件的模型选择', discardLegacyModelDescription: '完成迁移，但不保留此配置文件的模型选择或收藏意图。', createNamed: '创建单独连接', createNamedDescription: '在新的命名连接中保留此配置文件的供应商设置。', separateConnectionName: '连接名称', conflictReviewAction: '解决供应商冲突', conflictReviewActionDescription: '选择如何保留冲突的凭据或模型' } } as const;
 
@@ -18606,7 +18602,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: '宽屏',
                 stepsSection: '每个步骤如何展示选项',
                 steps: {
-                    profiles: '配置文件',
+                    profiles: '预设',
                     backends: '代理',
                     models: '模型',
                     machines: '机器',
@@ -18852,7 +18848,7 @@ const shareSheetTranslations = { 'zh-Hans': {
                 personalRuns: '运行和触发器归启动它们的人所有。',
                 teamRuns: '团队能看到每次运行。',
                 roleLive: '你的更改会同步给所有共享对象。',
-                profileSecrets: '配置引用已保存的机密；机密值不会传输。',
+                profileSecrets: '预设引用已保存的机密；机密值不会传输。',
                 dashboardAccess: '要打开此项目的仪表板，需要拥有该项目的访问权限。你添加的人会以自己的身份打开它。组件、定义、连接、机器和仓库各自需要独立访问权限。',
             },
             privateChoices: {
@@ -18863,9 +18859,9 @@ const shareSheetTranslations = { 'zh-Hans': {
                 authoredInput: ({ widget }) => `编辑 ${widget}，在共享前移除私人输入。`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `也与 ${audience} 共享此配置文件的工作流吗？`,
+                title: ({ audience }) => `也与 ${audience} 共享此预设的工作流吗？`,
                 shared: '已共享',
-                loadFailed: '无法加载使用此配置文件的工作流。',
+                loadFailed: '无法加载使用此预设的工作流。',
                 notNow: '暂不',
             },
             usedByCrew: {
@@ -24725,7 +24721,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             detachedExecutionUnavailable: "所选智能体无法在后台运行此工作流步骤。",
             materializationUnavailable: "Happier 无法为此工作流做好启动准备。",
             connectedAccountPreparationBlocked: "Happier 无法为此次运行准备已连接账户。",
-            profileUnavailable: "此工作流所选的启动配置不可用。",
+            profileUnavailable: "此工作流所选的预设不可用。",
             engineUnavailable: "为此角色选择的智能体不可用。",
         },
         commandFailed: '命令执行失败。',
@@ -24778,7 +24774,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             workspace_unavailable: "此对话没有可用的工作文件夹。",
             agentTarget: "所选智能体与此对话不匹配。",
             modelSelection: "所选模型与此对话不匹配。",
-            profileId: "所选配置方案与此对话不匹配。",
+            profileId: "所选预设与此对话不匹配。",
             permissionMode: "所选权限与此对话不匹配。",
             acpSessionModeId: "所选智能体模式与此对话不匹配。",
             sessionConfigOptionOverrides: "所选智能体配置与此对话不匹配。",

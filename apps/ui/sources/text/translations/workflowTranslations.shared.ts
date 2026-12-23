@@ -44,7 +44,7 @@ const preExecutionProblemCopy = {
     detachedExecutionUnavailable: 'The selected agent cannot run this workflow step in the background.',
     materializationUnavailable: 'Happier couldn’t prepare this workflow to start.',
     connectedAccountPreparationBlocked: "Happier couldn’t prepare the Connected Account for this Run.",
-    profileUnavailable: 'The launch profile selected by this workflow is unavailable.',
+    profileUnavailable: 'The preset selected by this workflow is unavailable.',
     engineUnavailable: 'The agent selected for this role is unavailable.',
 };
 
@@ -1329,7 +1329,7 @@ export const en = {
             workspace_unavailable: "This conversation has no available working folder.",
             agentTarget: "The requested Agent does not match this conversation.",
             modelSelection: "The requested model does not match this conversation.",
-            profileId: "The requested profile does not match this conversation.",
+            profileId: "The requested preset does not match this conversation.",
             permissionMode: "The requested permissions does not match this conversation.",
             acpSessionModeId: "The requested Agent mode does not match this conversation.",
             sessionConfigOptionOverrides: "The requested Agent configuration does not match this conversation.",

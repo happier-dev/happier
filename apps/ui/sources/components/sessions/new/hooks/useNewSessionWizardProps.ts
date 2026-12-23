@@ -47,7 +47,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     shouldBottomAnchor: boolean;
 
     // Profiles section
-    useProfiles: boolean;
     startAsLabel?: NewSessionWizardProfilesProps['startAsLabel'];
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
@@ -292,7 +291,6 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     const wizardProfilesProps = React.useMemo((): NewSessionWizardProfilesProps => {
         return {
-            useProfiles: params.useProfiles,
             startAsLabel: params.startAsLabel,
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
@@ -342,7 +340,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.useOwnAccountForThisStart,
         params.openStartAs,
         params.closeStartAs,
-        params.useProfiles,
         getSecretOverrideReady,
         getSecretSatisfactionForProfile,
         getSecretMachineEnvOverride,

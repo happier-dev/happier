@@ -1619,7 +1619,7 @@ describe('executeSpawnSessionRequest', () => {
       },
     });
     expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      errorMessage: expect.stringContaining("Launch profile 'deepseek' was migrated") });
+      errorMessage: expect.stringContaining("Preset 'deepseek' was migrated") });
     expect(resolveSpawnChildEnvironment).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
     expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).not.toHaveBeenCalled();

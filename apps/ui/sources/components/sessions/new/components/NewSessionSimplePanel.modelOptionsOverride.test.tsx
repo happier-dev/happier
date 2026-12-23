@@ -117,7 +117,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     }))).tree;
 
@@ -172,7 +171,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: true,
                         selectedProfileId: 'profile-1',
                         profilePopover: {
                             renderContent: () => null,
@@ -232,7 +230,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         resumeSessionId: 'resume-1',
                         resumePopover: { renderContent: () => null },
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     } as any))).tree;
 
@@ -285,7 +282,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                             renderContent: () => null,
                         },
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     } as any))).tree;
 
@@ -345,7 +341,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     } as any))).tree;
 
@@ -422,7 +417,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     } as any))).tree;
 
@@ -501,7 +495,6 @@ describe('NewSessionSimplePanel (modelOptionsOverride)', () => {
                         showResumePicker: false,
                         resumeSessionId: null,
                         isResumeSupportChecking: false,
-                        useProfiles: false,
                         selectedProfileId: null,
                     } as any))).tree;
 

@@ -175,7 +175,7 @@ let webLocks: ReturnType<typeof installWebLockManagerMock>;
 beforeEach(() => {
     deviceStorage = installLocalStorageMock();
     webLocks = installWebLockManagerMock();
-    storage.setState({ settings: { ...settingsDefaults, useProfiles: false },
+    storage.setState({ settings: { ...settingsDefaults },
         profile: { ...profileDefaults, id: 'prof_1' }, machines: {},
         machineListByServerId: {}, machineListStatusByServerId: {} });
 });

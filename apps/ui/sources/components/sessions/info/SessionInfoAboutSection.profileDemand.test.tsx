@@ -36,7 +36,6 @@ it('reads Profiles only when About displays an addressed profile, and resumes on
     await restoreConnectionToActiveServer({ token: home.token });
     const scope = { serverId: home.id, accountId: 'owner' };
     await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual(scope));
-    storage.getState().applySettingsLocal({ useProfiles: false });
     const session = createSessionFixture({ id: 'info-profile-demand', serverId: home.id });
     const tree = (profileId?: string | null) => <SessionInfoAboutSection
         session={session} metadata={{ ...session.metadata!, profileId }} serverId={home.id}
@@ -48,8 +47,6 @@ it('reads Profiles only when About displays an addressed profile, and resumes on
     const screen = await renderScreen(tree('my-profile'));
     expect(reads()).toBe(0);
     await screen.update(tree());
-    await act(async () => storage.getState().applySettingsLocal({ useProfiles: true }));
-    expect(reads()).toBe(0);
     await screen.update(tree(null));
     await screen.update(tree(''));
     expect(reads()).toBe(0);

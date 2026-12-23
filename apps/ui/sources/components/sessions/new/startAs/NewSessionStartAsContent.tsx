@@ -26,6 +26,7 @@ type Props = Readonly<{
   profilesListProps: ProfilesListProps;
   serverId?: string | null;
   machineName?: string | null;
+  folderLabel?: string | null;
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
   roleSelection?: Readonly<{ value: string | null; onChange: (roleId: string) => void }>;
   crewSelection?: NewSessionCrewSelection;
@@ -94,9 +95,10 @@ export function NewSessionStartAsContent(props: Props) {
       : [selected];
   });
 
-  const composerFacts = React.useMemo((): StartAsFact[] => props.machineName
-    ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }]
-    : [], [props.machineName]);
+  const composerFacts = React.useMemo((): StartAsFact[] => [
+    ...(props.machineName ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }] : []),
+    ...(props.folderLabel ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), value: props.folderLabel }] : []),
+  ], [props.folderLabel, props.machineName]);
 
   const onChoose = (row: StartAsRow) => {
     if (row.kind === 'role') roleSelection?.onChange(row.id);

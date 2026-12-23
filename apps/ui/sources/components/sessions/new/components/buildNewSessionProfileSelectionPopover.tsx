@@ -12,10 +12,10 @@ import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibil
 import type { NewSessionWizardProfilesProps } from './NewSessionWizard';
 
 type Params = Readonly<{
-    useProfiles: boolean;
     profilesProps: NewSessionWizardProfilesProps;
     serverId?: string | null;
     machineName?: string | null;
+    folderLabel?: string | null;
     popoverBoundaryRef: React.RefObject<any> | null;
 }>;
 
@@ -56,39 +56,40 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
 
     const roleSelection = params.profilesProps.roleSelection;
     const crewSelection = params.profilesProps.crewSelection;
-    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = params.useProfiles || roleSelection
-        ? {
-            scrollEnabled: false,
-            ...(crewSelection?.value ? { selectionIcon: crewSelection.selectedCrew?.icon
-                ? resolvePluginUiIconName(crewSelection.selectedCrew.icon) : 'users' as const }
-                // The chip itself says the Project's default can't start, before Send refuses it.
-                : crewSelection?.project?.unlistedPreset?.unavailable
-                    && params.profilesProps.selectedProfileId === crewSelection.project.presetId
-                    ? { selectionIcon: 'warning-circle' as const, selectionUnavailable: true,
-                        selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` }
-                    : { selectionIcon: roleSelection?.value ? START_AS_ICONS.role
-                        : !params.profilesProps.selectedProfileId || params.profilesProps.selectedProfileId === DEFAULT_SESSION_PRESET_ID
-                            ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset }),
-            ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
-            onRequestOpen: params.profilesProps.openStartAs,
-            onRequestClose: params.profilesProps.closeStartAs,
-            maxHeightCap: 560,
-            maxWidthCap: 780,
-            renderContent: ({ maxHeight, presentation, requestClose }) => (
-                <NewSessionStartAsContent
-                    maxHeight={maxHeight}
-                    presentation={presentation}
-                    requestClose={requestClose}
-                    profilesListProps={sharedProfilesListProps}
-                    crewSelection={crewSelection}
-                    roleSelection={roleSelection}
-                    useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
-                    serverId={params.serverId}
-                    machineName={params.machineName}
-                />
-            ),
-        }
-        : undefined;
+    const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = {
+        scrollEnabled: false,
+        ...(crewSelection?.value ? { selectionIcon: crewSelection.selectedCrew?.icon
+            ? resolvePluginUiIconName(crewSelection.selectedCrew.icon) : 'users' as const }
+            // The chip itself says the Project's default can't start, before Send refuses it.
+            : crewSelection?.project?.unlistedPreset?.unavailable
+                && params.profilesProps.selectedProfileId === crewSelection.project.presetId
+                ? { selectionIcon: 'warning-circle' as const, selectionUnavailable: true,
+                    selectionAccessibilityLabel: `${t('newSession.wizardSection.startAs')}: ${t('newSession.wizardSection.profile')}, ${crewSelection.project.unlistedPreset.label}` }
+                : { selectionIcon: roleSelection?.value ? START_AS_ICONS.role
+                    : !params.profilesProps.selectedProfileId || params.profilesProps.selectedProfileId === DEFAULT_SESSION_PRESET_ID
+                        ? START_AS_ICONS.defaultPreset : START_AS_ICONS.preset }),
+        ...(roleSelection ? { header: { title: t('newSession.wizardSection.startAs'), placement: 'label' as const } } : {}),
+        onRequestOpen: params.profilesProps.openStartAs,
+        onRequestClose: params.profilesProps.closeStartAs,
+        // Who is in a Crew is a pushed step of the list, which a phone needs a sheet for.
+        phonePresentation: 'sheet',
+        maxHeightCap: 560,
+        maxWidthCap: 780,
+        renderContent: ({ maxHeight, presentation, requestClose }) => (
+            <NewSessionStartAsContent
+                maxHeight={maxHeight}
+                presentation={presentation}
+                requestClose={requestClose}
+                profilesListProps={sharedProfilesListProps}
+                crewSelection={crewSelection}
+                roleSelection={roleSelection}
+                useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
+                serverId={params.serverId}
+                machineName={params.machineName}
+                folderLabel={params.folderLabel}
+            />
+        ),
+    };
 
     return {
         sharedProfilesListProps,

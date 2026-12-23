@@ -136,7 +136,6 @@ describe('NewSessionWizard submit deferral', () => {
                         newSessionBottomPadding: 0,
                     }}
                     profiles={{
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},

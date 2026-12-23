@@ -76,7 +76,7 @@ export const actionFieldLabelsDe = {
     "Intent": "Absicht",
     "Io mode": "E/A-Modus",
     "Isolation override": "Isolation überschreiben",
-    "Launch profile id": "Startprofil-ID",
+    "Launch profile id": "Voreinstellungs-ID",
     "Machine id": "Rechner-ID",
     "Machine software setup": "Softwareeinrichtung des Rechners",
     "Managed creation": "Verwaltete Erstellung",

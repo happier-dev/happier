@@ -944,11 +944,7 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
 function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason: SessionAuthoringFieldUnavailableReason): string {
     if (reason === 'loading') return t('common.loading');
     if (reason === 'profile_catalog_unavailable') return t('common.unavailable');
-    if (field === 'profileId') {
-        return reason === 'feature_disabled'
-            ? t('newSession.profileUnavailableTurnedOff')
-            : t('newSession.profileUnavailableNoneYet');
-    }
+    if (field === 'profileId') return t('newSession.profileUnavailableNoneYet');
     return t('common.unavailable');
 }
 

@@ -102,7 +102,7 @@ function panelProps(): NewSessionSimplePanelProps {
             agentType: 'codex', handleAgentClick: undefined, permissionMode: 'default',
             handlePermissionModeChange: undefined, modelMode: 'default', setModelMode: undefined,
             modelOptions: [], connectionStatus: undefined, machineName: undefined, selectedPath: '/repo',
-            useProfiles: false, selectedProfileId: null,
+            selectedProfileId: null,
             showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
         } satisfies NewSessionSimplePanelProps;
 }

@@ -57,7 +57,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const claude = createEntry({ backendId: 'claude', kind: 'builtInAgent', title: 'Claude' });
         const codex = createEntry({ backendId: 'codex', kind: 'builtInAgent', title: 'Codex' });
         const options = (machineAllowedAgentIds: readonly string[]) => buildNewSessionAgentPickerOptions({
-            useProfiles: false, selectedProfileId: null, profileMap: new Map(),
+            selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: [claude, codex], machineAllowedAgentIds,
             getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
             getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
@@ -80,7 +80,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const agent = projectMachineAgent({ agentId: 'codex', title: 'Codex', facts, checking: false, stale: false, connectedServices: [], job: null });
         const installMachineAgent = vi.fn();
         const result = buildNewSessionAgentPickerOptions({
-            useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+            projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: [entry, createEntry({ backendId: 'claude', kind: 'builtInAgent', title: 'Claude' })],
             getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => false,
             getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
@@ -105,7 +105,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
         });
         const selection = { machineAgentsById: {}, machineAgentsStatus: 'offline' as const };
         const result = buildNewSessionAgentPickerOptions({
-            useProfiles: false, projectionCurrent: false, selectedProfileId: null, profileMap: new Map(),
+            projectionCurrent: false, selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: entries, getCompatibleProfileBackendEntries: () => [],
             isBackendEntrySelectable: entry => isBackendEntrySelectableForNewSession({ ...selection, entry }),
             getBackendEntryUnavailabilityReason: entry => resolveBackendEntryUnavailabilityReasonForNewSession({ ...selection, entry }),
@@ -159,7 +159,6 @@ describe('buildNewSessionAgentPickerOptions', () => {
         });
 
         const result = buildNewSessionAgentPickerOptions({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -187,7 +186,6 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const claude = entry('claude');
         const codex = entry('codex');
         const result = buildNewSessionAgentPickerOptions({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),
@@ -231,7 +229,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
                 : [[codex, project('codex', true, false)]]);
             const selectable = (candidate: ResolvedBackendCatalogEntry) => settled && candidate !== gemini;
             return buildNewSessionAgentPickerOptions({
-                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [claude, codex, gemini, opencode],
                 getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: selectable,
                 getBackendEntryUnavailabilityReason: (candidate) => selectable(candidate) ? null : `agent-not-ready:${candidate.agentId as 'claude'}`,
@@ -279,7 +277,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
                 : [[claude, checked('claude', true)], [codex, unasked('codex', true)], [gemini, unasked('gemini')], [opencode, unasked('opencode')]]);
             const selectable = (candidate: ResolvedBackendCatalogEntry) => candidate === claude || (settled && candidate !== gemini);
             return buildNewSessionAgentPickerOptions({
-                useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+                projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
                 resolvedBackendEntries: [claude, codex, gemini, opencode],
                 getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: selectable,
                 getBackendEntryUnavailabilityReason: (candidate) => selectable(candidate) ? null : `agent-not-ready:${candidate.agentId as 'claude'}`,
@@ -312,7 +310,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
             signIn: { status: 'unknown', loginSupport: 'login_terminal' }, platform: { supported: true },
             install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] });
         const build = (status: 'loading' | 'ready') => buildNewSessionAgentPickerOptions({
-            useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
+            projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
             resolvedBackendEntries: [claude, kilo],
             getCompatibleProfileBackendEntries: () => [], isBackendEntrySelectable: () => true,
             getBackendEntryPlacementAvailability: (candidate) => candidate === kilo
@@ -343,7 +341,6 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const codex = entry('codex');
         const refreshAgents = vi.fn();
         const build = (machineAgentsStatus: 'offline' | 'ready' | 'loading' | 'idle' | 'error') => buildNewSessionAgentPickerOptions({
-            useProfiles: false,
             projectionCurrent: true,
             selectedProfileId: null,
             profileMap: new Map(),

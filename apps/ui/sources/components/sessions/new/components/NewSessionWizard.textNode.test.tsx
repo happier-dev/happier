@@ -180,7 +180,6 @@ describe('NewSessionWizard', () => {
                 newSessionBottomPadding: 0,
             }}
             profiles={{
-                useProfiles: false,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},
@@ -490,7 +489,6 @@ describe('NewSessionWizard', () => {
                     newSessionBottomPadding: 0,
                 }}
                 profiles={{
-                    useProfiles: false,
                     profiles: [],
                     favoriteProfileIds: [],
                     setFavoriteProfileIds: () => {},
@@ -597,7 +595,6 @@ describe('NewSessionWizard', () => {
                 newSessionBottomPadding: 0,
             } as any}
             profiles={{
-                useProfiles: true,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},
@@ -702,7 +699,6 @@ describe('NewSessionWizard', () => {
                     newSessionBottomPadding: 0,
                 }}
                 profiles={{
-                    useProfiles: false,
                     profiles: [],
                     favoriteProfileIds: [],
                     setFavoriteProfileIds: () => {},
@@ -814,7 +810,6 @@ describe('NewSessionWizard', () => {
                                 newSessionBottomPadding: 8,
                             }}
                             profiles={{
-                                useProfiles: false,
                                 profiles: [],
                                 favoriteProfileIds: [],
                                 setFavoriteProfileIds: () => {},
@@ -929,7 +924,6 @@ describe('NewSessionWizard', () => {
                             newSessionBottomPadding: 0,
                         }}
                         profiles={{
-                            useProfiles: false,
                             profiles: [],
                             favoriteProfileIds: [],
                             setFavoriteProfileIds: () => {},
@@ -1059,7 +1053,6 @@ describe('NewSessionWizard', () => {
                         newSessionBottomPadding: 0,
                     }}
                     profiles={{
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -1186,7 +1179,6 @@ describe('NewSessionWizard', () => {
                         newSessionBottomPadding: 0,
                     }}
                     profiles={{
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -1355,7 +1347,6 @@ describe('NewSessionWizard', () => {
                 newSessionBottomPadding: 0,
             }}
             profiles={{
-                useProfiles: false,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},
@@ -1511,7 +1502,6 @@ describe('NewSessionWizard', () => {
                 newSessionBottomPadding: 0,
             }}
             profiles={{
-                useProfiles: false,
                 profiles: [],
                 favoriteProfileIds: [],
                 setFavoriteProfileIds: () => {},
@@ -1604,7 +1594,6 @@ describe('NewSessionWizard', () => {
                         newSessionBottomPadding: 0,
                     }}
                     profiles={{
-                        useProfiles: false,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},
@@ -1737,7 +1726,6 @@ describe('NewSessionWizard', () => {
                         newSessionBottomPadding: 0,
                     }}
                     profiles={{
-                        useProfiles: true,
                         profiles: [],
                         favoriteProfileIds: [],
                         setFavoriteProfileIds: () => {},

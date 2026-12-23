@@ -31,7 +31,7 @@ function profileSchema(stored: boolean) {
     const schema = version === undefined ? AIBackendProfileSchema : StoredLaunchProfileV2Schema;
     const parsed = (stored ? createStoredReadSchema(schema) : schema).safeParse(raw);
     if (!parsed.success || (!stored && !retainsAllKeys(raw, parsed.data))) {
-      ctx.issues.push({ code: 'custom', message: 'Invalid or unknown launch profile fields', input: ctx.value });
+      ctx.issues.push({ code: 'custom', message: 'Invalid or unknown preset fields', input: ctx.value });
       return z.NEVER;
     }
     return parsed.data;
@@ -50,7 +50,7 @@ export const LaunchProfileArtifactV1Schema = lazyZodSchema(() => z.strictObject(
   }))), {}),
 }).check(z.superRefine((content, ctx) => {
   const variables = 'v' in content.profile ? content.profile.extraEnvironmentVariables : content.profile.environmentVariables;
-  if (variables.length > 0) ctx.addIssue({ code: 'custom', path: ['profile'], message: 'Shared launch profiles carry requirements, never environment values' });
+  if (variables.length > 0) ctx.addIssue({ code: 'custom', path: ['profile'], message: 'Shared presets carry requirements, never environment values' });
 })));
 export type LaunchProfileArtifactV1 = z.infer<typeof LaunchProfileArtifactV1Schema>;
 

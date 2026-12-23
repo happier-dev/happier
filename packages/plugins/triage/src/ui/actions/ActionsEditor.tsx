@@ -233,11 +233,11 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
         label: profiles.coverage === 'complete'
           ? translate(
             'plugins.triage.surface.actions.field.profileMissing',
-            'Profile no longer in your account',
+            'Preset no longer in your account',
           )
           : translate(
             'plugins.triage.surface.actions.field.profileUnchecked',
-            'Keeping the profile you configured',
+            'Keeping the preset you configured',
           ),
       }]
       : [];
@@ -537,10 +537,10 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               * member was left unwritable through every surface. The field is the
               * fallback, never the primary way in.
               */}
-            <FieldRow title={translate('plugins.triage.surface.actions.field.profileId', 'Launch profile')}>
+            <FieldRow title={translate('plugins.triage.surface.actions.field.profileId', 'Preset')}>
               <Select
                 presentation="field"
-                label={translate('plugins.triage.surface.actions.field.profileId', 'Launch profile')}
+                label={translate('plugins.triage.surface.actions.field.profileId', 'Preset')}
                 options={profileOptions}
                 value={draft.profileId ?? ''}
                 onChange={(value) => {
@@ -550,17 +550,17 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
             </FieldRow>
             {profiles.failure === undefined ? null : (
               <ActionFailureDetails code={profiles.failure.codes[0]} requestId={profiles.failure.requestId}
-                inline={{ fallback: translate('plugins.triage.surface.actions.profileReadFailed', 'Could not read Launch Profiles.'),
+                inline={{ fallback: translate('plugins.triage.surface.actions.profileReadFailed', 'Could not read presets.'),
                   diagnostics: profiles.failure.codes.slice(1) }} />
             )}
             {profiles.coverage === 'complete' || profiles.pending ? null : (
               <FieldRow title={translate(
                 'plugins.triage.surface.actions.field.profileIdRaw',
-                'Launch profile id (your profiles could not be listed)',
+                'Preset id (your presets could not be listed)',
               )}>
                 <TextField
                   labelKey="plugins.triage.surface.actions.field.profileIdRaw"
-                  label="Launch profile id (your profiles could not be listed)"
+                  label="Preset id (your presets could not be listed)"
                   value={draft.profileId ?? ''}
                   onChange={(profileId) => {
                     setDraft(withTriageProfileIdV1(draft, profileId));

@@ -288,7 +288,7 @@ export const shareSheetTranslationsEnglish = { en: {
                 personalRuns: 'Runs and triggers stay with whoever starts them.',
                 teamRuns: 'The team sees every run.',
                 roleLive: 'Changes you make reach everyone it’s shared with.',
-                profileSecrets: 'Profiles refer to Saved Secrets; their values never travel.',
+                profileSecrets: 'Presets refer to Saved Secrets; their values never travel.',
                 dashboardAccess: 'People need access to this Project to open its Dashboard. People you add open it as themselves. Widgets, definitions, connections, machines and repositories each need their own access.',
             },
             privateChoices: {
@@ -299,9 +299,9 @@ export const shareSheetTranslationsEnglish = { en: {
                 authoredInput: ({ widget }) => `Edit ${widget} to remove its private inputs before sharing.`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `Also share this profile’s Workflows with ${audience}?`,
+                title: ({ audience }) => `Also share this preset’s Workflows with ${audience}?`,
                 shared: 'Shared',
-                loadFailed: 'Couldn’t load the Workflows that use this profile.',
+                loadFailed: 'Couldn’t load the Workflows that use this preset.',
                 notNow: 'Not now',
             },
             usedByCrew: {

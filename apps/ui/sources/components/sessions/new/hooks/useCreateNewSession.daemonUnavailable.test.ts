@@ -504,7 +504,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     allowedTargetServerIds: ['server-a'],
     setIsCreating: vi.fn(),
     setIsResumeSupportChecking: vi.fn(),
-    useProfiles: false,
     selectedProfileId: null,
     profileMap: new Map(),
     recentMachinePaths: [],
@@ -1824,7 +1823,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     let selectedMachineId = 'm1';
     let modelMode: ModelMode = 'default';
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
-      useProfiles: true, selectedProfileId, selectedMachineId, modelMode, profileMap, draftScope: scope,
+      selectedProfileId, selectedMachineId, modelMode, profileMap, draftScope: scope,
       targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
     })));
     try {
@@ -1908,7 +1907,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     };
     sessionSpawnNewActionBoundarySpy.mockClear();
     let intent = 'draft-1';
-    const params = createRetryParams(storageState.settings, { useProfiles: true, selectedProfileId: profileId, draftScope: scope,
+    const params = createRetryParams(storageState.settings, { selectedProfileId: profileId, draftScope: scope,
       targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
       // The composer fills in the person's default account; they picked none for this start.
       authoredConnectedServices: null,
@@ -2107,7 +2106,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: false, activeAt: Date.now() - 5 * 60_000, metadata: { host: 'devbox' } },
         setIsCreating,
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -2174,7 +2172,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
             : null,
           setIsCreating,
           setIsResumeSupportChecking: vi.fn(),
-          useProfiles: false,
           selectedProfileId: null,
           profileMap: new Map(),
           recentMachinePaths: [],
@@ -2237,7 +2234,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
           setIsCreating,
           setIsResumeSupportChecking: vi.fn(),
-          useProfiles: false,
           selectedProfileId: null,
           profileMap: new Map(),
           recentMachinePaths: [],
@@ -2307,7 +2303,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating,
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -2365,7 +2360,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: false, activeAt: Date.now() - 5 * 60_000, metadata: { host: 'devbox' } },
         setIsCreating,
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -2435,7 +2429,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -2725,7 +2718,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3284,7 +3276,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3352,7 +3343,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3549,7 +3539,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3632,7 +3621,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3713,7 +3701,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm-remount-prompt', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3791,7 +3778,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           selectedMachine: { id: 'm-mounted-prompt', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
           setIsCreating: vi.fn(),
           setIsResumeSupportChecking: vi.fn(),
-          useProfiles: false,
           selectedProfileId: null,
           profileMap: new Map(),
           recentMachinePaths: [],
@@ -3871,7 +3857,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: false, activeAt: Date.now() - 5 * 60_000, metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -3960,7 +3945,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -4038,7 +4022,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
           setIsCreating,
           setIsResumeSupportChecking: vi.fn(),
-          useProfiles: false,
           selectedProfileId: null,
           profileMap: new Map(),
           recentMachinePaths: [],
@@ -4117,7 +4100,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           },
           setIsCreating: vi.fn(),
           setIsResumeSupportChecking: vi.fn(),
-          useProfiles: false,
           selectedProfileId: null,
           profileMap: new Map(),
           recentMachinePaths: [],
@@ -4194,78 +4176,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('treats profile-mode changes as launch scope changes', async () => {
-    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
-
-    harness.storageState.applySessions([createSessionFixture({ id: 'session-created', serverId: 'server-a', encryptionMode: 'plain' })]);
-    sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce(spawnSuccess('session-created'));
-    let resolveAfterCreated: () => void = () => {
-      throw new Error('expected afterCreated to be waiting');
-    };
-    const afterCreated = vi.fn(async () => new Promise<void>((resolve) => {
-      resolveAfterCreated = resolve;
-    }));
-
-    const settings = { experiments: false } as unknown as Settings;
-    const machineEnvPresence: UseMachineEnvPresenceResult = {
-      isPreviewEnvSupported: false,
-      isLoading: false,
-      meta: {},
-      refreshedAt: null,
-      refresh: () => {},
-    };
-    const router = { push: vi.fn(), replace: vi.fn() };
-
-    const hook = await renderHook(
-      ({ useProfiles }: { useProfiles: boolean }) =>
-        useCreateNewSession({
-        launchIntentSignature: 'test-launch-intent',
-          router,
-          selectedMachineId: 'm1',
-          selectedPath: '/tmp',
-          selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
-          setIsCreating: vi.fn(),
-          setIsResumeSupportChecking: vi.fn(),
-          useProfiles,
-          selectedProfileId: null,
-          profileMap: new Map(),
-          recentMachinePaths: [],
-          agentType: 'codex' as any,
-          permissionMode: 'default' as PermissionMode,
-          modelMode: 'default' as ModelMode,
-          promptStore: createNewSessionPromptStore(''),
-          resumeSessionId: '',
-          agentNewSessionOptions: null,
-          machineEnvPresence,
-          secrets: [],
-          secretBindingsByProfileId: {},
-          selectedSecretIdByProfileIdByEnvVarName: {},
-          resolveSavedSecretReference,
-          sessionOnlySecretValueByProfileIdByEnvVarName: {},
-          selectedMachineCapabilities: {},
-          targetServerId: undefined,
-          allowedTargetServerIds: undefined,
-        }),
-      { initialProps: { useProfiles: false } },
-    );
-
-    let createPromise: Promise<void> | void | null = null;
-    await act(async () => {
-      createPromise = hook.getCurrent().handleCreateSession({ initialMessage: 'skip', afterCreated });
-      await flushHookEffects({ cycles: 1, turns: 1 });
-    });
-    await vi.waitFor(() => expect(afterCreated).toHaveBeenCalledTimes(1));
-    await hook.rerender({ useProfiles: true });
-
-    resolveAfterCreated();
-    await createPromise;
-    await flushHookEffects({ runOnlyPendingTimers: true });
-
-    expect(router.replace).not.toHaveBeenCalled();
-
-    await hook.unmount();
-  });
-
   it('retries post-create follow-up failures against the created session without respawning', async () => {
     const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
 
@@ -4300,7 +4210,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],
@@ -4392,7 +4301,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         selectedMachine: { id: 'm1', active: false, activeAt: Date.now() - 5 * 60_000, metadata: { host: 'devbox' } },
         setIsCreating: vi.fn(),
         setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false,
         selectedProfileId: null,
         profileMap: new Map(),
         recentMachinePaths: [],

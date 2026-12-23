@@ -212,7 +212,6 @@ function createFloatingPanelProps(
         showResumePicker: false,
         resumeSessionId: null,
         isResumeSupportChecking: false,
-        useProfiles: false,
         selectedProfileId: null,
         ...overrides,
     } as unknown as React.ComponentProps<typeof import('./NewSessionSimplePanel').NewSessionSimplePanel>;
@@ -468,7 +467,6 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
                     showResumePicker={false}
                     resumeSessionId={null}
                     isResumeSupportChecking={false}
-                    useProfiles={false}
                     selectedProfileId={null}
                 />,
             );
@@ -527,7 +525,6 @@ describe('NewSessionSimplePanel keyboard scaffold integration', () => {
                     showResumePicker={false}
                     resumeSessionId={null}
                     isResumeSupportChecking={false}
-                    useProfiles={false}
                     selectedProfileId={null}
                 />,
             );

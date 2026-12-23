@@ -38,7 +38,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     secrets: readonly SavedSecret[];
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
-    useProfiles: boolean;
     setSelectedProfileId: (id: string | null) => void;
     router: { push: (options: any) => void };
     navigation: NavigationParamController;
@@ -165,7 +164,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         navigation: params.navigation,
         routeBackendParams: params.routeBackendParams,
         routeContextParams: params.routeContextParams,
-        useProfiles: params.useProfiles,
         selectedProfileId: params.selectedProfileId,
         selectedProfile: params.selectedProfile,
         setSelectedProfileId: params.setSelectedProfileId,

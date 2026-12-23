@@ -121,7 +121,7 @@ export const english = {
         app_shell: 'Workspace',
         roles: 'Roles',
         crews: enCrews.title,
-        launch_profiles: 'Launch profiles',
+        launch_profiles: 'Session presets',
         discovery: 'Action discovery',
         computer: 'Computer control',
         artifact_access: 'Artifact sharing',

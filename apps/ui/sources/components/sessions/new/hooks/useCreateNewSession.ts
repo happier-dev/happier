@@ -331,7 +331,6 @@ type LaunchErrorScopeParams = Readonly<{
     agentType: string;
     backendTarget?: PersistedBackendTargetRefV2;
     spawnBackendTarget?: BackendTargetRefV2Input;
-    useProfiles: boolean;
     selectedProfileId: string | null;
     authoringDraft?: SessionAuthoringDraft | null;
     /** Canonical creation context already read by the mounted authoring owner. */
@@ -426,7 +425,6 @@ function buildLaunchErrorScopeKey(
         resolvedTargetServerId ?? resolveNewSessionLaunchTargetServerId(params) ?? 'no-target',
         params.agentType,
         resolveBackendTargetKeyV2(backendTarget),
-        params.useProfiles,
         normalizeLaunchScopePart(params.selectedProfileId),
         ...(kind === 'preparation' || kind === 'agent' || kind === 'connectedAccount' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'provider' ? [modelRef
@@ -438,7 +436,7 @@ function readCurrentLaunchFailure(failure: NewSessionLaunchFailure | null,
     params: LaunchErrorScopeParams & Readonly<{ profileMap: ReadonlyMap<string, AIBackendProfile> }>): NewSessionLaunchFailure | null {
     if (!failure || failure.scopeKey !== buildLaunchErrorScopeKey(params, undefined, failure.kind)) return null;
     if (failure.kind !== 'profile') return failure;
-    const profile = params.useProfiles && params.selectedProfileId
+    const profile = params.selectedProfileId
         ? params.profileMap.get(params.selectedProfileId) ?? getBuiltInProfile(params.selectedProfileId) ?? null : null;
     return failure.profile === profile || isLaunchProfileReviewCurrent(failure.profile, profile) ? failure : null;
 }
@@ -473,7 +471,6 @@ export function useCreateNewSession(params: Readonly<{
      * New-session checkout materialization is now driven exclusively by `checkoutCreationDraft`.
      */
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
-    useProfiles: boolean;
     selectedProfileId: string | null;
     profileMap: Map<string, AIBackendProfile>;
 
@@ -1558,8 +1555,7 @@ export function useCreateNewSession(params: Readonly<{
                 selectedPath: effectiveSelectedPath,
                 directoryKind: current.directoryKind,
                 selectedMachineMetadata: current.selectedMachine?.metadata,
-                useProfiles: current.useProfiles,
-                selectedProfileId: current.useProfiles ? current.selectedProfileId : null,
+                selectedProfileId: current.selectedProfileId,
             });
             const resolveCurrentLaunchScopeKey = (): string => {
                 const latest = latestParamsRef.current;
@@ -1577,8 +1573,7 @@ export function useCreateNewSession(params: Readonly<{
                     selectedPath: latestEffectiveSelectedPath,
                     directoryKind: latest.directoryKind,
                     selectedMachineMetadata: latest.selectedMachine?.metadata,
-                    useProfiles: latest.useProfiles,
-                    selectedProfileId: latest.useProfiles ? latest.selectedProfileId : null,
+                    selectedProfileId: latest.selectedProfileId,
                 });
             };
             const isLaunchScopeStillCurrent = (): boolean => (
@@ -1869,9 +1864,8 @@ export function useCreateNewSession(params: Readonly<{
                 return;
             }
 
-            const profilesActive = current.useProfiles;
             const startKind = current.authoringDraft?.authoredAgentChoice?.kind;
-            const inheritsStartDefaults = Boolean(profilesActive && current.selectedProfileId
+            const inheritsStartDefaults = Boolean(current.selectedProfileId
                 || startKind === 'role' || startKind === 'crew');
             // This history stores local Machine IDs, so its Account Settings
             // scope must be the Home where those IDs were selected.
@@ -1904,9 +1898,9 @@ export function useCreateNewSession(params: Readonly<{
                 runtimeCarrierAgentId: current.runtimeCarrierAgentId,
             });
             let secretReferenceOverlay: SecretReferenceOverlayV1 | undefined;
-            const selectedProfile = profilesActive && current.selectedProfileId
+            const selectedProfile = current.selectedProfileId
                 ? current.profileMap.get(current.selectedProfileId) ?? getBuiltInProfile(current.selectedProfileId) ?? null : null;
-            if (profilesActive && current.selectedProfileId) {
+            if (current.selectedProfileId) {
                 if (selectedProfile) {
                     if (!isProfileCompatibleWithBackendTarget(selectedProfile, selectedBackendTarget)) {
                         launchDialogs.alert(t('common.error'), t('newSession.aiBackendNotCompatibleWithSelectedProfile'));
@@ -2110,7 +2104,7 @@ export function useCreateNewSession(params: Readonly<{
                 agentTarget: poolSuppliesLaunchRoute || inheritsStartDefaults
                     ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
-                profileId: profilesActive ? (current.selectedProfileId ?? '') : null,
+                profileId: current.selectedProfileId ?? '',
                 authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
                 keepRunningAsBot: current.authoringDraft?.keepRunningAsBot,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
@@ -2929,9 +2923,7 @@ export function useCreateNewSession(params: Readonly<{
                         initialInputFailure ? resolveSessionSpawnNewInitialInputFailureMessage(initialInputFailure, message) : message,
                     );
                 }
-                if (profilesActive) {
-                    fireAndForget(applyAuthoringMemory({ lastUsedProfile: current.selectedProfileId }), { tag: 'useCreateNewSession.lastUsedProfile' });
-                }
+                fireAndForget(applyAuthoringMemory({ lastUsedProfile: current.selectedProfileId }), { tag: 'useCreateNewSession.lastUsedProfile' });
                 const spawnedBackendTargetKey = resolveBackendTargetKeyV2(selectedBackendTarget);
                 const modelPolicyAgentId = current.staticAgentId ?? current.agentType;
                 const modelsSeed = buildSessionModelsSeedRequest({

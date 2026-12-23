@@ -76,7 +76,7 @@ export const actionFieldLabelsJa = {
     "Intent": "目的",
     "Io mode": "入出力モード",
     "Isolation override": "隔離設定の上書き",
-    "Launch profile id": "起動プロファイル ID",
+    "Launch profile id": "プリセット ID",
     "Machine id": "マシン ID",
     "Machine software setup": "マシンのソフトウェア設定",
     "Managed creation": "管理対象の作成",

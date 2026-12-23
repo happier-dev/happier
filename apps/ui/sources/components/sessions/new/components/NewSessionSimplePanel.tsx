@@ -164,7 +164,6 @@ export type NewSessionSimplePanelProps = Readonly<{
     resumeSessionId: string | null;
     resumePopover?: React.ComponentProps<typeof AgentInput>['resumePopover'];
     isResumeSupportChecking: boolean;
-    useProfiles: boolean;
     selectedProfileId: string | null;
     selectedMachineId?: string | null;
     /** New's Workflow continuation consumes the same reviewed managed creation draft. */

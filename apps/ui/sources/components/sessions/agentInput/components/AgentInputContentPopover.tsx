@@ -52,6 +52,8 @@ export type AgentInputContentPopoverConfig = Readonly<{
     /** Names the field and its choice when the visible label alone doesn't. */
     selectionAccessibilityLabel?: string;
     header?: AgentInputContentPopoverHeader;
+    /** See `AgentInputContentPopover`'s `phonePresentation`. */
+    phonePresentation?: 'panel' | 'sheet';
     onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */
     onRequestClose?: () => void;

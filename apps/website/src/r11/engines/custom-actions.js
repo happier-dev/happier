@@ -103,7 +103,7 @@ const BEATS = [
   {
     label: 'Make it',
     icon: 'plan',
-    say: 'Name it, choose what it’s offered on, then pick a launch profile and a prompt from your Prompt Library.',
+    say: 'Name it, choose what it’s offered on, then pick a preset and a prompt from your Prompt Library.',
   },
   {
     label: 'It appears',
@@ -146,13 +146,13 @@ function editorPane() {
         r('Offer it on', field(offered)),
         r('It needs', field('The project I pick')),
         r('Pressing it', field('Start a session with an agent')),
-        r('Launch profile', field(PROFILE.name, { sub: PROFILE.sub })),
+        r('Preset', field(PROFILE.name, { sub: PROFILE.sub })),
         r('Prompt', field(PROMPT)),
         r('Then', field('Wait in the composer')),
       ],
     })}</div>
     <div class="cax__foot"><span class="aui-btn aui-btn--text">Cancel</span><span class="aui-btn aui-btn--primary">Save</span></div>`,
-    `New action: ${ACTION}, offered on ${offered}, needing the project you pick; pressing it starts a session with the Careful Codex launch profile and the ${PROMPT} prompt, then waits in the composer.`,
+    `New action: ${ACTION}, offered on ${offered}, needing the project you pick; pressing it starts a session with the Careful Codex preset and the ${PROMPT} prompt, then waits in the composer.`,
   )}</div>`;
 }
 

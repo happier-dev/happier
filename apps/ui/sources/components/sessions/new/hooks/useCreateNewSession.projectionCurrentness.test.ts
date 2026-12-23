@@ -378,7 +378,7 @@ async function mount(inputs: DaemonMergedProjectionInputs | null, authoringCommi
         router: { push: vi.fn(), replace: vi.fn() },
         selectedMachineId: machine.id, selectedPath: '/tmp', selectedMachine: machine,
         setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
-        useProfiles: false, selectedProfileId: null, profileMap: new Map(),
+        selectedProfileId: null, profileMap: new Map(),
         recentMachinePaths: [],
         agentType: agentId, staticAgentId: null, runtimeCarrierAgentId: agentId,
         backendTarget: agentTarget, spawnBackendTarget: spawnTarget,

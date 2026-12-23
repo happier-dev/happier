@@ -98,7 +98,7 @@ beforeEach(async () => {
     installDisconnectedServerSocketBoundary();
     await loadSyncSingletonForTests();
     storageStore.setState({
-        settings: settingsParse({ useProfiles: false }),
+        settings: settingsParse({}),
         localSettings: localSettingsParse({ devModeEnabled: false, uiFontScale: 1 }),
     });
 });

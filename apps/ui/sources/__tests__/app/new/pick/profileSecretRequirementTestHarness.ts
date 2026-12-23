@@ -56,7 +56,6 @@ export function getCapturedAddProfileHandler() {
 }
 
 export function getProfileSecretRequirementSetting<K extends keyof Settings>(key: K): Settings[K] {
-    if (key === 'useProfiles') return true as Settings[K];
     if (key === 'experiments') return false as Settings[K];
     return false as Settings[K];
 }

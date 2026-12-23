@@ -61,7 +61,6 @@ vi.mock('expo-router', async () => {
 
 function resetSettings(overrides: Record<string, unknown> = {}) {
     settingsState.values = {
-        useProfiles: true,
         profiles: [savedProfile],
         favoriteProfiles: [],
         profileEnabledById: {},
@@ -161,20 +160,11 @@ describe('Settings › Profiles collection list', () => {
         expect(screen.listProps()).toBeNull();
     });
 
-    it('lands on the no-profile choice, not a blank draft, when there is no profile to show', async () => {
+    it('lands on a built-in Preset, not a blank draft, when the person saved none', async () => {
         resetSettings({ profiles: [] });
         const screen = await renderIndex('split');
 
         const redirects = screen.findAll((node) => String(node.type) === 'Redirect');
-        expect(redirects.map((node) => node.props.href)).toEqual(['/settings/profiles/default-environment']);
-    });
-
-    it('shows only the switch that turns profiles on while they are off', async () => {
-        resetSettings({ useProfiles: false });
-        const screen = await renderIndex('split');
-
-        expect(screen.findAll((node) => String(node.type) === 'Redirect')).toHaveLength(0);
-        expect(screen.listProps()).toBeNull();
-        expect(screen.findByTestId('settings.profiles.useProfiles')).not.toBeNull();
+        expect(redirects.map((node) => node.props.href)).toEqual(['/settings/profiles/builtin%3Acode']);
     });
 });

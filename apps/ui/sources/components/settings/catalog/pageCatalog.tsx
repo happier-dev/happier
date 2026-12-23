@@ -294,7 +294,6 @@ export const SETTINGS_PAGE_CATALOG: readonly SettingsPageNode[] = [
                         titleKey: 'settings.profiles',
                         subtitleKey: 'settings.profilesSubtitle',
                         route: SETTINGS_ROUTES.profiles,
-                        gate: { requiresProfiles: true },
                         keywordsKey: 'settingsSearchKeywords.profiles',
                         icon: ({ theme }) => <Icon name="sliders-horizontal" size={16} color={theme.colors.text.secondary} />,
                     },

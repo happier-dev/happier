@@ -125,7 +125,6 @@ export interface NewSessionWizardLayoutProps {
 }
 
 export interface NewSessionWizardProfilesProps {
-    useProfiles: boolean;
     profiles: AIBackendProfile[];
     favoriteProfileIds: string[];
     setFavoriteProfileIds: (ids: string[]) => void | Promise<void>;
@@ -473,7 +472,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     const onRefreshMachines = props.machine.onRefreshMachines;
 
     const {
-        useProfiles,
         profiles,
         favoriteProfileIds,
         setFavoriteProfileIds,
@@ -602,7 +600,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     const machineDisplayName = getMachineDisplayName(selectedMachine) ?? (props.profiles.selectedMachineId || undefined);
     const { sharedProfilesListProps, profilePopover } = React.useMemo(() => {
         return buildNewSessionProfileSelectionPopover({
-            useProfiles,
             profilesProps: props.profiles,
             serverId,
             machineName: machineDisplayName,
@@ -935,44 +932,42 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                         keyboardShouldPersistTaps="handled"
                     >
                         <View style={{ maxWidth: layout.maxWidth, width: '100%', alignSelf: 'center' }}>
-                                {useProfiles && (
-                                    <View onLayout={registerWizardSectionOffset('profile')}>
-                                        <AdaptiveSelectionSection
-                                            presentation={profilePresentation}
-                                            expandedContent={(
-                                                <NewSessionProfilesBrowserContent
-                                                    profilesListProps={sharedProfilesListProps}
-                                                    machineId={selectedMachineId}
-                                                    serverId={serverId}
-                                                    machineName={machineDisplayName}
-                                                    inlinePreviewSpacingTop={16}
-                                                    renderListContent={(profilesListProps) => (
-                                                        <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />
-                                                    )}
+                                <View onLayout={registerWizardSectionOffset('profile')}>
+                                    <AdaptiveSelectionSection
+                                        presentation={profilePresentation}
+                                        expandedContent={(
+                                            <NewSessionProfilesBrowserContent
+                                                profilesListProps={sharedProfilesListProps}
+                                                machineId={selectedMachineId}
+                                                serverId={serverId}
+                                                machineName={machineDisplayName}
+                                                inlinePreviewSpacingTop={16}
+                                                renderListContent={(profilesListProps) => (
+                                                    <ProfilesList {...profilesListProps} presentation="embedded" section={profileSection} />
+                                                )}
+                                            />
+                                        )}
+                                        compactContent={(
+                                            <ItemGroup title={profileSection.title} description={profileSection.description}>
+                                                <NewSessionWizardPopoverItem
+                                                    testID="new-session-profile-dropdown-trigger"
+                                                    title={
+                                                        selectedProfileId
+                                                            ? (resolvedProfileMap.get(selectedProfileId)?.name ?? getBuiltInProfile(selectedProfileId)?.name ?? selectedProfileId)
+                                                            : t('profiles.noProfile')
+                                                    }
+                                                    popover={profilePopover}
+                                                    boundaryRef={props.popoverBoundaryRef}
                                                 />
-                                            )}
-                                            compactContent={(
-                                                <ItemGroup title={profileSection.title} description={profileSection.description}>
-                                                    <NewSessionWizardPopoverItem
-                                                        testID="new-session-profile-dropdown-trigger"
-                                                        title={
-                                                            selectedProfileId
-                                                                ? (resolvedProfileMap.get(selectedProfileId)?.name ?? getBuiltInProfile(selectedProfileId)?.name ?? selectedProfileId)
-                                                                : t('profiles.noProfile')
-                                                        }
-                                                        popover={profilePopover}
-                                                        boundaryRef={props.popoverBoundaryRef}
-                                                    />
-                                                </ItemGroup>
-                                            )}
-                                        />
-                                    </View>
-                                )}
+                                            </ItemGroup>
+                                        )}
+                                    />
+                                </View>
 
                                 <View style={pairAgentAndModelSections ? styles.wizardSelectionPair : undefined}>
                                     <View style={pairAgentAndModelSections ? styles.wizardSelectionPairColumn : undefined}>
                                         {(() => {
-                                            const selectedProfile = useProfiles && selectedProfileId
+                                            const selectedProfile = selectedProfileId
                                                 ? (resolvedProfileMap.get(selectedProfileId) || getBuiltInProfile(selectedProfileId))
                                                 : null;
 
@@ -987,7 +982,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                         ? [{ text: t('common.ok'), style: 'cancel' }]
                                                         : [
                                                             { text: t('common.ok'), style: 'cancel' },
-                                                            ...(useProfiles && selectedProfileId ? [{ text: t('newSession.changeProfile'), onPress: handleAgentInputProfileClick }] : []),
+                                                            ...(selectedProfileId ? [{ text: t('newSession.changeProfile'), onPress: handleAgentInputProfileClick }] : []),
                                                         ],
                                                 );
                                             };
@@ -1072,7 +1067,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 <View onLayout={registerWizardSectionOffset('agent')}>
                                                     <ItemGroup
                                                         title={t('newSession.wizardSection.agent')}
-                                                        description={useProfiles && selectedProfileId
+                                                        description={selectedProfileId
                                                             ? t('newSession.aiBackendLimitedByProfileAndMachineClis')
                                                             : t('newSession.aiBackendSelectWhichAiRuns')}
                                                     >

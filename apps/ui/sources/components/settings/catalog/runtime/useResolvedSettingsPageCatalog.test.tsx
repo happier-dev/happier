@@ -242,22 +242,16 @@ describe('useResolvedSettingsPageCatalog', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps Saved Secrets reachable with Profiles disabled while gating Profile pages', async () => {
+    it('lists Presets and Saved Secrets for a new Account', async () => {
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
-        storage.setState(state => ({ settings: { ...state.settings, useProfiles: false } }));
         // Saved Secrets lives in the Connected services collection (SETTINGS_ROUTES.secrets).
         pathnameState.value = '/settings/connected-services/secrets';
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());
         try {
             expect(flattenIds(hook.getCurrent().tree)).toContain('secrets');
-            expect(flattenIds(hook.getCurrent().tree)).not.toContain('profiles');
+            expect(flattenIds(hook.getCurrent().tree)).toContain('profiles');
             expect(hook.getCurrent().search('secrets')).toContainEqual({ id: 'secrets', route: '/settings/connected-services/secrets', description: 'settings.secretsSubtitle' });
             expect(hook.getCurrent().activePageId).toBe('secrets');
-            await act(async () => {
-                storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
-            });
-            expect(flattenIds(hook.getCurrent().tree)).toContain('profiles');
-            expect(flattenIds(hook.getCurrent().tree)).toContain('secrets');
         } finally { await hook.unmount(); }
     });
 

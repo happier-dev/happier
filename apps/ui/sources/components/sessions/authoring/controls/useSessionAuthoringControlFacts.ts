@@ -80,7 +80,6 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         useAcpCatalogForServer(params.serverId, undefined, { enabled: catalogDemanded });
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const { lastUsedAgent, lastUsedBackendTarget } = useLastUsedBackendSelection();
-    const useProfiles = useSetting('useProfiles') === true && profilesDemanded;
     // The same scoped feature decisions New Session consults for this spawn target.
     const spawnFeatureScope = React.useMemo(
         () => (serverId === null ? undefined : { scopeKind: 'spawn' as const, serverId }),
@@ -276,15 +275,15 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         projectionInputs,
     ]);
 
-    const { profiles: launchProfiles, loading: profilesLoading, unavailableReason: profilesUnavailableReason } = useAiLaunchProfilesWithReadState(useProfiles);
+    const { profiles: launchProfiles, loading: profilesLoading, unavailableReason: profilesUnavailableReason } = useAiLaunchProfilesWithReadState(profilesDemanded);
     const profiles = React.useMemo(() => {
-        if (!useProfiles) return [];
+        if (!profilesDemanded) return [];
         return launchProfiles.map((profile) => ({
             id: profile.id,
             label: getProfileDisplayName(profile),
             ...(profile.description === undefined ? {} : { subtitle: profile.description }),
         }));
-    }, [launchProfiles, useProfiles]);
+    }, [launchProfiles, profilesDemanded]);
 
     const targetIsWindows = selectedMachine?.metadata?.platform === 'win32';
     const machinePolicy = selectedMachine?.metadata?.organizationPolicySummaryV1;
@@ -335,7 +334,6 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         agentPickerContext: { machineId, serverId, directory },
         contextualDefaultAgentTarget,
         profiles,
-        profilesEnabled: useProfiles,
         profilesLoading,
         profilesUnavailableReason,
         machineName,
@@ -344,5 +342,5 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         connectedServices,
         ...(permissionLimit === undefined ? {} : { permissionLimit }),
         ...(mcp === undefined ? {} : { mcp }),
-    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, permissionLimit, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, useProfiles, windowsTerminalAvailable]);
+    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, permissionLimit, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, windowsTerminalAvailable]);
 }

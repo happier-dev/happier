@@ -104,17 +104,6 @@ describe('useSessionAuthoringControlFacts', () => {
         await hook.unmount();
     });
 
-    it('does not read the Account profile catalog when Profiles are disabled', async () => {
-        const state = getStorage().getState();
-        getStorage().setState({ settingsScope: { serverId: 'disabled-profiles-server', accountId: 'account-1' },
-            settings: { ...state.settings, useProfiles: false } });
-        const hook = await renderHook(() => useSessionAuthoringControlFacts({ machineId: 'machine-1', serverId: 'server-1' }));
-        expect(hook.getCurrent().profilesEnabled).toBe(false);
-        expect(hook.getCurrent().profilesLoading).toBe(false);
-        expect(readProfileCatalog).not.toHaveBeenCalled();
-        await hook.unmount();
-    });
-
     it('reports the Account profile read as loading while it has not answered, never as an empty answer', async () => {
         const read = () => useSessionAuthoringControlFacts({ machineId: 'machine-1', serverId: 'server-1', directory: 'C:\\repo' });
 
@@ -123,7 +112,7 @@ describe('useSessionAuthoringControlFacts', () => {
         await noAccount.unmount();
 
         getStorage().setState({ settingsScope: { serverId: 'server-1', accountId: 'account-1' },
-            settings: { ...getStorage().getState().settings, useProfiles: true } });
+            settings: { ...getStorage().getState().settings } });
         const coldOpen = await renderHook(read);
         expect(coldOpen.getCurrent().profiles).toEqual([]);
         expect(coldOpen.getCurrent().profilesLoading).toBe(true);

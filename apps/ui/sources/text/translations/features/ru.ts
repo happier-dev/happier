@@ -2607,13 +2607,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const ru: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: 'Навыки, которые добавляет этот профиль',
-  description: 'Добавляются в сессии с этим профилем сверх того, что дают ваши правила.',
+  title: 'Навыки, которые добавляет этот набор настроек',
+  description: 'Добавляются в сессии с этим набором настроек сверх того, что дают ваши правила.',
   add: 'Добавить',
   addTitle: 'Добавить навык',
   searchPlaceholder: 'Поиск по вашим навыкам',
   nothingToAdd: 'Все навыки из вашей библиотеки уже добавлены.',
-  empty: 'Пока нет. Сессии с этим профилем получают то, что дают ваши правила.',
+  empty: 'Пока нет. Сессии с этим набором настроек получают то, что дают ваши правила.',
   emptyLibrary: 'В вашей библиотеке пока нет навыков.',
   openSkills: 'Открыть навыки',
   missing: 'Нет в вашей библиотеке',
@@ -3495,7 +3495,7 @@ const actionFamilyTranslations = { ru: translated({
             app_shell: 'Workspace',
             roles: 'Роли',
             crews: ruCrews.title,
-            launch_profiles: 'Профили запуска',
+            launch_profiles: 'Наборы настроек сеанса',
             discovery: 'Поиск действий',
             computer: 'Управление компьютером',
             artifact_access: 'Общий доступ к артефактам',
@@ -3846,7 +3846,7 @@ const ru: typeof en = {
         addTriggerTitle: 'Добавить триггер…',
         addTriggerSubtitle: 'Запускается здесь каждый раз, когда что-то происходит',
         advancedTitle: 'Дополнительно…',
-        advancedSubtitle: 'Несколько агентов, права, профиль',
+        advancedSubtitle: 'Несколько агентов, права, набор настроек',
         builtIn: 'Встроенные',
         allWorkflows: 'Все рабочие процессы…',
     },
@@ -4155,7 +4155,7 @@ const artifactsBrowserTranslations = { ru: {
             widget: 'Виджеты',
             workflow: 'Рабочие процессы',
             role: 'Роли',
-            launchProfile: 'Профили запуска',
+            launchProfile: 'Наборы настроек',
         },
         kindOne: {
             document: 'Документ',
@@ -4167,7 +4167,7 @@ const artifactsBrowserTranslations = { ru: {
             widget: 'Виджет',
             workflow: 'Рабочий процесс',
             role: 'Роль',
-            launchProfile: 'Профиль запуска',
+            launchProfile: 'Набор настроек',
             dashboard: 'Панель',
         },
         sort: {
@@ -4251,7 +4251,7 @@ const artifactsBrowserTranslations = { ru: {
             widget: 'Открыть виджет',
             workflow: 'Открыть процесс',
             role: 'Открыть роль',
-            launchProfile: 'Открыть профиль запуска',
+            launchProfile: 'Открыть набор настроек',
         },
         openAsPage: 'Открыть как страницу',
         actions: {
@@ -14226,7 +14226,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { ru: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Настроить панель «${surface}»`, selectionBarSurfaces: {"sessions": "Сеансы", "transcript": "Переписка", "sessionChooser": "Выбор сеанса", "codeSelection": "Выделение кода", "discussions": "Обсуждения", "inbox": "Входящие", "workflows": "Рабочие процессы", "artifacts": "Артефакты", "accountStorage": "Хранилище аккаунта", "profiles": "Профили", "apiTokens": "Токены API", "reviewFindings": "Результаты проверки", "reviewDecision": "Решение по проверке"}, customizeBar: "Настроить панель…", customizeBarTitle: "Настроить панель", inBar: "На панели", selectionBarDescription: "Выберите действия на панели или в ⋯. Перетащите для изменения порядка. Сохраняется на этом устройстве.", auto: 'Автоматически', customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', keepInBar: "Оставить на панели", moveToMore: "Переместить в «Ещё»", hide: "Скрыть", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · из ${source}`, appRail: 'Навигация', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', projectTabBar: 'Вкладки проекта', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода', composerDescription: 'Выберите, что остаётся на панели, уходит в + или скрыто. Перетащите, чтобы изменить порядок. Сохраняется на этом устройстве.', shown: 'На панели', inPlus: 'В +', always: 'Всегда', customizeTabs: 'Настроить вкладки…', customizeComposer: 'Настроить поле ввода…', plusMenuListed: 'Где отображается', sessionHeader: "Заголовок сессии", sessionHeaderDescription: "Выберите, какие действия сессии показывать значками в заголовке. Остальные остаются в ⋯. Перетащите, чтобы изменить порядок. Сохраняется на этом устройстве.", inMenu: "В ⋯", customizeHeader: "Настроить заголовок…", inField: 'В поле', alwaysReachable: 'Всегда доступно', stopNote: 'Видно, пока идёт ход', pendingNote: 'На панели, пока требует вашего внимания', menuOnly: 'Открывается из +', preview: 'Предпросмотр', linkedFiles: "Связанные файлы", attachmentsUnavailable: "Загрузка вложений недоступна на этом Home или в этой сборке.", contextSession: "Сессия", contextProject: "Проект", contextNewSession: "Новая сессия", contextWorkflow: "Рабочий процесс", contextDiscussion: "Обсуждение", workflowStepTargets: "Цели шагов", workflowRunTarget: "Цель запуска", railArrival: ({ title }: { title: string }) => `${title} теперь на вашей панели`, railBandWork: "Работа", railBandTogether: "Вместе", railBandLibrary: "Библиотека", railBandPlugins: "Плагины", railBandFooter: "Нижняя часть" , detailDescription: "Выберите, где находится каждый элемент на компьютере и телефоне. Сохраняется на этом устройстве.", desktop: "Компьютер", phone: "Телефон", deviceLabel: "Устройство", topTabs: "Верхние вкладки", topTabsDescription: "Страницы, которые переключают основной вид. Показываются, когда их больше одной.", rail: "Правая панель", railDescription: "Спутники, которые открываются рядом со страницей.", phoneBar: "Панель вкладок", phoneBarDescription: "На панели, в «Ещё» или скрыто.", bar: "Панель", pageTabsTitle: "Вкладки страниц", pageTabsDescription: "Сверху страницы с панели прокручиваются в полосе над страницей; инструменты остаются внизу.", pageTabsRow: "Показывать страницы", pageTabsBottom: "Внизу", pageTabsTop: "Сверху", railGroupSession: "Сессия", railGroupCode: "Код", railGroupMachine: "Машина", railGroupPlugins: "Плагины", detailTitle: ({ name }: { name: string }) => `Навигация: ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
+const navigationPlacementTranslations = { ru: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Настроить панель «${surface}»`, selectionBarSurfaces: {"sessions": "Сеансы", "transcript": "Переписка", "sessionChooser": "Выбор сеанса", "codeSelection": "Выделение кода", "discussions": "Обсуждения", "inbox": "Входящие", "workflows": "Рабочие процессы", "artifacts": "Артефакты", "accountStorage": "Хранилище аккаунта", "profiles": "Наборы настроек сеанса", "apiTokens": "Токены API", "reviewFindings": "Результаты проверки", "reviewDecision": "Решение по проверке"}, customizeBar: "Настроить панель…", customizeBarTitle: "Настроить панель", inBar: "На панели", selectionBarDescription: "Выберите действия на панели или в ⋯. Перетащите для изменения порядка. Сохраняется на этом устройстве.", auto: 'Автоматически', customize: 'Настроить…', title: 'Навигация', description: 'Выберите видимые, скрытые пункты и пункты в «Ещё». Перетащите для изменения порядка. Сохраняется на этом устройстве.', pinned: 'Закреплено', overflow: 'Ещё', hidden: 'Скрыто', reset: 'Сбросить', keepInBar: "Оставить на панели", moveToMore: "Переместить в «Ещё»", hide: "Скрыть", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · из ${source}`, appRail: 'Навигация', sessionRail: 'Панель сессии', workspaceRail: 'Панель рабочего пространства', sessionTabBar: 'Вкладки телефона', projectTabBar: 'Вкладки проекта', phoneLauncher: 'Ярлыки телефона', composer: 'Поле ввода', composerDescription: 'Выберите, что остаётся на панели, уходит в + или скрыто. Перетащите, чтобы изменить порядок. Сохраняется на этом устройстве.', shown: 'На панели', inPlus: 'В +', always: 'Всегда', customizeTabs: 'Настроить вкладки…', customizeComposer: 'Настроить поле ввода…', plusMenuListed: 'Где отображается', sessionHeader: "Заголовок сессии", sessionHeaderDescription: "Выберите, какие действия сессии показывать значками в заголовке. Остальные остаются в ⋯. Перетащите, чтобы изменить порядок. Сохраняется на этом устройстве.", inMenu: "В ⋯", customizeHeader: "Настроить заголовок…", inField: 'В поле', alwaysReachable: 'Всегда доступно', stopNote: 'Видно, пока идёт ход', pendingNote: 'На панели, пока требует вашего внимания', menuOnly: 'Открывается из +', preview: 'Предпросмотр', linkedFiles: "Связанные файлы", attachmentsUnavailable: "Загрузка вложений недоступна на этом Home или в этой сборке.", contextSession: "Сессия", contextProject: "Проект", contextNewSession: "Новая сессия", contextWorkflow: "Рабочий процесс", contextDiscussion: "Обсуждение", workflowStepTargets: "Цели шагов", workflowRunTarget: "Цель запуска", railArrival: ({ title }: { title: string }) => `${title} теперь на вашей панели`, railBandWork: "Работа", railBandTogether: "Вместе", railBandLibrary: "Библиотека", railBandPlugins: "Плагины", railBandFooter: "Нижняя часть" , detailDescription: "Выберите, где находится каждый элемент на компьютере и телефоне. Сохраняется на этом устройстве.", desktop: "Компьютер", phone: "Телефон", deviceLabel: "Устройство", topTabs: "Верхние вкладки", topTabsDescription: "Страницы, которые переключают основной вид. Показываются, когда их больше одной.", rail: "Правая панель", railDescription: "Спутники, которые открываются рядом со страницей.", phoneBar: "Панель вкладок", phoneBarDescription: "На панели, в «Ещё» или скрыто.", bar: "Панель", pageTabsTitle: "Вкладки страниц", pageTabsDescription: "Сверху страницы с панели прокручиваются в полосе над страницей; инструменты остаются внизу.", pageTabsRow: "Показывать страницы", pageTabsBottom: "Внизу", pageTabsTop: "Сверху", railGroupSession: "Сессия", railGroupCode: "Код", railGroupMachine: "Машина", railGroupPlugins: "Плагины", detailTitle: ({ name }: { name: string }) => `Навигация: ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "ru">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15183,28 +15183,28 @@ const profilesPageTranslations = { ru: translated({
             folderChangedInNewSession: 'Изменено в новой сессии',
             lastUsed: 'Последний использованный',
             startSession: 'Начать сессию',
-            searchPlaceholder: "Поиск профилей запуска",
-            emptyTitle: "Профилей запуска пока нет",
-            newProfileTitle: "Новый профиль запуска",
-            notFoundTitle: 'Этого профиля больше нет',
+            searchPlaceholder: "Поиск наборов настроек",
+            emptyTitle: "Наборов настроек пока нет",
+            newProfileTitle: "Новый набор настроек",
+            notFoundTitle: 'Этого набора настроек больше нет',
             notFoundDescription: 'Возможно, его удалили на другом устройстве.',
-            backToProfiles: "Вернуться к профилям запуска",
-            readFailedTitle: "Не удалось загрузить этот профиль",
+            backToProfiles: "Вернуться к наборам настроек",
+            readFailedTitle: "Не удалось загрузить этот набор настроек",
             readFailedDescription: "Ничего не изменено. Повторите попытку или проверьте, что ваш Home в сети.",
-            listReadFailedTitle: "Не удалось загрузить ваши профили",
+            listReadFailedTitle: "Не удалось загрузить ваши наборы настроек",
             discardDraft: 'Отменить',
-            detailDescription: 'Используется, когда новая сессия запускается с этим профилем.',
-            builtInDetailDescription: 'Готовый профиль. При сохранении изменений создаётся ваша собственная копия.',
-            enabledHint: 'Предлагается при выборе профиля для новой сессии.',
-            showInPickers: 'Показывать при выборе профиля',
-            hideFromPickers: 'Скрыть при выборе профиля',
-            pickerSection: 'Выбор профиля',
+            detailDescription: 'Используется, когда новая сессия запускается с этим набором настроек.',
+            builtInDetailDescription: 'Готовый набор настроек. При сохранении изменений создаётся ваша собственная копия.',
+            enabledHint: 'Предлагается при выборе набора настроек для новой сессии.',
+            showInPickers: 'Показывать при выборе набора настроек',
+            hideFromPickers: 'Скрыть при выборе набора настроек',
+            pickerSection: 'Выбор набора настроек',
             pickerSectionDescription: 'Где этот вариант появляется при запуске сессии.',
             showFirst: 'Показывать первым',
             showFirstDescription: 'Показывает окружение машины среди избранного.',
-            environmentDescription: 'Переменные окружения, которые задаются при запуске сессии с этим профилем. Значения могут ссылаться на переменные машины.',
+            environmentDescription: 'Переменные окружения, которые задаются при запуске сессии с этим набором настроек. Значения могут ссылаться на переменные машины.',
             descriptionTitle: 'Описание',
-            descriptionHint: 'Необязательно. Показывается при выборе этого профиля.',
+            descriptionHint: 'Необязательно. Показывается при выборе этого набора настроек.',
             modelRequiresAgent: 'Сначала выберите предпочтительного агента, чтобы выбрать его модель.',
             anyAgent: 'Любой агент',
             variableCount: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'переменная' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'переменные' : 'переменных'}`,
@@ -15212,7 +15212,7 @@ const profilesPageTranslations = { ru: translated({
             offlineReadOnly: 'До повторного подключения пресеты доступны только для чтения.',
             saveConflictTitle: 'Этот пресет изменили в другом месте',
             saveConflictDescription: 'Введённое сохранилось. Оставьте его поверх новой версии или отмените.',
-            saveNeedsName: 'Дайте профилю имя, чтобы сохранить его.',
+            saveNeedsName: 'Дайте набору настроек имя, чтобы сохранить его.',
             editedFrom: ({ name }: { name: string }) => `Изменено на основе ${name}`,
             saveAsPreset: "Сохранить как пресет",
         },
@@ -15920,10 +15920,10 @@ const rolesTranslations = { ru: {
             enabledTitle: 'Доступна',
             enabledDescription: 'Предлагается в панели ролей и ролям, которые делегируют.',
             advancedTitle: 'Дополнительно',
-            launchProfileTitle: 'Профиль запуска',
+            launchProfileTitle: 'Набор настроек',
             launchProfileDescription: 'Окружение, разрешения, машина',
             launchProfileNone: 'Нет',
-            profileUnavailable: 'Профиль недоступен',
+            profileUnavailable: 'Набор настроек недоступен',
             previewTitle: 'Что читают агенты',
             previewDescription: 'Блок, отправляемый с каждым ходом, в точности.',
             deleteRole: 'Удалить роль',
@@ -15999,11 +15999,11 @@ const rolesTranslations = { ru: {
         },
         profiles: {
             sharedWithYouTitle: 'Доступные вам',
-            sharedWithYouDescription: 'Профили, которыми с вами поделились люди и команды. Секретные значения остаются у владельцев.',
+            sharedWithYouDescription: 'Наборы настроек, которыми с вами поделились люди и команды. Секретные значения остаются у владельцев.',
             share: 'Поделиться…',
-            shareFailedTitle: 'Не удалось поделиться профилем',
-            shareNeedsSavedSecrets: 'Секретные значения никогда не передаются. Перенесите каждое значение этого профиля в сохранённый секрет, привяжите его и поделитесь снова.',
-            shareAwaitingApproval: 'Публикация профиля ждёт одобрения. После одобрения снова выберите «Поделиться…».',
+            shareFailedTitle: 'Не удалось поделиться набором настроек',
+            shareNeedsSavedSecrets: 'Секретные значения никогда не передаются. Перенесите каждое значение этого набора настроек в сохранённый секрет, привяжите его и поделитесь снова.',
+            shareAwaitingApproval: 'Публикация набора настроек ждёт одобрения. После одобрения снова выберите «Поделиться…».',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "ru">;
 
@@ -16352,7 +16352,7 @@ const ru: SecretsSettingsCopy = {
     usedByEmptyDetail: "Выбирайте его везде, где Happier просит ключ.",
     pickTitle: "Выберите секрет",
     pickDescription: "Откройте его в разделе «Секреты» в списке рядом, чтобы увидеть значение, где он используется и кто может его использовать.",
-    usedByKindProfile: "Профиль запуска",
+    usedByKindProfile: "Набор настроек",
     usedByKindVoice: "Голос",
     usedByKindMcp: "MCP-сервер",
     usedByKindAgent: "Агент",
@@ -16529,7 +16529,7 @@ const ru: typeof en = {
             reviewDescription: 'Проверить изменения на данный момент',
             planDescription: 'Продумать следующие шаги',
             delegateDescription: 'Передать задачу и получить её готовой',
-            advancedDescription: 'Выбрать агентов, разрешения и профиль',
+            advancedDescription: 'Выбрать агентов, разрешения и набор настроек',
         },
         empty: {
             title: 'Добавьте агентов в эту сессию',
@@ -18439,10 +18439,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { ru: translated({
         settingsProfilesPage: {
             pageDescription: 'Параметры запуска новой сессии: агент, модель, переменные окружения и место запуска.',
-            useProfilesSection: 'Выбор профиля',
-            useProfilesSectionDescription: 'Выбирайте профиль при запуске сессии или запускайте каждую сессию с окружением машины.',
-            useProfiles: 'Использовать профили',
-            useProfilesOffDescription: 'Выключено. Новые сессии используют окружение машины.',
             favoritesDescription: 'Показываются первыми при выборе профиля.',
             customDescription: 'Созданные вами профили. При изменении встроенного профиля здесь сохраняется ваша копия.',
             builtInDescription: 'Готовые профили для каждого агента.',
@@ -18532,7 +18528,7 @@ const providerFirstSessionValidationTranslations = { ru: 'Этот провай�
 
 const providerMigrationTranslations = { ru: { reviewTitle: 'Проверить перенос провайдера', reviewFooter: 'Проверьте адрес, формат API, учётные данные и модели до применения изменений.', legacyProfileDescription: 'Старый маршрут профиля продолжит работать до подтверждения.', credentialTitle: 'Учётные данные', credentialFooter: 'Переносится только ссылка на сохранённый секрет; его значение не показывается и не копируется.', noCredential: 'Без ключа API', credentialMoveDescription: 'Перенести привязку в новое подключение', noCredentialDescription: 'Создать подключение без учётных данных', actionsTitle: 'Перенос', preview: 'Проверить изменения', previewDescription: 'Проверить конфигурацию без изменения настроек', confirm: 'Создать подключение провайдера', confirmDescription: 'Атомарно применить изменения и сохранить параметры запуска', reviewAction: 'Проверить перенос провайдера', reviewActionDescription: 'Перенести старый адрес и модели в подключение', retainedTitle: 'Старая конфигурация сохранена', retainedDescription: 'Она останется доступной, пока перенос без потери поведения невозможен.' } } as const;
 
-const providerMigrationPreviewTranslations = { ru: { willMoveTitle: 'Будет перенесено в провайдер', willMoveFooter: 'Переносятся только эти имена маршрутизации и учётных данных. Значения секретов никогда не отображаются.', willKeepTitle: 'Останется в профиле запуска', willKeepFooter: 'Эти параметры запуска останутся в профиле после переноса.', permissionDefaults: 'Разрешения по умолчанию', persistenceDefaults: 'Хранение сеансов по умолчанию' } } as const;
+const providerMigrationPreviewTranslations = { ru: { willMoveTitle: 'Будет перенесено в провайдер', willMoveFooter: 'Переносятся только эти имена маршрутизации и учётных данных. Значения секретов никогда не отображаются.', willKeepTitle: 'Останется в наборе настроек', willKeepFooter: 'Эти параметры запуска останутся в профиле после переноса.', permissionDefaults: 'Разрешения по умолчанию', persistenceDefaults: 'Хранение сеансов по умолчанию' } } as const;
 
 const providerMigrationConflictTranslations = { ru: { conflictReviewTitle: 'Разрешить конфликт переноса', conflictReviewFooter: 'Выберите: сохранить существующее подключение или создать для этого профиля отдельное. Значения секретов не отображаются.', conflictCredential: 'Сохранённые учётные данные отличаются', conflictModels: 'Настройки моделей отличаются', conflictEditedConnection: 'Существующее подключение было изменено', keepExisting: 'Сохранить существующее подключение', keepExistingDescription: 'Сохранить текущие учётные данные и модели и завершить перенос без их замены.', modelOutcomeTitle: 'Выберите модель для сохранения', modelOutcomeFooter: 'Проверьте точную модель перед завершением переноса. До выбора ничего не изменится.', useExistingModel: 'Использовать текущую модель подключения', useExistingModelDescription: 'Сохранить модель, уже выбранную для этого подключения провайдера.', preserveLegacyModel: 'Использовать модель профиля', preserveLegacyModelDescription: 'Перенести точный выбор этого профиля в существующее подключение.', discardLegacyModel: 'Удалить выбор модели профиля', discardLegacyModelDescription: 'Завершить перенос без выбора модели и избранного значения этого профиля.', createNamed: 'Создать отдельное подключение', createNamedDescription: 'Сохранить настройки провайдера этого профиля в новом подключении.', separateConnectionName: 'Название подключения', conflictReviewAction: 'Разрешить конфликт провайдера', conflictReviewActionDescription: 'Выберите, как сохранить конфликтующие учётные данные или модели' } } as const;
 
@@ -18769,7 +18765,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: 'Широкие экраны',
                 stepsSection: 'Как каждый шаг показывает варианты',
                 steps: {
-                    profiles: 'Профиль',
+                    profiles: 'Набор настроек',
                     backends: 'Агент',
                     models: 'Модель',
                     machines: 'Машина',
@@ -19015,7 +19011,7 @@ const shareSheetTranslations = { ru: {
                 personalRuns: 'Запуски и триггеры остаются у того, кто их запускает.',
                 teamRuns: 'Команда видит каждый запуск.',
                 roleLive: 'Ваши изменения доходят до всех, с кем им поделились.',
-                profileSecrets: 'Профили ссылаются на сохранённые секреты; их значения не передаются.',
+                profileSecrets: 'Наборы настроек ссылаются на сохранённые секреты; их значения не передаются.',
                 dashboardAccess: 'Чтобы открыть панель этого проекта, нужен доступ к проекту. Добавленные люди открывают её от своего имени. Виджетам, определениям, подключениям, машинам и репозиториям нужны отдельные права доступа.',
             },
             privateChoices: {
@@ -19026,9 +19022,9 @@ const shareSheetTranslations = { ru: {
                 authoredInput: ({ widget }) => `Измените ${widget}, чтобы удалить личные входные данные, прежде чем делиться.`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `Поделиться также рабочими процессами этого профиля с ${audience}?`,
+                title: ({ audience }) => `Поделиться также рабочими процессами этого набора настроек с ${audience}?`,
                 shared: 'Общий доступ открыт',
-                loadFailed: 'Не удалось загрузить рабочие процессы, использующие этот профиль.',
+                loadFailed: 'Не удалось загрузить рабочие процессы, использующие этот набор настроек.',
                 notNow: 'Не сейчас',
             },
             usedByCrew: {
@@ -24888,7 +24884,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             detachedExecutionUnavailable: "Выбранный агент не может выполнить этот шаг в фоновом режиме.",
             materializationUnavailable: "Happier не смог подготовить этот рабочий процесс к запуску.",
             connectedAccountPreparationBlocked: "Happier не смог подготовить подключённый аккаунт для этого запуска.",
-            profileUnavailable: "Выбранный для этого рабочего процесса профиль запуска недоступен.",
+            profileUnavailable: "Выбранный для этого рабочего процесса набор настроек недоступен.",
             engineUnavailable: "Агент, выбранный для этой роли, недоступен.",
         },
         commandFailed: 'Команда завершилась с ошибкой.',
@@ -24941,7 +24937,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             workspace_unavailable: "У этого разговора нет доступной рабочей папки.",
             agentTarget: "Настройка «Агент» не соответствует этому разговору.",
             modelSelection: "Настройка «модель» не соответствует этому разговору.",
-            profileId: "Настройка «профиль» не соответствует этому разговору.",
+            profileId: "Настройка «набор настроек» не соответствует этому разговору.",
             permissionMode: "Настройка «разрешения» не соответствует этому разговору.",
             acpSessionModeId: "Настройка «режим Агента» не соответствует этому разговору.",
             sessionConfigOptionOverrides: "Настройка «конфигурация Агента» не соответствует этому разговору.",

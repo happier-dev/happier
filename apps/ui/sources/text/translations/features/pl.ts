@@ -2609,13 +2609,13 @@ return { agentsHomeTranslations };
 
 const Domain_profileSeedsTranslations = (() => {
 const pl: Shared_profileSeedsTranslations.ProfileSeedsTranslation = {
-  title: 'Umiejętności dodawane przez ten profil',
-  description: 'Dodawane do sesji z tym profilem, oprócz tego, co dają twoje reguły.',
+  title: 'Umiejętności dodawane przez to ustawienie wstępne',
+  description: 'Dodawane do sesji z tym ustawieniem wstępnym, oprócz tego, co dają twoje reguły.',
   add: 'Dodaj',
   addTitle: 'Dodaj umiejętność',
   searchPlaceholder: 'Szukaj w swoich umiejętnościach',
   nothingToAdd: 'Wszystkie umiejętności z twojej biblioteki są już dodane.',
-  empty: 'Na razie brak. Sesje z tym profilem dostają to, co dają twoje reguły.',
+  empty: 'Na razie brak. Sesje z tym ustawieniem wstępnym dostają to, co dają twoje reguły.',
   emptyLibrary: 'Twoja biblioteka nie ma jeszcze umiejętności.',
   openSkills: 'Otwórz Umiejętności',
   missing: 'Brak w twojej bibliotece',
@@ -3496,7 +3496,7 @@ const actionFamilyTranslations = { pl: translated({
             app_shell: 'Workspace',
             roles: 'Role',
             crews: plCrews.title,
-            launch_profiles: 'Profile uruchamiania',
+            launch_profiles: 'Ustawienia wstępne sesji',
             discovery: 'Wyszukiwanie akcji',
             computer: 'Sterowanie komputerem',
             artifact_access: 'Udostępnianie artefaktów',
@@ -3847,7 +3847,7 @@ const pl: typeof en = {
         addTriggerTitle: 'Dodaj wyzwalacz…',
         addTriggerSubtitle: 'Uruchamia się tu, gdy coś się stanie',
         advancedTitle: 'Zaawansowane…',
-        advancedSubtitle: 'Kilku agentów, uprawnienia, profil',
+        advancedSubtitle: 'Kilku agentów, uprawnienia, ustawienie wstępne',
         builtIn: 'Wbudowane',
         allWorkflows: 'Wszystkie przepływy pracy…',
     },
@@ -4156,7 +4156,7 @@ const artifactsBrowserTranslations = { pl: {
             widget: 'Widżety',
             workflow: 'Przepływy pracy',
             role: 'Role',
-            launchProfile: 'Profile uruchamiania',
+            launchProfile: 'Ustawienia wstępne',
         },
         kindOne: {
             document: 'Dokument',
@@ -4168,7 +4168,7 @@ const artifactsBrowserTranslations = { pl: {
             widget: 'Widżet',
             workflow: 'Przepływ pracy',
             role: 'Rola',
-            launchProfile: 'Profil uruchamiania',
+            launchProfile: 'Ustawienie wstępne',
             dashboard: 'Pulpit',
         },
         sort: {
@@ -4252,7 +4252,7 @@ const artifactsBrowserTranslations = { pl: {
             widget: 'Otwórz widżet',
             workflow: 'Otwórz przepływ pracy',
             role: 'Otwórz rolę',
-            launchProfile: 'Otwórz profil uruchamiania',
+            launchProfile: 'Otwórz ustawienie wstępne',
         },
         openAsPage: 'Otwórz jako stronę',
         actions: {
@@ -14218,7 +14218,7 @@ return { nativePasswordTranslations };
 const Domain_navigationPlacementTranslations = (() => {
 type NavigationPlacementTranslation = Shared_navigationPlacementTranslations.NavigationPlacementTranslation;
 
-const navigationPlacementTranslations = { pl: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Dostosuj pasek: ${surface}`, selectionBarSurfaces: {"sessions": "Sesje", "transcript": "Transkrypcja", "sessionChooser": "Wybór sesji", "codeSelection": "Zaznaczenie kodu", "discussions": "Dyskusje", "inbox": "Skrzynka odbiorcza", "workflows": "Przepływy pracy", "artifacts": "Artefakty", "accountStorage": "Pamięć konta", "profiles": "Profile", "apiTokens": "Tokeny API", "reviewFindings": "Wyniki przeglądu", "reviewDecision": "Decyzja przeglądu"}, customizeBar: "Dostosuj pasek…", customizeBarTitle: "Dostosuj pasek", inBar: "Na pasku", selectionBarDescription: "Wybierz działania na pasku lub w ⋯. Przeciągnij, aby zmienić kolejność. Zapisane na tym urządzeniu.", auto: 'Automatycznie', customize: 'Dostosuj…', title: 'Nawigacja', description: 'Wybierz, co jest widoczne, trafia do Więcej lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisano na tym urządzeniu.', pinned: 'Przypięte', overflow: 'Więcej', hidden: 'Ukryte', reset: 'Resetuj', keepInBar: "Zostaw na pasku", moveToMore: "Przenieś do Więcej", hide: "Ukryj", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · z ${source}`, appRail: 'Nawigacja', sessionRail: 'Pasek sesji', workspaceRail: 'Pasek obszaru roboczego', sessionTabBar: 'Karty telefonu', projectTabBar: 'Karty projektu', phoneLauncher: 'Skróty telefonu', composer: 'Kompozytor', composerDescription: 'Wybierz, co zostaje na pasku, trafia do + lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisane na tym urządzeniu.', shown: 'Widoczne', inPlus: 'W +', always: 'Zawsze', customizeTabs: 'Dostosuj karty…', customizeComposer: 'Dostosuj kompozytor…', plusMenuListed: 'Gdzie się pojawia', sessionHeader: "Nagłówek sesji", sessionHeaderDescription: "Wybierz, które akcje sesji są widoczne jako ikony w nagłówku. Pozostałe zostają w ⋯. Przeciągnij, aby zmienić kolejność. Zapisywane na tym urządzeniu.", inMenu: "W ⋯", customizeHeader: "Dostosuj nagłówek…", inField: 'W polu', alwaysReachable: 'Zawsze dostępne', stopNote: 'Widoczne, gdy trwa tura', pendingNote: 'Na pasku, dopóki czeka na ciebie', menuOnly: 'Otwiera się z +', preview: 'Podgląd', linkedFiles: "Powiązane pliki", attachmentsUnavailable: "Wysyłanie załączników nie jest dostępne w tym Home ani w tej wersji.", contextSession: "Sesja", contextProject: "Projekt", contextNewSession: "Nowa sesja", contextWorkflow: "Przepływ pracy", contextDiscussion: "Dyskusja", workflowStepTargets: "Cele kroków", workflowRunTarget: "Cel uruchomienia", railArrival: ({ title }: { title: string }) => `${title} jest teraz na Twoim pasku`, railBandWork: "Praca", railBandTogether: "Razem", railBandLibrary: "Biblioteka", railBandPlugins: "Wtyczki", railBandFooter: "Stopka" , detailDescription: "Wybierz, gdzie trafia każdy element na komputerze i telefonie. Zapisywane na tym urządzeniu.", desktop: "Komputer", phone: "Telefon", deviceLabel: "Urządzenie", topTabs: "Karty u góry", topTabsDescription: "Strony, które przełączają widok główny. Pojawiają się, gdy jest ich więcej niż jedna.", rail: "Prawy pasek", railDescription: "Towarzysze otwierani obok strony.", phoneBar: "Pasek kart", phoneBarDescription: "Na pasku, w Więcej lub ukryte.", bar: "Pasek", pageTabsTitle: "Karty stron", pageTabsDescription: "U góry strony z paska przewijają się w pasku nad stroną; narzędzia zostają na dole.", pageTabsRow: "Pokaż strony", pageTabsBottom: "Na dole", pageTabsTop: "U góry", railGroupSession: "Sesja", railGroupCode: "Kod", railGroupMachine: "Maszyna", railGroupPlugins: "Wtyczki", detailTitle: ({ name }: { name: string }) => `Nawigacja: ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pl">;
+const navigationPlacementTranslations = { pl: { customizeSelectionBarTitle: ({ surface }: { surface: string }) => `Dostosuj pasek: ${surface}`, selectionBarSurfaces: {"sessions": "Sesje", "transcript": "Transkrypcja", "sessionChooser": "Wybór sesji", "codeSelection": "Zaznaczenie kodu", "discussions": "Dyskusje", "inbox": "Skrzynka odbiorcza", "workflows": "Przepływy pracy", "artifacts": "Artefakty", "accountStorage": "Pamięć konta", "profiles": "Ustawienia wstępne sesji", "apiTokens": "Tokeny API", "reviewFindings": "Wyniki przeglądu", "reviewDecision": "Decyzja przeglądu"}, customizeBar: "Dostosuj pasek…", customizeBarTitle: "Dostosuj pasek", inBar: "Na pasku", selectionBarDescription: "Wybierz działania na pasku lub w ⋯. Przeciągnij, aby zmienić kolejność. Zapisane na tym urządzeniu.", auto: 'Automatycznie', customize: 'Dostosuj…', title: 'Nawigacja', description: 'Wybierz, co jest widoczne, trafia do Więcej lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisano na tym urządzeniu.', pinned: 'Przypięte', overflow: 'Więcej', hidden: 'Ukryte', reset: 'Resetuj', keepInBar: "Zostaw na pasku", moveToMore: "Przenieś do Więcej", hide: "Ukryj", tabMenuTitle: ({ title, source }: { title: string; source: string }) => `${title} · z ${source}`, appRail: 'Nawigacja', sessionRail: 'Pasek sesji', workspaceRail: 'Pasek obszaru roboczego', sessionTabBar: 'Karty telefonu', projectTabBar: 'Karty projektu', phoneLauncher: 'Skróty telefonu', composer: 'Kompozytor', composerDescription: 'Wybierz, co zostaje na pasku, trafia do + lub jest ukryte. Przeciągnij, aby zmienić kolejność. Zapisane na tym urządzeniu.', shown: 'Widoczne', inPlus: 'W +', always: 'Zawsze', customizeTabs: 'Dostosuj karty…', customizeComposer: 'Dostosuj kompozytor…', plusMenuListed: 'Gdzie się pojawia', sessionHeader: "Nagłówek sesji", sessionHeaderDescription: "Wybierz, które akcje sesji są widoczne jako ikony w nagłówku. Pozostałe zostają w ⋯. Przeciągnij, aby zmienić kolejność. Zapisywane na tym urządzeniu.", inMenu: "W ⋯", customizeHeader: "Dostosuj nagłówek…", inField: 'W polu', alwaysReachable: 'Zawsze dostępne', stopNote: 'Widoczne, gdy trwa tura', pendingNote: 'Na pasku, dopóki czeka na ciebie', menuOnly: 'Otwiera się z +', preview: 'Podgląd', linkedFiles: "Powiązane pliki", attachmentsUnavailable: "Wysyłanie załączników nie jest dostępne w tym Home ani w tej wersji.", contextSession: "Sesja", contextProject: "Projekt", contextNewSession: "Nowa sesja", contextWorkflow: "Przepływ pracy", contextDiscussion: "Dyskusja", workflowStepTargets: "Cele kroków", workflowRunTarget: "Cel uruchomienia", railArrival: ({ title }: { title: string }) => `${title} jest teraz na Twoim pasku`, railBandWork: "Praca", railBandTogether: "Razem", railBandLibrary: "Biblioteka", railBandPlugins: "Wtyczki", railBandFooter: "Stopka" , detailDescription: "Wybierz, gdzie trafia każdy element na komputerze i telefonie. Zapisywane na tym urządzeniu.", desktop: "Komputer", phone: "Telefon", deviceLabel: "Urządzenie", topTabs: "Karty u góry", topTabsDescription: "Strony, które przełączają widok główny. Pojawiają się, gdy jest ich więcej niż jedna.", rail: "Prawy pasek", railDescription: "Towarzysze otwierani obok strony.", phoneBar: "Pasek kart", phoneBarDescription: "Na pasku, w Więcej lub ukryte.", bar: "Pasek", pageTabsTitle: "Karty stron", pageTabsDescription: "U góry strony z paska przewijają się w pasku nad stroną; narzędzia zostają na dole.", pageTabsRow: "Pokaż strony", pageTabsBottom: "Na dole", pageTabsTop: "U góry", railGroupSession: "Sesja", railGroupCode: "Kod", railGroupMachine: "Maszyna", railGroupPlugins: "Wtyczki", detailTitle: ({ name }: { name: string }) => `Nawigacja: ${name}` } } satisfies Pick<Record<string, NavigationPlacementTranslation>, "pl">;
 
 return { navigationPlacementTranslations };
 })();
@@ -15173,28 +15173,28 @@ const profilesPageTranslations = { pl: translated({
             folderChangedInNewSession: 'Zmieniono w nowej sesji',
             lastUsed: 'Ostatnio używany',
             startSession: 'Rozpocznij sesję',
-            searchPlaceholder: "Szukaj profili uruchamiania",
-            emptyTitle: "Brak profili uruchamiania",
-            newProfileTitle: "Nowy profil uruchamiania",
-            notFoundTitle: 'Ten profil już nie istnieje',
+            searchPlaceholder: "Szukaj ustawień wstępnych",
+            emptyTitle: "Brak ustawień wstępnych",
+            newProfileTitle: "Nowe ustawienie wstępne",
+            notFoundTitle: 'To ustawienie wstępne już nie istnieje',
             notFoundDescription: 'Mógł zostać usunięty na innym urządzeniu.',
-            backToProfiles: "Wróć do profili uruchamiania",
-            readFailedTitle: "Nie udało się wczytać tego profilu",
+            backToProfiles: "Wróć do ustawień wstępnych",
+            readFailedTitle: "Nie udało się wczytać tego ustawienia wstępnego",
             readFailedDescription: "Nic nie zostało zmienione. Spróbuj ponownie lub sprawdź, czy Twój Home jest online.",
-            listReadFailedTitle: "Nie udało się wczytać Twoich profili",
+            listReadFailedTitle: "Nie udało się wczytać Twoich ustawień wstępnych",
             discardDraft: 'Odrzuć',
-            detailDescription: 'Używany, gdy nowa sesja zaczyna się z tym profilem.',
-            builtInDetailDescription: 'Gotowy profil. Zapisanie zmian tworzy twoją własną kopię.',
-            enabledHint: 'Proponowany, gdy wybierasz profil dla nowej sesji.',
-            showInPickers: 'Pokaż w wyborze profilu',
-            hideFromPickers: 'Ukryj w wyborze profilu',
-            pickerSection: 'Wybór profilu',
+            detailDescription: 'Używane, gdy nowa sesja zaczyna się z tym ustawieniem wstępnym.',
+            builtInDetailDescription: 'Gotowe ustawienie wstępne. Zapisanie zmian tworzy twoją własną kopię.',
+            enabledHint: 'Proponowane, gdy wybierasz ustawienie wstępne dla nowej sesji.',
+            showInPickers: 'Pokaż w wyborze ustawienia wstępnego',
+            hideFromPickers: 'Ukryj w wyborze ustawienia wstępnego',
+            pickerSection: 'Wybór ustawienia wstępnego',
             pickerSectionDescription: 'Gdzie ta opcja pojawia się przy rozpoczynaniu sesji.',
             showFirst: 'Pokazuj na początku',
             showFirstDescription: 'Pokazuje środowisko maszyny wśród ulubionych.',
-            environmentDescription: 'Zmienne środowiskowe ustawiane, gdy sesja zaczyna się z tym profilem. Wartości mogą odwoływać się do zmiennych maszyny.',
+            environmentDescription: 'Zmienne środowiskowe ustawiane, gdy sesja zaczyna się z tym ustawieniem wstępnym. Wartości mogą odwoływać się do zmiennych maszyny.',
             descriptionTitle: 'Opis',
-            descriptionHint: 'Opcjonalny. Wyświetlany przy wyborze tego profilu.',
+            descriptionHint: 'Opcjonalny. Wyświetlany przy wyborze tego ustawienia wstępnego.',
             modelRequiresAgent: 'Najpierw wybierz preferowanego agenta, aby wybrać jego model.',
             anyAgent: 'Dowolny agent',
             variableCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'zmienna' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'zmienne' : 'zmiennych'}`,
@@ -15202,7 +15202,7 @@ const profilesPageTranslations = { pl: translated({
             offlineReadOnly: 'Do ponownego połączenia ustawienia wstępne są dostępne tylko do odczytu.',
             saveConflictTitle: 'To ustawienie wstępne zmieniono w innym miejscu',
             saveConflictDescription: 'To, co wpisano, nadal tu jest. Zachowaj to w nowej wersji albo odrzuć.',
-            saveNeedsName: 'Nadaj profilowi nazwę, aby go zapisać.',
+            saveNeedsName: 'Nadaj ustawieniu wstępnemu nazwę, aby je zapisać.',
             editedFrom: ({ name }: { name: string }) => `Zmieniono na podstawie ${name}`,
             saveAsPreset: "Zapisz jako ustawienie wstępne",
         },
@@ -15910,10 +15910,10 @@ const rolesTranslations = { pl: {
             enabledTitle: 'Dostępna',
             enabledDescription: 'Oferowana w panelu ról i rolom, które delegują.',
             advancedTitle: 'Zaawansowane',
-            launchProfileTitle: 'Profil uruchamiania',
+            launchProfileTitle: 'Ustawienie wstępne',
             launchProfileDescription: 'Środowisko, uprawnienia, maszyna',
             launchProfileNone: 'Brak',
-            profileUnavailable: 'Profil niedostępny',
+            profileUnavailable: 'Ustawienie wstępne niedostępne',
             previewTitle: 'Co czytają agenci',
             previewDescription: 'Blok wysyłany z każdą turą, dokładnie.',
             deleteRole: 'Usuń rolę',
@@ -15989,11 +15989,11 @@ const rolesTranslations = { pl: {
         },
         profiles: {
             sharedWithYouTitle: 'Udostępnione tobie',
-            sharedWithYouDescription: 'Profile udostępnione ci przez osoby i zespoły. Tajne wartości zostają u właścicieli.',
+            sharedWithYouDescription: 'Ustawienia wstępne udostępnione ci przez osoby i zespoły. Tajne wartości zostają u właścicieli.',
             share: 'Udostępnij…',
-            shareFailedTitle: 'Nie udało się udostępnić profilu',
-            shareNeedsSavedSecrets: 'Wartości sekretów nigdy nie są przesyłane. Przenieś każdą wartość tego profilu do zapisanego sekretu, połącz go i udostępnij ponownie.',
-            shareAwaitingApproval: 'Publikacja profilu czeka na zatwierdzenie. Po zatwierdzeniu ponownie wybierz „Udostępnij…”.',
+            shareFailedTitle: 'Nie udało się udostępnić ustawienia wstępnego',
+            shareNeedsSavedSecrets: 'Wartości sekretów nigdy nie są przesyłane. Przenieś każdą wartość tego ustawienia wstępnego do zapisanego sekretu, połącz go i udostępnij ponownie.',
+            shareAwaitingApproval: 'Publikacja ustawienia wstępnego czeka na zatwierdzenie. Po zatwierdzeniu ponownie wybierz „Udostępnij…”.',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "pl">;
 
@@ -16342,7 +16342,7 @@ const pl: SecretsSettingsCopy = {
     usedByEmptyDetail: "Wybierz go wszędzie tam, gdzie Happier prosi o klucz.",
     pickTitle: "Wybierz sekret",
     pickDescription: "Otwórz jeden w sekcji „Sekrety” na liście obok, aby zobaczyć jego wartość, co go używa i kto może go używać.",
-    usedByKindProfile: "Profil uruchamiania",
+    usedByKindProfile: "Ustawienie wstępne",
     usedByKindVoice: "Głos",
     usedByKindMcp: "Serwer MCP",
     usedByKindAgent: "Agent",
@@ -16519,7 +16519,7 @@ const pl: typeof en = {
             reviewDescription: 'Sprawdź dotychczasowe zmiany',
             planDescription: 'Zaplanuj kolejne kroki',
             delegateDescription: 'Przekaż zadanie i odbierz je gotowe',
-            advancedDescription: 'Wybierz agentów, uprawnienia i profil',
+            advancedDescription: 'Wybierz agentów, uprawnienia i ustawienie wstępne',
         },
         empty: {
             title: 'Dodaj więcej agentów do tej sesji',
@@ -18428,10 +18428,6 @@ const translated = Shared_settingsProfilesRemoteHostsPageTranslations.translated
 const settingsProfilesRemoteHostsPageTranslations = { pl: translated({
         settingsProfilesPage: {
             pageDescription: 'Ustawienia startowe nowej sesji: agent, model, zmienne środowiskowe i miejsce uruchomienia.',
-            useProfilesSection: 'Wybór profilu',
-            useProfilesSectionDescription: 'Wybierz profil przy rozpoczynaniu sesji albo uruchamiaj każdą sesję w środowisku maszyny.',
-            useProfiles: 'Używaj profili',
-            useProfilesOffDescription: 'Wyłączone. Nowe sesje używają środowiska maszyny.',
             favoritesDescription: 'Wyświetlane jako pierwsze przy wyborze profilu.',
             customDescription: 'Profile utworzone przez Ciebie. Edycja profilu wbudowanego zapisuje tu Twoją kopię.',
             builtInDescription: 'Gotowe profile dla każdego agenta.',
@@ -18521,7 +18517,7 @@ const providerFirstSessionValidationTranslations = { pl: 'Ten dostawca nie udost
 
 const providerMigrationTranslations = { pl: { reviewTitle: 'Sprawdź migrację dostawcy', reviewFooter: 'Sprawdź punkt końcowy, format API, dane logowania i modele przed zastosowaniem zmian.', legacyProfileDescription: 'Ten profil zachowuje starsze trasowanie do czasu potwierdzenia.', credentialTitle: 'Dane logowania', credentialFooter: 'Przenoszone jest tylko odwołanie do zapisanego sekretu; jego wartość nie jest wyświetlana ani kopiowana.', noCredential: 'Bez klucza API', credentialMoveDescription: 'Przenieś te dane do nowego połączenia', noCredentialDescription: 'Utwórz połączenie bez danych logowania', actionsTitle: 'Migracja', preview: 'Sprawdź zmiany', previewDescription: 'Zweryfikuj konfigurację bez zmiany ustawień', confirm: 'Utwórz połączenie dostawcy', confirmDescription: 'Zastosuj zmiany atomowo i zachowaj preferencje uruchamiania', reviewAction: 'Sprawdź migrację dostawcy', reviewActionDescription: 'Przenieś starszy punkt końcowy i modele do połączenia', retainedTitle: 'Zachowano starszą konfigurację', retainedDescription: 'Pozostanie dostępna, dopóki nie będzie można jej przenieść bez utraty funkcji.' } } as const;
 
-const providerMigrationPreviewTranslations = { pl: { willMoveTitle: 'Zostanie przeniesione do dostawcy', willMoveFooter: 'Przeniesione zostaną tylko te nazwy trasowania i danych logowania. Wartości sekretów nigdy nie są wyświetlane.', willKeepTitle: 'Pozostanie w profilu uruchamiania', willKeepFooter: 'Te ustawienia dotyczące wyłącznie uruchamiania pozostaną w profilu po migracji.', permissionDefaults: 'Domyślne uprawnienia', persistenceDefaults: 'Domyślne przechowywanie sesji' } } as const;
+const providerMigrationPreviewTranslations = { pl: { willMoveTitle: 'Zostanie przeniesione do dostawcy', willMoveFooter: 'Przeniesione zostaną tylko te nazwy trasowania i danych logowania. Wartości sekretów nigdy nie są wyświetlane.', willKeepTitle: 'Pozostanie w ustawieniu wstępnym', willKeepFooter: 'Te ustawienia dotyczące wyłącznie uruchamiania pozostaną w profilu po migracji.', permissionDefaults: 'Domyślne uprawnienia', persistenceDefaults: 'Domyślne przechowywanie sesji' } } as const;
 
 const providerMigrationConflictTranslations = { pl: { conflictReviewTitle: 'Rozwiąż konflikt migracji', conflictReviewFooter: 'Wybierz, czy zachować istniejące połączenie, czy zapisać ten profil jako osobne połączenie. Wartości sekretów nie są wyświetlane.', conflictCredential: 'Zapisane dane logowania są inne', conflictModels: 'Ustawienia modeli są inne', conflictEditedConnection: 'Istniejące połączenie zostało zmienione', keepExisting: 'Zachowaj istniejące połączenie', keepExistingDescription: 'Zachowaj jego bieżące dane logowania i modele, a następnie dokończ migrację bez ich zastępowania.', modelOutcomeTitle: 'Wybierz model do zachowania', modelOutcomeFooter: 'Sprawdź dokładny model przed ukończeniem migracji. Nic się nie zmieni, dopóki nie wybierzesz.', useExistingModel: 'Użyj bieżącego modelu połączenia', useExistingModelDescription: 'Zachowaj model już wybrany dla tego połączenia dostawcy.', preserveLegacyModel: 'Użyj modelu profilu', preserveLegacyModelDescription: 'Przenieś dokładny wybór tego profilu do istniejącego połączenia.', discardLegacyModel: 'Usuń wybór modelu profilu', discardLegacyModelDescription: 'Ukończ migrację bez wyboru modelu ani ulubionego ustawienia tego profilu.', createNamed: 'Utwórz osobne połączenie', createNamedDescription: 'Zachowaj ustawienia dostawcy tego profilu w nowym połączeniu.', separateConnectionName: 'Nazwa połączenia', conflictReviewAction: 'Rozwiąż konflikt dostawcy', conflictReviewActionDescription: 'Wybierz sposób zachowania sprzecznych danych logowania lub modeli' } } as const;
 
@@ -18758,7 +18754,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 wideScreensSection: 'Szerokie ekrany',
                 stepsSection: 'Jak każdy krok pokazuje opcje',
                 steps: {
-                    profiles: 'Profil',
+                    profiles: 'Ustawienie wstępne',
                     backends: 'Agent',
                     models: 'Model',
                     machines: 'Maszyna',
@@ -19004,7 +19000,7 @@ const shareSheetTranslations = { pl: {
                 personalRuns: 'Uruchomienia i wyzwalacze zostają u osoby, która je uruchamia.',
                 teamRuns: 'Zespół widzi każde uruchomienie.',
                 roleLive: 'Twoje zmiany docierają do wszystkich, którym udostępniono.',
-                profileSecrets: 'Profile odwołują się do zapisanych sekretów; ich wartości nie są przesyłane.',
+                profileSecrets: 'Ustawienia wstępne odwołują się do zapisanych sekretów; ich wartości nie są przesyłane.',
                 dashboardAccess: 'Aby otworzyć pulpit tego projektu, trzeba mieć dostęp do projektu. Dodane osoby otwierają go we własnym imieniu. Widżety, definicje, połączenia, maszyny i repozytoria wymagają osobnych uprawnień.',
             },
             privateChoices: {
@@ -19015,9 +19011,9 @@ const shareSheetTranslations = { pl: {
                 authoredInput: ({ widget }) => `Edytuj ${widget}, aby usunąć prywatne dane wejściowe przed udostępnieniem.`,
             },
             linkedWorkflows: {
-                title: ({ audience }) => `Udostępnić też przepływy pracy tego profilu dla ${audience}?`,
+                title: ({ audience }) => `Udostępnić też przepływy pracy tego ustawienia wstępnego dla ${audience}?`,
                 shared: 'Udostępniono',
-                loadFailed: 'Nie udało się wczytać przepływów pracy korzystających z tego profilu.',
+                loadFailed: 'Nie udało się wczytać przepływów pracy korzystających z tego ustawienia wstępnego.',
                 notNow: 'Nie teraz',
             },
             usedByCrew: {
@@ -24877,7 +24873,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             detachedExecutionUnavailable: "Wybrany agent nie może wykonać tego kroku przepływu pracy w tle.",
             materializationUnavailable: "Happier nie mógł przygotować tego przepływu pracy do uruchomienia.",
             connectedAccountPreparationBlocked: "Happier nie mógł przygotować połączonego konta dla tego uruchomienia.",
-            profileUnavailable: "Profil uruchamiania wybrany dla tego przepływu pracy jest niedostępny.",
+            profileUnavailable: "Ustawienie wstępne wybrane dla tego przepływu pracy jest niedostępne.",
             engineUnavailable: "Agent wybrany do tej roli jest niedostępny.",
         },
         commandFailed: 'Polecenie zakończyło się błędem.',
@@ -24930,7 +24926,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             workspace_unavailable: "Ta rozmowa nie ma dostępnego folderu roboczego.",
             agentTarget: "Wybór ustawienia „agent” nie pasuje do tej rozmowy.",
             modelSelection: "Wybór ustawienia „model” nie pasuje do tej rozmowy.",
-            profileId: "Wybór ustawienia „profil” nie pasuje do tej rozmowy.",
+            profileId: "Wybór ustawienia „ustawienie wstępne” nie pasuje do tej rozmowy.",
             permissionMode: "Wybór ustawienia „uprawnienia” nie pasuje do tej rozmowy.",
             acpSessionModeId: "Wybór ustawienia „tryb agenta” nie pasuje do tej rozmowy.",
             sessionConfigOptionOverrides: "Wybór ustawienia „konfiguracja agenta” nie pasuje do tej rozmowy.",

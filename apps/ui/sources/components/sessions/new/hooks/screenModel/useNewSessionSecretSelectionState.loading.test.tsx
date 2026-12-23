@@ -57,7 +57,7 @@ it.each([
         secretBindingsByProfileId: bound ? { [profile.id]: { BOUND_API_KEY: entry.ref } } : {},
         setSecretBindingsByProfileId: async () => {}, secrets: useSavedSecretCatalogPersonalSecrets(), selectedMachineId: null,
         machineEnvPresence: { isLoading: false, isPreviewEnvSupported: false, meta: {}, refreshedAt: null, refresh: vi.fn() },
-        useProfiles: true, setSelectedProfileId: vi.fn(), router: { push: openPrompt }, navigation: {}, routeBackendParams: {}, routeContextParams: {},
+        setSelectedProfileId: vi.fn(), router: { push: openPrompt }, navigation: {}, routeBackendParams: {}, routeContextParams: {},
         secretIdParam: undefined, secretSessionOnlyId: undefined, secretRequirementResultId: undefined,
     }));
     await vi.waitFor(() => expect(materialReads).toBeGreaterThan(0));

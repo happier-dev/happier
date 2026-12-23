@@ -62,7 +62,7 @@ function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable'
     not_shareable: `The saved secret for '${name}' can't be sent to another person's Machine. Save it again in Saved Secrets, then select it.`,
     unavailable: `The saved secret for '${name}' is unavailable.`,
     literal: `'${name}' is a secret written as plain text. Use a saved secret for it to start on another person's Machine.`,
-    conflict: `The launch profile and the Agent select different saved secrets for '${name}'.`,
+    conflict: `The preset and the Agent select different saved secrets for '${name}'.`,
     missing: `Select a saved secret for '${name}' to start on another person's Machine.`,
   };
   return refuse('saved_secret_unavailable', errors[reason], { name, reason });
@@ -108,10 +108,10 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     const profileId = spawnInput.profileId;
     const refuseProfile = (error: string) => refuse('profile_launch_unavailable', error, { profileId });
     const selected = await input.readLaunchProfile(profileId);
-    if (!selected || selected.id !== profileId) return refuseProfile(`Launch profile '${profileId}' is unavailable.`);
+    if (!selected || selected.id !== profileId) return refuseProfile(`Preset '${profileId}' is unavailable.`);
     const libraryParts = [...(selected.promptStack?.length ? ['instructions'] : []), ...(selected.skillSeeds?.length ? ['skills'] : [])];
     if (libraryParts.length > 0) {
-      return refuseProfile(`Launch profile '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which another person's Machine can't read.`);
+      return refuseProfile(`Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which another person's Machine can't read.`);
     }
     const literal = listProfileEnvironmentVariables(selected).find(isLiteralSecret);
     if (literal) return refuseSavedSecret(literal.name, 'literal');

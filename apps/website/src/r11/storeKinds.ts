@@ -210,8 +210,8 @@ const STORE_KIND_COPY = {
       'Happier ships ready-made Crews in Settings. Each one opens as a draft you can change before you save it.',
   },
   launchProfile: {
-    label: 'Launch profiles',
-    one: 'Launch profile',
+    label: 'Presets',
+    one: 'Preset',
     hint: 'Saved session launch configurations',
     icon: 'rocket',
     desc: 'Reusable session launch configurations without local secrets.',

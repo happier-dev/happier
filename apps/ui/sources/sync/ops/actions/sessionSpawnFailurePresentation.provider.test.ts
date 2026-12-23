@@ -113,7 +113,7 @@ describe('Provider causes in Session-start failures', () => {
         const profileId = 'foreign-default-profile';
         const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
             launchError: { kind: 'launch_error', code: 'profile_launch_unavailable',
-                message: `Launch profile '${profileId}' is not present in canonical account settings`,
+                message: `Preset '${profileId}' is not present in canonical account settings`,
                 profileRefusal: { profileId, reason: 'profile_overlay_mismatch' },
             },
         });

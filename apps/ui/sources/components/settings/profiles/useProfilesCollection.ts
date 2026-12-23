@@ -31,7 +31,6 @@ import {
     useActiveServerAccountScope,
     useCurrentSecretBindingsByProfileIdMutable,
     useSetting,
-    useSettingMutable,
     useStorage,
 } from '@/sync/domains/state/storage';
 import { requireUpdatedProfileOperation, useAccountSettingsScope, useDeleteAiLaunchProfile, useProfileActionExecute, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
@@ -44,8 +43,6 @@ import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActio
 export type ProfileMigrationStatus = ReturnType<typeof resolveProfileMigrationStatus>;
 
 export type ProfilesCollection = {
-    useProfiles: Settings['useProfiles'];
-    setUseProfiles: ReturnType<typeof useSettingMutable<'useProfiles'>>[1];
     isInitialLoading: boolean;
     /** The saved profiles never loaded (no retained rows): unknown, not an empty collection. */
     isReadFailed: boolean;
@@ -87,7 +84,6 @@ export function useSavedPresetOffline(scope: ServerAccountScope | null): boolean
 }
 
 export function useProfilesCollection(): ProfilesCollection {
-    const [useProfiles, setUseProfiles] = useSettingMutable('useProfiles');
     const launchProfiles = useAiLaunchProfiles();
     const scope = useAccountSettingsScope();
     const isInitialLoading = useProfileCatalogSelection(scope, readInitialLoading);
@@ -257,8 +253,6 @@ export function useProfilesCollection(): ProfilesCollection {
     }, [secretBindingsByProfileId, secrets]);
 
     return {
-        useProfiles,
-        setUseProfiles,
         isInitialLoading,
         isReadFailed,
         retryRead,

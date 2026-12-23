@@ -102,10 +102,10 @@ export function projectAdmittedSpawnProfileValues(
   const profile = readBuiltInSessionPreset(profileId)
     ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
   if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-    `Launch profile '${profileId}' is unavailable for launch values`) };
+    `Preset '${profileId}' is unavailable for launch values`) };
   if (!isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_changed' },
-      `Launch profile '${profileId}' changed after approval`) };
+      `Preset '${profileId}' changed after approval`) };
   }
   if (admittedPreset) return projectValues(profile, options, admittedPreset);
   // A Session created by 0.2 has no admitted references to hand to its native fork.
@@ -144,14 +144,14 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   // A released built-in can have caller-supplied launch values without a stored row.
   if (!profile) {
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-      `Launch profile '${profileId}' is unavailable for resume`) };
+      `Preset '${profileId}' is unavailable for resume`) };
   }
 
   const authoredTarget = input.effectiveAgentTarget ?? input.effectiveBackendTarget ?? input.options.agentTarget ?? input.options.backendTarget;
   const targetKey = authoredTarget ? readBackendTargetKeyV2(authoredTarget) : null;
   const incompatible = () => ({ ok: false as const, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_target_incompatible' },
-    targetKey ? `Launch profile '${profileId}' is not compatible with '${targetKey}'`
-      : `Launch profile '${profileId}' has no usable Agent target`) });
+    targetKey ? `Preset '${profileId}' is not compatible with '${targetKey}'`
+      : `Preset '${profileId}' has no usable Agent target`) });
   const captured = captureAdmittedPreset(profile, input.options, input.profilesSnapshot);
   if (!captured.ok) return captured;
   const { admittedPreset } = captured;

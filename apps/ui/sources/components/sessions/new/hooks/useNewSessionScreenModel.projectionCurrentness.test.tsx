@@ -145,7 +145,6 @@ const testSettingsDefaults = vi.hoisted(() => ({
     newSessionDefaultPersistenceModeV1: 'persisted' as 'persisted' | 'direct',
     newSessionDefaultPersistenceModeByTargetKeyV1: {} as Record<string, 'persisted' | 'direct'>,
     useEnhancedSessionWizard: true,
-    useProfiles: false,
     sessionDefaultPermissionModeByTargetKey: {},
     actionsSettingsV1: {},
     experiments: false,
@@ -728,7 +727,6 @@ describe('useNewSessionScreenModel (Agent projection currentness)', () => {
             definitionId: 'review-agent',
         } as const;
         getStorage().getState().applySettingsLocal({
-            useProfiles: true,
             useEnhancedSessionWizard: true,
             lastUsedBackendTarget: target,
         });

@@ -1,4 +1,8 @@
+import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
+import { projectPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
+import { NewSessionPresetEdits } from '../components/NewSessionPresetEdits';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
@@ -862,8 +866,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     useNewSessionHappyRouteFlag(pathname);
 
     const sessionPromptInputMaxHeight = undefined;
-    const profilesPresentationEnabled = useSetting('useProfiles');
-    // Explicit authoring remains meaningful when Profile presentation is off.
     const [authoredProfileId, setAuthoredProfileId] = React.useState<string | null | undefined>(undefined);
     const sessionDefaultPermissionModeByTargetKey = useSetting('sessionDefaultPermissionModeByTargetKey');
     const memberSessionDefaults = React.useMemo(() => projectAccountManagedSessionDefaults({
@@ -1239,15 +1241,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : resolveManagedSessionDefaults({ ...managedSessionDefaults.read.context, agentTargetKey: '' }).startAsPresetId.value ?? null,
     [authoredAgentChoice, managedSessionDefaults.read.context, projectContext, resumeSessionId, sourceContextState.sourceContext]);
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
-    const useProfiles = profilesPresentationEnabled || hasActionDefault || projectPresetId !== null
-        || typeof authoredProfileId === 'string'
-        || typeof hydratedTempAuthoringDraft?.profileId === 'string'
-        || typeof hydratedPersistedAuthoringDraft?.profileId === 'string';
     const secrets = useSavedSecretCatalogPersonalSecrets({
-        demanded: useProfiles && newSessionRouteIsFocused && newSessionLayoutPresented,
+        demanded: newSessionRouteIsFocused && newSessionLayoutPresented,
     });
     const { profiles: launchProfiles, hasCompleteData, stale, status: profileCatalogStatus } = useHomeAiLaunchProfileCatalog(
-        useProfiles || startAsOpen || selectedCrewId !== null ? accountSettingsScope : null, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
+        accountSettingsScope, undefined, newSessionRouteIsFocused && newSessionLayoutPresented,
     );
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable(launchProfiles);
     const profileCatalogCurrent = hasCompleteData && !stale;
@@ -1321,7 +1319,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const emptyAutocompleteKinds = NEW_SESSION_COMPOSER_SUGGESTION_KINDS;
 
     // Read before the Machine is settled: the Agents that Machine offers decide the rest of the Preset.
-    const placedProfileId = selectedRoleId || selectedCrewId || !useProfiles ? null
+    const placedProfileId = selectedRoleId || selectedCrewId ? null
         : (authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId) ?? projectPresetId;
     const placedRow = placedProfileId ? profileMap.get(placedProfileId) : undefined;
     const placedProfile = placedRow && isProfileEnabled(placedRow, profileEnabledById)
@@ -1547,7 +1545,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         [resolvedBackendEntries],
     );
     const authoredSelectedProfileId = React.useMemo(() => {
-        if (selectedRoleId || selectedCrewId || !useProfiles) return null;
+        if (selectedRoleId || selectedCrewId) return null;
         const candidate = authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId;
         if (!candidate || !acpCatalogReady || !projectionCurrent) return candidate;
         const profile = profileMap.get(candidate);
@@ -1558,7 +1556,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? candidate
             : null;
     }, [acpCatalogReady, authoredProfileId, initialProfileAuthoringIntent.profileId, profileEnabledById,
-        profileCatalogCurrent, profileMap, projectionCurrent, resolvedBackendEntries, selectedCrewId, selectedRoleId, useProfiles]);
+        profileCatalogCurrent, profileMap, projectionCurrent, resolvedBackendEntries, selectedCrewId, selectedRoleId]);
     const selectedProfileId = authoredSelectedProfileId ?? projectPresetId;
     const preset = React.useMemo(() => {
         if (!selectedProfileId) return undefined;
@@ -1966,6 +1964,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sessionConfigOptionOverrides,
         setSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
+        authoredEngineOptions,
         setAcpConfigOptionOverride,
         capabilitySelection,
         setCapabilitySelection,
@@ -3063,7 +3062,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         secrets,
         selectedMachineId,
         machineEnvPresence,
-        useProfiles,
         setSelectedProfileId,
         router,
         navigation: navigation as any,
@@ -3101,7 +3099,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             const probeContext = resolveNewSessionCapabilityProbeContext({
                 backendTarget, runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
                 modelId: modelMode,
-                selectedProfileId: useProfiles ? selectedProfileId : null,
+                selectedProfileId,
                 settings, pluginSettings: effectiveAgentPluginSettings, machineId: selectedMachineId,
                 runtimeDescriptorV1: extras.runtimeDescriptorV1 === undefined ? undefined : RuntimeDescriptorV1Schema.parse(extras.runtimeDescriptorV1),
             });
@@ -3117,8 +3115,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [agentNewSessionOptions, backendTarget, connectedAccountDefaultsStatus, connectedServicesBindingsPayload, effectiveAgentPluginSettings,
         effectiveAgentPluginSettingsReadiness?.ready, modelMode, nativeCatalogAgentId, resumeSessionId, selectedMachineId,
-        selectedProfileId, selectedRuntimeCarrierAgentId, sessionConfigOptionOverrides, targetServerId, useProfiles]);
-    const nativeCatalogProfile = useProfiles ? selectedProfile : null;
+        selectedProfileId, selectedRuntimeCarrierAgentId, sessionConfigOptionOverrides, targetServerId]);
+    const nativeCatalogProfile = selectedProfile;
     const nativeCatalogSecretChoices = nativeCatalogProfile
         ? selectedSecretIdByProfileIdByEnvVarName[nativeCatalogProfile.id] ?? {} : {};
     const nativeCatalogSessionOnlyValues = nativeCatalogProfile
@@ -3133,7 +3131,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         launchInputs: { agentNewSessionOptions, backendTarget, connectedAccountDefaultsStatus,
             connectedServicesBindingsPayload, effectiveAgentPluginSettings, ready: effectiveAgentPluginSettingsReadiness?.ready,
             modelMode, resumeSessionId, selectedMachineId, selectedProfileId, selectedRuntimeCarrierAgentId,
-            sessionConfigOptionOverrides, targetServerId, useProfiles },
+            sessionConfigOptionOverrides, targetServerId },
         profile: nativeCatalogProfile, selectedSecrets: nativeCatalogSecretChoices,
         sessionOnlyValues: nativeCatalogSessionOnlyValues, defaultBindings: nativeCatalogDefaultBindings,
         machineEnv: nativeCatalogMachineEnv, connectedServicesIdentity: connectedServicesModelProbeCacheIdentity,
@@ -3466,7 +3464,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             getEngineSelectionForTargetKey: engineSelectionState.getEngineSelectionForTargetKey,
             selectEngineSelection: (entry, selection) => { void draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection }); },
         },
-        useProfiles,
         selectedProfileId,
         profileMap,
         resolvedBackendEntries,
@@ -3594,7 +3591,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget: operationalBackendTarget,
         agentTarget: authoredBackendTarget ? canonicalAgentTarget : null,
         transcriptStorage,
-        useProfiles,
         // An inherited Project default stays omitted from the draft.
         selectedProfileId: authoredSelectedProfileId,
         authoredAgentChoice,
@@ -4892,7 +4888,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         transcriptStorage,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
-        useProfiles,
         selectedProfileId,
         profileMap,
         recentMachinePaths,
@@ -4964,7 +4959,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getProfileSubtitleExtra,
         onPressProfile,
     } = useNewSessionProfileSelectionPresentation({
-        useProfiles,
         profileIdParam,
         selectedProfileId,
         setSelectedProfileId,
@@ -5215,9 +5209,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         openProfileEdit,
         handleAddProfile,
         handleDuplicateProfile,
+        saveSetupAsPreset,
     } = useNewSessionProfileEditPersistence({
         router,
         draftId,
+        draftScope,
         selectedMachineId,
         backendTargetRouteParams: buildBackendTargetRouteParams({
             agentType: agentTypeParam,
@@ -5272,6 +5268,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // or by nothing, never by a status label (owner 2026-12-15).
     const proposedIsolationOutcome = useMachineIsolationProposedOutcome(isolationSnapshot,
         isolationWorkKind, isolationOverride);
+    const crewFolderNotice = crewHomeFolderNotice({ crew: previewCrew, path: directoryKind === 'path' ? selectedPath : '',
+        homeDir: displayedMachineHomeDir, picked: authoredDirectoryIntent !== null });
     const composerConnectionStatus = React.useMemo(() => {
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: translateCloud(cloudUi.payer.labelKey), wrapText: true, isPulsing: false,
@@ -5294,6 +5292,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 } : undefined,
             };
         }
+        if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
+            color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
+            action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
         if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
@@ -5302,8 +5303,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [activeCloudConsentRefusal, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus,
-        homeCloudConsent, launchStatus.line, openCloudAccountPicker, theme, translateCloud]);
+    }, [activeCloudConsentRefusal, agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
+        homeCloudConsent, launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? startRole?.name;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
@@ -5347,8 +5348,32 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip],
         [agentInputExtraActionChips, instructionsChip, approvalProfileChip],
     );
+    const presetEdited = React.useMemo(() => {
+        if (!draftPersistenceEnabled || !preset || !('name' in preset) || !previewStart?.ok
+            || previewStart.provenance.profileId !== preset.id) return null;
+        const setup = projectPresetEditorSetup({
+            agentTarget: authoredBackendTarget ? canonicalAgentTarget : null,
+            modelSelection: modelSelectionForPersistence,
+            permissionMode: permissionModeForPersistence,
+            permissionModeExplicit,
+            approvalProfileId,
+            capabilitySelection: capabilitySelection ?? undefined,
+            executionTarget: placementForPersistence.executionTarget,
+            directoryKind: authoredDirectoryIntent?.kind === 'managed' ? 'managed' : undefined,
+            selectedPath: authoredDirectoryIntent?.kind === 'path' ? authoredDirectoryIntent.path : null,
+            // Where each session runs is no edit of a Preset that leaves the place open.
+            placementExplicit: placementForPersistence.placementExplicit && Boolean(preset.placement),
+            checkoutCreationDraft,
+            managedMachineSelection,
+            ...authoredEngineOptions,
+        }, preset);
+        return setup.status === 'supported' && setup.editor?.changed ? preset.name : null;
+    }, [approvalProfileId, authoredBackendTarget, authoredDirectoryIntent, authoredEngineOptions, canonicalAgentTarget, capabilitySelection,
+        checkoutCreationDraft, draftPersistenceEnabled, managedMachineSelection, modelSelectionForPersistence,
+        permissionModeExplicit, permissionModeForPersistence, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
+        {presetEdited ? <NewSessionPresetEdits presetName={presetEdited} onSave={saveSetupAsPreset} /> : null}
         {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
             ? <SameFolderWorktreeHint key={`worktree-hint:${draftId}`} serverId={targetServerId} machineId={selectedMachineId}
                 path={selectedPath} machineHomeDir={selectedMachineHomeDir}
@@ -5360,7 +5385,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
     </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
-        repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
+        presetEdited, repoScmSnapshot, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
 
     const suppliedComposerTopContent = executionTarget?.kind === 'machine' ? <>
@@ -5480,7 +5505,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sectionPresentation: newSessionWizardSectionPresentationV1,
         useColumnLayout: newSessionWizardColumnsEnabled === true,
         profiles: {
-            useProfiles,
             profiles,
             favoriteProfileIds,
             setFavoriteProfileIds,
@@ -5662,10 +5686,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
 
     const { profilePopover } = useNewSessionProfilePopover({
-        useProfiles,
         profilesProps: wizardProfilesProps,
         serverId: targetServerId,
         machineName: selectedMachineSentenceName ?? (selectedMachineId || undefined),
+        folderLabel: directoryKind === 'path' && selectedPath.trim()
+            ? formatPathRelativeToHome(selectedPath, displayedMachineHomeDir ?? undefined, { homeLabel: t('workspacePresentation.homeFolder') })
+            : t('newSession.folder.noFolder'),
         popoverBoundaryRef,
     });
 
@@ -5783,7 +5809,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             isResumeSupportChecking,
         },
         profile: {
-            useProfiles,
             selectedProfileId,
             selectedMachineId,
             profilePopover,

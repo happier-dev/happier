@@ -35,7 +35,6 @@ import { resolveNewSessionAgentPickerSelectionContext } from './resolveNewSessio
 const ENGINE_FAVORITE_RAIL_ICON_SIZE = 14;
 
 type BuildNewSessionAgentPickerOptionsParams = Readonly<{
-    useProfiles: boolean;
     selectedProfileId: string | null;
     profileMap: ReadonlyMap<string, AIBackendProfile>;
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
@@ -166,7 +165,6 @@ export function buildNewSessionAgentPickerOptions(
         compatibleBackendTargetKeys,
         selectableBackendEntries,
     } = resolveNewSessionAgentPickerSelectionContext({
-        useProfiles: params.useProfiles,
         selectedProfileId: params.selectedProfileId,
         profileMap: params.profileMap,
         resolvedBackendEntries: sessionCapableBackendEntries,

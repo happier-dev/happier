@@ -22,7 +22,7 @@ export const mcpOAuthConsent = createMcpOAuthConsentTranslations({
     readOnly: { title: "Només lectura" },
     full: { title: "Accés complet", description: "Tot el que pots fer tu. Encara limitat per la configuració del teu compte." },
     limited: { title: "Limitat", description: "Només les accions, sessions i models que triïs." },
-    profiles: { notOwnerExclusive: "Altres persones poden editar aquest perfil o ja l’han editat.", profileUnavailable: "El perfil no es pot utilitzar en aquesta connexió." },
+    profiles: { notOwnerExclusive: "Altres persones poden editar aquest preajust o ja l’han editat.", profileUnavailable: "El preajust no es pot utilitzar en aquesta connexió." },
     approveOn: "{app} les pot respondre a les teves sessions.",
     encryptedAccount: "En els comptes xifrats, els assistents encara no poden fer servir accions de connectors.",
     summaryApprove: "pot respondre sol·licituds de permís",

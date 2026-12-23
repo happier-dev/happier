@@ -19,7 +19,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useMachinePoolOriginName } from '@/sync/engine/machines/useMachinePoolOriginName';
 import type { MachinePoolProjectionMachine } from '@/sync/engine/machines/useMachinePoolProjections';
 import { resolveProfileById } from '@/sync/domains/profiles/profileUtils';
-import { useMachineListForServer, useSetting } from '@/sync/domains/state/storage';
+import { useMachineListForServer } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
@@ -81,9 +81,8 @@ export const SessionInfoAboutSection = React.memo(
     const { theme } = useUnistyles();
     const router = useRouter();
     const { session, metadata } = props;
-    const useProfiles = useSetting('useProfiles') === true;
     const [moreExpanded, setMoreExpanded] = React.useState(false);
-    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && useProfiles && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
+    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',
@@ -285,7 +284,7 @@ export const SessionInfoAboutSection = React.memo(
         />
       ),
     });
-    if (useProfiles && metadata?.profileId !== undefined) {
+    if (metadata?.profileId) {
       more.push({
         key: 'profile',
         node: (

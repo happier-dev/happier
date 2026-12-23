@@ -515,7 +515,6 @@ const settingsState = {
     lastUsedAgent: 'codex',
     lastUsedPermissionMode: 'default',
     useEnhancedSessionWizard: false,
-    useProfiles: false,
     sessionDefaultPermissionModeByTargetKey: {},
     actionsSettingsV1: settingsDefaults.actionsSettingsV1,
     experiments: false,
@@ -1101,7 +1100,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             backends: [],
         };
         settingsState.useEnhancedSessionWizard = false;
-        settingsState.useProfiles = false;
         (settingsState as any).rememberLastEngineSelectionsV1 = settingsDefaults.rememberLastEngineSelectionsV1;
         authoringMemoryState.lastEngineSelectionsByScopeV1 = authoringMemoryDefaults.lastEngineSelectionsByScopeV1;
         authoringMemoryState.lastUsedProfile = null;
@@ -3112,7 +3110,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('persists the canonical authoring draft before opening profile edit', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         persistedDraft.backendTarget = { kind: 'backend', backendId: 'claude' } as any;
 
@@ -3153,7 +3150,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('round-trips the canonical configured backend target when opening profile edit', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         settingsState.acpCatalogSettingsV1 = {
             v: 2,
@@ -3208,7 +3204,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('drops stale configured backend route params after switching to a built-in backend before opening profile edit', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         persistedDraft.agentType = 'claude';
         (persistedDraft as any).backendTarget = { kind: 'builtInAgent', agentId: 'claude' };
@@ -3434,7 +3429,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('keeps the profile picker on the current route and exposes a shared profile popover in the simple panel', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = false;
 
         const { useNewSessionScreenModel } = await useNewSessionScreenModelModulePromise;
@@ -3453,7 +3447,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('drops already-queued profile-edit draft persistence after draft persistence is disabled and cleared', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
 
         const { useNewSessionScreenModel } = await useNewSessionScreenModelModulePromise;
@@ -3516,7 +3509,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('does not seed new-session profile selection from a disabled last-used profile', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         authoringMemoryState.lastUsedProfile = 'profile_disabled';
         settingsState.profileEnabledById = { profile_disabled: false };
@@ -3552,7 +3544,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('keeps the default environment selected even when a workspace graph still carries a legacy default profile', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         settingsState.profiles = [{
             id: 'profile_workspace',
@@ -3594,7 +3585,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     });
 
     it('does not reseed profile selection from legacy workspace defaults after clearing back to the default environment', async () => {
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         settingsState.profiles = [
             {
@@ -3712,7 +3702,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         // r16 Q2 makes Code the default for a fresh draft, independent of authoring memory.
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         authoringMemoryState.lastUsedProfile = 'profile_previous';
         const previousProfile = {
@@ -3754,10 +3743,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('shows the Code start choice in the simple composer with Launch profiles off', async () => {
+    it('shows the Code start choice in the simple composer', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
-        settingsState.useProfiles = false;
         settingsState.useEnhancedSessionWizard = false;
 
         const hook = await renderNewSessionScreenModel(() => {});
@@ -3776,7 +3764,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     ])('draws the selected row’s own mark on the Start as chip for $start', async ({ draft, icon }) => {
         loadNewSessionDraftMock.mockImplementation(() => ({ ...JSON.parse(JSON.stringify(persistedDraft)), ...draft }));
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = false;
 
         const hook = await renderNewSessionScreenModel(() => {});
@@ -3790,7 +3777,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     it('shows No folder for Work even when the Machine has a remembered folder', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         const hook = await renderNewSessionScreenModel(() => {});
         try {
@@ -3819,7 +3805,6 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
     it('shows the inherited Agent and managed folder without authoring an Agent override', async () => {
         loadNewSessionDraftMock.mockImplementation(() => null);
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
-        settingsState.useProfiles = true;
         settingsState.useEnhancedSessionWizard = true;
         const { SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
         const profileId = 'alternate-agent-work';

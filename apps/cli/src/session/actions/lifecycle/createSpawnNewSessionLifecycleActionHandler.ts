@@ -211,7 +211,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Invalid launch profile identity',
+                errorMessage: 'Invalid preset identity',
             };
         }
         const normalizedProfileId = parsedProfileId.data;
@@ -255,7 +255,7 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Launch profile conflicts with Session creation correspondence',
+                errorMessage: 'Preset conflicts with Session creation correspondence',
             };
         }
         if (

@@ -40,7 +40,6 @@ describe('Profiles phone title ownership', () => {
         getStorage().setState({ settingsScope: scope });
         applyProfileCatalogSnapshot(scope, { status: 'ready', source: 'destination', authority: 'active', records: [], control: null,
             controlRevision: 'absent', referenceGuardRevision: 'absent', diagnostics: [] }, true);
-        getStorage().getState().applySettingsLocal({ useProfiles: false });
     });
     afterEach(() => {
         standardCleanup();
@@ -71,13 +70,12 @@ describe('Profiles phone title ownership', () => {
     it('shows the failed read as the phone list page instead of an empty Your profiles section', async () => {
         resetProfileCatalogSnapshotsForTests();
         applyProfileCatalogSnapshot(getStorage().getState().settingsScope!, { status: 'unavailable', reason: 'unreachable' }, true);
-        getStorage().getState().applySettingsLocal({ useProfiles: true });
         const screen = await renderScreen(<ProfileSettingsIndex />);
         expect(screen.findByTestId('settings.profiles.collection.readFailed')).not.toBeNull();
         expect(screen.findByTestId('profiles-list-add-profile')).toBeNull();
     });
 
-    it('hands the active child the phone bar, whose title stays empty because the page names itself, even when profiles are disabled', async () => {
+    it('hands the active child the phone bar, whose title stays empty because the page names itself', async () => {
         const screen = await renderScreen(<ProfileSettingsLayout />);
         const activeHeader = screen.root.findAll((node) =>
             node.type === ('StackScreen' as never) && node.props.options !== undefined,

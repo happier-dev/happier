@@ -121,7 +121,7 @@ const SHARE_GROUPS = [
     { id: 'workflow', g: 'workflow', name: 'Workflows & roles', levels: 'Can use · Can edit · Admin', head: 'workflow', item: 'Prepare a release', sub: 'Workflow · 4 steps',
       rows: [[...P_MAYA, 'Owner'], ['JC', 'live', 'Jules Chen', 'Person', 'Can edit'], ['NS', '', 'Northstar Studio', 'Team · 14 people', 'Can use']],
       note: 'Runs stay with whoever starts them, and the Team sees each Run and trigger History. Prefer a snapshot? Send a copy as JSON.' },
-    { id: 'profile', g: 'sliders', name: 'Launch profiles', levels: 'Can use · Can edit · Admin', head: 'sliders', item: 'web · staging', sub: 'Launch profile · 2 secret references',
+    { id: 'profile', g: 'sliders', name: 'Presets', levels: 'Can use · Can edit · Admin', head: 'sliders', item: 'web · staging', sub: 'Preset · 2 secret references',
       rows: [[...P_MAYA, 'Owner'], ['FE', 'live', 'Frontend', 'Group · 5 people', 'Can use']],
       note: 'A shared profile carries references to secrets and refuses a pasted value. Sharing the secret itself is a separate choice.' },
     { id: 'source', g: 'folder', name: 'Project setups', levels: 'Can use', head: 'folder', item: 'northstar/web', sub: 'Project source · ports, scripts, presets',
@@ -728,7 +728,7 @@ const computeFacts = () => `<ul class="tcp__facts">
 const SETUP_KINDS = [
   { id: 'recipes', label: 'Recipes', icon: 'cube' },
   { id: 'creds', label: 'Credentials', icon: 'key' },
-  { id: 'profile', label: 'Role & Launch Profile', icon: 'plan' },
+  { id: 'profile', label: 'Role & Preset', icon: 'plan' },
   { id: 'tools', label: 'Agents, MCP & Skills', icon: 'agent' },
   { id: 'compute', label: 'Machine & sandbox presets', icon: 'server' },
   { id: 'guard', label: 'Guardrails', icon: 'lock' },
@@ -750,12 +750,12 @@ const SETUP_ROLES = [
       ] },
       creds: { from: 'Shared with the Frontend Group', items: [
         { t: 'Anthropic Team Account', s: 'Through Happier’s broker · raw key stays with the custodian' },
-        { t: 'STAGING_STRIPE_KEY', s: 'Saved Secret, referenced by the Launch Profile' },
+        { t: 'STAGING_STRIPE_KEY', s: 'Saved Secret, referenced by the Preset' },
         { t: 'MAPBOX_TOKEN', s: '1Password reference · resolved from your own vault' },
       ] },
       profile: { from: 'Team & Group defaults', items: [
         { t: 'Member · Frontend Group', s: 'Team role plus a flat Group' },
-        { t: 'Launch Profile “web · staging”', s: 'Shared with you · secrets travel as references' },
+        { t: 'Preset “web · staging”', s: 'Shared with you · secrets travel as references' },
         { t: 'Claude Code with the Team account', s: 'Group default, preselected in New Session' },
       ] },
       tools: { from: 'Preset Agents · your Account', items: [
@@ -801,7 +801,7 @@ const SETUP_ROLES = [
       ] },
       profile: { from: 'Team & Group defaults', items: [
         { t: 'Member · Infra Group', s: 'Team role plus a flat Group' },
-        { t: 'Launch Profile “api · local”', s: 'Shared with you · no raw values allowed' },
+        { t: 'Preset “api · local”', s: 'Shared with you · no raw values allowed' },
         { t: 'Codex with the Team account', s: 'Group default, preselected in New Session' },
       ] },
       tools: { from: 'Preset Agents · your Account', items: [
@@ -845,7 +845,7 @@ const SETUP_ROLES = [
       ] },
       profile: { from: 'Explicit shares only', items: [
         { t: 'Guest · Contractors Group', s: 'Sees only what is shared with them or their Group' },
-        { t: 'Launch Profile “web · review”', s: 'Shared with the Contractors Group' },
+        { t: 'Preset “web · review”', s: 'Shared with the Contractors Group' },
       ] },
       tools: { from: 'build-box-01 · your Account', items: [
         { t: 'Claude Code on build-box-01', s: 'Already installed by the custodian' },

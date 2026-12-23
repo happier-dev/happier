@@ -72,7 +72,6 @@ const navigationState = vi.hoisted(() => ({
 }));
 const settingsState = vi.hoisted(() => ({
     values: {
-        useProfiles: true,
         lastUsedProfile: null,
         favoriteProfiles: [],
         profileEnabledById: {},
@@ -312,7 +311,6 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         navigationState.preventRemoveCallback = null;
         navigationState.dispatch.mockReset();
         promptUnsavedChangesAlertSpy.mockClear();
-        settingsState.values.useProfiles = true;
         profileFixture.profiles = [savedV2Profile];
     profileRows.clear();
     profileRevision = 1;

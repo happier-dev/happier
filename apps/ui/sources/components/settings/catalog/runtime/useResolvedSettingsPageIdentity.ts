@@ -9,7 +9,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useTeamsSettingsAdmission } from '@/hooks/teams/useTeamsSettingsAdmission';
 import { useTeamsDestinationShown } from '@/hooks/teams/useTeamsDestinationShown';
 import { useHomeAdministrationSettingsAdmission } from '@/hooks/home/useHomeAdministrationSettingsAdmission';
-import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -36,7 +36,6 @@ type ResolvedSettingsPageTree = ResolvedSettingsPageIdentity & Readonly<{
 }>;
 
 type CatalogVisibilityContext = Readonly<{
-    useProfiles: boolean;
     devModeEnabled: boolean;
     tauriDesktop: boolean;
     features: Readonly<Record<string, boolean>>;
@@ -124,7 +123,6 @@ const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsPageTree {
     const pathname = usePathname();
     const pluginUiProjection = useAppShellPluginSettingsDeclarationProjection(enabled);
-    const useProfiles = Boolean(useSetting('useProfiles'));
     const devModeEnabled = Boolean(useLocalSetting('devModeEnabled'));
     const { os: hostOs, desktop: tauriDesktop } = resolveSettingsHost();
     const host = React.useMemo<SettingsHost>(() => ({ os: hostOs, desktop: tauriDesktop }), [hostOs, tauriDesktop]);
@@ -144,9 +142,9 @@ export function useResolvedSettingsPageTree(enabled: boolean): ResolvedSettingsP
         baseCatalog: SETTINGS_PAGE_CATALOG, projection: pluginUiProjection, locale, localize,
     }) : [], [enabled, pluginUiProjection, locale, localize]);
     const tree = React.useMemo(() => resolveTree(catalog, {
-        useProfiles, devModeEnabled, tauriDesktop, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
+        devModeEnabled, tauriDesktop, features: featureSnapshot, teamsAdmitted, homeAdministrationAdmitted,
         planSurface,
-    }), [catalog, planSurface, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop, useProfiles]);
+    }), [catalog, planSurface, devModeEnabled, featureSnapshot, teamsAdmitted, homeAdministrationAdmitted, locale, tauriDesktop]);
     // Visibility does not retire a mounted route's identity; plugin lifecycle still owns its leaves.
     const flat = React.useMemo(() => flattenSettingsPageCatalog(catalog), [catalog]);
     const activePageId = React.useMemo(() => resolveActivePageIdFromPathname(pathname ?? '/', flat), [flat, pathname]);

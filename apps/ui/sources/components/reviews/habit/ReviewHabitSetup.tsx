@@ -22,7 +22,7 @@ import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
 import { resolveLaunchProfileAuthoringIntent } from '@/sync/domains/profiles/resolveLaunchProfileAuthoringIntent';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
-import { useAccountSettingsScope, useSetting } from '@/sync/store/hooks';
+import { useAccountSettingsScope } from '@/sync/store/hooks';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
@@ -101,18 +101,17 @@ export function ReviewHabitReviewerSetup(
 
 function useNewSessionProfileIntentId(): string | null {
   const scope = useAccountSettingsScope();
-  const profilesShown = useSetting('useProfiles');
   const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
   const { profiles } = useHomeAiLaunchProfileCatalog(scope);
   const migration = useProviderSettings(scope).migration;
   return React.useMemo(
     () =>
       resolveLaunchProfileAuthoringIntent({
-        profileId: profilesShown && lastUsedProfile ? lastUsedProfile : null,
+        profileId: lastUsedProfile || null,
         profiles,
         migration,
       }).profileId,
-    [lastUsedProfile, migration, profiles, profilesShown],
+    [lastUsedProfile, migration, profiles],
   );
 }
 
