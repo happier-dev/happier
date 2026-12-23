@@ -757,6 +757,22 @@ describe('happier session send truthfulness over the canonical admission status'
     expect(process.exitCode).toBe(1);
   });
 
+  it('says in plain words that the Run has finished and the message was not sent', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null } } });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['run', 'send', 'sess-1', 'run-1', 'hello'], credentials);
+    } finally {
+      text.restore();
+    }
+    expect(text.text()).toMatch(/run has already finished/i);
+    expect(text.text()).toMatch(/not sent/i);
+    expect(text.text()).not.toContain('session_input_target_unavailable');
+    expect(process.exitCode).toBe(1);
+  });
+
   it('keeps alreadyAccepted as a delivered send', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'alreadyAccepted', localId: 'local-1' } });

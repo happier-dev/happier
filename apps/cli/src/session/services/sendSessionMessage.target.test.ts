@@ -890,7 +890,8 @@ describe('target Session input authoring through HTTP', () => {
   });
 
   it.each([
-    { status: 'succeeded', taken: false, result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+    { status: 'succeeded', taken: false, result: { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { errorCode: 'execution_run_not_running' } } },
     { status: 'succeeded', taken: true, result: { status: 'accepted', localId: 'input-a' } },
     { status: 'running', taken: false, result: { status: 'accepted', localId: 'input-a' } },
   ] as const)('tells the sender whether a $status Run still takes the message (already taken: $taken)', async ({ status, taken, result }) => {

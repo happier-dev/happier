@@ -684,6 +684,14 @@ function projectBlockedPromptDelivery(
   return { result, sendResult };
 }
 
+/** A Run that has finished hands its input back: the sender hears that cause instead of only that the target is unavailable. */
+function refuseFinishedExecutionRunInput(localId: string): Extract<SendSessionMessageResult, { ok: false }> {
+  const { sendResult } = projectBlockedPromptDelivery({ kind: 'blocked', reason: 'session_input_target_unavailable' }, localId);
+  return { ...sendResult, admissionResult: rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
+    phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null,
+  } }) };
+}
+
 async function readPromptDeliveryStatus(params: Readonly<{
   token: string;
   sessionId: string;
@@ -2427,7 +2435,7 @@ export async function sendSessionMessage(
       const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
       // It may also have taken this message first and finished with it.
       if (run && isExecutionRunTerminalStatus(run.status) && readExecutionRunInputTurnOutcome({ run, localId }) === null) {
-        return projectBlockedPromptDelivery({ kind: 'blocked', reason: 'session_input_target_unavailable' }, localId).sendResult;
+        return refuseFinishedExecutionRunInput(localId);
       }
     }
     return {
