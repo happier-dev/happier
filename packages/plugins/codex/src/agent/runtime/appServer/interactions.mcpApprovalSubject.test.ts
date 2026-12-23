@@ -531,8 +531,14 @@ describe('Codex MCP approval subjects through real session grants', () => {
     await expect(result).resolves.toEqual(approvedAnswer);
   });
 
-  it('keeps a grant on one server/tool from approving a different tool or server', async () => {
-    const fixture = createFixture();
+  it.each([
+    ['without servers from Happier', undefined],
+    ["on the Agent's own servers beside one from Happier", 'docs'],
+  ])('keeps a grant on one server/tool from approving a different tool or server %s', async (_case, managed) => {
+    const fixture = createFixture(managed ? {
+      mcpServerKeys: assignInjectedServerKeys(['happier', managed]),
+      getMcpToolContext: () => ({ catalog: null, mcpServerIdentities: { [managed]: { serverId: 'catalog-docs', serverTitle: 'Docs' } } }),
+    } : {});
     stops.push(fixture.stop);
     const first = fixture.request('call-a', { server: 'deployment', tool: 'create' });
     const pendingA = await fixture.pending();

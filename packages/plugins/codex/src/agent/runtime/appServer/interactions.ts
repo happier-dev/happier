@@ -1,4 +1,3 @@
-import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type {
@@ -337,13 +336,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         continue;
       }
       if (event.type !== 'tool-call') continue;
-      const isMcpTool = event.name.startsWith('mcp__');
-      if (!isMcpTool && event.name !== 'Patch') continue;
-      if (
-        isMcpTool
-        && params.mcpServerKeys
-        && ![...params.mcpServerKeys.keys()].some(server => event.name.startsWith(formatMcpToolWireNameV1(server, '')))
-      ) continue;
+      if (!event.name.startsWith('mcp__') && event.name !== 'Patch') continue;
       approvalSubjectsByItem.set(key, { name: event.name, input: event.input });
     }
   };

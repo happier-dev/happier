@@ -61,6 +61,13 @@ export function isManagedMcpTransportTool(toolName: string, context: McpToolPoli
   return identity !== null && context.mcpServerIdentities[identity.server]?.managedDispatch === true;
 }
 
+/** An MCP tool that no catalog row governs, such as one from the Agent's own configuration. */
+export function isMcpToolOutsideCatalog(toolName: string, context: McpToolPolicyContext | null): boolean {
+  const identity = parseMcpToolWireNameV1(toolName);
+  return identity !== null && identity.server !== 'happier'
+    && !parseMcpToolWireNameV1(toolName, new Set(Object.keys(context?.mcpServerIdentities ?? {})));
+}
+
 /** Await known loading authority before an interactive request is published. */
 export function prepareMcpToolCatalog(input: Readonly<{
   toolName: string; context: McpToolPolicyContext | null | undefined;

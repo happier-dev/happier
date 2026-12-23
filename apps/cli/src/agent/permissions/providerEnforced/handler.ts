@@ -31,7 +31,7 @@ import { shouldDenyAgentSessionTitleToolCall } from '../codingPromptTitlePermiss
 import { normalizePermissionRequestOwner, type PermissionRequestOwner } from '../permissionRequestOwner';
 import { isAgentStructuredQuestionRequest } from '../requestKind';
 import type { PermissionRequestCoordinatorContext } from '../permissionRequestCoordinator';
-import { prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { isMcpToolOutsideCatalog, prepareMcpToolCatalog, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 
 import {
@@ -256,12 +256,16 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       context?.buildNativeChoices?.acceptsListedToolApproval);
     if (immediate || context?.requireExplicitApproval) return immediate;
 
-    const { effective, mcpTool } = facts;
+    const { effective, mcpContext, mcpTool } = facts;
     if (!effective.ok) return null;
     const nativeDecision = (decision: PermissionResult) =>
       resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, mcpTool);
     if (!effective.sourceAuthority && this.isGrantedForSessionForOwner(toolName, input, owner)) {
-      return nativeDecision({ decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' });
+      // An MCP name is the whole approved subject: one server, one tool. Any other native prompt can ask for
+      // more under the same name, and a catalog tool that doesn't resolve may be turned off, so those ask again.
+      return resolveNativePermissionImmediateDecision(
+        { decision: context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE ? 'approved' : 'approved_for_session' },
+        context?.nativeChoices, mcpTool ?? (isMcpToolOutsideCatalog(toolName, mcpContext) ? 'session_grant' : null));
     }
     if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.

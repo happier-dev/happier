@@ -111,7 +111,7 @@ export function resolvePlainNativePermissionChoice(
 export function resolveNativePermissionImmediateDecision<T extends PermissionResult>(
     decision: T | null,
     nativeChoices: NativePermissionChoicesV1 | undefined,
-    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | 'session_tool_list' | 'execution_run' | null,
+    policyOwner?: ResolvedMcpToolIdentityV1 | Extract<HappierActionPermissionDecision, { actionId: string }> | 'managed_mcp_transport' | 'session_tool_list' | 'session_grant' | 'execution_run' | null,
 ): PermissionResult | null {
     if (!nativeChoices || !decision || decision.nativeChoice) return decision;
     if (decision.decision === 'denied' || decision.decision === 'abort') {

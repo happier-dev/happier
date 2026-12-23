@@ -16,7 +16,7 @@ export default defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
-    // The real host grant composition uses its source harness in the second lane.
-    exclude: [...configDefaults.exclude, '**/interactions.mcpApprovalSubject.test.ts', '**/mcpToolPolicy.contract.test.ts'],
+    // The real MCP policy composition uses the CLI source harness in the second lane.
+    exclude: [...configDefaults.exclude, '**/mcpToolPolicy.contract.test.ts'],
   },
 });

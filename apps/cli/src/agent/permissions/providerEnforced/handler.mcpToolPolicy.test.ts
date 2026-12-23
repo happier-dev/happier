@@ -28,7 +28,8 @@ function fixture(policy: McpServerToolPolicyV1, options?: { managedDispatch?: tr
   const getMcpToolContext = () => ({ catalog: current, mcpServerIdentities: { docs: { serverId: 'catalog-id', serverTitle: 'Team docs',
     ...(options?.managedDispatch ? { managedDispatch: options.managedDispatch } : {}) } } });
   const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow', getMcpToolContext });
-  return { session, handler, getMcpToolContext, change(next: McpServerToolPolicyV1) { current = catalog(next); },
+  return { session, handler, getMcpToolContext, change(next: McpServerToolPolicyV1, status?: 'unavailable') {
+    current = status ? { status, reason: 'unreachable' } : catalog(next); },
     async answer(id: string, fields: Record<string, unknown> = {}) { await rpcHandlers.handlers.get('permission')?.({ id, approved: true, ...fields }); } };
 }
 describe('live MCP policy at the session permission owner', () => {
@@ -65,6 +66,33 @@ describe('live MCP policy at the session permission owner', () => {
     } finally {
       await f.handler.abortPendingRequestsAndFlush('test cleanup');
     }
+  });
+  it("remembers a Session answer for one tool of a server outside the catalog, through the Agent's own offer", async () => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const ask = (id: string, tool: string) => f.handler.handleToolCall(id, tool, {},
+      { nativeChoices: createMcpPermissionChoices(id, null) });
+    const allowForSession = async (id: string, tool: string) => {
+      const pending = ask(id, tool);
+      const { requirementId } = f.session.__getAgentState().requests![id]!.nativeChoices!;
+      await f.answer(id, { nativeChoice: { requirementId, choiceId: 'approved_for_session' } });
+      await expect(pending).resolves.toMatchObject({ decision: 'approved_for_session' });
+    };
+    try {
+      await allowForSession('own', 'mcp__own__create');
+      const again = ask('own-again', 'mcp__own__create');
+      void again.catch(() => {});
+      expect(f.session.__getAgentState().requests?.['own-again']).toBeUndefined();
+      await expect(again).resolves.toMatchObject({
+        decision: 'approved_for_session', nativeChoice: { choiceId: 'approved_for_session' } });
+      // A name alone doesn't say what these would do or whether the catalog has turned them off, so they ask again.
+      f.change({ default: 'ask', overrides: {} }, 'unavailable');
+      for (const tool of ['Patch', 'mcp__docs__read_page', 'mcp__happier__unlisted']) await allowForSession(tool, tool);
+      for (const tool of ['mcp__own__delete', 'mcp__other__create', 'Patch', 'mcp__docs__read_page', 'mcp__happier__unlisted']) {
+        const id = `${tool}-again`;
+        void ask(id, tool).catch(() => {});
+        expect(f.session.__getAgentState().requests?.[id], tool).toBeDefined();
+      }
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
   it('rereads Off at answer time and never applies the pending Allow', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
