@@ -53,7 +53,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', async () => {
+it.each([
+  { name: 'waits for a manual choice during forced reauthentication even when the Home offers automatic certificate entry', automatic: false },
+  { name: 'does not move this Machine to a sign-in that automatic certificate entry made without a person', automatic: true },
+])('$name', async ({ automatic }) => {
   const root = await createTempDir('happier-cli-mtls-force-');
   const gateway = 'https://forced-certificate-entry.example.test';
   const previousPolicy = configuration.organizationPolicy;
@@ -69,14 +72,30 @@ it('waits for a manual choice during forced reauthentication even when the Home 
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('test-command-exit'); });
   const seen: string[] = [];
-  const listener = createServer((request, response) => {
+  const registrations: Array<Record<string, unknown>> = [];
+  const listener = createServer(async (request, response) => {
     if (request.headers['x-happier-home-client-certificate-admission'] !== 'signed-local-admission') {
       response.writeHead(403).end();
       return;
     }
     seen.push(request.url ?? '');
     const instruction = { methodId: 'mtls', action: 'login', mode: 'keyless' };
-    if (request.url === '/v1/features') {
+    const path = request.url?.split('?')[0];
+    if (automatic && path === '/v1/auth/mtls') {
+      const provenance = { v: 1, kind: 'terminal', authority: 'account_automation' };
+      const claims = Buffer.from(JSON.stringify({ sub: 'certificate-account', provenance, extras: { sid: 'new-sign-in' } })).toString('base64url');
+      response.setHeader('content-type', 'application/json').end(JSON.stringify({ success: true, token: `e30.${claims}.fixture` }));
+    } else if (automatic && path === '/v1/account/encryption') {
+      response.setHeader('content-type', 'application/json').end(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
+    } else if (automatic && path === '/v1/machines/existing-machine') {
+      response.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'not_found' }));
+    } else if (automatic && path === '/v1/machines') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      registrations.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      response.writeHead(403, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: 'invalid-params', reason: 'machine_registration_sign_in_required' }));
+    } else if (path === '/v1/features' || (automatic && path === '/v1/features/authenticated')) {
       response.setHeader('content-type', 'application/json').end(JSON.stringify({
         features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_certificate_force' }, server: { canonicalServerUrl: gateway } },
       }));
@@ -108,6 +127,17 @@ it('waits for a manual choice during forced reauthentication even when the Home 
       }) },
     }) });
     const { handleAuthLogin } = await import('@/cli/commands/auth/login');
+    if (automatic) {
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      await updateMachineRegistration(() => ({ accountId: 'certificate-account', machineId: 'existing-machine', confirmedByServer: true }));
+      await (await import('@/daemon/identity/store')).readOrCreateInstallationIdentity();
+      await expect(handleAuthLogin(['--no-daemon-start'])).rejects.toThrow('test-command-exit');
+      expect(terminal.offered).toBeUndefined();
+      expect(registrations, `Reached Home paths: ${seen.join(', ')}`).toHaveLength(1);
+      expect(registrations[0]).toMatchObject({ id: 'existing-machine' });
+      expect(registrations[0]).not.toHaveProperty('rePairSignIn');
+      return;
+    }
     await expect(handleAuthLogin(['--force', '--no-daemon-start'])).rejects.toThrow('test-command-exit');
     expect(seen).toContain('/v1/auth/entry');
     expect(seen).not.toContain('/v1/auth/mtls');

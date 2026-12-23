@@ -152,7 +152,7 @@ To re-pair an existing installation while keeping its Machine ID, run `happier a
 
 In unreleased 0.3, setting up this computer from the app, or approving `happier auth request`, also pairs a computer again when the same Account approves it. The Machine keeps its ID and history, and its previous sign-in ends once the Home has accepted the new one. If the Home refuses, the computer keeps the sign-in it had. `happier auth status` says when this Machine needs to be paired again.
 
-In unreleased 0.3, `happier auth login --force` creates a new Machine ID. When the same installation re-pairs to the same Account and replaces its previous Machine, the Home signs out that Machine's previous recorded sign-in. Your other devices stay signed in.
+In unreleased 0.3, `happier auth login`, with or without `--force`, keeps this computer's Machine when you approve it from the same Account, so its Sessions and schedules continue. This also works after **Sign out everywhere** and on a computer that comes from 0.2. The Home signs out the Machine's previous sign-in; your other devices stay signed in. Approving from another Account, or signing in again after the Machine was removed, creates a new Machine. To add this computer as a new Machine on purpose, run `happier auth logout`, then `happier auth login`.
 
 In unreleased 0.3, a terminal upgrading with its retained installation key can recover access to its own Machine when it reconnects. If the Home cannot verify the retained installation, use the same-Account re-pair flow.
 

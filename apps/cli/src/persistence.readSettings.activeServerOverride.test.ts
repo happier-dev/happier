@@ -137,8 +137,8 @@ describe('readSettings (active server override)', () => {
       };
       writeFileSync(settingsPath, JSON.stringify(seeded, null, 2), 'utf8');
 
-      const { clearMachineId, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
-      await clearMachineId();
+      const { readMachineRegistration, updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      await updateMachineRegistration(() => ({}));
 
       await expect(readMachineRegistration('cloud')).resolves.toMatchObject({ machineId: 'machine-cloud', confirmedByServer: true });
       await expect(readMachineRegistration(envServerId)).resolves.toEqual({});

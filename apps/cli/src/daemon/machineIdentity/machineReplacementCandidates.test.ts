@@ -138,61 +138,6 @@ describe('machine replacement candidates', () => {
         }
     });
 
-    it('clearMachineId can preserve the old exact machine id as a replacement candidate', async () => {
-        const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-clear-machine-replacement-candidate-'));
-        process.env.HAPPIER_HOME_DIR = homeDir;
-        process.env.HAPPIER_ACTIVE_SERVER_ID = 'cloud';
-
-        try {
-            seedSettings(homeDir);
-            vi.resetModules();
-            const { clearMachineId, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
-            await clearMachineId({ preserveReplacementCandidate: true, replacementReason: 'reauth', now: 456 });
-
-            const raw = await readMachineRegistration();
-            expect(raw.machineId).toBeUndefined();
-            expect(raw.replacementCandidates?.['account-1']).toEqual({
-                machineId: 'machine-current',
-                replacementReason: 'reauth',
-                createdAt: 456,
-            });
-        } finally {
-            rmSync(homeDir, { recursive: true, force: true });
-        }
-    });
-
-    it('clearMachineId preserves a legacy machine id using the explicit replacement account id', async () => {
-        const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-clear-machine-legacy-replacement-candidate-'));
-        process.env.HAPPIER_HOME_DIR = homeDir;
-        process.env.HAPPIER_ACTIVE_SERVER_ID = 'cloud';
-
-        try {
-            seedSettings(homeDir);
-            const raw = JSON.parse(readFileSync(join(homeDir, 'settings.json'), 'utf8'));
-            delete raw.lastTokenSubByServerId;
-            writeFileSync(join(homeDir, 'settings.json'), JSON.stringify(raw, null, 2), 'utf8');
-
-            vi.resetModules();
-            const { clearMachineId, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
-            await clearMachineId({
-                preserveReplacementCandidate: true,
-                replacementAccountId: 'account-legacy',
-                replacementReason: 'reauth',
-                now: 789,
-            });
-
-            const nextRaw = await readMachineRegistration();
-            expect(nextRaw.machineId).toBeUndefined();
-            expect(nextRaw.replacementCandidates?.['account-legacy']).toEqual({
-                machineId: 'machine-current',
-                replacementReason: 'reauth',
-                createdAt: 789,
-            });
-        } finally {
-            rmSync(homeDir, { recursive: true, force: true });
-        }
-    });
-
     it('consumes a matching acknowledged candidate across stale server buckets', async () => {
         const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-machine-replacement-candidate-consume-stale-'));
         process.env.HAPPIER_HOME_DIR = homeDir;

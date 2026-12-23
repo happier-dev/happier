@@ -35,7 +35,9 @@ const homeBoundary = vi.hoisted(() => ({
   requests: [] as Array<{ method: string; path: string; body: unknown }>,
   events: [] as string[],
   activeTunnel: Boolean(false),
-  registrationResult: null as null | 're-paired' | 'refused' | 'legacy' | 'conflict',
+  /** The installation whose key the Home knows for the Machine; another one can't pair it again. */
+  knownInstallationId: null as string | null,
+  registrationResult: null as null | 're-paired' | 'pairs-again' | 'refused' | 'legacy' | 'conflict',
 }));
 
 vi.mock('@happier-dev/iroh-native/node', async (importOriginal) => {
@@ -105,6 +107,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     homeBoundary.events = [];
     homeBoundary.activeTunnel = false;
     homeBoundary.registrationResult = null;
+    homeBoundary.knownInstallationId = null;
     process.env.HAPPIER_SERVER_URL = homeBoundary.origin;
     envScope.patch({ HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
       HAPPIER_API_TOKEN: undefined, HAPPIER_HOME_CARRIER_POLICY: undefined, HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
@@ -123,7 +126,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     app.get('/v1/features/authenticated', readFeatures);
     app.post('/v1/auth/refresh/bootstrap', async () => ({ token: homeBoundary.renewedToken,
       refreshCredential: 'hpr1.interactive-pairing.first' }));
-    app.post<{ Body: { id: string; metadata: string; daemonState?: string } }>('/v1/machines', async (request, reply) => {
+    app.post<{ Body: { id: string; metadata: string; daemonState?: string; rePairSignIn?: true; installationId?: string } }>('/v1/machines', async (request, reply) => {
       if (homeBoundary.descriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         expect(homeBoundary.activeTunnel).toBe(true);
       }
@@ -132,7 +135,14 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       if (homeBoundary.registrationResult === 'refused') {
         return reply.code(409).send({ error: 'invalid-params', reason: 'machine_sign_in_re_pair_unavailable' });
       }
-      return { ...(homeBoundary.registrationResult === 're-paired' ? { machineSignInRePair: true } : {}), machine: { ...request.body, daemonState: request.body.daemonState ?? null,
+      const pairsAgain = homeBoundary.registrationResult === 'pairs-again';
+      if (pairsAgain && !request.body.rePairSignIn) {
+        return reply.code(403).send({ error: 'invalid-params', reason: 'machine_registration_sign_in_required' });
+      }
+      if (pairsAgain && homeBoundary.knownInstallationId && request.body.installationId !== homeBoundary.knownInstallationId) {
+        return reply.code(409).send({ error: 'invalid-params', reason: 'machine_sign_in_re_pair_unavailable' });
+      }
+      return { ...(pairsAgain || homeBoundary.registrationResult === 're-paired' ? { machineSignInRePair: true } : {}), machine: { ...request.body, daemonState: request.body.daemonState ?? null,
         metadataVersion: 1, daemonStateVersion: 0 } };
     });
     app.post('/v1/auth/request', async () => ({ state: 'requested' }));
@@ -175,6 +185,31 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     vi.unstubAllGlobals();
     vi.resetModules();
   });
+
+  async function waitForPairingLink(output: Readonly<{ logs: string[] }>,
+    stderr: Readonly<{ mock: Readonly<{ calls: unknown[][] }> }>): Promise<string> {
+    await vi.waitFor(() => expect(output.logs.some(line => line.includes('/terminal/connect#')),
+      [...output.logs, ...stderr.mock.calls.flat()].join('\n')).toBe(true), { timeout: 15_000 });
+    const link = output.logs.find(line => line.includes('/terminal/connect#'));
+    if (!link) throw new Error('Expected the terminal connect link');
+    return link;
+  }
+
+  /** The sealed answer a person's App returns when it approves the printed link. */
+  function approvePairingLink(link: string): string {
+    const params = new URLSearchParams(new URL(link).hash.slice(1));
+    const envelope = parseTerminalConnectLinkV4Parameters(params);
+    const publicKey = envelope?.publicKeyB64Url ?? params.get('key');
+    const pairing = envelope?.pairing ?? { secretB64Url: params.get('pairingSecret'),
+      createdAtMs: Number(params.get('createdAt')), expiresAtMs: Number(params.get('expiresAt')) };
+    if (!publicKey || !pairing.secretB64Url) throw new Error('Expected a signed pairing context');
+    return Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
+      terminalEphemeralPublicKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
+      pairingSecret: new Uint8Array(Buffer.from(pairing.secretB64Url, 'base64url')),
+      createdAtMs: pairing.createdAtMs, expiresAtMs: pairing.expiresAtMs,
+      randomBytes: length => new Uint8Array(length).fill(31),
+    })).toString('base64');
+  }
 
   it.each([
     ['re-paired', 'paired-account', 'fresh-sign-in', true],
@@ -227,23 +262,9 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
           expect(stderr.mock.calls.flat().join(' ')).toContain('machine_sign_in_re_pair_unavailable');
           return;
         }
-        await vi.waitFor(() => expect(output.logs.some(line => line.includes('/terminal/connect#')),
-          [...output.logs, ...stderr.mock.calls.flat()].join('\n')).toBe(true), { timeout: 15_000 });
+        const link = await waitForPairingLink(output, stderr);
         expect((await readStoredCredentials())?.token).toBe(oldToken);
-        const link = output.logs.find(line => line.includes('/terminal/connect#'));
-        if (!link) throw new Error('Expected the terminal connect link');
-        const params = new URLSearchParams(new URL(link).hash.slice(1));
-        const envelope = parseTerminalConnectLinkV4Parameters(params);
-        const publicKey = envelope?.publicKeyB64Url ?? params.get('key');
-        const pairing = envelope?.pairing ?? { secretB64Url: params.get('pairingSecret'),
-          createdAtMs: Number(params.get('createdAt')), expiresAtMs: Number(params.get('expiresAt')) };
-        if (!publicKey || !pairing.secretB64Url) throw new Error('Expected a signed pairing context');
-        homeBoundary.response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
-          terminalEphemeralPublicKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
-          pairingSecret: new Uint8Array(Buffer.from(pairing.secretB64Url, 'base64url')),
-          createdAtMs: pairing.createdAtMs, expiresAtMs: pairing.expiresAtMs,
-          randomBytes: length => new Uint8Array(length).fill(31),
-        })).toString('base64');
+        homeBoundary.response = approvePairingLink(link);
         expect(await completion).toBe(expectedSuccess ? true : commandExit);
         expect(await readMachineRegistration()).toEqual(registration);
         expect((await readStoredCredentials())?.token).toBe(expectedSuccess ? homeBoundary.renewedToken : oldToken);
@@ -278,6 +299,100 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         rmSync(homeDir, { recursive: true, force: true });
       }
     }, 120_000);
+
+  it.each([
+    { name: '--force', args: ['--force'], home: 'pairs-again', from: '0.3' },
+    { name: 'a plain login after the Home rejected the sign-in', args: [], home: 'pairs-again', from: '0.3' },
+    { name: '--force on a computer from 0.2', args: ['--force'], home: null, from: '0.2' },
+    { name: 'a plain login on a computer from 0.2', args: [], home: null, from: '0.2' },
+    { name: '--keep-machine-id on a computer from 0.2', args: ['--force', '--keep-machine-id'], home: 're-paired', from: '0.2' },
+    { name: '--force approved from another Account', args: ['--force'], home: 'pairs-again', from: '0.3', account: 'different-account' },
+    { name: 'a registration that recorded no Account', args: ['--force'], home: 'pairs-again', from: 'unrecorded' },
+    { name: 'a registration that recorded no Account, approved from another Account', args: ['--force'], home: null,
+      from: 'unrecorded', account: 'different-account' },
+    { name: 'a plain login with no recorded Account, approved from another Account', args: [], home: null,
+      from: 'unrecorded', account: 'different-account' },
+    { name: '--force after the installation key was lost', args: ['--force'], home: 'pairs-again', from: '0.3', lostKey: true },
+  ] as const)('keeps this Machine only for its own Account when a signed-out computer signs in again: $name', async testCase => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-machine-sign-in-again-'));
+    process.env.HAPPIER_HOME_DIR = homeDir;
+    process.env.HAPPIER_ACTIVE_SERVER_ID = 'paired-home';
+    process.env.HAPPIER_SERVER_URL = 'https://paired-home.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.happier.dev';
+    process.env.HAPPIER_AUTH_METHOD = 'web';
+    process.env.HAPPIER_NO_BROWSER_OPEN = '1';
+    process.env.HAPPIER_AUTH_POLL_INTERVAL_MS = '1';
+    homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
+    homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: homeBoundary.origin,
+      revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
+    const account = 'account' in testCase ? testCase.account : 'paired-account';
+    homeBoundary.approvedToken = makeJwtWithSub(account, 'new', 'fresh-sign-in');
+    homeBoundary.renewedToken = makeJwtWithSub(account, 'renewed', 'fresh-sign-in');
+    homeBoundary.registrationResult = testCase.home;
+    app.get('/v1/account/profile', async (request, reply) => request.headers.authorization === `Bearer ${homeBoundary.renewedToken}`
+      ? { id: account } : reply.code(401).send({ error: 'not_authenticated' }));
+    if (testCase.from === '0.2') {
+      // Released 0.2 keeps the Machine in its settings and never records that the Home confirmed it.
+      writeFileSync(join(homeDir, 'settings.json'), JSON.stringify({ schemaVersion: 5, onboardingCompleted: true,
+        machineIdByServerId: { 'paired-home': 'existing-machine' }, lastTokenSubByServerId: { 'paired-home': 'paired-account' },
+        machineIdByServerIdByAccountId: { 'paired-home': { 'paired-account': 'existing-machine' } },
+        machineIdConfirmedByServerByServerId: {} }), 'utf8');
+    }
+    const { writeCredentialsTokenOnly, readStoredCredentials } = await import('@/persistence');
+    const { updateMachineRegistration, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+    const output = captureConsoleLogAndMuteStdout();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('CLI exit'); });
+    let completion: Promise<unknown> | undefined;
+    try {
+      await writeCredentialsTokenOnly({ token: makeJwtWithSub('paired-account', 'old', 'old-sign-in') });
+      if (testCase.from === 'unrecorded') await updateMachineRegistration(() => ({ machineId: 'existing-machine', confirmedByServer: true }));
+      if (testCase.from === '0.3') await updateMachineRegistration(() => ({ accountId: 'paired-account', machineId: 'existing-machine',
+        confirmedByServer: true, machineIdByAccountId: { 'paired-account': 'existing-machine' } }));
+      const known = await readOrCreateInstallationIdentity();
+      homeBoundary.knownInstallationId = known.installationId;
+      if ('lostKey' in testCase) rmSync((await import('@/configuration')).configuration.installationIdentityFile);
+      const identity = await readOrCreateInstallationIdentity();
+      const { handleAuthCommand } = await import('@/cli/commands/auth');
+      completion = handleAuthCommand(['login', ...testCase.args, '--no-daemon-start']).then(() => true, error => error);
+      homeBoundary.response = approvePairingLink(await waitForPairingLink(output, stderr));
+      const completed = await completion;
+
+      const posts = homeBoundary.requests.filter(request => request.path === '/v1/machines' && request.method === 'POST')
+        .map(request => request.body as Record<string, unknown>);
+      expect(posts.every(body => body.installationId === identity.installationId && !body.replacesMachineId)).toBe(true);
+      if (account !== 'paired-account') {
+        expect(posts.map(body => body.id)).not.toContain('existing-machine');
+        return;
+      }
+      if ('lostKey' in testCase) {
+        const wayOut = /happier auth logout.*happier auth login/su;
+        expect(completed).toBeInstanceOf(Error);
+        expect(stderr.mock.calls.flat().join(' ')).toMatch(wayOut);
+        // The Home has the new sign-in but not for this Machine, so signing in once more must not call it done.
+        stderr.mockClear();
+        await expect(handleAuthCommand(['login', '--no-daemon-start'])).rejects.toThrow('CLI exit');
+        expect(output.logs.join('\n')).not.toContain('Already authenticated');
+        expect(stderr.mock.calls.flat().join(' ')).toMatch(wayOut);
+        return;
+      }
+      expect(completed, stderr.mock.calls.flat().join('\n')).toBe(true);
+      expect(new Set(posts.map(body => body.id))).toEqual(new Set(['existing-machine']));
+      if (testCase.home) expect(posts.at(-1)).toMatchObject({ rePairSignIn: true });
+      expect(await readMachineRegistration()).toMatchObject({ machineId: 'existing-machine', confirmedByServer: true });
+      expect((await readStoredCredentials())?.token).toBe(homeBoundary.renewedToken);
+    } finally {
+      // Ensure a failing intermediate assertion never leaves the auth poll open.
+      if (!homeBoundary.response) homeBoundary.response = 'invalid';
+      await completion;
+      output.restore();
+      stderr.mockRestore();
+      exit.mockRestore();
+      const { logger } = await import('./logger'); logger.flushSync();
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it.each(['agent:happier.agent.custom-acp/custom-acp:definition:chosen', 'agent:com.acme.review/reviewer'])(
     'selects a custom profile default after real first login in the same invocation: %s', async (preferredAgentTargetKey) => {

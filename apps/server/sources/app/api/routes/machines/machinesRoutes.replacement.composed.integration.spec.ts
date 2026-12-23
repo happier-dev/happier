@@ -13,6 +13,7 @@ import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { randomBytes, randomUUID } from "node:crypto";
 import { eventRouter } from "@/app/events/eventRouter";
 import { applyVerifiedMachineRegistrationReplacement } from "@/app/machines/applyVerifiedMachineRegistrationReplacement";
+import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
 import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
@@ -317,6 +318,54 @@ describe("machinesRoutes machine replacement", () => {
             expect(rePaired.statusCode, rePaired.body).toBe(200);
             expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
                 .toEqual({ signInId: freshSignInId });
+        }, { authentication: "real" });
+    });
+
+    // A 0.2 Machine row never recorded the sign-in that registered it; a 0.3 row names it.
+    it.each([["a 0.3 Machine", true], ["a Machine from 0.2", false]] as const)(
+        "lets the same installation continue its Sessions as %s after Sign out everywhere", async (_name, recordsSignIn) => {
+        const original = await createPairedCredential("new");
+        const session = await db.session.create({ data: { accountId, tag: "before-sign-out", metadata: "encrypted-session", encryptionMode: "e2ee" } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", url: string, token: string, payload?: unknown) => app.inject({
+                method, url, headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            if (recordsSignIn) expect((await request("POST", "/v1/machines", original, sameMachineProposal())).statusCode).toBe(200);
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId, machineId: "m1", sessionId: session.id, data: "sealed-access-key" })))
+                .toMatchObject({ ok: true });
+
+            await auth.signOutEverywhere(accountId);
+            expect((await request("GET", "/v1/machines", original)).statusCode).toBe(401);
+            const before = await db.machine.findUniqueOrThrow({ where: { id: "m1" } });
+
+            const fresh = await createPairedCredential("new");
+            const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
+            if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
+            const stranger = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+            const strangerSignInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: stranger.id, kind: "terminal" }));
+            const strangerToken = await auth.createToken(stranger.id, { session: randomUUID() },
+                { signIn: { existing: strangerSignInId }, kind: "terminal", authority: "account_automation" });
+            for (const [token, payload] of [
+                [fresh, sameMachineProposal(freshSignInId, tweetnacl.sign.keyPair())],
+                [strangerToken, sameMachineProposal(strangerSignInId)],
+                [original, sameMachineProposal(freshSignInId)],
+            ] as const) {
+                const refused = await request("POST", "/v1/machines", token, payload);
+                expect(refused.statusCode, refused.body).toBeGreaterThanOrEqual(400);
+            }
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" } })).toEqual(before);
+
+            // What sign-in on the computer sends: ordinary registration, then the re-pair only if the Home asks for it.
+            const ordinary = await request("POST", "/v1/machines", fresh, sameMachineProposal());
+            expect(ordinary.statusCode, ordinary.body).toBe(recordsSignIn ? 403 : 200);
+            if (recordsSignIn) {
+                const rePaired = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId));
+                expect(rePaired.statusCode, rePaired.body).toBe(200);
+                expect(rePaired.json()).toMatchObject({ machine: { id: "m1" }, machineSignInRePair: true });
+            }
+            expect(await db.machine.findMany({ where: { accountId }, select: { id: true, signInId: true, replacedByMachineId: true } }))
+                .toEqual([{ id: "m1", signInId: freshSignInId, replacedByMachineId: null }]);
+            expect(await inTx(tx => hasCurrentSessionScopedMachineAccessInTx({ tx, accountId, machineId: "m1", sessionId: session.id }))).toBe(true);
         }, { authentication: "real" });
     });
 

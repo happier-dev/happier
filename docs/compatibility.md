@@ -20058,15 +20058,20 @@ projection. The Action's authorization still checks its own current admission.
 
 ## Individual device sign-ins (unreleased 0.3)
 
-Same-ID terminal re-pair is explicit. The existing Machine installation signs the
+Signing in again on the same installation from the same Account keeps its Machine.
+The CLI registers under the ID it already holds and re-pairs only when the Home
+asks for it. A Machine row from 0.2 names no sign-in, so ordinary registration
+binds it. For a re-pair, the existing Machine installation signs the
 fresh credential's `sid` in the registration proof. The Home retires the
 incumbent sign-in row and moves the Machine binding in one transaction, then
 closes the retired sign-in's sockets. If the retained binding has no sign-in
-row, the Home leaves it attached so Remove can still retire the legacy token.
+row, the Home leaves it attached so Remove can still retire the legacy token,
+unless the Account has ended every such sign-in, for example with Sign out
+everywhere.
 The CLI requires the Home's positive re-pair acknowledgement before publishing
 its new credential. Routine registration preserves the incumbent binding.
 
-Recovery-key login can also re-pair a confirmed local installation using
+Recovery-key login can also re-pair the local installation using
 `happier auth login --force --keep-machine-id --secrets-json-stdin --json`.
 It redeems the Account key for a fresh terminal sign-in and uses the same
 installation proof and Home acknowledgement before writing the new CLI

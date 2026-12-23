@@ -1,7 +1,11 @@
 import { MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
+/** The way out when this computer can't be paired again as the Machine it was. */
+export const MACHINE_START_OVER_MESSAGE = 'To add this computer as a new Machine, run `happier auth logout`, then `happier auth login`.';
+
 /** What a person reads wherever this computer's Machine is refused for its stored sign-in. */
-export const MACHINE_PAIR_AGAIN_MESSAGE = 'This Machine needs to be paired again. Run `happier auth login --force --keep-machine-id` and pair from the same Account.';
+export const MACHINE_PAIR_AGAIN_MESSAGE = 'This Machine needs to be paired again. Run `happier auth login --force --keep-machine-id` and pair from the same Account.'
+    + ` ${MACHINE_START_OVER_MESSAGE}`;
 
 export class MachineSignInRePairRequiredError extends Error {
     readonly code: typeof MACHINE_REGISTRATION_SIGN_IN_REQUIRED | typeof MACHINE_REGISTRATION_SIGN_IN_CONFLICT;
@@ -17,7 +21,7 @@ export class MachineSignInRePairUnavailableError extends Error {
     readonly code = MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE;
 
     constructor(detail: string) {
-        super(`${MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE}: ${detail}`);
+        super(`${MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE}: ${detail} ${MACHINE_START_OVER_MESSAGE}`);
         this.name = 'MachineSignInRePairUnavailableError';
     }
 }

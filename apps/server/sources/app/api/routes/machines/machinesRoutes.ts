@@ -6,7 +6,7 @@ import { isPersistentMachine } from "@happier-dev/protocol/machines/machineKind"
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
-import { readKeyReplacementRePairFingerprint } from "@/app/machines/keyReplacementRePair";
+import { canRePairPastEndedSignIn, readKeyReplacementRePairFingerprint } from "@/app/machines/keyReplacementRePair";
 import { Fastify } from "../../types";
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { z } from "zod/mini";
@@ -906,7 +906,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                 : request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
                     ? undefined : request.authSignInId ?? terminalCredential?.signInId,
             ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
-            ...(keyReplacementRePairFingerprint ? { keyReplacementRePairFingerprint } : {}),
+            ...(rePairSignIn && canRePairPastEndedSignIn(accountStorageState, keyReplacementRePairFingerprint)
+                ? { rePairsPastEndedSignIn: true as const } : {}),
         };
 
         try {

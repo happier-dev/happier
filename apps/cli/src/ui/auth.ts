@@ -55,7 +55,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
-import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
+import { isMachineSignInRePairRequiredError, MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
@@ -95,6 +95,8 @@ type TerminalClaim = Readonly<{
 type AuthenticatedTerminal = Readonly<{
     credentials: StoredCredentials;
     runtime: TerminalAuthEnrollmentRuntime;
+    /** False when the Home's certificate entry signed in by itself, without a person. */
+    approvedByPerson: boolean;
 }>;
 
 export type AuthCallerIntent = 'standalone' | 'setup-managed';
@@ -307,7 +309,7 @@ export async function doAuth(options: Readonly<{
         authenticatedExactDescriptorObservation.current = exactDescriptorObservation;
         return snapshot;
     };
-    const finishAuthentication = async (claim: TerminalClaim): Promise<StoredCredentials> => {
+    const finishAuthentication = async (claim: TerminalClaim, approvedByPerson = true): Promise<StoredCredentials> => {
         let credentials = claim.credentials;
         const exactDescriptorObservation = authenticatedExactDescriptorObservation.current
             ?? { kind: 'unavailable' as const };
@@ -325,7 +327,7 @@ export async function doAuth(options: Readonly<{
                 observation: 'exact',
             });
         }
-        await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime });
+        await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime, approvedByPerson });
         if (claim.persist) credentials = await claim.persist();
         if (!target.descriptor) {
             // Signing in here is the person's choice of Home for this address, including a reinstalled one.
@@ -338,6 +340,7 @@ export async function doAuth(options: Readonly<{
             await options.onAuthenticated({
                 credentials,
                 runtime: acquiredRuntime.runtime,
+                approvedByPerson,
             });
         }
         return credentials;
@@ -388,7 +391,7 @@ export async function doAuth(options: Readonly<{
                 const prepared = await prepareTerminalEnrollmentCredential({
                     token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
                 });
-                return await finishAuthentication(prepared);
+                return await finishAuthentication(prepared, automatic === null);
             }
             if (result.kind === 'cancelled') return cancelAuthentication();
             if (result.kind !== 'declined') {
@@ -1041,11 +1044,10 @@ export async function resolveMachineSignInRePairTarget(): Promise<MachineSignInR
     const accountId = registration.accountId?.trim();
     const machineId = resolveRegisteredMachineId(registration);
     const retained = await readStoredCredentialCustodyForServerId(serverId);
-    // A Home that refused this Machine's sign-in knows the Machine as well as one that confirmed it.
+    // Whether the Home knows this Machine is the Home's answer: a computer from 0.2 never recorded a confirmation.
     if (!accountId || !machineId || registration.machineId?.trim() !== machineId
-        || (registration.confirmedByServer !== true && registration.signInRefusal === undefined)
         || (retained && readAccountIdFromToken(retained.token) !== accountId)) {
-        throw new MachineSignInRePairUnavailableError('This Home has no matching, confirmed Machine registration on this computer.');
+        throw new MachineSignInRePairUnavailableError('This computer has no matching Machine registration for this Home.');
     }
     let installation: MachineInstallationIdentityV1 | null;
     try {
@@ -1175,7 +1177,7 @@ async function authAndPrepareMachineIfNeeded(
         const retainedCredentialForMaterialRecovery = credentials && opts.requireAccountMaterial === true
             ? credentials
             : null;
-        const onAuthenticated = async ({ credentials: issuedCredentials, runtime }: AuthenticatedTerminal) => {
+        const onAuthenticated = async ({ credentials: issuedCredentials, runtime, approvedByPerson }: AuthenticatedTerminal) => {
             opts.signal?.throwIfAborted();
             machineSetup = machineRegistrationMode === 'immediate'
                 ? await registerMachineWithAuthenticatedHomeRuntime({
@@ -1183,6 +1185,7 @@ async function authAndPrepareMachineIfNeeded(
                     forceNew: true,
                     runtimeOrigin: runtime.runtimeOrigin,
                     rePair: opts.rePair,
+                    ...(approvedByPerson ? { approvedPairing: true } : {}),
                 })
                 : await ensureMachineIdForCredentials(issuedCredentials, { forceNew: true });
         };
@@ -1261,6 +1264,8 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
     forceNew?: boolean;
     runtimeOrigin: string;
     rePair?: MachineSignInRePairTarget;
+    /** A person just approved this sign-in, now stored, for this computer: its Machine may move to it when the Home asks. */
+    approvedPairing?: true;
 }>): Promise<Readonly<{ machineId: string }>> {
     return await runWithServerHttpBaseUrl(input.runtimeOrigin, async () => {
         if (input.rePair) assertMachineSignInRePairMatches(input.rePair, input.credentials.token);
@@ -1270,12 +1275,19 @@ export async function registerMachineWithAuthenticatedHomeRuntime(input: Readonl
         logger.debug(`[AUTH] Machine ID: ${machineId}`);
         rehydrateRelayScopeEnvFromConfiguration();
         const api = await ApiClient.create(input.credentials);
-        const registration = await ensureMachineRegistered({
+        const approvedRePair = input.approvedPairing && !input.rePair
+            ? await resolveApprovedMachineSignInRePair(input.credentials.token) : null;
+        const register = (rePairInstallation?: MachineInstallationIdentityV1) => ensureMachineRegistered({
             api,
             machineId,
             metadata: initialMachineMetadata,
             caller: 'auth.login',
-            ...(input.rePair ? { rePairInstallation: input.rePair.installation } : {}),
+            ...(rePairInstallation ? { rePairInstallation } : {}),
+        });
+        // The refused ordinary registration is already recorded, so it stands if the re-pair is refused too.
+        const registration = await register(input.rePair?.installation).catch(error => {
+            if (!approvedRePair || !isMachineSignInRePairRequiredError(error)) throw error;
+            return register(approvedRePair.installation);
         });
         return { machineId: registration.machineId };
     });

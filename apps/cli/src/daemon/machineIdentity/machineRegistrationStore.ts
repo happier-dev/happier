@@ -4,7 +4,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
     readReleasedMachineRegistrations, readStoredMachineRegistration, resolveMachineRegistrationPath,
-    resolveRegisteredMachineId, type MachineRegistration, type MachineReplacementCandidate,
+    resolveRegisteredMachineId, type MachineRegistration,
 } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 export {
     hasReleasedMachineRegistrationKeys, omitReleasedMachineRegistrationKeys, resolveRegisteredMachineId,
@@ -217,22 +217,4 @@ export async function ensureLocalMachineId(opts?: Readonly<{
     });
     if (!registration.machineId) throw new Error('Failed to ensure local Machine registration');
     return { machineId: registration.machineId };
-}
-
-export async function clearMachineId(opts?: Readonly<{
-    preserveReplacementCandidate?: boolean;
-    replacementAccountId?: string | null;
-    replacementReason?: MachineReplacementCandidate['replacementReason'];
-    now?: number;
-}>): Promise<void> {
-    await updateMachineRegistration(current => {
-        const currentMachineId = current.machineId?.trim();
-        const currentAccountId = opts?.replacementAccountId?.trim() || current.accountId?.trim();
-        const replacementCandidates = opts?.preserveReplacementCandidate && currentMachineId && currentAccountId
-            ? { ...current.replacementCandidates, [currentAccountId]: {
-                machineId: currentMachineId, replacementReason: opts.replacementReason ?? 'reauth', createdAt: opts.now ?? Date.now(),
-            } }
-            : current.replacementCandidates;
-        return replacementCandidates ? { replacementCandidates } : {};
-    });
 }

@@ -138,7 +138,7 @@ describe('installation identity store', () => {
         }
     });
 
-    it('survives credential and machine-id clearing', async () => {
+    it('survives clearing the credential and the Machine registration', async () => {
         const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-installation-identity-clear-'));
         process.env.HAPPIER_HOME_DIR = homeDir;
 
@@ -146,11 +146,11 @@ describe('installation identity store', () => {
             vi.resetModules();
             const { readOrCreateInstallationIdentity } = await import('./store');
             const { clearCredentials } = await import('@/persistence');
-            const { clearMachineId } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+            const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
 
             const before = await readOrCreateInstallationIdentity();
             await clearCredentials();
-            await clearMachineId();
+            await updateMachineRegistration(() => ({}));
 
             await expect(readOrCreateInstallationIdentity()).resolves.toEqual(before);
         } finally {

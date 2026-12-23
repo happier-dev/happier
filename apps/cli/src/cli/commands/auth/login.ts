@@ -2,15 +2,15 @@ import os from 'node:os';
 
 import { configuration } from '@/configuration';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
-import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { clearCredentials, clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
-import { clearMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
+import { ensureLocalMachineId, readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { createOutputBuilder, definitionList, errorFrame, ok, warn } from '@happier-dev/cli-common/output';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/argvFlags';
 
 import { showAuthHelp } from './help';
@@ -27,6 +27,13 @@ function readWaitTimeoutSecondsFlag(args: readonly string[]): number | null {
     process.exit(1);
   }
   return seconds;
+}
+
+/** An old registration can lack its Account. Name it while its token still can, so another Account never gets this Machine. */
+async function recordMachineAccountBeforeClearing(token: string | undefined): Promise<void> {
+  const accountId = token ? readAccountIdFromToken(token) : null;
+  const registration = await readMachineRegistration();
+  if (accountId && registration.machineId && !registration.accountId) await ensureLocalMachineId({ accountId });
 }
 
 export async function handleAuthLogin(args: string[], signal?: AbortSignal): Promise<void> {
@@ -83,18 +90,15 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   if (forceAuth) {
-    // An obsolete stored bearer is exactly what this login replaces.
-    const replacementCredentials = rePair ? null : await readStoredCredentials().catch(returnNullOnCliReloginRequired);
-    const replacementAccountId = replacementCredentials ? readAccountIdFromToken(replacementCredentials.token) : null;
     const out = createOutputBuilder();
     out.line(warn('Force authentication requested.'));
     out.blank();
     out.section('This will:', (section) => {
       section.bullets([
         ...(rePair ? ['Keep the existing Machine ID and replace its sign-in after Home confirms re-pairing']
-          : ['Clear existing credentials', 'Clear machine ID']),
+          : ['Clear existing credentials']),
         'Stop daemon if running',
-        rePair ? 'Pair again from the same Account' : 'Re-authenticate and register machine',
+        rePair ? 'Pair again from the same Account' : 'Sign in again; the same Account keeps this Machine',
       ]);
     });
     console.log(out.render());
@@ -109,11 +113,9 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     }
 
     if (!rePair) {
+      await recordMachineAccountBeforeClearing((await readStoredCredentials().catch(returnNullOnCliReloginRequired))?.token);
       await clearCredentials();
       console.log(ok('Cleared credentials'));
-
-      await clearMachineId({ preserveReplacementCandidate: true, replacementReason: 'reauth', replacementAccountId });
-      console.log(ok('Cleared machine ID'));
     }
 
     console.log('');
@@ -125,7 +127,6 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
 
     if (readiness.unusableReason === 'credentials-rejected' && existingCreds) {
         requireManualSignIn = true;
-        const replacementAccountId = readAccountIdFromToken(existingCreds.token);
         const out = createOutputBuilder();
         out.line(warn('Stored credentials were rejected by the selected server'));
         out.line('  Repairing local authentication state before logging in again...');
@@ -141,8 +142,8 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
           logger.debug('Daemon was not running or failed to stop during auth repair:', projectSafeAuthError(error));
         }
 
+        await recordMachineAccountBeforeClearing(existingCreds.token);
         await clearCredentials();
-        await clearMachineId({ preserveReplacementCandidate: true, replacementReason: 'reauth', replacementAccountId });
         existingCreds = null;
     }
 

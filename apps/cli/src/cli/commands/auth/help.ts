@@ -76,8 +76,8 @@ ${chalk.bold('Usage:')}
 
 ${chalk.bold('Options:')}
   --no-open  Do not attempt to open a browser (prints URL instead)
-  --force    Clear credentials, machine ID, and stop daemon before re-auth
-  --keep-machine-id  With --force, re-pair from the same Account using browser, mobile, or a recovery key and keep this Machine ID
+  --force    Clear credentials and stop daemon before re-auth; the same Account keeps this Machine (to add this computer as a new Machine, use logout, then login)
+  --keep-machine-id  With --force, re-pair only from the same Account using browser, mobile, or a recovery key, and keep the current sign-in until the Home confirms
   --method   Force authentication method (web|mobile). Useful for headless/non-TTY.
   --recover-account-material  Recheck the selected Home mode and recover missing E2EE material (normally used by setup)
   --print-configure-links  Print advanced URL compatibility links for tooling (rare)

@@ -14,7 +14,6 @@ const validateStoredAuthTokenAgainstActiveServerMock = vi.hoisted(() =>
 const readStoredCredentialsMock = vi.hoisted(() => vi.fn<() => Promise<StoredCredentials | null>>(async () => null));
 const readMachineRegistrationMock = vi.hoisted(() => vi.fn<() => Promise<MachineRegistration>>(async () => ({})));
 const clearCredentialsMock = vi.hoisted(() => vi.fn(async () => {}));
-const clearMachineIdMock = vi.hoisted(() => vi.fn<(opts?: unknown) => Promise<void>>(async () => {}));
 const stopDaemonMock = vi.hoisted(() => vi.fn(async () => ({ status: 'not_running' as const })));
 const isDaemonStopIncompleteErrorMock = vi.hoisted(() => vi.fn((error: unknown) => (
   typeof error === 'object'
@@ -42,7 +41,6 @@ vi.mock('@/persistence', async (importOriginal) => ({
 vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/machineIdentity/machineRegistrationStore')>(),
   readMachineRegistration: () => readMachineRegistrationMock(),
-  clearMachineId: (opts?: unknown) => clearMachineIdMock(opts),
 }));
 
 vi.mock('@/daemon/controlClient', () => ({
@@ -91,7 +89,6 @@ describe('happier auth login', () => {
     readMachineRegistrationMock.mockReset();
     readMachineRegistrationMock.mockResolvedValue({});
     clearCredentialsMock.mockReset();
-    clearMachineIdMock.mockReset();
     stopDaemonMock.mockReset();
     stopDaemonMock.mockResolvedValue({ status: 'not_running' });
     isDaemonStopIncompleteErrorMock.mockClear();
@@ -236,7 +233,6 @@ describe('happier auth login', () => {
       await handleAuthLogin(['--recover-account-material', '--no-daemon-start']);
 
       expect(clearCredentialsMock).not.toHaveBeenCalled();
-      expect(clearMachineIdMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({
         callerIntent: 'setup-managed',
         requireAccountMaterial: true,
@@ -315,7 +311,6 @@ describe('happier auth login', () => {
 
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledOnce();
       expect(clearCredentialsMock).not.toHaveBeenCalled();
-      expect(clearMachineIdMock).not.toHaveBeenCalled();
       expect(consoleSpy.mock.calls.flat().join('\n')).not.toContain('Already authenticated');
     } finally {
       consoleSpy.mockRestore();
@@ -342,7 +337,6 @@ describe('happier auth login', () => {
       expect(validateStoredAuthTokenAgainstActiveServerMock).toHaveBeenCalledWith('stale-token');
       expect(stopDaemonMock).toHaveBeenCalledTimes(1);
       expect(clearCredentialsMock).toHaveBeenCalledTimes(1);
-      expect(clearMachineIdMock).toHaveBeenCalledTimes(1);
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledTimes(1);
       expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('Already authenticated'));
     } finally {
@@ -375,7 +369,6 @@ describe('happier auth login', () => {
       await expect(handleAuthLogin([])).rejects.toBe(incomplete);
 
       expect(clearCredentialsMock).not.toHaveBeenCalled();
-      expect(clearMachineIdMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).not.toHaveBeenCalled();
     } finally {
       consoleSpy.mockRestore();
@@ -401,33 +394,7 @@ describe('happier auth login', () => {
       await expect(handleAuthLogin(['--force'])).rejects.toBe(incomplete);
 
       expect(clearCredentialsMock).not.toHaveBeenCalled();
-      expect(clearMachineIdMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).not.toHaveBeenCalled();
-    } finally {
-      consoleSpy.mockRestore();
-    }
-  });
-
-  it('preserves force-auth replacement candidate using existing credential subject when the registration has no Account binding', async () => {
-    readStoredCredentialsMock.mockResolvedValue({
-      token: createJwtWithSubject('account-legacy'),
-      encryption: { type: 'legacy', secret: new Uint8Array(32) },
-    });
-    readMachineRegistrationMock.mockResolvedValue({
-      machineId: 'machine-legacy',
-    });
-
-    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    try {
-      const { handleAuthLogin } = await import('./login');
-      await handleAuthLogin(['--force']);
-
-      expect(clearCredentialsMock).toHaveBeenCalledTimes(1);
-      expect(clearMachineIdMock).toHaveBeenCalledWith(expect.objectContaining({
-        preserveReplacementCandidate: true,
-        replacementReason: 'reauth',
-        replacementAccountId: 'account-legacy',
-      }));
     } finally {
       consoleSpy.mockRestore();
     }
