@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "Osoby zatwierdzające w tej rozmowie mogą odpowiadać na jedno żądanie uprawnień naraz za pomocą /allow lub /deny.",
   "plugins.channels.surface.bindingApprovalEnabledSession": "Osoby zatwierdzające w tej rozmowie mogą odpowiadać na żądania uprawnień za pomocą /allow lub /deny, do zakresu Sesji.",
   "plugins.channels.surface.bindingApprovalProfile": "Profil zatwierdzania",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Ustawienia konta",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Twoje ustawienia zatwierdzania",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Wybierz profil zatwierdzania",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Zewnętrzny / Ograniczony",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Zapisany profil",

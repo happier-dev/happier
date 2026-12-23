@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "此对话中的审批者可以使用 /allow 或 /deny 每次回复一个权限请求。",
   "plugins.channels.surface.bindingApprovalEnabledSession": "此对话中的审批者可以使用 /allow 或 /deny 回复权限请求，最大到会话范围。",
   "plugins.channels.surface.bindingApprovalProfile": "审批配置",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "账号设置",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "你的审批设置",
   "plugins.channels.surface.bindingApprovalProfileChoose": "选择审批配置",
   "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 受限",
   "plugins.channels.surface.bindingApprovalProfileSaved": "已保存的配置",

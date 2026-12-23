@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "Genehmigende Personen in dieser Konversation können jeweils eine Berechtigungsanfrage mit /allow oder /deny beantworten.",
   "plugins.channels.surface.bindingApprovalEnabledSession": "Genehmigende Personen in dieser Konversation können Berechtigungsanfragen bis zum Umfang der Session mit /allow oder /deny beantworten.",
   "plugins.channels.surface.bindingApprovalProfile": "Freigabeprofil",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Kontoeinstellungen",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Deine Freigabeeinstellungen",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Freigabeprofil auswählen",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Extern / Eingeschränkt",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Gespeichertes Profil",

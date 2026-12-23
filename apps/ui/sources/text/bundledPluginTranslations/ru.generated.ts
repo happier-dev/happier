@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "Утверждающие в этом разговоре могут отвечать на один запрос разрешения за раз с помощью /allow или /deny.",
   "plugins.channels.surface.bindingApprovalEnabledSession": "Утверждающие в этом разговоре могут отвечать на запросы разрешений с помощью /allow или /deny в пределах области сессии.",
   "plugins.channels.surface.bindingApprovalProfile": "Профиль подтверждения",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Настройки аккаунта",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Ваши настройки одобрения",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Выбрать профиль подтверждения",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Внешний / Ограниченный",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Сохранённый профиль",

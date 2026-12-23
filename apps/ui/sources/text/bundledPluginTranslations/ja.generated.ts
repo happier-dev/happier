@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "この会話の承認者は、/allow または /deny で一度に 1 件の権限リクエストに回答できます。",
   "plugins.channels.surface.bindingApprovalEnabledSession": "この会話の承認者は、セッション範囲まで /allow または /deny で権限リクエストに回答できます。",
   "plugins.channels.surface.bindingApprovalProfile": "承認プロファイル",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "アカウント設定",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "あなたの承認設定",
   "plugins.channels.surface.bindingApprovalProfileChoose": "承認プロファイルを選択",
   "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 制限付き",
   "plugins.channels.surface.bindingApprovalProfileSaved": "保存済みプロファイル",

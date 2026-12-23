@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "Chi approva in questa conversazione può rispondere a una richiesta di autorizzazione alla volta con /allow o /deny.",
   "plugins.channels.surface.bindingApprovalEnabledSession": "Chi approva in questa conversazione può rispondere alle richieste di autorizzazione con /allow o /deny, fino all’ambito della Sessione.",
   "plugins.channels.surface.bindingApprovalProfile": "Profilo di approvazione",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "Impostazioni dell’account",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "Le tue impostazioni di approvazione",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Scegli un profilo di approvazione",
   "plugins.channels.surface.bindingApprovalProfileExternal": "Esterno / Limitato",
   "plugins.channels.surface.bindingApprovalProfileSaved": "Profilo salvato",

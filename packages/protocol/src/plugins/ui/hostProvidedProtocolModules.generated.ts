@@ -1684,6 +1684,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/machineKind': () => import('../../machines/machineKind.js'),
     '@happier-dev/protocol/machines/machineMetadataFieldV1': () => import('../../machines/machineMetadataFieldV1.js'),
     '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1': () => import('../../machines/machineOwnerEnvelopeFingerprintV1.js'),
+    '@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1': () => import('../../machines/machineOwnerShareStatementSchemaV1.js'),
+    '@happier-dev/protocol/machines/machineOwnerShareStatementV1': () => import('../../machines/machineOwnerShareStatementV1.js'),
     '@happier-dev/protocol/machines/machinePresenceTiming': () => import('../../machines/machinePresenceTiming.js'),
     '@happier-dev/protocol/machines/machinePresenceTransitionsV1': () => import('../../machines/machinePresenceTransitionsV1.js'),
     '@happier-dev/protocol/machines/machinePublishedContentV1': () => import('../../machines/machinePublishedContentV1.js'),

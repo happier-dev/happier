@@ -1056,7 +1056,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.bindingApprovalEnabledRequest": "此對話中的核准者可以使用 /allow 或 /deny 每次回覆一個權限要求。",
   "plugins.channels.surface.bindingApprovalEnabledSession": "此對話中的核准者可以使用 /allow 或 /deny 回覆權限要求，最大至工作階段範圍。",
   "plugins.channels.surface.bindingApprovalProfile": "核准設定檔",
-  "plugins.channels.surface.bindingApprovalProfileAccount": "帳號設定",
+  "plugins.channels.surface.bindingApprovalProfileAccount": "你的審批設定",
   "plugins.channels.surface.bindingApprovalProfileChoose": "選擇核准設定檔",
   "plugins.channels.surface.bindingApprovalProfileExternal": "外部 / 受限",
   "plugins.channels.surface.bindingApprovalProfileSaved": "已儲存的設定檔",

@@ -1683,6 +1683,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/machines/machineKind': () => require('@happier-dev/protocol/machines/machineKind'),
     '@happier-dev/protocol/machines/machineMetadataFieldV1': () => require('@happier-dev/protocol/machines/machineMetadataFieldV1'),
     '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1': () => require('@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1'),
+    '@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1': () => require('@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1'),
+    '@happier-dev/protocol/machines/machineOwnerShareStatementV1': () => require('@happier-dev/protocol/machines/machineOwnerShareStatementV1'),
     '@happier-dev/protocol/machines/machinePresenceTiming': () => require('@happier-dev/protocol/machines/machinePresenceTiming'),
     '@happier-dev/protocol/machines/machinePresenceTransitionsV1': () => require('@happier-dev/protocol/machines/machinePresenceTransitionsV1'),
     '@happier-dev/protocol/machines/machinePublishedContentV1': () => require('@happier-dev/protocol/machines/machinePublishedContentV1'),
