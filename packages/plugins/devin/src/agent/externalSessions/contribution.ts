@@ -8,7 +8,7 @@ import { createExternalSessionContentSearchControl, ExternalSessionContentSearch
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { DEVIN_CLOUD_SOURCE_KIND, listDevinCloudCandidates, pageDevinCloudTranscript, readAfterDevinCloudTranscript, resolveDevinCloudLinkIdentity } from './cloud.js';
 import { DevinSourceError, digest, resolveDevinSource } from './source.js';
-import { withDevinDatabase } from './nativeDatabase.js';
+import { readDevinStoreStamp, withDevinDatabase } from './nativeDatabase.js';
 import { devinPrefixIdentity, listDevinSessions, readDevinTranscript, type DevinTranscript } from './transcript.js';
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> { return { ok: true, value }; }
@@ -19,15 +19,19 @@ function decode(text: string): Record<string, unknown> | null {
 }
 const validCount = (value: number) => Number.isSafeInteger(value) && value > 0;
 type ReadAfterValue = Extract<Awaited<ReturnType<AgentExternalSessionsContribution['readAfterTranscript']>>, { ok: true }>['value'];
-function cursorFor(snapshot: DevinTranscript, path: string, id: string, end: number) {
-  return encode({ v: 1, source: digest(path), id, end, prefix: devinPrefixIdentity(snapshot, end) });
+function cursorFor(snapshot: DevinTranscript, path: string, id: string, end: number, storeStamp?: string) {
+  return encode({ v: 1, source: digest(path), id, end, prefix: devinPrefixIdentity(snapshot, end),
+    ...(storeStamp ? { storeStamp } : {}) });
 }
-function parseCursor(cursor: string, snapshot: DevinTranscript, path: string, id: string) {
+function readTranscriptCursor(cursor: string, path: string, id: string) {
   const parsed = decode(cursor);
   if (!parsed || parsed.v !== 1 || parsed.source !== digest(path) || parsed.id !== id || typeof parsed.end !== 'number'
-    || !Number.isSafeInteger(parsed.end) || parsed.end < 0 || parsed.end > snapshot.rows.length
-    || parsed.prefix !== devinPrefixIdentity(snapshot, parsed.end)) return null;
-  return parsed.end;
+    || !Number.isSafeInteger(parsed.end) || parsed.end < 0 || typeof parsed.prefix !== 'string') return null;
+  return { end: parsed.end, prefix: parsed.prefix, storeStamp: parsed.storeStamp };
+}
+function matchTranscriptCursor(cursor: ReturnType<typeof readTranscriptCursor>, snapshot: DevinTranscript): number | null {
+  return cursor && cursor.end <= snapshot.rows.length && cursor.prefix === devinPrefixIdentity(snapshot, cursor.end)
+    ? cursor.end : null;
 }
 
 export function createDevinExternalSessionsContribution(options: Readonly<{ env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform }> = {}): AgentExternalSessionsContribution {
@@ -136,23 +140,27 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
     pageTranscript: request => request.source.kind === DEVIN_CLOUD_SOURCE_KIND ? pageDevinCloudTranscript(request) : guarded(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin transcript count must be positive.');
       const source = await resolve(request.source);
-      return withDevinDatabase(source.path, request.signal, (db, walPresent) => {
+      const before = await readDevinStoreStamp(source.path);
+      return withDevinDatabase(source.path, request.signal, async (db, walPresent) => {
         const session = listDevinSessions(db).find(session => session.id === request.remoteSessionId);
         if (!session) return fail('candidate_not_found', 'Devin session is absent or hidden.');
         const snapshot = readDevinTranscript(db, session, request.signal);
-        const parsed = request.cursor ? parseCursor(request.cursor, snapshot, source.path, session.id) : null;
+        const parsed = request.cursor ? matchTranscriptCursor(readTranscriptCursor(request.cursor, source.path, session.id), snapshot) : null;
         if (request.cursor && parsed === null) return fail('source_invalid', 'Devin transcript changed or its cursor is invalid.');
         const end = parsed ?? (request.direction === 'older' ? snapshot.rows.length : 0);
         let start = request.direction === 'older' ? Math.max(0, end - request.maxItems) : end;
         let finish = request.direction === 'older' ? end : Math.min(snapshot.rows.length, end + request.maxItems);
+        const truncated = snapshot.partial || (walPresent && snapshot.rows.length === 0);
+        const storeStamp = !truncated && before && finish === snapshot.rows.length
+          && before === await readDevinStoreStamp(source.path) ? before : undefined;
         const build = (): AgentExternalSessionsTranscriptPage => ({
           items: snapshot.rows.slice(start, finish).map(row => row.item),
           nextCursor: request.direction === 'older'
             ? start > 0 ? cursorFor(snapshot, source.path, session.id, start) : null
             : finish < snapshot.rows.length ? cursorFor(snapshot, source.path, session.id, finish) : null,
-          tailCursor: cursorFor(snapshot, source.path, session.id, finish),
+          tailCursor: cursorFor(snapshot, source.path, session.id, finish, finish === snapshot.rows.length ? storeStamp : undefined),
           hasMore: request.direction === 'older' ? start > 0 : finish < snapshot.rows.length,
-          truncated: snapshot.partial || (walPresent && snapshot.rows.length === 0),
+          truncated,
         });
         while (finish > start && !isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes)) {
           if (request.direction === 'older') start++; else finish--;
@@ -165,18 +173,24 @@ export function createDevinExternalSessionsContribution(options: Readonly<{ env?
       ? readAfterDevinCloudTranscript(request) : guarded<ReadAfterValue>(request, async () => {
       if (!validCount(request.maxItems)) return fail('invalid_request', 'Devin transcript count must be positive.');
       const source = await resolve(request.source);
-      return withDevinDatabase(source.path, request.signal, (db, walPresent) => {
+      const cursor = readTranscriptCursor(request.cursor, source.path, request.remoteSessionId);
+      const before = await readDevinStoreStamp(source.path);
+      if (before && cursor?.storeStamp === before) return ok({ outcome: 'already_current' as const });
+      return withDevinDatabase(source.path, request.signal, async (db, walPresent) => {
         const session = listDevinSessions(db).find(session => session.id === request.remoteSessionId);
         // Only a successfully read native store can prove a session retired.
         if (!session) return ok({ outcome: 'source_unavailable' as const });
         const snapshot = readDevinTranscript(db, session, request.signal);
         if (snapshot.partial || (walPresent && snapshot.rows.length === 0)) return fail('unsupported', 'Devin native transcript is incomplete.');
-        const start = parseCursor(request.cursor, snapshot, source.path, session.id);
+        const start = matchTranscriptCursor(cursor, snapshot);
         if (start === null) return ok({ outcome: 'source_replaced' as const });
         if (start === snapshot.rows.length) return ok({ outcome: 'already_current' as const });
         let end = Math.min(start + request.maxItems, snapshot.rows.length);
+        const storeStamp = before && end === snapshot.rows.length
+          && before === await readDevinStoreStamp(source.path) ? before : undefined;
         const build = () => ({ outcome: 'advanced' as const, items: snapshot.rows.slice(start, end).map(row => row.item),
-          nextCursor: cursorFor(snapshot, source.path, session.id, end), boundary: digest(source.path), hasMore: end < snapshot.rows.length });
+          nextCursor: cursorFor(snapshot, source.path, session.id, end, end === snapshot.rows.length ? storeStamp : undefined),
+          boundary: digest(source.path), hasMore: end < snapshot.rows.length });
         while (end > start && !isAgentExternalSessionsResultWithinByteBudget(ok(build()), request.maxSerializedBytes)) end--;
         if (end === start) return fail('agent_error', 'One Devin transcript item exceeds the caller byte allowance.');
         return ok(build());

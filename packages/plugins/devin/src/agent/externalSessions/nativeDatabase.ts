@@ -1,8 +1,9 @@
-import { copyFile, lstat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { createHappierTempDir, removeHappierTempDirAsync, openSqliteDatabaseSync, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import { DevinSourceError } from './source.js';
+import { DevinSourceError, digest } from './source.js';
 
 // Characterized native ledger, Devin 3000.6.7 / schema 16. Provenance is
 // recorded beside the sanitized fixture; no vendor writer is loaded.
@@ -22,6 +23,56 @@ function validateSchema(db: SqliteDatabaseSync) {
   if (ledger.length !== MIGRATIONS.length || ledger.some((row, index) => !isRecord(row)
     || row.version !== MIGRATIONS[index]?.[0] || row.name !== MIGRATIONS[index]?.[1] || row.checksum !== MIGRATIONS[index]?.[2])) {
     throw new DevinSourceError('unsupported', 'Unsupported Devin database schema; only schema 16 is characterized.');
+  }
+}
+
+async function statStoreFile(path: string) {
+  try {
+    const stat = await lstat(path, { bigint: true });
+    if (!stat.isFile()) throw new Error('Expected a regular store file.');
+    return stat;
+  } catch (error) {
+    if (isRecord(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function storeFileIdentity(stat: NonNullable<Awaited<ReturnType<typeof statStoreFile>>>): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function readStoreHeader(path: string, size: number): Promise<Buffer | null> {
+  const stat = await statStoreFile(path);
+  if (!stat) return null;
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await file.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) return null;
+    const header = Buffer.alloc(size);
+    return (await file.read(header, 0, size, 0)).bytesRead === size ? header : null;
+  } finally { await file.close(); }
+}
+
+/** Only referenced by complete transcript-tail cursors. This reads vendor bytes, never opens vendor SQLite. */
+export async function readDevinStoreStamp(path: string): Promise<string | null> {
+  try {
+    const [main, wal] = await Promise.all([statStoreFile(path), statStoreFile(path + '-wal')]);
+    if (!main) return null;
+    const mainHeader = await readStoreHeader(path, 28);
+    if (!mainHeader) return null;
+    let walIndex = '';
+    if (wal && wal.size > 0n) {
+      // SQLite WAL-index format has two 48-byte copies of its committed header.
+      // Its frame count and checksums also change when SQLite reuses existing WAL space.
+      const header = await readStoreHeader(path + '-shm', 96);
+      if (!header || header[12] !== 1 || !header.subarray(0, 48).equals(header.subarray(48))) return null;
+      walIndex = header.subarray(0, 48).toString('base64');
+    }
+    return digest(JSON.stringify([storeFileIdentity(main), mainHeader.subarray(24).toString('hex'),
+      wal ? storeFileIdentity(wal) : null, walIndex]));
+  } catch {
+    // Missing or changing metadata makes the regular snapshot read necessary.
+    return null;
   }
 }
 
