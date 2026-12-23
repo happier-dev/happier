@@ -15,9 +15,10 @@ import {
   handleConnectedServiceRuntimeAuthFailureForSession,
 } from './handleConnectedServiceRuntimeAuthFailureForSession';
 import { ConnectedServiceRuntimeAuthSwitchAttemptTracker } from './ConnectedServiceRuntimeAuthSwitchAttemptTracker';
-import type {
-  ConnectedServiceSessionAuthSwitchCore,
-  ConnectedServiceSessionAuthSwitchReason,
+import {
+  createConnectedServiceSessionAuthSwitchCore,
+  type ConnectedServiceSessionAuthSwitchCore,
+  type ConnectedServiceSessionAuthSwitchReason,
 } from './connectedServiceSessionAuthSwitchCore';
 import type { RuntimeAuthRecoveryIntent } from './RuntimeAuthRecoveryScheduler';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
@@ -1517,6 +1518,55 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       },
     });
     expect(resolveCurrentRuntimeAuthFailureSource).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a running switch exclusive when a late report no longer finds its session', async () => {
+    const switchCore = createConnectedServiceSessionAuthSwitchCore();
+    const events: string[] = [];
+    let finishFirst!: () => void;
+    const firstCanFinish = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    const first = switchCore.run({
+      sessionId: 'exited-session',
+      reason: 'automatic_runtime_failure',
+      execute: async () => {
+        events.push('first:start');
+        await firstCanFinish;
+        await switchCore.run({
+          sessionId: 'exited-session',
+          reason: 'automatic_runtime_failure',
+          execute: async () => {
+            events.push('first:nested');
+          },
+        });
+        events.push('first:end');
+      },
+    });
+    await expect.poll(() => events).toEqual(['first:start']);
+
+    await expect(handleConnectedServiceRuntimeAuthFailureForSession({
+      getChildren: () => [],
+      resolveDurableSessionForRuntimeAuthRecovery: async () => null,
+      switchCoordinator: null,
+      switchCore,
+      sessionId: 'exited-session',
+      switchesThisTurn: 0,
+      classification: null,
+    })).resolves.toEqual({ status: 'session_not_found' });
+
+    const second = switchCore.run({
+      sessionId: 'exited-session',
+      reason: 'manual',
+      execute: async () => {
+        events.push('second');
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishFirst();
+    await Promise.all([first, second]);
+
+    expect(events).toEqual(['first:start', 'first:nested', 'first:end', 'second']);
   });
 
   it.each([
