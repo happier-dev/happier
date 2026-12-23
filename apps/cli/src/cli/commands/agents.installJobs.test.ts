@@ -210,6 +210,26 @@ describe('Agent CLI compiled install jobs', () => {
     }
   });
 
+  it.each([
+    { args: ['setup', '--yes'], decision: 'approve' },
+    // Naming one Agent on a plain install keeps the ordinary Ask.
+    { args: ['install', 'codex'], decision: null },
+  ])('asks no second time for Agents already chosen in $args', async ({ args, decision }) => {
+    const owner = fixture(); const output = captureConsoleLogAndMuteStdout();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const decisions: unknown[] = [];
+    const createExecutorFn = owner.deps.createExecutorFn!;
+    owner.deps.createExecutorFn = async input => {
+      if (input.onApprovalRequested) await input.onApprovalRequested('ask-1', new AbortController().signal,
+        async value => { decisions.push(value); return { ok: true, result: null }; });
+      return createExecutorFn(input);
+    };
+    try {
+      await owner.run(args);
+      expect(decisions[0] ?? null).toBe(decision);
+    } finally { output.restore(); }
+  });
+
   it('setup selects only missing recommended Agents and submits the same compiled jobs', async () => {
     const existing = getAgentCliSetupRecommendedIds()[0];
     if (!existing) throw new Error('Expected recommended Agent');

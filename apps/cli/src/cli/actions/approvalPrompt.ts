@@ -119,7 +119,7 @@ export async function presentCliActionApproval(
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
   else {
-    console.error(`Awaiting approval ${artifactId} — approve in the app`);
+    if (options.approve !== true) console.error(`Awaiting approval ${artifactId} — approve in the app`);
     if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }

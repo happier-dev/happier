@@ -172,6 +172,8 @@ export async function runCompiledActionCliCommand(params: Readonly<{
   consumeSuccess?: (payload: unknown) => boolean | Promise<boolean>;
   /** The generated shell-bridge marker, resolved to this exact Session before invocation. */
   agentBridgeSessionId?: string;
+  /** The person already confirmed this in the flow that runs it; an Ask is answered without a second question. */
+  confirmedByPerson?: boolean;
 }>): Promise<void> {
   const { command } = params;
   const json = hasFlagBeforeTerminator(params.argv, new Set([ACTION_CLI_JSON_OUTPUT_FLAG]));
@@ -228,6 +230,7 @@ export async function runCompiledActionCliCommand(params: Readonly<{
     ...(params.deps ? { deps: params.deps } : {}),
     ...(params.consumeSuccess ? { consumeSuccess: params.consumeSuccess } : {}),
     ...(params.agentBridgeSessionId !== undefined ? { agentBridgeSessionId: params.agentBridgeSessionId } : {}),
+    ...(params.confirmedByPerson ? { confirmedByPerson: true } : {}),
   });
 }
 

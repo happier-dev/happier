@@ -28,7 +28,7 @@ import { readActionCliServerId, resolveActionCliCredentialTarget } from '../acti
 import { runCompiledActionCliCommand, stripTransportTokens, type ActionCliExecutionDeps } from '../executeCommand';
 
 export type AgentCliInstallOutcome = Readonly<{ agentId: string; jobId: string; outcome: AgentInstallJobOutcome }>;
-type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
+type AgentCliOptions = Readonly<{ argv: readonly string[]; signal?: AbortSignal; confirmedByPerson?: boolean; actionExecutionDeps?: Partial<ActionCliExecutionDeps>;
   consumeInstallOutcome?: (receipt: AgentCliInstallOutcome) => boolean | Promise<boolean> }>;
 type InstallStartPayload = Omit<Extract<DaemonAgentInstallStartResponse, { ok: true }>, 'ok'>;
 type InstallReadPayload = Omit<Extract<DaemonAgentInstallReadResponse, { ok: true }>, 'ok'>;
@@ -267,7 +267,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const finalCommand = command;
   const isStart = finalCommand.actionId === 'machines.agents.install' || finalCommand.actionId === 'machines.agents.uninstall';
   await runCompiledActionCliCommand({ command: finalCommand, argv: [...finalCommand.path, '--input-json', JSON.stringify(input), ...transport, ...(json ? ['--json'] : [])],
-    signal: params.signal, deps: scopedDeps,
+    signal: params.signal, deps: scopedDeps, confirmedByPerson: params.confirmedByPerson,
     ...(isStart ? { consumeSuccess: async (payload: unknown) => {
       const started = parseInstallStartPayload(payload);
       const [status, cancel] = await Promise.all([

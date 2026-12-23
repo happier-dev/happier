@@ -560,12 +560,14 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         } else {
             const receipts: AgentCliInstallOutcome[] = [];
             const { tryHandleAgentCliCommand } = await import('@/cli/actions/adapters/agentsArgv');
+            // Picking Agents from the list, or --yes, is the confirmation. Agents only named by flag keep the Ask.
+            const confirmedByPerson = args.includes('--yes') || !args.some(arg => /^--providers?(=|$)/.test(arg));
             for (const agentId of agentIds) {
                 await tryHandleAgentCliCommand({ argv: ['agents', 'install', agentId,
                     ...(flags.vendorConsent ? ['--allow-vendor-recipe'] : []),
                     ...(!flags.skipIfInstalled ? ['--force'] : []),
                     ...(readSingleFlagValue(args, '--server-id') ? ['--server-id', readSingleFlagValue(args, '--server-id')!] : []),
-                    ...(json ? ['--json'] : [])], ...options,
+                    ...(json ? ['--json'] : [])], ...options, confirmedByPerson,
                     ...(json ? { consumeInstallOutcome: (receipt: AgentCliInstallOutcome) => { receipts.push(receipt); return true; } } : {}) });
                 // A failed admission has already been presented by the compiler.
                 if (json && receipts.length < agentIds.indexOf(agentId) + 1) return;

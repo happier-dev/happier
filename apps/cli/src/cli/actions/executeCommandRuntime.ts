@@ -240,6 +240,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   deps?: Partial<ActionCliExecutionDeps>;
   consumeSuccess?: (payload: unknown) => boolean | Promise<boolean>;
   agentBridgeSessionId?: string;
+  confirmedByPerson?: boolean;
 }>): Promise<void> {
   const { command, json, parsed, getHelp } = params;
   const isArtifactPublicLinkCreate = command.actionId === ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1;
@@ -477,7 +478,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         credentialToken: credentials.token,
         ...(command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !isSessionMcp ? {
           approve: argvBeforeOptionTerminator(actionCliCommandInputArgv(command, params.argv)).includes(WORKFLOW_START_CLI_YES_FLAG),
-        } : {}),
+        } : params.confirmedByPerson ? { approve: true } : {}),
         getInput: () => input,
       }) } : {}),
       ...(terminal?.isInteractiveTerminal() ? {
