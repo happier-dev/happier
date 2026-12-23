@@ -5,6 +5,7 @@ import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedA
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 export type QualifiedConnectedAccountUiSource = Readonly<{ protocol: 'v4' }>;
@@ -215,7 +216,7 @@ export type QualifiedConnectedAccountGroupsClient = Readonly<{
         enabled?: boolean;
         priority?: number;
     }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
-    removeMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberTarget): Promise<QualifiedConnectedAccountUiGroup>;
+    removeMember(params: Readonly<{ group: QualifiedConnectedAccountUiGroup }> & QualifiedConnectedAccountUiPoolMemberTarget, operation?: UiActionOperation): Promise<QualifiedConnectedAccountUiGroup>;
     setActiveAccount(params: Readonly<{
         group: QualifiedConnectedAccountUiGroup;
         overrideRuntimeCooldown?: boolean;
@@ -226,7 +227,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
     service: PluginContributionIdentityV1;
     /** Edits never fall back to a raw writer when Action custody is absent. */
     mutation?: Readonly<{
-        execute(actionId: ConnectedServiceConfigurationActionIdV1, input: unknown): Promise<unknown>;
+        execute(actionId: ConnectedServiceConfigurationActionIdV1, input: unknown, operation?: UiActionOperation): Promise<unknown>;
     }>;
 }>): QualifiedConnectedAccountGroupsClient {
     const { service } = params;
@@ -234,8 +235,8 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
         if (!params.mutation) throw new QualifiedConnectedAccountUiSourceError('action_authorization_unavailable');
         return params.mutation;
     };
-    const mutateGroup = async (actionId: ConnectedServiceConfigurationActionIdV1, input: unknown) =>
-        QualifiedConnectedAccountGroupResponseV4Schema.parse(await mutation().execute(actionId, input)).group;
+    const mutateGroup = async (actionId: ConnectedServiceConfigurationActionIdV1, input: unknown, operation?: UiActionOperation) =>
+        QualifiedConnectedAccountGroupResponseV4Schema.parse(await mutation().execute(actionId, input, operation)).group;
 
     const assertAccount = (account: QualifiedConnectedAccountRef) => {
         if (!sameService(account.service, service)) {
@@ -351,7 +352,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                 },
             ), input.group.ref);
         },
-        async removeMember(input) {
+        async removeMember(input, operation) {
             assertGroup(input.group);
             const revision = readV4Revision(input.group);
             return normalizeExpected(await mutateGroup('connectedServices.pools.members.remove',
@@ -363,6 +364,7 @@ export function createQualifiedConnectedAccountGroupsClient(params: Readonly<{
                     expectedRuntimeStateRevision:
                         revision.runtimeStateRevision,
                 },
+                operation,
             ), input.group.ref);
         },
         async setActiveAccount(input) {

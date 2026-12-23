@@ -276,6 +276,29 @@ describe('useQualifiedConnectedAccountGroups', () => {
         await connection.dispose();
     });
 
+    it('removes a member the person already confirmed without asking again', async () => {
+        const fixture = await poolHome();
+        const member = { v: 1 as const, connectedAccountId: 'account-a', priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0 };
+        const pool = { ...wireGroup(), members: [member] };
+        fixture.publishGroups([pool]);
+        await fixture.home.requireUiApproval(fixture.serverId, 'connectedServices.pools.members.remove');
+        const hook = await mountedPools(fixture);
+        const removal = buildQualifiedConnectedAccountGroupMutationRequestV4('removeMember', { group: pool.ref,
+            connectedAccountId: member.connectedAccountId, expectedIncarnation: pool.incarnation,
+            expectedGeneration: pool.generation, expectedRuntimeStateRevision: pool.runtimeStateRevision }).path;
+        fixture.home.answer(fixture.serverId, 'DELETE ' + removal, { body: { group: { ...pool, generation: 2, members: [] } } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        const current = hook.getCurrent();
+        await act(async () => {
+            expect(await current.removeMember({ group: current.groups[0]!, account: { service, accountId: 'account-a' } }, { confirmed: true }))
+                .toMatchObject({ members: [], revision: { generation: 2 } });
+        });
+        expect(Modal.show).not.toHaveBeenCalled();
+        expect(fixture.home.requestsFor(removal)).toHaveLength(1);
+        await hook.unmount();
+    });
+
     it('does not let a late pool mutation replace a newer list revision', async () => {
         const fixture = await poolHome();
         const hook = await mountedPools(fixture);

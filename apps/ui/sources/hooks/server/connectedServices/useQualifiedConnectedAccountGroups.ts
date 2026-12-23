@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import { resolveConnectedAccountUiNegotiation } from '@/sync/domains/connectedServices/resolveConnectedAccountUiNegotiation';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -53,7 +54,7 @@ export type UseQualifiedConnectedAccountGroupsResult = Readonly<{
     delete(group: QualifiedConnectedAccountUiGroup): Promise<QualifiedConnectedAccountGroupDeleteReceipt | false>;
     addMember(params: Parameters<QualifiedConnectedAccountGroupsClient['addMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
     patchMember(params: Parameters<QualifiedConnectedAccountGroupsClient['patchMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
-    removeMember(params: Parameters<QualifiedConnectedAccountGroupsClient['removeMember']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
+    removeMember(params: Parameters<QualifiedConnectedAccountGroupsClient['removeMember']>[0], operation?: UiActionOperation): Promise<QualifiedConnectedAccountUiGroup | null>;
     setActiveAccount(params: Parameters<QualifiedConnectedAccountGroupsClient['setActiveAccount']>[0]): Promise<QualifiedConnectedAccountUiGroup | null>;
 }>;
 
@@ -145,9 +146,9 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
             ? createQualifiedConnectedAccountGroupsClient({
                 service: basis.service,
                 mutation: {
-                    execute: async (actionId, input) => {
+                    execute: async (actionId, input, operation) => {
                         if (currentBasisRef.current !== basis) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
-                        const result = await execution.execute(actionId, input);
+                        const result = await execution.execute(actionId, input, operation);
                         if (!result.ok) throw createActionExecuteFailureError(result);
                         return result.result;
                     },
@@ -266,7 +267,7 @@ export function useQualifiedConnectedAccountGroups(params: Readonly<{
             [mutate],
         ),
         removeMember: React.useCallback(
-            (input) => mutate((activeClient) => activeClient.removeMember(input)),
+            (input, operation) => mutate((activeClient) => activeClient.removeMember(input, operation)),
             [mutate],
         ),
         setActiveAccount: React.useCallback(
