@@ -624,7 +624,7 @@
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "この Webhook をプロバイダー側に保存してから続行すると、Happier が配信を確認できます。",
   "plugins.channels.column.botNeedsYou": "ボットの対応が必要です",
   "plugins.channels.column.botsAndConnections": "ボットと接続",
-  "plugins.channels.column.empty": "まだ会話はありません。",
+  "plugins.channels.column.empty": "まだ会話はありません",
   "plugins.channels.column.link": "会話をリンク",
   "plugins.channels.column.noResults": "「{query}」に一致する会話はありません。",
   "plugins.channels.column.otherGroup": "その他の会話",

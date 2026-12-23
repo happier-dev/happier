@@ -624,7 +624,7 @@
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Zapisz ten webhook u swojego dostawcy, a następnie kontynuuj, aby Happier mógł potwierdzić dostarczanie.",
   "plugins.channels.column.botNeedsYou": "Bot cię potrzebuje",
   "plugins.channels.column.botsAndConnections": "Boty i połączenia",
-  "plugins.channels.column.empty": "Nie ma jeszcze rozmów.",
+  "plugins.channels.column.empty": "Nie ma jeszcze rozmów",
   "plugins.channels.column.link": "Połącz rozmowę",
   "plugins.channels.column.noResults": "Żadna rozmowa nie pasuje do „{query}”.",
   "plugins.channels.column.otherGroup": "Inne rozmowy",

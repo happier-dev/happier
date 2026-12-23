@@ -376,8 +376,10 @@ function FleetContent(props: FleetViewProps) {
     // Keep an attention-ranked meter row when its open detail would crowd out the entire roster.
     const compact = size !== 'small' && onlineBands > 0 && ranked.length > 0 && detailed.count === 0;
     const result = compact ? fitRows(true) : detailed;
-    const visibleOnline = Math.min(rows.length, result.count * columns);
-    const visibleOffline = Math.max(0, result.count - onlineBands);
+    // The card is about its machines: the first of them stay when a one-row card's headline takes the declared room.
+    const count = onlineBands > 0 ? Math.max(1, result.count) : result.count;
+    const visibleOnline = Math.min(rows.length, count * columns);
+    const visibleOffline = Math.max(0, count - onlineBands);
     return { rows: rows.slice(0, visibleOnline), offlineRows: offlineRows.slice(0, visibleOffline), compact,
       omitted: rows.length + offlineRows.length - visibleOnline - visibleOffline };
   }, [allowance, foldedHeight, freshnessHeight, summaryHeight, offlineRows, quietLineHeight, ranked.length, rows, size, theme.space, width]);

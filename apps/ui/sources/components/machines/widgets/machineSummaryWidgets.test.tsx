@@ -2729,6 +2729,30 @@ describe('Machines widget presentation', () => {
     } finally { await screen.unmount(); restore(); }
   });
 
+  it.each([1, 4])('shows the machine that needs a look on a one-row card with %i online and one away', async onlineCount => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const activeAt = Date.now();
+    const reason = { key: 'memory', level: 'needs_you', since: activeAt - 60_000, metric: 'memory',
+      kind: 'memory_pressure', pressure: 'critical', swapping: true };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'needs-attention', active: true, activeAt, daemonState: {
+        resources: { ...resources, attention: { level: 'needs_you', reasons: [reason] } } } }),
+      ...Array.from({ length: onlineCount - 1 }, (_, index) => createMachineFixture({
+        id: `calm-${index}`, active: true, activeAt, daemonState: { resources } })),
+      createMachineFixture({ id: 'offline-fleet-peer', active: false, activeAt: activeAt - 86_400_000 }),
+    ]);
+    // Home's Wide card declares two rows of body room, less than the headline and one machine need.
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'wide',
+      footprint: getWidgetSizeFootprintV1('home', 'wide')!, bodyAllowance: 116, geometry: { width: 1046 } }}>
+      <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="wide-fleet" />
+    </WidgetPresentationProvider>);
+    try {
+      expect(screen.findByTestId('wide-fleet.machine.needs-attention')).not.toBeNull();
+      expect(screen.findByTestId('wide-fleet.rest')).not.toBeNull();
+      expect(screen.findByTestId('wide-fleet.more')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('opens a needs-you block in its row and folds it back in place when the machine recovers (lab FL, MO)', async () => {
     const home = getActiveServerSnapshot().serverId;
     const memory = {

@@ -624,7 +624,7 @@
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Speichere diesen Webhook bei deinem Anbieter und fahre dann fort, damit Happier die Zustellung bestätigen kann.",
   "plugins.channels.column.botNeedsYou": "Bot braucht dich",
   "plugins.channels.column.botsAndConnections": "Bots & Verbindungen",
-  "plugins.channels.column.empty": "Noch keine Unterhaltungen.",
+  "plugins.channels.column.empty": "Noch keine Unterhaltungen",
   "plugins.channels.column.link": "Unterhaltung verknüpfen",
   "plugins.channels.column.noResults": "Keine Unterhaltung passt zu „{query}“.",
   "plugins.channels.column.otherGroup": "Andere Unterhaltungen",

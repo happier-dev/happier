@@ -35,7 +35,7 @@ export function isNothingToChoose(input: Readonly<{
  */
 export function readOptionSourceEmptyState(optionsSourceId: string | undefined): OptionSourceEmptyState {
     if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1) {
-        return { message: t('projects.deployments.monitoring.widgetNoChecks'),
+        return { message: `${t('projects.deployments.monitoring.widgetNoChecks')} · ${t('projects.deployments.monitoring.widgetNoChecksHow')}`,
             action: { label: t('projects.deployments.monitoring.openServices'), href: SERVICES_ROUTE } };
     }
     return { message: t('widgetAdd.noChoices') };

@@ -160,7 +160,8 @@ export function AllChecksWidgetView({ rows, coverage, continuation, scope, offli
   }), [offline, ordered, selection, small, testID, theme]);
   if (pending && rows.length === 0) return <ServiceCheckWidgetLoading testID={`${testID}.loading`} />;
   if (complete && rows.length === 0) return <SurfaceStateCard kind="empty" replacesContent testID={`${testID}.empty`}
-    title={t(`${m}.widgetNoChecks`)} action={{ label: t(`${m}.openServices`), onPress: openDeployments }} />;
+    title={t(`${m}.widgetNoChecks`)} reason={t(`${m}.widgetNoChecksHow`)}
+    action={{ label: t(`${m}.openServices`), onPress: openDeployments }} />;
   return <>
     {counted > 0 ? <WidgetSummary testID={`${testID}.summary`} figure={t(`${m}.widgetSummaryOf`, { count: summary.passing, total: counted })}
       unit={t(`${m}.widgetChecksPassing`, { total: counted })} {...(sentence ? { sentence } : {})}
