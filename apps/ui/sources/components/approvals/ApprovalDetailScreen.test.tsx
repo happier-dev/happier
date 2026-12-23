@@ -2724,8 +2724,8 @@ describe('ApprovalDetailScreen', () => {
     await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.session-consent:always');
     await screen.pressByTestIdAsync('approvals.approve');
-    // This retained live-only request has no surviving invocation, so the approval settles as failed.
-    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(t('approvals.status.failed')));
+    // This retained live-only request has no surviving invocation, so nothing runs and the approval settles as "Not run".
+    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(t('approvals.status.notRun')));
     const consentRows = homes.artifacts(account.serverId).list()
       .filter(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1);
     expect(consentRows).toEqual([]);
@@ -2830,7 +2830,7 @@ describe('ApprovalDetailScreen', () => {
       ok: false, effectAttempted: false, errorCode: 'approval_origin_unavailable',
       details: { reason: 'live_invocation_unavailable' },
     } });
-    expect(readRenderedText(screen)).toContain(t('approvals.status.failed'));
+    expect(readRenderedText(screen)).toContain(t('approvals.status.notRun'));
     expect(screen.findByTestId('approvals.approve')).toBeNull();
   });
 
@@ -3213,7 +3213,7 @@ describe('ApprovalDetailScreen', () => {
     currentArtifact = { ...artifact, header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
     const screen = await renderScreen(<ApprovalDetailScreen artifactId={artifact.id} />);
-    expect(approvalStatus(screen)).toBe(t('approvals.status.failed'));
+    expect(approvalStatus(screen)).toBe(t('approvals.status.notRun'));
     await screen.pressByTestIdAsync('approvals.technical-details.header');
     expect(screen.getTextContent()).toContain('contributed-effect-receipt');
     expect(screen.getTextContent()).toContain('approval.origin.decide');
@@ -3246,7 +3246,10 @@ describe('ApprovalDetailScreen', () => {
     expectSignedTargetDecision('target-api-artifact-1', 'approve', TargetActionApprovalRequestV1Schema.parse(JSON.parse(currentArtifact.body)).executionOriginV1!.serverId);
     expect(artifactReads('target-api-artifact-1').length).toBeGreaterThan(1);
     expect(approvalStatus(screen)).toBe(t('approvals.status.approved'));
-    expect(screen.findByTestId('approvals.actions')).toBeNull();
+    // The step is approved but has not run: the decision is spent, and the person can retry the step.
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findByTestId('approvals.reject')).toBeNull();
+    expect(screen.findByTestId('approvals.retry')).not.toBeNull();
   });
 
   it('executes a signed API-host Account title approval in the approving app while preserving its immutable origin', async () => {
