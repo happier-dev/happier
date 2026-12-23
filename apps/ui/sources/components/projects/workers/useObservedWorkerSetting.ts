@@ -7,6 +7,7 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProjectWorkerActionError, type ProjectWorkerActionOptions } from '@/sync/ops/actions/projectWorkerActions';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 type ReadyObservation = Readonly<{ status: 'ready' }>;
@@ -268,6 +269,12 @@ export function useObservedWorkerSetting<TReady extends ReadyObservation, TDraft
         ) {
           requestApprovalRef.current(error.approvalArtifactId);
           setScopedNotice('approval');
+          return;
+        }
+        // The person answered No to their own change: nothing failed, and the saved value stands.
+        if (error instanceof ProjectWorkerActionError && isActionApprovalDeclinedErrorCode(error.errorCode)) {
+          setDraft(null);
+          setScopedNotice(null);
           return;
         }
         setScopedNotice('failed');
