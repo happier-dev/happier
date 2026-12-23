@@ -369,7 +369,14 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
   const updated = isSystem ? { ...SYSTEM, designMarkdown: '# Updated Northstar' } : workWithHeadline('Updated pricing headline');
   const exactReads: unknown[] = [];
   const writes: unknown[] = [];
+  const pointer = { kind, sourceId: 'community', itemId: 'northstar' };
+  const checks: unknown[] = [];
   const { root, executeAction } = await mountStudio({ subPath, storeCopy: true, workAction: async (id, input) => {
+    if (id === 'registries.updates.check') {
+      checks.push(input);
+      return { checkedAt: 1, results: [{ kind, key: pointer.itemId,
+        upstream: { state: 'update_available', latest: { kind: 'version', version } } }] };
+    }
     if (id === 'registries.items.read') {
       exactReads.push(input);
       const selectedVersion = (input as { version?: string }).version ?? version;
@@ -405,10 +412,10 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
       expect(root.querySelector('section[aria-label="Store version v2"] [role="region"][aria-label="Design canvas"]')).not.toBeNull();
     }
   });
-  const pointer = { kind, sourceId: 'community', itemId: 'northstar' };
-  expect(exactReads).toHaveLength(3);
-  expect(exactReads[0]).toEqual(pointer);
-  expect(exactReads.slice(1)).toEqual(expect.arrayContaining([{ ...pointer, version: '1' }, { ...pointer, version }]));
+  // Opening asks for the newest version only; the two designs are read once the person compares them.
+  expect(checks).toEqual([{ kind, source: { sourceId: pointer.sourceId, itemId: pointer.itemId, version: '1' } }]);
+  expect(exactReads).toHaveLength(2);
+  expect(exactReads).toEqual(expect.arrayContaining([{ ...pointer, version: '1' }, { ...pointer, version }]));
   expect(writes).toEqual([]);
   expect(root.querySelector(editorBody), 'the comparison replaces the editor body').toBeNull();
   expect(root.querySelector(isSystem ? '.dss-pvbar' : '.dce-band')).not.toBeNull();
@@ -432,7 +439,7 @@ it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy wit
     expect(writes).toEqual([]);
     await act(async () => button(root, 'Update available · v2').click());
     expect(keepCopy().getAttribute('aria-checked')).toBe('true');
-    expect(exactReads.filter(read => !Object.hasOwn(read as object, 'version'))).toEqual([pointer]);
+    expect(checks).toHaveLength(1);
     await act(async () => replace().click());
     expect(writes).toEqual([]);
   }

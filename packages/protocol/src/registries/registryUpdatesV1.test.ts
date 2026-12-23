@@ -563,3 +563,149 @@ describe('registry upstream content observations', () => {
       .toEqual({ state: 'unchecked', reason: { state: 'invalid_source' } });
   });
 });
+
+
+it('checks exact copied publications through the same Action carrier without reading version bodies', async () => {
+  const source = { id: 'community', title: 'Community', format: 'happier-catalog',
+    url: 'https://store.example/v1/community-index/catalog.json', kinds: ['workflow'], enabled: true,
+    addedAt: 0, origin: { kind: 'user' }, removable: true } satisfies RegistrySourceDescriptorV1;
+  const reads: string[] = [];
+  let token: { secretRef: string } | undefined;
+  const readSources = async () => [{ ...source, ...(token ? { token } : {}) }];
+  let browserReads = 0;
+  let failure: Exclude<RegistrySourceStatusV1, { state: 'ok' }> | undefined;
+  const unused = async (): Promise<never> => { throw new Error('Unexpected content read'); };
+  const daemon = createRegistryHostV1({ host: 'node', readSources, http: {
+    getText: unused, getBytes: unused,
+    async getJson(url, options) {
+      expect(options?.source?.id).toBe(source.id);
+      expect(options?.source?.token).toEqual(token);
+      reads.push(new URL(url).pathname);
+      if (new URL(url).pathname !== '/v1/community-index/listings/review') return unused();
+      if (failure) return { ok: false, status: failure };
+      return { ok: true, fetchedAt: 1, value: { status: 'live',
+        summary: { sourceId: source.id, itemId: 'review', kind: 'workflow', title: 'Review', version: '2' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+    },
+  } });
+  const web = createRegistryHostV1({ host: 'web', readSources, http: {
+    getText: unused, getBytes: unused, async getJson() { browserReads += 1; throw new TypeError('Failed to fetch'); },
+  }, updates: input => daemon.execute('registries.updates.check', input).then(value => RegistryUpdateCheckResultV1Schema.parse(value)) });
+  const demand = { kind: 'workflow', source: { sourceId: source.id, itemId: 'review', version: '2' } };
+  await expect(web.execute('registries.updates.check', demand)).resolves.toMatchObject({ results: [
+    { kind: 'workflow', key: 'review', upstream: { state: 'current', latest: { kind: 'version', version: '2' } } },
+  ] });
+  expect(reads).toEqual(['/v1/community-index/listings/review']);
+  expect(browserReads).toBe(1);
+  token = { secretRef: 'requester-source-token' };
+  for (const status of [{ state: 'restricted', reason: 'listing_restricted' }, { state: 'unreachable' }] as const) {
+    failure = status;
+    reads.length = 0;
+    await expect(web.execute('registries.updates.check', demand)).resolves.toMatchObject({ results: [
+      { kind: 'workflow', key: 'review', upstream: { state: 'unchecked', reason: status } },
+    ] });
+    expect(reads).toEqual(['/v1/community-index/listings/review']);
+  }
+});
+
+it.each(['package', 'http'] as const)('retains the canonical %s catalog reader for copies without Community metadata', async carrier => {
+  const remote = { id: 'legacy', title: 'Legacy', format: 'happier-catalog', kinds: ['designTemplate', 'workflow'],
+    url: 'https://legacy.example/catalog.json', enabled: true, addedAt: 0,
+    origin: { kind: 'user' }, removable: true } satisfies RegistrySourceDescriptorV1;
+  const source = carrier === 'http' ? remote : RegistryPackagedSourceDescriptorV1Schema.parse({
+    id: 'com.example.design/catalog', title: 'Design', format: 'happier-catalog', kinds: ['designTemplate', 'workflow'],
+    packageContent: { pluginId: 'com.example.design', pluginVersion: '1.0.0', occurrenceId: 'installed-design', path: 'design/catalog.json' },
+    enabled: true, addedAt: 0, removable: false,
+    origin: { kind: 'plugin', pluginId: 'com.example.design', localId: 'catalog', suppliers: ['machine'] },
+  });
+  let version = '1';
+  let present = true;
+  const reads: string[] = [];
+  const catalog = () => ({ v: 1, kind: 'happier-catalog', items: [{ summary: { sourceId: source.id, itemId: 'paper', kind: 'workflow', title: 'Unrelated Workflow', version: '999' } }, ...(present ? [{
+    summary: { sourceId: source.id, itemId: 'paper', kind: 'designTemplate', title: 'Paper', version },
+    payload: { kind: 'designTemplate', version, contentBase64: 'AA==' },
+  }] : [])] });
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected content demand'); };
+  const host = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+    packageContent: { async read(selected) {
+      expect(carrier).toBe('package'); expect(selected.id).toBe(source.id);
+      reads.push('package:design/catalog.json');
+      return { text: JSON.stringify(catalog()), fetchedAt: 1 };
+    } },
+    http: { getText: unexpected, getBytes: unexpected, async getJson(url) {
+      expect(carrier).toBe('http'); expect(url).toBe(remote.url);
+      reads.push(url); return { ok: true, fetchedAt: 1, value: catalog() };
+    } },
+  });
+  const pointer = { sourceId: source.id, itemId: 'paper', version: '1' };
+  // The same catalog must first be usable by the existing pinned content reader.
+  await expect(host.execute('registries.items.read', { kind: 'designTemplate', ...pointer }))
+    .resolves.toMatchObject({ item: { payload: { kind: 'designTemplate', version: '1' } } });
+  const demand = { kind: 'designTemplate', source: pointer };
+  reads.length = 0;
+  await expect(host.execute('registries.updates.check', { kind: 'workflow', source: { ...pointer, version: '999' } }))
+    .resolves.toMatchObject({ results: [{ kind: 'workflow', key: pointer.itemId,
+      upstream: { state: 'current', latest: { kind: 'version', version: '999' } } }] });
+  expect(reads).toEqual([carrier === 'package' ? 'package:design/catalog.json' : remote.url]);
+  const check = async (upstream: unknown) => {
+    reads.length = 0;
+    const result = host.execute('registries.updates.check', demand);
+    await expect(result).resolves.toMatchObject({ results: [{ kind: 'designTemplate', key: pointer.itemId, upstream }] });
+    expect(reads).toEqual([carrier === 'package' ? 'package:design/catalog.json' : remote.url]);
+  };
+  await check({ state: 'current', latest: { kind: 'version', version: '1' } });
+  version = '2';
+  await check({ state: 'update_available', latest: { kind: 'version', version: '2' } });
+  present = false;
+  await check({ state: 'removed_from_source' });
+});
+
+// Community metadata is a separate HTTP object, but kind remains part of its identity.
+it('never offers the version of a different kind returned by a Community listing', async () => {
+  const source = { id: 'community', title: 'Community', format: 'happier-catalog',
+    url: 'https://store.example/v1/community-index/catalog.json', kinds: ['workflow', 'designTemplate'], enabled: true,
+    addedAt: 0, origin: { kind: 'user' }, removable: true } satisfies RegistrySourceDescriptorV1;
+  const reads: string[] = [];
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected body demand'); };
+  const host = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: {
+    getText: unexpected, getBytes: unexpected, async getJson(url) {
+      reads.push(url);
+      return { ok: true, fetchedAt: 1, value: { status: 'live',
+        summary: { sourceId: source.id, itemId: 'same-id', kind: 'designTemplate', title: 'Sibling', version: '999' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+    },
+  } });
+  await expect(host.execute('registries.updates.check', { kind: 'workflow',
+    source: { sourceId: source.id, itemId: 'same-id', version: '1' } })).resolves.toMatchObject({ results: [{
+      kind: 'workflow', key: 'same-id', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+    }] });
+  expect(reads).toEqual(['https://store.example/v1/community-index/listings/same-id']);
+});
+
+it.each([
+  { name: 'disabled', enabled: false, kinds: ['workflow'] },
+  { name: 'no longer publishes the requested kind', enabled: true, kinds: ['designTemplate'] },
+] as const)('settles a tokened copy whose descriptor is $name before any Machine placement', async fixture => {
+  const source: RegistrySourceDescriptorV1 = { id: 'private-copy', title: 'Private copy', format: 'happier-catalog',
+    // An Index answers every kind it publishes; an ordinary catalog only the kinds it holds.
+    url: 'https://requester.example/catalog.json', kinds: [...fixture.kinds], enabled: fixture.enabled,
+    token: { secretRef: 'happier:shared-secret:v1:requester-secret' }, addedAt: 0, origin: { kind: 'user' }, removable: true };
+  for (const available of [false, true]) {
+    let carrierCalls = 0;
+    const reads: string[] = [];
+    const unexpected = async (): Promise<never> => { reads.push('http'); throw new Error('Ineligible source must not read'); };
+    const http = { getJson: unexpected, getText: unexpected, getBytes: unexpected };
+    const daemon = createRegistryHostV1({ host: 'node', readSources: async () => [source], http });
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http,
+      ...(available ? { updates: async (input?: import('./registryActionsV1.js').RegistryUpdateCheckInputV1) => {
+        carrierCalls++;
+        return RegistryUpdateCheckResultV1Schema.parse(await daemon.execute('registries.updates.check', input));
+      } } : {}),
+    });
+    await expect(host.execute('registries.updates.check', { kind: 'workflow',
+      source: { sourceId: source.id, itemId: 'review', version: '1' } })).resolves.toMatchObject({ results: [{
+        kind: 'workflow', key: 'review', upstream: { state: 'unchecked', reason: { state: 'invalid_source' } },
+      }] });
+    expect({ carrierCalls, reads }).toEqual({ carrierCalls: 0, reads: [] });
+  }
+});

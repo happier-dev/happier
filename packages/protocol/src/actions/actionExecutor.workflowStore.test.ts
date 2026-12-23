@@ -13,7 +13,9 @@ import { formatWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRe
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
 import type { WorkflowMaterializationEffectsV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
-import { RegistryFetchErrorV1 } from '../registries/registryListV1.js';
+import { createRegistryHostV1 } from '../registries/registryHostV1.js';
+import type { RegistrySourceStatusV1 } from '../registries/registryListV1.js';
+import type { RegistrySourceDescriptorV1 } from '../registries/registrySourcesV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from './executor/types.js';
 
@@ -58,8 +60,34 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
       baseline: { machineId: 'requester-machine', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo' },
   } satisfies ActionExecutorContext;
   const requestedVersions: unknown[] = [];
-  let registryRestricted = false;
   let bundlePublication: RegistryWorkflowPublicationV1 | undefined;
+  let latestVersion = '1';
+  let registryFailure: Exclude<RegistrySourceStatusV1, { state: 'ok' }> | undefined;
+  const registryReads: string[] = [];
+  const registrySource = { id: source.sourceId, title: 'Community', format: 'happier-catalog',
+    url: 'https://store.example/v1/community-index/catalog.json', kinds: ['workflow'], enabled: true,
+    addedAt: 0, origin: { kind: 'built_in' }, removable: false } satisfies RegistrySourceDescriptorV1;
+  const registry = createRegistryHostV1({ host: 'node', readSources: async () => [registrySource], http: {
+    async getJson(url) {
+      const path = new URL(url).pathname;
+      registryReads.push(path);
+      if (registryFailure) return { ok: false, status: registryFailure };
+      const base = '/v1/community-index/listings/review';
+      const version = path.startsWith(base + '/versions/') ? path.slice((base + '/versions/').length) : latestVersion;
+      const summary = { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version };
+      if (path === base) return { ok: true, fetchedAt: 1, value: { status: 'live', summary,
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+      if (path === base + '/versions' || path === base + '/versions/' + version) {
+        requestedVersions.push(path === base + '/versions' ? undefined : version);
+        return { ok: true, fetchedAt: 1, value: { summary,
+          payload: bundlePublication ?? freezeRegistryWorkflowV1({ version, definition: version === '1' ? v1 : v2,
+            automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }] }), fetchedAt: 1 } };
+      }
+      throw new Error('Unexpected Registry demand: ' + path);
+    },
+    async getText() { throw new Error('Unexpected text read'); },
+    async getBytes() { throw new Error('Unexpected bytes read'); },
+  } });
   type ApprovalRequest = Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'];
   const approvalRequests: ApprovalRequest[] = [];
   const approvals = new Map<string, ApprovalRequest>();
@@ -79,19 +107,14 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     approvalsUpdate: async ({ artifactId, request }) => { approvals.set(artifactId, request); return { ok: true }; },
     // Session-origin currentness is the external requester availability boundary.
     isApprovalExecutionOriginCurrent: async () => true,
-    registryActionExecute: async ({ input, context: caller }) => {
+    registryActionExecute: async ({ actionId, input, context: caller }) => {
       if (caller.runtimeAccountId !== 'requester') return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', details: { reason: 'requester_not_allowed' } };
-      if (registryRestricted) throw new RegistryFetchErrorV1({ state: 'restricted', reason: 'listing_restricted' });
       expect(caller.runtimeAccountId).toBe('requester');
       // Fixed client Actions replay as the deciding person. Their Account and
       // immutable proposal/delivery still belong to the originating requester.
       expect(caller.actionCaller).toMatchObject(caller.approvedActionReplay
         ? { kind: 'host' } : { kind: 'session', sessionId: 'requester-session' });
-      const request = input as { version?: string };
-      requestedVersions.push(request.version);
-      const version = request.version ?? '2';
-      return { item: { summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version },
-        payload: bundlePublication ?? freezeRegistryWorkflowV1({ version, definition: version === '1' ? v1 : v2, automations: [{ name: 'Daily review', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }] }), fetchedAt: 1 } };
+      return registry.execute(actionId, input);
     } });
   // Known-good control through the same family, policy and persistence boundaries.
   const control = await executor.execute('workflow.definition.create', { definitionId: randomUUID(), definition: v1, metadata: { title: 'Control' } }, context);
@@ -104,6 +127,14 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(stored.size).toBe(1);
   expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(definitionId)!.header).metadata.storeCopy?.automations).toMatchObject([{ name: 'Daily review' }]);
   expect(savedBy).toEqual([{ kind: 'agent', accountId: 'requester', sessionId: 'requester-session' }]);
+  registryReads.length = 0;
+  const unchangedBefore = structuredClone(stored.get(definitionId));
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '1' } });
+  expect(registryReads).toEqual(['/v1/community-index/listings/review']);
+  expect(stored.get(definitionId)).toEqual(unchangedBefore);
+  expect(savedBy).toHaveLength(1);
+  latestVersion = '2';
   const checked = await executor.execute(ids.check, { kind: 'workflow', definitionId }, context);
   expect(checked, JSON.stringify(checked)).toMatchObject({ ok: true, result: { state: 'update_available', latestVersion: '2' } });
   expect(stored.size).toBe(1);
@@ -163,7 +194,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(approvalDeliveries).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
     sessionId: 'requester-session', context: expect.objectContaining({ runtimeAccountId: 'requester' }),
   })));
-  expect(requestedVersions).toEqual(['1', undefined, undefined, '2', '2', '2']);
+  expect(requestedVersions).toEqual(['1', '2', '2', '2']);
   expect(await executor.execute(ids.adopt, { source }, { ...context, runtimeAccountId: 'other-person' }))
     .toMatchObject({ ok: false, errorCode: 'permission_denied', details: { reason: 'requester_not_allowed' } });
   expect(stored.size).toBe(2);
@@ -201,11 +232,15 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
     expect(stored.size).toBe(3);
   }
-  registryRestricted = true;
+  registryFailure = { state: 'restricted', reason: 'listing_restricted' };
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
-    .toMatchObject({ ok: true, result: { state: 'restricted' } });
+    .toMatchObject({ ok: true, result: { state: 'restricted', reason: 'listing_restricted',
+      sourceStatus: registryFailure } });
+  registryFailure = { state: 'unreachable' };
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: 'unreachable', sourceStatus: registryFailure } });
 
-  registryRestricted = false;
+  registryFailure = undefined;
   const memberKey = randomUUID();
   const authorMemberId = randomUUID();
   const root = { ...v1, blocks: [{ kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef: authorMemberId }] };
@@ -478,7 +513,9 @@ it('avoids duplicate transitive reads and overlaps Store publication with per-wa
   let trackRegistry = false;
   const executor = createActionExecutor({
     workflowAction, randomUUID,
-    registryActionExecute: async ({ input }) => {
+    registryActionExecute: async ({ actionId, input }) => {
+      if (actionId === 'registries.updates.check') return { checkedAt: 1, results: [{ kind: 'workflow', key: source.itemId,
+        upstream: { state: 'update_available', latest: { kind: 'version', version: activePublication.version } } }] };
       if (trackRegistry) await barrier('registry', false);
       const version = (input as { version?: string }).version ?? activePublication.version;
       return {
