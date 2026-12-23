@@ -947,7 +947,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       }
       await updateSettings(settings => ({ ...settings, servers: { [serverId]: profile } }));
       for (const [unproved, errorCode] of [
-        ['foreign-account', 'requester_account_material_unavailable'],
+        // The Computer list names another person than the Home's admission does.
+        ['foreign-account', 'admission_unavailable'],
         [undefined, 'access_denied'],
       ] as const) {
         custodian = unproved;
@@ -2174,9 +2175,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         fields && typeof fields === 'object' && 'runId' in fields && fields.runId === runId && 'errorCode' in fields
           ? [fields.errorCode] : [])[0];
       await expect.poll(() => admittedRuns.length > 0 || refusal()).toBeTruthy();
-      expect({ admittedRuns, refusal: refusal() }).toEqual(delivery === 'different sign-in'
-        ? { admittedRuns: [], refusal: 're_link_required' }
-        : { admittedRuns: [{ runId, settingsVersion: 3, workDepthLimit: 5 }], refusal: undefined });
+      // A key delivered after start is used by the fresh daemon that replaces this one.
+      expect({ admittedRuns, refusal: refusal() }).toEqual(delivery === 'before'
+        ? { admittedRuns: [{ runId, settingsVersion: 3, workDepthLimit: 5 }], refusal: undefined }
+        : { admittedRuns: [], refusal: 're_link_required' });
     } finally {
       await worker?.stop();
       await channel?.close();
