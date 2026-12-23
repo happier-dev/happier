@@ -2551,9 +2551,14 @@ describe('Account Workflow Library and settings', () => {
             Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
             expect(await choices(recurring)).not.toContain('workflows-column-new-trigger-funded-provisioning');
             expect(await choices(once)).toContain('workflows-column-new-trigger-funded-provisioning');
+            // Released builds don't offer it: the Run would start on the new computer and stop there.
+            vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'workflows.hostedEscrow');
+            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            vi.unstubAllEnvs();
             await act(async () => choose(project));
             expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
         } finally {
+            vi.unstubAllEnvs();
             Object.defineProperty(Platform, 'OS', os);
             await screen.unmount();
         }

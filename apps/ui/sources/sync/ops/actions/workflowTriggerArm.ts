@@ -17,6 +17,7 @@ import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFe
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
+import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -97,6 +98,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
     const { account, runStorage, prepareBrokerArm, observedPreset } = params;
     return async (input, signal) => {
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
+            if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before its package is asked for.
             await requireHeldByHappierAllowed(account, signal);
             return await prepareBrokerArm(input, signal);

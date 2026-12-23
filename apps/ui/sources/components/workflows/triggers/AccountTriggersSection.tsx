@@ -49,6 +49,7 @@ import {
     writeAccountTriggerEnabled,
     type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
+import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
@@ -690,7 +691,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         publishWorkflowTriggerPostWriteFailure(saved);
         if (error) throw error;
     };
-    const canChooseProvisioning = () => props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
+    const canChooseProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     return (
         <TriggerPopover

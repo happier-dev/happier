@@ -50,6 +50,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 
 import type { withAccountInstallationCapability as WithAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
 import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -365,6 +366,9 @@ export async function prepareScopedAutomationArmingGrant(
             expected: installation, accountMlDsa65Pk: controllerAccountMlDsa65Pk })) return null;
 
         const kind = readAutomationDeviceArmingKindV1(accountId, controllerAccountId);
+        if (kind === 'team-device' && !canArmWorkflowAwayFromOwnComputers()) {
+            throw Object.assign(new Error('automation_hosted_escrow_not_supported'), { code: 'automation_hosted_escrow_not_supported' });
+        }
         return await prepare({ kind, installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
             const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
             return attestation?.ok ? attestation.result : null;
