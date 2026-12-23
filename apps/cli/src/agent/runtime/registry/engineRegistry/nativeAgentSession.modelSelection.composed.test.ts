@@ -3,6 +3,7 @@ import type { AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentS
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { applyModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -23,6 +24,13 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         v: 1, slot: { kind: 'provider_model' }, resourceId: 'shared-resource',
         expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'shared-team',
     };
+    // A Connected Account binding starts from the person's choice of that account; the launch handoff carries the same choice.
+    const connectedAccountSelection = providerBinding?.source?.kind === 'connected_account' ? {
+        source: 'connected_account' as const, purpose: providerBinding.source.purpose, endpointTemplateId: 'inference',
+        agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+    } : undefined;
+    const launchHandoff = connectedAccountSelection && providerBinding ? { v: 1 as const, selection: connectedAccountSelection,
+        providerBinding, materialization: providerBinding.materialization } : undefined;
     const opens: AgentSessionOpenRequest[] = [];
     let acceptedBinding: SessionTeamCredentialBindingIntentV1 | null | undefined;
     let observedModelId = providerBinding?.model.id ?? selection.modelId;
@@ -81,7 +89,8 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         sessionInput: buildPluginSessionBindingInput({
             credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
             directory: '/tmp/model-choice', backendTarget: { kind: 'backend', backendId: agentId },
-            ...(launchSelection ? { modelSelection: { v: 1, updatedAt: 7, ref: selection } } : {}),
+            ...(launchSelection ? { modelSelection: connectedAccountSelection
+                ? { v: 2, updatedAt: 7, ref: connectedAccountSelection } : { v: 1, updatedAt: 7, ref: selection } } : {}),
             ...(delivery === 'team' ? { teamCredentialBindings: [teamBinding] } : {}),
             ...(delivery === 'attached-team' ? {
                 existingSessionId: 'model-choice', sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
@@ -89,11 +98,10 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
                     acceptedTeamCredentialBinding: teamBinding,
                 } },
             } : {}),
-            ...(delivery === 'late' && providerBinding ? {
+            ...(delivery === 'late' && launchHandoff ? {
                 resolveLateEnvironment: async () => ({
                     environmentVariables: { [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]:
-                        serializeProviderBindingLaunchHandoffForEnv({ v: 1, selection,
-                            providerBinding, materialization: providerBinding.materialization }) },
+                        serializeProviderBindingLaunchHandoffForEnv(launchHandoff) },
                     unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [],
                 }),
             } : {}),
@@ -108,7 +116,7 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
         session: sessionClient, transcriptSession: {}, messageBuffer: {},
         mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default', setThinking: () => undefined,
         memoryRecallGuidanceEnabled: false,
-        ...(delivery === 'factory' && providerBinding ? { providerBinding } : {}),
+        ...(delivery === 'factory' && launchHandoff ? { providerBindingLaunchHandoff: launchHandoff } : {}),
     } as never);
     try {
         expect(opens).toHaveLength(1);
@@ -150,10 +158,15 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             if (providerBinding.source.kind === 'team_resource' && providerBinding.model.contextWindowTokens !== undefined) {
                 const source = created.operations.models;
                 if (!source) throw new Error('Expected native Session model source');
+                // The Session host proves the applied selection with what the native runtime says it opened.
+                const runner = { pid: 42, processStartTimeMs: 1 };
+                const activeSelection = createSessionActiveModelSelection({ selection, source: 'runtime_readback', runner,
+                    teamCredentialModel: created.operations.readAppliedTeamCredentialModel?.() });
                 const publisher = createSessionRuntimeModelsPublisher({
                     agentId,
                     agentTargetKey: selection.agentTargetKey,
-                    runnerProcessIdentity: { pid: 42, processStartTimeMs: 1 },
+                    runnerProcessIdentity: runner,
+                    initialActiveSelection: activeSelection,
                     initialActiveTarget: {
                         selection,
                         policy: 'live',
@@ -162,7 +175,6 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
                         runtimeBindingBasis: null,
                         revalidateBeforeEffect: async () => true,
                     },
-                    readAppliedTeamCredentialModel: created.operations.readAppliedTeamCredentialModel,
                     session: {
                         getMetadataSnapshot: () => MetadataSchema.parse(sessionClient.getMetadataSnapshot()),
                         updateMetadataAsCurrentPublisher: updater => sessionClient.updateMetadataAsCurrentPublisher(
