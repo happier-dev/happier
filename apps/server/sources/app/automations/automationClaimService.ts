@@ -1510,8 +1510,11 @@ export async function claimAutomationRun(params: {
                 : recipeKindForClaimRun(projectedRun);
             const assignment = candidate.assignments.find(assignment => assignment.machineId === params.machineId
                 && assignment.admittedMachineInstallationId === machineInstallationId);
-            const role = MachineAccessRoleV1Schema.safeParse(assignment?.admittedMachineRole);
-            const machineAdmission = recipeKind === "workflow-v2" && params.claimRequest
+            // Discovery offers a retained 0.2 assignment, which names no installation, only to the Account's own computer.
+            const isOwnUnboundAssignment = !assignment && candidateSearch.allowUnboundMachineAssignment
+                && candidate.assignments.some(item => item.machineId === params.machineId && item.admittedMachineInstallationId === null);
+            const role = MachineAccessRoleV1Schema.safeParse(isOwnUnboundAssignment ? "manage" : assignment?.admittedMachineRole);
+            const machineAdmission = recipeKind !== "action-v1" && params.claimRequest
                 && role.success && machineInstallationId && machineCustodianAccountId && machineEncryptionMode ? {
                     actorAccountId: params.accountId, custodianAccountId: machineCustodianAccountId,
                     machineId: params.machineId, installationId: machineInstallationId,

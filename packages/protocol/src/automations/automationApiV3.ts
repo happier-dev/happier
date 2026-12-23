@@ -1401,11 +1401,17 @@ function validateAutomationV3WorkerClaimedAutomationRun(
         message: 'A workflow-v2 claim requires explicit frozen trigger evidence, including null',
       });
     }
-  } else if (Object.hasOwn(value, 'automationEvidenceEnvelope') || value.machineAdmission !== undefined) {
+  } else if (Object.hasOwn(value, 'automationEvidenceEnvelope')) {
     context.addIssue({
       code: "custom",
-      path: value.machineAdmission !== undefined ? ['machineAdmission'] : ['automationEvidenceEnvelope'],
-      message: 'Only a Workflow claim can carry Workflow admission or trigger evidence',
+      path: ['automationEvidenceEnvelope'],
+      message: 'Only a Workflow claim can carry trigger evidence',
+    });
+  } else if (value.recipeKind === 'action-v1' && value.machineAdmission !== undefined) {
+    context.addIssue({
+      code: "custom",
+      path: ['machineAdmission'],
+      message: 'An Action claim cannot carry Workflow admission',
     });
   }
 }

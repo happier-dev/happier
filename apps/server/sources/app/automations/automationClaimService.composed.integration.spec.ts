@@ -49,6 +49,7 @@ import {
     toAutomationV3WorkerClaimResponse,
 } from "./automationClaimService";
 import { listDaemonAssignments, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
+import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { encodeAutomationRunCause } from "./automationRunCauseCodec";
 import {
     automationAccountCurrentnessSelect,
@@ -678,6 +679,46 @@ describe("automationClaimService (integration)", () => {
         } })).toEqual({ executionInputEnvelope: frozen, assignments: [{ machineId, priority: 0 }] });
     });
 
+    it.each(['queued by 0.2', 'created by this Home'] as const)("tells the Account's own computer that a retained 0.2 new-Session schedule Run %s is its own work", async origin => {
+        const machineId = `retained-own-${randomUUID()}`;
+        const foreignMachineId = `retained-foreign-${randomUUID()}`;
+        const recoverySecret = new Uint8Array(32).fill(9);
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(
+            tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey,
+            tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+        await enrollE2eeFixtureAccount(accountId, recoverySecret);
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+        const { accountId: foreignAccountId } = await createAccountWithMachine(foreignMachineId);
+        await publishInstalledTestMachine(machineId);
+        await publishInstalledTestMachine(foreignMachineId);
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId, foreignMachineId],
+            name: 'Retained new Session schedule' });
+        if (origin === 'queued by 0.2') {
+            await db.automationRun.create({ data: { accountId, linkedAccountId: accountId, automationId: automation.id,
+                ...scheduleRunCause(automation.triggerId), state: 'queued', scheduledAt: new Date(), dueAt: new Date(),
+                executionInputEnvelope: null, assignments: frozenRunAssignments([machineId, foreignMachineId]) } });
+        } else {
+            await db.automationTrigger.update({ where: { id: automation.triggerId }, data: { nextRunAt: new Date(Date.now() - 1_000) } });
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+        }
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            select: { id: true, assignments: { select: { admittedMachineInstallationId: true, admittedMachineRole: true } } } });
+        expect(run.assignments.every(row => row.admittedMachineInstallationId === null && row.admittedMachineRole === null)).toBe(true);
+        const claim = async (claimant: string) => {
+            const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: claimant }, select: { installationId: true } });
+            return AutomationV3WorkerClaimResponseSchema.parse(toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                accountId, machineId: claimant, leaseDurationMs: 30_000, scope: 'workflow', recipeFeaturePolicy: { workflowsEnabled: true },
+                claimRequest: { machineInstallationId: installationId!, nonce: randomUUID(), expiresAt: new Date(Date.now() + 300_000) },
+            })));
+        };
+
+        expect(foreignAccountId).not.toBe(accountId);
+        expect((await claim(foreignMachineId)).run).toBeNull();
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId }, select: { installationId: true } });
+        expect((await claim(machineId)).run).toMatchObject({ id: run.id, recipeKind: 'legacy', machineAdmission: {
+            actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId, role: 'manage', encryptionMode: 'e2ee' } });
+    });
+
     it("claims a workflow occurrence from its opaque definition envelope only for a current worker", async () => {
         const machineId = "machine-workflow-definition-claim";
         const { accountId } = await createAccountWithMachine(machineId, "plain");
@@ -935,9 +976,12 @@ describe("automationClaimService (integration)", () => {
             vi.setSystemTime(leaseExpiresAt);
             const nonce = randomUUID();
             const reclaimed = await claim(nonce);
-            expect(reclaimed.run).toMatchObject({ id: runId, attempt: 2, revision: 4, workflowAcceptedSnapshotEnvelope: acceptedEnvelope });
+            const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+                installationId: machineInstallationId, role: "manage", encryptionMode: "e2ee" };
+            expect(reclaimed.run).toMatchObject({ id: runId, attempt: 2, revision: 4, recipeKind: "workflow-v2",
+                workflowAcceptedSnapshotEnvelope: acceptedEnvelope, machineAdmission });
             await expect(claim(nonce)).resolves.toMatchObject({ run: {
-                id: runId, attempt: 2, revision: 4, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+                id: runId, attempt: 2, revision: 4, workflowAcceptedSnapshotEnvelope: acceptedEnvelope, machineAdmission,
             } });
             await expect(db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: {
                 workflowCheckpointEnvelope: true, executionInputEnvelope: true,
