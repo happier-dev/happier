@@ -820,8 +820,12 @@ export async function runObservedWorkflowSessionStartup(
               observedFeaturesSnapshot = snapshot;
               return snapshot;
             };
+            const { resolveTokenStartContext } = await import('@/session/actions/tokenStartContext');
+            const started = await resolveTokenStartContext(input.actionAdmission.context, { machineId: host.machineId, credentials: input.request.credentials,
+              installation: host.sessionCreationInstallation, serverHttpBaseUrl, signal: operation.signal });
+            if (!started.ok) return started;
             const { enrichCliActionApprovalContext } = await import('@/session/actions/enrichCliActionApprovalContext');
-            const context = await enrichCliActionApprovalContext({ context: input.actionAdmission.context,
+            const context = await enrichCliActionApprovalContext({ context: started.context,
               fixedServerId: host.serverId, machineId: host.machineId,
               resolveServerFeaturesSnapshot: () => resolveScopedFeatures(operation.signal),
             });

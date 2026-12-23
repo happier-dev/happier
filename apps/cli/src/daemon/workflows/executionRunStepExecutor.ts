@@ -41,6 +41,7 @@ import { resolveWorkflowConversationSelection, type WorkflowConversationBinding 
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { withWorkflowRoleInstructions } from './sessionStepExecutor';
 import { buildWorkflowActionContext } from './workflowActionContext';
+import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions/tokenStartContext';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readWorkflowActionApprovalSettlement, withWorkflowActionFailureRequestId } from './actionApproval';
 
@@ -75,6 +76,8 @@ export type WorkflowDetachedExecutionRunStepExecutorDeps = Readonly<{
     invocation: WorkflowProgressEnvelopeV1;
     producerBinding?: WorkflowProducerBinding;
   }>) => Promise<WorkflowExecutionRunConversation | null>;
+  /** This computer, for a step of a Run that an API token began. */
+  startHost?: Pick<TokenStartHost, 'machineId' | 'installation' | 'serverHttpBaseUrl' | 'credentials'>;
   /** Supplies accepted authority and, for new input, fresh host admission facts. */
   buildActionContext: (
     params: Parameters<WorkflowStepExecutor>[0] & Readonly<{ workDepth: number }>,
@@ -82,8 +85,8 @@ export type WorkflowDetachedExecutionRunStepExecutorDeps = Readonly<{
 }>;
 
 export class WorkflowExecutionRunCompositionError extends Error {
-  constructor(readonly code: string) {
-    super(code);
+  constructor(readonly code: string, message = code) {
+    super(message);
   }
 }
 
@@ -109,14 +112,17 @@ async function actionContextFor(
     runtimeSelection: WorkflowRetainedRuntimeSelectionV1;
   }>,
 ): Promise<RpcActionExecutorContext> {
-  const ownerContext = await deps.buildActionContext({ ...params, workDepth: deps.workDepth });
   const approvalProfileId = observation ? observation.runtimeSelection.approvalProfileId : params.execution.approvalProfileId;
   const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId });
+  const admittedContext = { ...await deps.buildActionContext({ ...params, workDepth: deps.workDepth }), actionCaller: workflowContext.actionCaller };
+  const carried = deps.startHost ? await resolveTokenStartContext(admittedContext, { ...deps.startHost,
+    started: Boolean(params.invocation.execution || params.observationOnly), ...(params.signal ? { signal: params.signal } : {}) }) : null;
+  if (carried && !carried.ok) throw new WorkflowExecutionRunCompositionError(carried.errorCode, carried.error);
+  const ownerContext = carried ? carried.context : admittedContext;
   const context: RpcActionExecutorContext = {
     ...ownerContext,
     ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
     approvalProfileChange: workflowContext.approvalProfileChange,
-    actionCaller: workflowContext.actionCaller,
     executionRunWorkflowRunId: params.runId,
     executionRunTargetMachineId: params.workspace.machineId,
     ...(observation
@@ -655,6 +661,12 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           }
         },
       }, deadline);
+    } catch (error) {
+      // Nothing started: the token this Run began with can't carry this step.
+      if (error instanceof WorkflowExecutionRunCompositionError && error.code === 'credential_scope_denied') {
+        return { kind: 'failed', code: error.code, message: error.message };
+      }
+      throw error;
     } finally {
       deadline?.dispose();
     }

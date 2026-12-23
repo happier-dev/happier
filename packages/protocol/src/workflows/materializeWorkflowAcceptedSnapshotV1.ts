@@ -298,6 +298,12 @@ function startsAgentInWorkflow(actionId: string, actionInput: WorkflowMaterializ
     && (actionId !== 'review.start' || !requiresReviewWorkflowCompositionV1(actionInput ?? {}));
 }
 
+/** Whether a step starts an Agent instead of continuing one, for any of the engines or people it may run with. */
+export function workflowStepStartsAgentV1(leaf: WorkflowMaterializedLeafV1): boolean {
+  return leaf.kind === 'step' && listWorkflowAcceptedLeafSelectionsV1(leaf).some(({ selection: { conversation } }) =>
+    conversation?.kind !== 'existing_session' && conversation?.kind !== 'origin_session' && conversation?.kind !== 'from_step');
+}
+
 /** A parent-turn Keep going Run continues its Session. Its detached checks have their own budget. */
 export function workflowRequiresMachineStartCapacityV1(
   leaves: readonly WorkflowMaterializedLeafV1[],
@@ -308,12 +314,9 @@ export function workflowRequiresMachineStartCapacityV1(
     && cause.evidence.event === 'parentTurnCompleted'
     && run?.origin?.originSessionId === cause.evidence.sourceSessionId && run.source.kind === 'catalog'
     && isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: run.source.ref })) return false;
-  return run?.requiresMachineStartCapacity ?? leaves.flatMap(listWorkflowAcceptedLeafSelectionsV1).some(leaf => {
-    if (leaf.kind === 'action') return leaf.actionId !== undefined && startsAgentInWorkflow(leaf.actionId, leaf.actionInput);
-    if (leaf.kind !== 'step') return false;
-    const conversation = leaf.selection.conversation?.kind;
-    return conversation !== 'existing_session' && conversation !== 'origin_session' && conversation !== 'from_step';
-  });
+  return run?.requiresMachineStartCapacity ?? leaves.some(leaf => workflowStepStartsAgentV1(leaf)
+    || leaf.kind === 'action' && listWorkflowAcceptedLeafSelectionsV1(leaf).some(({ actionId, actionInput }) =>
+      actionId !== undefined && startsAgentInWorkflow(actionId, actionInput)));
 }
 
 export class WorkflowMaterializationFailureV1 extends Error {

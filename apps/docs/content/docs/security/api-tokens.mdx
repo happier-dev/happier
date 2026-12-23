@@ -79,6 +79,17 @@ cannot use app sources, including Usage history and quota calendar exports,
 return the same error. In the development preview, an Account-wide Usage
 token can select App calls from any Environment its Account can read.
 
+In 0.3 development builds, a full-access token can start agents on your own
+computer, directly or from a Workflow. Happier checks that the token is still
+valid right before each start. Revoking the token stops later starts; work that
+has already started finishes. Encrypted accounts aren't supported yet: the start
+returns `credential_scope_denied` with reason `encrypted_account_not_supported`.
+
+A limited token can't start a Workflow Run on your own computer if one of its steps
+starts an Agent. The start returns `run_access_denied` with reason
+`run_agent_start_not_granted`, and no Run is created. Use a full-access token
+for those Workflows.
+
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's

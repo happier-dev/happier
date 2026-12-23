@@ -36,7 +36,7 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, Workflo
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
-import { materializeWorkflowAcceptedSnapshotV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
+import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
@@ -82,6 +82,8 @@ import { materializeWorkflowTriggerActionDefinition } from './workflowTriggerCon
 import type { WorkflowRunActionOwner } from './workflowAccountActions.js';
 import { admitActionAgentStartV1, resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
 import { readWorkflowDiscussionRoundBindingV1 } from '../../workflows/builtins/catalog.js';
+import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
+import type { ApiTokenGrantDenialReasonV1 } from '../../auth/apiTokenGrantDenialReasonV1.js';
 import type { WorkflowPluginSourceReaderV1 } from '../../workflows/workflowPluginSourceContractV1.js';
 import { resolveInputTypeOptions, readInputFieldOptionsConstraint, validateInputFieldSchema, validateInputFieldValue } from '../../inputs/inputTypeRuntime.js';
 import type { InputOption } from '../../inputs/inputFields.js';
@@ -2177,6 +2179,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           args.context.recordActionStartDiagnostic?.({ phase: 'workflow_materialization', refusalReason: materialized.error.reason });
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
           errorCode: materialized.error.code, error: materialized.error.code, details: materialized.error });
+      }
+      // On the person's own computer an Agent starts with that computer's sign-in, which would give a limited token's
+      // Agent more than the token may do. Say so now instead of in the failed Run.
+      if (callerBinding && !('authentication' in callerBinding) && callerBinding.accountId === callerBinding.custodianAccountId
+        && isApiTokenGrantRestrictedV1(callerBinding.grant)
+        && materialized.snapshot.materializedLeaves.some(workflowStepStartsAgentV1)) {
+        throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
+          errorCode: 'credential_scope_denied',
+          error: "A limited API token can't start an Agent on your own computer. Use a full-access token for this Workflow.",
+          details: { reason: 'run_agent_start_not_granted' satisfies ApiTokenGrantDenialReasonV1 } });
       }
       if (executionSeed?.kind === 'test_step') {
         const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);

@@ -4485,6 +4485,19 @@ history reads, quota calendar exports and Coach, before dispatch. Those Actions
 and queries that select only sources outside the grant return `credential_scope_denied`
 with reason `environment_not_granted`.
 
+`resolveTokenStartContext` decides who carries a Session or background Run started
+with an API token, by a Workflow step or directly. For an unrestricted token of a
+plain Account on its own computer, the computer asks Home once right before the
+start and then uses its own sign-in. An encrypted Account
+(`encrypted_account_not_supported`) and a token that is no longer valid
+(`credential_not_current`) get `credential_scope_denied`. A limited token keeps
+its signed request; a direct background start with one is refused with
+`run_agent_start_not_granted`.
+
+A limited token can't start a Workflow Run whose step starts an Agent, in a Session
+or in the background, on the person's own computer. `workflow.run.start` returns `run_access_denied` with
+reason `run_agent_start_not_granted` before it creates the Run.
+
 A named All period resolves to an end-only accounting request. Its calendar uses
 the first observed day of the selected population, while retaining every real
 accounting fact. Explicit epoch and custom ranges keep their requested bounds.

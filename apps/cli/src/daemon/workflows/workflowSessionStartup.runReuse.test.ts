@@ -1,5 +1,8 @@
 import { rm } from 'node:fs/promises';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -307,6 +310,72 @@ function installHomeAndMachineBoundaries(credentials: persistence.StoredCredenti
 function countAuthenticatedFeaturesCalls(spy: ReturnType<typeof vi.spyOn>): number {
   return spy.mock.calls.filter(call => Boolean((call[0] as { token?: string } | undefined)?.token)).length;
 }
+
+describe('a Run step started with an API token', () => {
+  const machine = { machineId: 'machine-1', installationId: 'installation-1' };
+  const credentials: persistence.StoredCredentials = { token: makeToken('person-1'), encryption: null, credentialProvenance: 'stored_session' };
+  const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start', 'session.spawn_new'] }, approve: false };
+
+  async function startStep(options: Readonly<{ grant?: unknown; custodianAccountId?: string; encrypted?: boolean; home: () => unknown }>) {
+    const boundary = installHomeAndMachineBoundaries(credentials);
+    const asked: string[] = [];
+    if (options.encrypted) {
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, ...rest) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+        ? { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) } : await get(url, ...rest));
+    }
+    const post = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, ...rest) => {
+      const path = new URL(String(url)).pathname;
+      if (!path.endsWith('/execution-authorization/verify')) return await post(url, ...rest);
+      asked.push(path);
+      return options.home();
+    });
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-run-root', binding: {
+      serverIdentityId: 'server-identity-1', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1',
+      grant: options.grant ?? API_TOKEN_FULL_GRANT_V1, custodianAccountId: options.custodianAccountId ?? 'person-1', ...machine,
+      actionId: 'workflow.run.start', requestId: 'run-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
+    const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
+      workDepth: 0, originRunId: 'token-run', machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }) },
+    { installationId: machine.installationId, privateKey: tweetnacl.sign.keyPair().secretKey });
+    const result = await runWithServerHttpBaseUrl('https://workflow-home.example', () => create({
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() }, creationKey: 'workflow:token-run:step-1',
+      startupAuthorization: { admittedPermissionCeiling: 'yolo', externalActionExecutionAuthorization,
+        principal: { kind: 'api', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1' } },
+    })).then(created => ({ sessionId: created.sessionId }), (error: { code?: unknown }) => ({ code: error.code }));
+    const sent = JSON.stringify([...vi.mocked(machineRpc.callExactMachineRpc).mock.calls, ...vi.mocked(machineRpc.callMachineRpc).mock.calls]);
+    return { result, asked, started: boundary.spawnedRequests.length, sent };
+  }
+  const valid = () => ({ status: 200, data: { ok: true } });
+
+  it('starts its Session with this computer’s own sign-in once Home says the token is valid', async () => {
+    const step = await startStep({ home: valid });
+    expect(step).toMatchObject({ result: { sessionId: 'workflow-session-1' }, started: 1,
+      asked: ['/v1/actions/workflow.run.start/execution-authorization/verify'] });
+    // The new Session gets neither the token's signed request nor the token's identity.
+    expect(step.sent).not.toContain('signed-token-run-root');
+  });
+
+  it.each([
+    { name: 'a token revoked after Run now', options: { home: () => ({ status: 401, data: { error: 'invalid_token' } }) }, code: 'credential_scope_denied' },
+    { name: 'a Home that can’t be asked', options: { home: () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); } }, code: expect.any(String) },
+  ])('starts nothing for $name', async ({ options, code }) => {
+    expect(await startStep(options)).toMatchObject({ started: 0, result: { code } });
+  });
+
+  it('starts nothing for an encrypted Account yet', async () => {
+    expect(await startStep({ home: valid, encrypted: true })).toMatchObject({ started: 0, asked: [], result: { code: 'credential_scope_denied' } });
+  });
+
+  it.each([
+    { name: 'a limited token', options: { home: valid, grant: limited } },
+    { name: 'another person’s computer', options: { home: valid, custodianAccountId: 'machine-owner' } },
+  ])('never lends this computer’s sign-in to $name', async ({ options }) => {
+    expect(await startStep(options)).toMatchObject({ started: 0, asked: [] });
+  });
+});
 
 describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => {
   it('reuses the startup action executor harness and /v1/features read across 3 sequential fresh agent steps in one Run claim (3 -> 1) and rebuilds on a new Run claim', async () => {

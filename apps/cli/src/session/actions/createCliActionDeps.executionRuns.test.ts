@@ -20,6 +20,9 @@ import type {
 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import credentialAxios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { rm, writeFile } from 'node:fs/promises';
@@ -606,6 +609,53 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       { instructions: 'Inspect' },
       expect.objectContaining({ localActionContext: expect.objectContaining({ surface: 'agent', agentStartWorkDepth: 3, agentStartWorkspaceWrites: 'deny' }) }));
     expect(callMachineRpc).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'a valid full token', home: { status: 200, data: { ok: true } }, started: true },
+    { name: 'a revoked token', home: { status: 401, data: { error: 'invalid_token' } }, started: false,
+      code: 'credential_scope_denied', reason: 'credential_not_current' },
+    { name: 'a Home that can’t be asked', home: null, started: false,
+      code: 'execution_run_target_unavailable', reason: 'local_account_admission_unavailable' },
+    { name: 'an encrypted Account', home: { status: 200, data: { ok: true } }, mode: 'e2ee' as const, started: false,
+      code: 'credential_scope_denied', reason: 'encrypted_account_not_supported' },
+    { name: 'a limited token', home: { status: 200, data: { ok: true } }, limited: true, started: false,
+      code: 'credential_scope_denied', reason: 'run_agent_start_not_granted' },
+    { name: 'another person’s computer', home: { status: 200, data: { ok: true } }, custodian: 'machine-owner', started: false,
+      code: 'execution_run_target_unavailable', reason: 'local_account_admission_unavailable' },
+    { name: 'a computer signed in as somebody else', home: { status: 200, data: { ok: true } }, person: 'previous-owner', custodian: 'previous-owner',
+      started: false, code: 'execution_run_target_unavailable', reason: 'local_account_admission_unavailable' },
+  ])('decides a background Run started directly with an API token for $name', async ({ home, started, code, reason, mode, limited, custodian, ...starter }) => {
+    const grant = limited ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['execution.run.start' as const] }, approve: false }
+      : API_TOKEN_FULL_GRANT_V1;
+    const person = 'person' in starter ? starter.person : custodian ? 'guest' : 'owner';
+    const token = { accountId: person, principalId: person, credentialId: 'token-1', grant };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-root', binding: { serverIdentityId: 'home-1', ...token,
+      custodianAccountId: custodian ?? 'owner', machineId: 'machine-1', installationId: 'installation-1', actionId: 'execution.run.start',
+      requestId: 'start-1', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
+    vi.spyOn(axios, 'post').mockImplementation(async () => {
+      if (!home) throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      return home;
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== '/v1/account/encryption/currentness') throw new Error(`unexpected request ${String(url)}`);
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture(mode ? { mode } : {}) };
+    });
+    const invoke = vi.fn(async () => ({ runId: 'run-1' }));
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke },
+      externalActionMachineInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+    const admitted = { surface: 'api' as const, authority: 'account_automation' as const, externalActionCredential: token,
+      externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target };
+    // A start from a Workflow's Action block also names the Run, whose identity holds the same signed request.
+    const actionCaller = { kind: 'workflowRun' as const, runId: 'workflow-1', stepKey: 'start', starterDepth: 0, actionPolicy: { surface: 'api' as const, authority: 'account_automation' as const },
+      authorization: { principal: { kind: 'api' as const, accountId: person, principalId: person, credentialId: 'token-1' }, externalActionExecutionAuthorization: root } };
+    const result = await deps.executionRunStart(null, { instructions: 'Inspect' }, { ...admitted, actionCaller, exactMachineId: 'machine-1', runtimeAccountContext: { ...admitted, actionCaller } });
+    if (started) expect(result).toMatchObject({ runId: 'run-1' });
+    else expect(result).toMatchObject({ ok: false, code, details: { reason, executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(invoke).toHaveBeenCalledTimes(started ? 1 : 0);
+    // The Run gets neither the token's signed request nor its identity.
+    expect(JSON.stringify(invoke.mock.calls)).not.toContain('signed-token-root');
   });
 
   it('reopens the exact Run link from an attached CLI Review start', async () => {

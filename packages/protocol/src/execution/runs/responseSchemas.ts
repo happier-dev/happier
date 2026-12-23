@@ -60,6 +60,7 @@ import { ActionErrorClassV1Schema, type ActionErrorClassV1 } from '../../actions
 import { WorkflowTargetUnavailableReasonV1Schema } from '../../workflows/workflowTargetUnavailableReasonV1.js';
 import { ExecutionRunPreflightFailureV1Schema } from './preflight.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema, ConnectedServiceUxDiagnosticV1Schema, readConnectedServiceUxDiagnosticFromError } from '../../connect/connectedServiceUxDiagnostics.js';
+import { ApiTokenGrantDenialReasonV1Schema } from '../../auth/apiTokenGrantDenialReasonV1.js';
 import { AgentStartRefusalV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { CrewRowPresetUnavailableV1Schema } from '../../sessions/crews/crewArtifactV1.js';
 import { AccountRoleOverridesUnavailableReasonV1Schema } from '../../prompts/roles/roleOverrideRecordV1.js';
@@ -119,7 +120,7 @@ const ExecutionRunStartTargetUnavailableReasonSchema = lazyZodSchema(() => z.enu
 export type ExecutionRunStartTargetUnavailableReason = z.infer<typeof ExecutionRunStartTargetUnavailableReasonSchema>;
 
 const ExecutionRunStartFailureReasonSchema = lazyZodSchema(() => z.union([
-  ExecutionRunRefusalReasonSchema, ExecutionRunStartTargetUnavailableReasonSchema,
+  ExecutionRunRefusalReasonSchema, ExecutionRunStartTargetUnavailableReasonSchema, ApiTokenGrantDenialReasonV1Schema,
 ]));
 
 const ExecutionRunStartDetailsReasonSchema = lazyZodSchema(() => z.union([

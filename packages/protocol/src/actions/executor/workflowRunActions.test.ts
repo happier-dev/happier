@@ -36,6 +36,7 @@ import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../exter
 import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
@@ -2196,6 +2197,49 @@ describe('shared Account workflow run owner', () => {
     }
     expect(WorkflowRunStartRequestV1Schema.safeParse({ runId, source: { kind: 'inline', definition },
       authenticatedStarterV1: { requestRef: 'forged', requester: { serverId: 'home', accountId: 'victim' } } }).success).toBe(false);
+  });
+
+  it.each([
+    { name: 'a limited token and a step that starts a Session', limited: true, step: true, own: true, accepted: false },
+    { name: 'a limited token and a background step', limited: true, step: true, own: true, accepted: false, background: true },
+    { name: 'a limited token and no Agent step', limited: true, step: false, own: true, accepted: true },
+    { name: 'a limited token and steps that continue the Session it came from', limited: true, step: true, own: true, accepted: true, continues: true },
+    { name: 'a full token and a step that starts a Session', limited: false, step: true, own: true, accepted: true },
+    { name: 'a limited token on another person’s computer', limited: true, step: true, own: false, accepted: true },
+  ])('decides at the start for $name', async ({ limited, step, own, accepted, background, continues }) => {
+    const grant = limited ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start' as const] }, approve: false }
+      : API_TOKEN_FULL_GRANT_V1;
+    const token = { accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1' };
+    const root: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'token-root', binding: { serverIdentityId: 'home', ...token, grant,
+      custodianAccountId: own ? 'account-1' : 'machine-owner', machineId: 'machine-a', installationId: 'installed-machine',
+      actionId: 'workflow.run.start', requestId: 'token-start', requestEnvelopeDigest: 'd'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } };
+    const admitted: unknown[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admitted.push(operation.runId);
+        return { kind: 'created', run: runSnapshot().run };
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const outcome = await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'inline', definition: continues ? { ...definition, blocks: [
+        { ...definition.blocks[0], id: 'ask', execution: { conversation: { kind: 'origin_session' } } },
+        { ...definition.blocks[0], id: 'again', execution: { conversation: { kind: 'from_step', producer: { blockId: 'ask', scope: { kind: 'current' } } } } },
+      ] } : step ? definition
+        : { version: 1, blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue' } }] } },
+      ...(background ? { executionTarget: { kind: 'detached_run' } } : {}),
+    }), context: { surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, callerPermissionMode: 'default', ...(continues ? { defaultSessionId: 'origin-1' } : {}),
+      externalActionCredential: { ...token, grant }, externalActionExecutionAuthorization: root, externalActionTarget: root.binding.target },
+    }).catch((error: unknown) => normalizeWorkflowActionThrownError(error));
+    if (accepted) expect(outcome).toMatchObject({ admission: 'created' });
+    else expect(outcome).toMatchObject({ ok: false, errorCode: 'run_access_denied', effectAttempted: false,
+      details: { reason: 'run_agent_start_not_granted' } });
+    expect(admitted).toHaveLength(accepted ? 1 : 0);
   });
 
   it.each(['agent', 'ui', 'signed nested agent'] as const)('admits an unprivileged Wait-only run for a read-only %s caller without widening its stamped ceiling', async scenario => {

@@ -1,5 +1,10 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -1405,6 +1410,60 @@ describe('workflow detached Execution Run step executor', () => {
     expect(actionExecutor.execute.mock.calls[0]?.[1]).toMatchObject({
       structuredInput: { v: 1, mentions: [reference], composerAttachments: [attachment] },
     });
+  });
+
+  it.each([
+    { name: 'a valid token', home: { status: 200, data: { ok: true } }, rejoin: false, outcome: { kind: 'completed' }, asked: 1, calls: 'own' },
+    { name: 'a valid token of an encrypted Account', home: { status: 200, data: { ok: true } }, rejoin: false, mode: 'e2ee',
+      outcome: { kind: 'failed', code: 'credential_scope_denied', message: "API tokens can't start work on an encrypted Account yet. Start it in Happier." }, asked: 0, calls: 'none' },
+    { name: 'a token revoked before the step', home: { status: 401, data: { error: 'invalid_token' } }, rejoin: false,
+      outcome: { kind: 'failed', code: 'credential_scope_denied', message: 'This API token is no longer valid.' }, asked: 1, calls: 'none' },
+    { name: 'a token revoked after its Run started', home: { status: 401, data: { error: 'invalid_token' } }, rejoin: true,
+      outcome: { kind: 'completed' }, asked: 0, calls: 'own' },
+  ] as const)('decides who carries a background Run for $name', async ({ home, rejoin, outcome, asked, calls, ...account }) => {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-token-run-root', binding: {
+      serverIdentityId: 'server-identity-1', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1', grant: API_TOKEN_FULL_GRANT_V1,
+      custodianAccountId: 'person-1', machineId: 'machine-1', installationId: 'installation-1', actionId: 'workflow.run.start', requestId: 'run-request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, admittedMachineRole: 'manage' } });
+    const verify = vi.spyOn(axios, 'post').mockResolvedValue(home);
+    const readAccount = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== '/v1/account/encryption/currentness') throw new Error(`unexpected request ${String(url)}`);
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture('mode' in account ? { mode: account.mode } : {}) };
+    });
+    try {
+      const contexts: RpcActionExecutorContext[] = [];
+      let localInputId = 'input-existing';
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor: { execute: async (actionId, input, context) => {
+          contexts.push(context!);
+          if (actionId === 'execution.run.start') {
+            localInputId = String(requireActionInput(input).localInputId);
+            return { ok: true, result: { runId: 'run-existing', callId: 'call', sidechainId: 'sidechain' } };
+          }
+          return { ok: true, result: completedRun('run-existing', localInputId, 'done') };
+        } },
+        workDepth: 0, buildActionContext: execution => buildWorkflowActionContext(execution),
+        startHost: { machineId: 'machine-1', installation: { installationId: 'installation-1', privateKey: tweetnacl.sign.keyPair().secretKey },
+          serverHttpBaseUrl: 'https://home.example', credentials: { token: `header.${Buffer.from(JSON.stringify({ sub: 'person-1' })).toString('base64url')}.signature`, encryption: null } },
+        resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+      });
+      const base = baseParams();
+      expect(await execute(baseParams({
+        execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } },
+        authorization: { admittedPermissionCeiling: 'safe-yolo', externalActionExecutionAuthorization: root,
+          principal: { kind: 'api', accountId: 'person-1', principalId: 'person-1', credentialId: 'token-1' } },
+        ...(rejoin ? { invocation: { ...base.invocation, execution: { kind: 'detached_run', runId: 'run-existing', localInputId } } } : {}),
+      }) as never)).toMatchObject(outcome);
+      expect(verify).toHaveBeenCalledTimes(asked);
+      expect(contexts.length > 0).toBe(calls === 'own');
+      for (const context of contexts) {
+        expect(context).not.toHaveProperty('externalActionExecutionAuthorization');
+        expect(context).not.toHaveProperty('externalActionCredential');
+        expect(JSON.stringify(context.actionCaller)).not.toContain('signed-token-run-root');
+        // The Run still names the token as its starter.
+        expect(context.actionCaller).toMatchObject({ kind: 'workflowRun', authorization: { principal: { kind: 'api', credentialId: 'token-1' } } });
+      }
+    } finally { verify.mockRestore(); readAccount.mockRestore(); }
   });
 
   it('reobserves durable detached correspondence without starting, resuming, or replaying input', async () => {

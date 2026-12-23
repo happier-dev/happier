@@ -8,7 +8,9 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isOriginalAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -228,13 +230,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const isPassiveRead = method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST
       || method === SESSION_RPC_METHODS.EXECUTION_RUN_GET || method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
     const failure = (code: string, runCreation: 'noRunCreated' | 'outcomeUnknown', message?: string,
-      failureCause?: ActionFailureCauseV1) => ({
+      failureCause?: ActionFailureCauseV1, reason?: ExecutionRunStartTargetUnavailableReason | ApiTokenGrantDenialReasonV1) => ({
       ok: false as const,
       code,
       ...(message ? { message } : {}),
       ...(failureCause ? { failureCause } : {}),
       ...(isStart
-        ? { details: withExecutionRunStartFailureDetails(undefined, runCreation) }
+        ? { details: withExecutionRunStartFailureDetails(reason ? { reason } : undefined, runCreation) }
         : {}),
     });
     if (!params.credentials) {
@@ -245,11 +247,34 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (encryptionUnavailable) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated');
+    const direct = params.machineActionDirectTargetTransport;
+    if (isStart && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
+      try {
+        const started = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
+          installation: params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
+            installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } : undefined,
+          serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: params.credentials, ...(opts.signal ? { signal: opts.signal } : {}) });
+        if (!started.ok) {
+          return { ok: false as const, code: started.errorCode, message: started.error,
+            details: withExecutionRunStartFailureDetails(started.details, 'noRunCreated') };
+        }
+        if (started.context !== opts.runtimeAccountContext) {
+          const { externalActionExecutionAuthorization: _root, externalActionCredential: _token, externalActionTarget: _target,
+            reviewedChildActionContext: _reviewed, ...own } = opts;
+          opts = { ...own, actionCaller: started.context.actionCaller, runtimeAccountContext: started.context };
+        }
+      } catch (error) {
+        // Home couldn't say whether the token is still valid, so nothing started.
+        if (isExecutionRunActionAbort(error, opts.signal)) return failure('cancelled', 'noRunCreated');
+        return failure('execution_run_target_unavailable', 'noRunCreated', undefined,
+          projectActionFailureCauseV1(error, method), 'local_account_admission_unavailable');
+      }
+    }
     let result: unknown;
     try {
-      const direct = params.machineActionDirectTargetTransport;
       if (requiresDirectExecutionRunTransport(opts) && direct?.machineId !== target.machineId) {
-        return failure('execution_run_target_unavailable', 'noRunCreated');
+        return failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined,
+          direct ? 'direct_machine_mismatch' : 'direct_machine_transport_unavailable');
       }
       if (direct?.machineId === target.machineId) {
         // The installed receiver already holds the requester’s private Account
@@ -264,7 +289,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
         const workflowOriginSessionId = isStart && sessionId === null && opts?.workflowRunId
           ? normalizeStringValue(opts.originSessionId) : null;
-        if (!localActionContext) return failure('execution_run_target_unavailable', 'noRunCreated');
+        if (!localActionContext) {
+          const token = opts?.externalActionCredential;
+          return isStart && token && token.accountId === readAccountIdFromToken(params.token) && isApiTokenGrantRestrictedV1(token.grant)
+            ? failure('credential_scope_denied', 'noRunCreated',
+              "A limited API token can't start an Agent on your own computer. Use a full-access token.", undefined, 'run_agent_start_not_granted')
+            : failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'local_account_admission_unavailable');
+        }
         const actionAutomationPort = host.readActionAutomationPort?.();
         result = await direct.invoke(method, withoutInheritedProfile(request, opts), {
           ...(opts?.signal ? { signal: opts.signal } : {}),

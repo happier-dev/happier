@@ -9,5 +9,11 @@ export const ApiTokenGrantDenialReasonV1Schema = z.enum([
   'create_not_granted',
   'automation_not_granted',
   'environment_not_granted',
+  /** A limited token can't start an Agent, in a Session or in the background, on the person's own computer. */
+  'run_agent_start_not_granted',
+  /** The Account is encrypted: a token can't start work on its computers yet. */
+  'encrypted_account_not_supported',
+  /** The token was revoked, or expired, before the work started. */
+  'credential_not_current',
 ]);
 export type ApiTokenGrantDenialReasonV1 = z.infer<typeof ApiTokenGrantDenialReasonV1Schema>;

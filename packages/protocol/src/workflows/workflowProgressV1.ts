@@ -1367,8 +1367,12 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       z.literal('account_role_overrides_unavailable')]) })),
   }),
   z.extend(envelope, {
-    errorCode: z.enum(AGENT_START_REFUSAL_CODES_V1.filter((code) => code !== 'target_unavailable')),
+    errorCode: z.enum(AGENT_START_REFUSAL_CODES_V1.filter((code) => code !== 'target_unavailable' && code !== 'run_access_denied')),
     details: zMini.optional(AgentStartRefusalV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal('run_access_denied'),
+    details: z.optional(z.union([AgentStartRefusalV1Schema, z.strictObject({ reason: z.literal('run_agent_start_not_granted') })])),
   }),
   z.extend(envelope, {
     errorCode: z.literal('target_unavailable'),

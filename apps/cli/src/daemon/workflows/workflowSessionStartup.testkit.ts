@@ -16,6 +16,8 @@ import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sess
 /** Real installed Action/operation owners; callers replace only Home and Machine boundaries. */
 export function createAdmittedWorkflowSessionHost(
   deps: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0],
+  /** This Machine's own registered installation, as its daemon holds it. */
+  sessionCreationInstallation?: Parameters<typeof runObservedWorkflowSessionStartup>[1]['sessionCreationInstallation'],
 ) {
   const scope = { accountId: readAccountIdFromToken(deps.credentials.token) ?? 'account-1', machineId: deps.machineId };
   const operations = createHostActionOperationRuntime({ machineId: deps.machineId,
@@ -35,6 +37,7 @@ export function createAdmittedWorkflowSessionHost(
     }), observeRun: async () => { throw new Error('Session birth must not start an Execution Run'); } },
     sessionStartup: deps.sessionStartup ?? ((input: Parameters<WorkflowSessionStartup>[0]) => runObservedWorkflowSessionStartup(input, {
       serverId: deps.serverId, machineId: deps.machineId, observeExecution: operations.observeExecution, rpcContext: {},
+      ...(sessionCreationInstallation ? { sessionCreationInstallation } : {}),
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
       transport: () => ({ spawn: (request, options) => callExactMachineRpc({ credentials: deps.credentials,
         machineId: deps.machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options }),
@@ -52,8 +55,9 @@ export function createAdmittedWorkflowSessionHost(
 
 export function createAdmittedFreshWorkflowSessionConversation(
   deps: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0],
+  sessionCreationInstallation?: Parameters<typeof createAdmittedWorkflowSessionHost>[1],
 ): ReturnType<typeof createProductionFreshWorkflowSessionConversation> {
-  const create = createProductionFreshWorkflowSessionConversation({ ...deps, ...createAdmittedWorkflowSessionHost(deps) });
+  const create = createProductionFreshWorkflowSessionConversation({ ...deps, ...createAdmittedWorkflowSessionHost(deps, sessionCreationInstallation) });
   return input => create({ ...input,
     startupAuthorization: input.startupAuthorization ?? { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
     origin: { kind: 'direct', ...input.origin,
