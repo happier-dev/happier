@@ -16,7 +16,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { createActivityAttentionStoreSourceSelector, readActivityAttentionStoreSource } from './createActivityAttentionStoreSourceSelector';
+import { createActivityAttentionStoreSourceSelector, createActivityDetailSourceSelector, readActivityAttentionStoreSource } from './createActivityAttentionStoreSourceSelector';
 import { observeActivityStore, readActivityStoreChangeScope, type ActivityStoreObservation } from './activityStoreSignatures';
 import { useActivityPersonalSessionMembership, type ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -39,7 +39,6 @@ export function createActivityAttentionSourceSelector(params: Readonly<{
     personalMembership: ActivityPersonalSessionMembership;
     activeServer: ActiveServerSnapshot;
     includeSessionMessages: boolean;
-    detailAddresses?: readonly SessionAddress[];
     /**
      * `signature` (default) publishes a new source only when a fact Activity reads changed; it signs
      * the Sessions a publication names (every row only for a structural or gap publication), but its
@@ -56,7 +55,7 @@ export function createActivityAttentionSourceSelector(params: Readonly<{
         ? createIdentityStoreSourceSelector(params.includeSessionMessages, includeFollowRuleFacts)
         : createActivityAttentionStoreSourceSelector(
             personalMembership.membershipByServerId,
-            { includeSessionMessages: params.includeSessionMessages, detailAddresses: params.detailAddresses, includeFollowRuleFacts,
+            { includeSessionMessages: params.includeSessionMessages, includeFollowRuleFacts,
                 ruleMembershipByServerId: personalMembership.ruleSessionMembershipByServerId },
         );
     let previousSource: ReturnType<typeof storeSourceSelector> | undefined;
@@ -108,10 +107,14 @@ export function useActivityAttentionStoreSelector(
 ): (state: StorageState) => ActivityAttentionSource {
     const personalMembership = useActivityPersonalSessionMembership();
     const activeServer = useActivityActiveServer();
-    return React.useMemo(
-        () => createActivityAttentionSourceSelector({ personalMembership, activeServer, includeSessionMessages, detailAddresses, changeDetection }),
-        [activeServer, changeDetection, detailAddresses, includeSessionMessages, personalMembership],
+    const shownDetails = includeSessionMessages ? detailAddresses : undefined;
+    const includeEveryTranscript = includeSessionMessages && shownDetails === undefined;
+    const selectSource = React.useMemo(
+        () => createActivityAttentionSourceSelector({ personalMembership, activeServer, includeSessionMessages: includeEveryTranscript, changeDetection }),
+        [activeServer, changeDetection, includeEveryTranscript, personalMembership],
     );
+    return React.useMemo(() => shownDetails ? createActivityDetailSourceSelector(selectSource, shownDetails) : selectSource,
+        [selectSource, shownDetails]);
 }
 
 /**

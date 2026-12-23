@@ -701,7 +701,8 @@ describe('mounted Voice Brief request', () => {
                 expect(applied.changed.length).toBeGreaterThan(0);
             });
             expect(storage.getState().sessionMessages[targetId]?.messageIdsOldestFirst).toHaveLength(1);
-            expect(latestInbox!.source.sessionMessagesById?.[targetId]).toBe(storage.getState().sessionMessages[targetId]);
+            // Inbox carries a transcript only for a Session it needs request details from; this one asks nothing yet.
+            expect(latestInbox!.source.sessionMessagesById?.[targetId]).toBeUndefined();
             expect(message.messagePublications).toBeGreaterThan(0);
             const attention = await capture('new permission request', async () => {
                 const target = storage.getState().sessions[targetId]!;

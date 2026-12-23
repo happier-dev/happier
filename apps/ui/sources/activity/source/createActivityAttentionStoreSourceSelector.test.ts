@@ -11,7 +11,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
-import { createActivityAttentionStoreSourceSelector } from './createActivityAttentionStoreSourceSelector';
+import { createActivityAttentionStoreSourceSelector, createActivityDetailSourceSelector } from './createActivityAttentionStoreSourceSelector';
 import { buildNextSessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 import type { StorageState } from '@/sync/store/types';
 import { readActivitySessionRulePolicies } from './readActivitySessionRulePolicies';
@@ -50,9 +50,8 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         const messages = createSessionMessagesFixture({ isLoaded: true, messagesVersion: 1 });
         const state = { ...base, sessions: { [first.id]: first, [other.id]: other },
             sessionMessages: { [first.id]: messages, [other.id]: messages } };
-        const selector = createActivityAttentionStoreSourceSelector({}, {
-            detailAddresses: [{ serverId: 'home-a', sessionId: first.id }],
-        });
+        const closed = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false });
+        const selector = createActivityDetailSourceSelector(closed, [{ serverId: 'home-a', sessionId: first.id }]);
         const opened = selector(state);
         expect(Object.keys(opened.sessionMessagesById ?? {})).toEqual([first.id]);
         const unrelated = selector({ ...state, sessionMessages: { ...state.sessionMessages,
@@ -62,8 +61,16 @@ describe('createActivityAttentionStoreSourceSelector', () => {
             [first.id]: { ...messages, messagesVersion: 2 } } });
         expect(relevant).not.toBe(opened);
         expect(relevant.sessionMessagesById?.[first.id]?.messagesVersion).toBe(2);
-        const closed = createActivityAttentionStoreSourceSelector({}, { includeSessionMessages: false });
         expect(closed(state).sessionMessagesById).toBeUndefined();
+        // Another Session's details can be asked for without reading either Session again.
+        const ownerMetadataView = vi.fn(() => first.ownerMetadataView);
+        const observed = { ...state, sessions: { ...state.sessions,
+            [first.id]: Object.defineProperty({ ...first }, 'ownerMetadataView', { get: ownerMetadataView, enumerable: true }) } };
+        closed(observed);
+        ownerMetadataView.mockClear();
+        const moved = createActivityDetailSourceSelector(closed, [{ serverId: 'home-b', sessionId: other.id }])(observed);
+        expect(Object.keys(moved.sessionMessagesById ?? {})).toEqual([other.id]);
+        expect(ownerMetadataView).not.toHaveBeenCalled();
     });
 
     it.each(['hydrated', 'list'] as const)('refreshes a %s rule-only read boundary and preserves unchanged source identity', kind => {
