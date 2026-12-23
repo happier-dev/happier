@@ -748,7 +748,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const switchAccountOffered = !meetingSignInRule && projection.state === 'admission_required'
             && projection.actions.some((action) => action.kind === 'switch_account');
         const entryActions = invitationProjection
-            ? leadWithHomeSignUp(omitRepeatedCertificateSignUp(projection.actions, (action) => (
+            ? leadWithHomeSignUp(omitRepeatedCertificateSignUp<AuthEntryActionV1>(projection.actions, (action) => (
                 action.kind === 'authenticate' && action.origin === 'home'
                     ? { methodId: action.methodId, actionId: action.action, mode: action.mode } : null)))
             : meetingSignInRule

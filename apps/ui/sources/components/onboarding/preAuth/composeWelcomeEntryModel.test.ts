@@ -48,11 +48,11 @@ describe('composeWelcomeEntryModel', () => {
             state: 'ready',
             scope: { kind: 'home' },
             actions: [
-                { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home' },
-                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home' },
-                { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home' },
-                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyed', origin: 'home' },
-                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyless', origin: 'home' },
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } },
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Certificate' } },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Certificate' } },
             ],
             autoRedirect: null,
         });
