@@ -22,6 +22,21 @@ export type ProviderLimitEvidenceClassification = Readonly<{
   provenance: ProviderLimitEvidenceProvenance;
 }>;
 
+// The first-party Codex HTTP response (rust-v0.162.1 api_bridge.rs and rate_limits.rs).
+// The usage code alone does not establish who owns the limit.
+export const CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE = {
+  destination: 'https://chatgpt.com/backend-api/codex/responses',
+  category: 'usage_limit',
+  providerCode: 'usage_limit_reached',
+  scopeHeader: 'x-codex-rate-limit-reached-type',
+  workspaceLimits: [
+    'workspace_owner_credits_depleted',
+    'workspace_member_credits_depleted',
+    'workspace_owner_usage_limit_reached',
+    'workspace_member_usage_limit_reached',
+  ],
+} as const;
+
 /**
  * Generic structured response rules available to self-contained plugin transports.
  */

@@ -79,6 +79,11 @@ store. Changing the Provider requires restarting the Session.
 This is development-only support. Authenticated turns against real Providers and
 platform-specific CLI confirmation remain release checks.
 
+When local Kilo uses a [ChatGPT connected account pool](/accounts/connected-services),
+Happier can retry the same model request with an eligible backup if ChatGPT
+reports a workspace usage limit. A generic rate-limit response keeps the current
+account.
+
 ## Enable Kilo in Happier (experimental)
 
 Kilo is behind Happier’s experimental Agent rollout.

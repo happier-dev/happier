@@ -1,6 +1,7 @@
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER, CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION, CONNECTED_ACCOUNT_REQUEST_AUTH_ERROR_HTTP_STATUS_V1, CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_MATERIALIZATION_ID_MAX_LENGTH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import type { ConnectedAccountAuthFailureRequestV1, ConnectedAccountQuotaFailureRequestV1, RequestAuthHeadersV1, QualifiedConnectedAccountPurposeV1, RequestAuthFailureOutcomeV1 } from '@happier-dev/protocol';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE } from '../cloud/providerLimitEvidence.js';
 
 export const CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV =
   'HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH' as const;
@@ -38,6 +39,8 @@ function validateEnvName(value: string, field: string): string {
  * The client source embeds it; a leaf test can pair it with its own transport boundary.
  */
 export const CONNECTED_ACCOUNT_REQUEST_AUTH_LEAF_POLICY_SOURCE = `
+const codexSubscriptionLimit = ${js(CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE)};
+
 function requestAuthIsRedirect(response) {
   return response.status === 301 || response.status === 302 || response.status === 303
     || response.status === 307 || response.status === 308;
@@ -56,14 +59,31 @@ function requestAuthHostNamedNewCredential(outcome) {
   return Boolean(outcome && (outcome.status === "stale_context" || outcome.status === "current_changed"));
 }
 
-async function requestAuthReportExactFailure(response, lease, signal) {
+async function requestAuthReportExactFailure(response, destination, lease, signal) {
   const evidence = { httpStatus: response.status, quotaScope: "unknown", evidenceSource: { kind: "structured" } };
   if (response.status === 401) {
     return await reportConnectedAccountAuthFailure({ credentialContext: lease.credentialContext,
       normalizedFailure: { class: "authentication", evidence: { ...evidence, limitCategory: "auth_invalid" } }, signal });
   }
+  let quota = { ...evidence, limitCategory: "rate_limit" };
+  if (String(destination) === codexSubscriptionLimit.destination
+    && response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === "application/json") {
+    const body = await response.clone().json().catch(() => null);
+    if (body?.error?.type === codexSubscriptionLimit.providerCode) {
+      const resetSeconds = body.error.resets_at;
+      const resetAtMs = typeof resetSeconds === "number" && Number.isSafeInteger(resetSeconds) && resetSeconds >= 0
+        ? resetSeconds * 1000 : null;
+      quota = { ...evidence,
+        limitCategory: codexSubscriptionLimit.category,
+        providerCode: codexSubscriptionLimit.providerCode,
+        quotaScope: codexSubscriptionLimit.workspaceLimits.includes(response.headers.get(codexSubscriptionLimit.scopeHeader))
+          ? "workspace" : "unknown",
+        ...(Number.isSafeInteger(resetAtMs) ? { resetAtMs } : {}),
+      };
+    }
+  }
   return await reportConnectedAccountQuotaFailure({ credentialContext: lease.credentialContext,
-    normalizedFailure: { class: "quota", evidence: { ...evidence, limitCategory: "rate_limit" } }, signal });
+    normalizedFailure: { class: "quota", evidence: quota }, signal });
 }
 
 /**
@@ -85,7 +105,7 @@ async function fetchWithConnectedAccountRequestAuth(input) {
     if (response.status !== 401 && response.status !== 429) return response;
     let outcome = null;
     try {
-      outcome = await requestAuthReportExactFailure(response, lease, signal);
+      outcome = await requestAuthReportExactFailure(response, input.destination, lease, signal);
     } catch {
       // Preserve the exact upstream rejection if daemon recovery is unavailable.
     }

@@ -612,7 +612,18 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         });
     });
 
-    it.each([7, 8])('switches an unchanged request-auth source at current group generation %s with exact qualified CAS basis', async generation => {
+    it.each([
+        { generation: 7, failure: accountScopedUsageFailure() },
+        { generation: 8, failure: accountScopedUsageFailure() },
+        { generation: 7, failure: {
+            class: 'quota',
+            evidence: {
+                limitCategory: 'usage_limit', quotaScope: 'workspace',
+                providerCode: 'usage_limit_reached', resetAtMs: 1_798_033_200_000,
+                evidenceSource: { kind: 'structured' },
+            },
+        } as const },
+    ])('switches an unchanged $failure.evidence.quotaScope request-auth source at group generation $generation', async ({ generation, failure }) => {
         let currentGroup = group({
             activeConnectedAccountId: 'primary',
             generation,
@@ -648,7 +659,7 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
 
         await expect(applyConnectedAccountRequestAuthRecovery({
             resolved: resolved(),
-            failure: accountScopedUsageFailure(),
+            failure,
             refreshCredential: vi.fn(async () => false),
             switchAfterClassifiedFailure:
                 coordinator.switchAfterClassifiedFailure.bind(coordinator),
