@@ -44,7 +44,7 @@ describe('buildSlimProfileSave', () => {
 
     it('persists chosen rules and tools while preserving explicit clears in a Preset', () => {
         const profile = { ...base, approvalProfileId: 'original-approval' };
-        const capabilitySelection = { mcp: { v: 1 as const, forceIncludeServerIds: ['research'], forceExcludeServerIds: [] } };
+        const capabilitySelection = { mcp: { v: 1 as const, managedServersEnabled: true, forceIncludeServerIds: ['research'], forceExcludeServerIds: [] } };
         const draft = { name: 'Profile A', description: '', extraEnvironmentVariables: [], capabilitySelection };
         const selected = buildSlimProfileSave(profile, { ...draft, approvalProfileId: 'new-approval' });
         expect(selected).toMatchObject({ status: 'success', profile: { approvalProfileId: 'new-approval', capabilitySelection } });
