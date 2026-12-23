@@ -204,6 +204,25 @@ describe('repositoryComposerDocumentOwner', () => {
         expect(listener).not.toHaveBeenCalled();
     });
 
+    it('still applies an edit made from the shown text after only the model or folder changed', () => {
+        const ref = { kind: 'newSession', instanceId: 'draft-authoring-revision' } as const;
+        writeNewSessionDraft({ scope, draftId: ref.instanceId, patch: { text: 'Existing draft' }, materializationIntent: 'userEdit' });
+        const owner = createRepositoryComposerDocumentOwner({ scope, ref });
+        const shown = owner.read();
+        const listener = vi.fn();
+        owner.observe(listener);
+
+        writeNewSessionDraft({ scope, draftId: ref.instanceId, patch: { authoring: { profileId: 'profile-a' } },
+            materializationIntent: 'userEdit' });
+
+        expect(listener).not.toHaveBeenCalled();
+        expect(owner.apply(shown.revision, { text: 'Existing draft, continued', references: [], attachments: [] }))
+            .toMatchObject({ status: 'applied' });
+        expect(owner.apply(shown.revision, { text: 'stale', references: [], attachments: [] }))
+            .toMatchObject({ status: 'conflict' });
+        expect(owner.read().document.text).toBe('Existing draft, continued');
+    });
+
     it('converts structured mentions to positional references when replacing a document', () => {
         const sessionId = 'session-replace-document-mentions';
         const ref = { kind: 'session', sessionId } as const;

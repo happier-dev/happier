@@ -152,9 +152,13 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
         const documentChanged = changes.text
             || changes.structuredInputMentions
             || changes.composerAttachments;
-        const revision = projectsRepositoryRevision
-            ? next.repositoryRevision
-            : observed.revision + (documentChanged ? 1 : 0);
+        // A New Session keeps its folder, model and accounts in the same record. They are not this
+        // document, so they neither republish it nor turn an edit of the shown text into a conflict.
+        const revision = !documentChanged && address.kind === 'newSession'
+            ? observed.revision
+            : projectsRepositoryRevision
+                ? next.repositoryRevision
+                : observed.revision + (documentChanged ? 1 : 0);
         if (documentChanged || revision !== observed.revision) {
             observed = { document: documentChanged ? next.document : observed.document, revision };
         }
@@ -172,11 +176,8 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             : subscribeSessionDraft(input.scope, address, () => {
             if (input.isCurrent?.() === false) return;
             const previousRevision = observed.revision;
-            const previousDocument = observed.document;
             const next = refresh();
-            // New Session authoring shares the repository record, but changing
-            // its folder/model must not republish an unchanged Composer.
-            if (next.revision !== previousRevision && (address.kind !== 'newSession' || next.document !== previousDocument)) listener();
+            if (next.revision !== previousRevision) listener();
         }),
         apply: (expectedRevision, mutation) => {
             if (input.isCurrent?.() === false) return { status: 'composerUnavailable' };
