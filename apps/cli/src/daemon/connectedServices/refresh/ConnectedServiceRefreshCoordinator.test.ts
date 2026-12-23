@@ -1936,7 +1936,7 @@ afterEach(() => {
     };
   }
 
-  it('distributes a spawn-preflight rotation to registered targets (RR-1: rotate+distribute is one transaction)', async () => {
+  it('distributes a spawn-preflight rotation to registered targets after making it available for spawn', async () => {
     const harness = await buildGroupHomeOwnershipHarness();
 
     // Group home holds the current active token; the ACTIVE profile then rotates via a
@@ -1970,9 +1970,11 @@ afterEach(() => {
     });
 
     expect(result.status).toBe('refreshed');
-    const credential = JSON.parse(await readFile(join(harness.groupConfigDir, '.credentials.json'), 'utf8'));
-    expect(credential.claudeAiOauth.accessToken).toBe('rotated-access');
-    expect(harness.onAuthUpdated).toHaveBeenCalled();
+    await expect.poll(async () => {
+      const credential = JSON.parse(await readFile(join(harness.groupConfigDir, '.credentials.json'), 'utf8'));
+      return credential.claudeAiOauth.accessToken;
+    }).toBe('rotated-access');
+    await expect.poll(() => harness.onAuthUpdated.mock.calls.length).toBe(1);
   });
 
   it('lets a respawn preflight adopt an already-persisted rotation while its distribution is waiting for that respawn', async () => {
@@ -1999,14 +2001,16 @@ afterEach(() => {
       await distributionReleased;
     });
 
+    let initiatingPreflightStatus: string | null = null;
     const distributionOwner = harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
       serviceId: 'claude-subscription',
       profileId: 'workA',
       force: true,
-    });
+    }).then((result) => { initiatingPreflightStatus = result.status; });
 
     try {
       await distributionStarted;
+      await expect.poll(() => initiatingPreflightStatus).toBe('refreshed');
       let respawnPreflightResult: Awaited<ReturnType<
         typeof harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight
       >> | null = null;
@@ -2204,7 +2208,6 @@ afterEach(() => {
         await switchCore.run({
           sessionId,
           reason: 'automatic_runtime_failure',
-          acceptLoan: true,
           execute: async () => { appliedSessionIds.add(sessionId); },
         });
       }
@@ -2246,6 +2249,7 @@ afterEach(() => {
       'session-group-owner-c': { status: 'credential_refreshed', applied: true },
     });
     expect(harness.api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
+    expect(harness.onAuthUpdated).toHaveBeenCalledTimes(1);
   });
 
   it('lets two sessions switch to each other\'s profile at the same time', async () => {
@@ -2291,7 +2295,6 @@ afterEach(() => {
         await switchCore.run({
           sessionId,
           reason: 'automatic_runtime_failure',
-          acceptLoan: true,
           execute: async () => { appliedSessionIds.add(sessionId); },
         });
       }
@@ -2328,7 +2331,7 @@ afterEach(() => {
       'session-profile-a': 'ready',
       'session-profile-b': 'ready',
     });
-    expect([...appliedSessionIds]).toEqual(expect.arrayContaining(['session-profile-a', 'session-profile-b']));
+    await expect.poll(() => [...appliedSessionIds]).toEqual(expect.arrayContaining(['session-profile-a', 'session-profile-b']));
   });
 
   it('reports a successful old-member refresh as superseded when the session materializes current group truth', async () => {

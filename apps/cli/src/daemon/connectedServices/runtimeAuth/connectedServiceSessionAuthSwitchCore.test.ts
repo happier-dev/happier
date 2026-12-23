@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ConnectedServiceSessionAuthSwitchLockRegistry,
   createConnectedServiceSessionAuthSwitchCore,
-  runWhileLendingActiveSessionAuthSwitchLocks,
+  runOutsideActiveSessionAuthSwitchLocks,
 } from './connectedServiceSessionAuthSwitchCore';
 
 describe('connectedServiceSessionAuthSwitchCore', () => {
@@ -83,43 +83,24 @@ describe('connectedServiceSessionAuthSwitchCore', () => {
     expect(events).toEqual(['first:start', 'first:end', 'second:start']);
   });
 
-  it('lends a held session lock only to a caller that accepts loans, and resumes the owner after it', async () => {
+  it('serializes distribution started by a transition as an independent operation', async () => {
     const core = createConnectedServiceSessionAuthSwitchCore();
     const events: string[] = [];
-    let finishRefresh!: () => void;
-    const refreshFinished = new Promise<void>((resolve) => {
-      finishRefresh = resolve;
-    });
-    let finishBorrower!: () => void;
-    const borrowerCanFinish = new Promise<void>((resolve) => {
-      finishBorrower = resolve;
-    });
-    const run = (name: string, acceptLoan: boolean, body?: () => Promise<void>) => core.run({
+    let distribution: Promise<void> | undefined;
+    await core.run({
       sessionId: 'session-1',
       reason: 'automatic_runtime_failure',
-      acceptLoan,
       execute: async () => {
-        events.push(`${name}:start`);
-        await body?.();
-        events.push(`${name}:end`);
+        distribution = runOutsideActiveSessionAuthSwitchLocks(() => core.run({
+          sessionId: 'session-1',
+          reason: 'automatic_runtime_failure',
+          execute: async () => { events.push('distributed'); },
+        }));
+        await Promise.resolve();
+        events.push('owner finished');
       },
     });
-
-    const owner = run('owner', false, async () => {
-      await runWhileLendingActiveSessionAuthSwitchLocks(async () => await refreshFinished);
-    });
-    const manual = run('manual', false);
-    const distribution = run('distribution', true, async () => await borrowerCanFinish);
-
-    await expect.poll(() => events).toEqual(['owner:start', 'distribution:start']);
-    finishRefresh();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(events).toEqual(['owner:start', 'distribution:start']);
-
-    finishBorrower();
-    await Promise.all([owner, manual, distribution]);
-    expect(events).toEqual([
-      'owner:start', 'distribution:start', 'distribution:end', 'owner:end', 'manual:start', 'manual:end',
-    ]);
+    await distribution;
+    expect(events).toEqual(['owner finished', 'distributed']);
   });
 });

@@ -18,7 +18,6 @@ import { ConnectedServiceRuntimeAuthSwitchAttemptTracker } from './ConnectedServ
 import {
   createConnectedServiceSessionAuthSwitchCore,
   type ConnectedServiceSessionAuthSwitchCore,
-  type ConnectedServiceSessionAuthSwitchReason,
 } from './connectedServiceSessionAuthSwitchCore';
 import type { RuntimeAuthRecoveryIntent } from './RuntimeAuthRecoveryScheduler';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
@@ -3463,27 +3462,29 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
   });
 
-  it('serializes runtime forced refresh through the session auth-switch core', async () => {
-    const events: string[] = [];
-    const coreRuns: Array<Readonly<{ sessionId: string; reason: string }>> = [];
-    const switchCore: ConnectedServiceSessionAuthSwitchCore = {
-      async run<T>(params: Readonly<{
-        sessionId: string;
-        reason: ConnectedServiceSessionAuthSwitchReason;
-        execute: () => Promise<T>;
-      }>): Promise<T> {
-        coreRuns.push({ sessionId: params.sessionId, reason: params.reason });
-        events.push('core:start');
-        const result = await params.execute();
-        events.push('core:end');
-        return result;
-      },
+  it.each([false, true])('settles runtime refresh against the current session binding (switched while waiting: %s)', async (switchesWhileWaiting) => {
+    const switchCore = createConnectedServiceSessionAuthSwitchCore();
+    const failingRevision = `csr_${'a'.repeat(22)}`;
+    const refreshedRevision = `csr_${'b'.repeat(22)}`;
+    const original = {
+      serviceId: 'openai-codex' as const,
+      groupId: 'main',
+      profileId: 'primary',
+      generation: 4,
+      credentialRevision: failingRevision,
     };
+    let registered = original;
+    let markRefreshStarted!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => { markRefreshStarted = resolve; });
+    let finishRefresh!: () => void;
+    const refreshMayFinish = new Promise<void>((resolve) => { finishRefresh = resolve; });
+    const onRuntimeAuthRecoverySuccess = vi.fn();
     const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => {
-      events.push('refresh');
-      expect(events).toEqual(['core:start', 'refresh']);
+      markRefreshStarted();
+      await refreshMayFinish;
       return {
         status: 'refreshed' as const,
+        credentialRevision: refreshedRevision,
         credential: buildConnectedServiceCredentialRecord({
           now: 1,
           serviceId: 'openai-codex',
@@ -3511,11 +3512,10 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         },
       };
     });
-    const restartSession = vi.fn(async () => {
-      events.push('restart');
-    });
+    const restartSession = vi.fn();
+    const switchAfterClassifiedFailure = vi.fn();
 
-    await expect(handleConnectedServiceRuntimeAuthFailureForSession({
+    const recovery = handleConnectedServiceRuntimeAuthFailureForSession({
       getChildren: () => [{
         startedBy: 'daemon',
         happySessionId: 'sess_1',
@@ -3535,7 +3535,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
           },
         },
       }],
-      switchCoordinator: { switchAfterClassifiedFailure: vi.fn() },
+      switchCoordinator: { switchAfterClassifiedFailure },
+      resolveRegisteredRuntimeAuthFailureSource: () => registered,
+      onRuntimeAuthRecoverySuccess,
       switchCore,
       credentialRefreshService: {
         refreshConnectedServiceCredentialForRuntimeAuthFailure,
@@ -3549,21 +3551,34 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         serviceId: 'openai-codex',
         profileId: 'primary',
         groupId: 'main',
+        groupGeneration: original.generation,
+        credentialRevision: failingRevision,
         resetsAtMs: null,
         planType: null,
         rateLimits: null,
         source: 'structured_provider_error',
       },
-    })).resolves.toMatchObject({
-      status: 'credential_refreshed',
-      restartRequested: false,
     });
+    try {
+      await refreshStarted;
+      await switchCore.run({
+        sessionId: 'sess_1',
+        reason: switchesWhileWaiting ? 'manual' : 'automatic_runtime_failure',
+        execute: async () => {
+          registered = switchesWhileWaiting
+            ? { ...original, profileId: 'backup', generation: 5, credentialRevision: `csr_${'c'.repeat(22)}` }
+            : { ...original, credentialRevision: refreshedRevision };
+        },
+      });
+    } finally {
+      finishRefresh();
+    }
 
-    expect(coreRuns).toEqual([{
-      sessionId: 'sess_1',
-      reason: 'automatic_runtime_failure',
-    }]);
-    expect(events).toEqual(['core:start', 'refresh', 'core:end']);
+    await expect(recovery).resolves.toMatchObject(switchesWhileWaiting
+      ? { status: 'recovery_superseded', reason: 'source_tuple_mismatch' }
+      : { status: 'credential_refreshed', restartRequested: false });
+    expect(onRuntimeAuthRecoverySuccess).toHaveBeenCalledTimes(switchesWhileWaiting ? 0 : 1);
+    expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     expect(restartSession).not.toHaveBeenCalled();
   });
 

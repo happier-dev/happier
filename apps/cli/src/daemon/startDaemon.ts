@@ -7887,7 +7887,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       const applyRefreshedConnectedServiceAuth = buildConnectedServiceApplyAuthGeneration({
         commitAccountSwitchEvents: false,
         executionAuthority: 'passive_projection',
-        transitionLockMode: { kind: 'acquire_or_borrow_session_lock' },
       });
       const onAuthUpdated: NonNullable<
         ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']

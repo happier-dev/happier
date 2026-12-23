@@ -19,11 +19,9 @@ export async function runSerializedConnectedServiceTransition<T>(input: Readonly
       }
       return await input.execute();
     case 'acquire_session_lock':
-    case 'acquire_or_borrow_session_lock':
       return await input.core.run({
         sessionId: input.sessionId,
         reason: input.reason,
-        ...(mode.kind === 'acquire_or_borrow_session_lock' ? { acceptLoan: true } : {}),
         execute: input.execute,
       });
     default:
