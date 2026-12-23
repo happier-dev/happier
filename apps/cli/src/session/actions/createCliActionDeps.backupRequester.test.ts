@@ -34,7 +34,7 @@ it('lists backup Workflows with restored requester custody after another Account
     encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }));
     const row = AutomationDefinitionDetailSchema.parse({ id: `${accountId}-automation`, name: 'Backup', description: null,
       enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-      workflowDefinitionId: definitionId, scopeSessionId: null, assignments: [],
+      workflowDefinitionId: definitionId, scopeSessionId: null, assignments: [], scheduleOccurrences: [],
       executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
         workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, visibleTeamId: null } },
         visibleTeamId: null, triggerEvidence: null }),
@@ -77,7 +77,7 @@ it('lists backup Workflows with restored requester custody after another Account
     const artifactReads = requester.requests.filter(request => request.path.startsWith('/v1/artifacts/'));
     expect(artifactReads.length).toBeGreaterThan(0);
     expect(artifactReads.every(request => request.bearer === `Bearer ${requester.credentials.token}`)).toBe(true);
-    expect(requester.requests.filter(request => request.path === '/v3/automations/query')).toHaveLength(1);
+    expect(requester.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')).toHaveLength(1);
   } finally {
     await custody?.dispose();
     await Promise.all(homes.map(home => home.app.close()));

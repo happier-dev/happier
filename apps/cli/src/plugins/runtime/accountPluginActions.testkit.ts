@@ -172,13 +172,14 @@ export async function registerAuthoredAccountActionRelease(app: FastifyInstance,
                 encodePlainArtifactStoredContent({ body: encodePluginUiArtifactArchiveBodyV1(artifact.archive.body) }));
         }
     }
-    // E2EE publication follows listen and uses the exact Account's ordinary client writer.
+    // E2EE publication follows listen and seals like the plugin publisher: with the Account's own key.
     const publishArtifacts = async (credentials: StoredCredentials) => {
         const store = createCredentialedAccountArtifactStore(credentials);
         for (const fixture of fixtures) for (const artifact of fixture.hostedArtifacts) {
             if (artifacts.read(artifact.artifactId)) continue;
-            await store.create({ artifactId: artifact.artifactId, header: artifact.archive.header,
+            const sealed = await store.prepareStoredEnvelope({ header: artifact.archive.header,
                 body: encodePluginUiArtifactArchiveBodyV1(artifact.archive.body) });
+            artifacts.seed(artifact.artifactId, sealed.header, sealed.body, sealed.dataEncryptionKey);
         }
     };
     app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'], async (request, reply) => {

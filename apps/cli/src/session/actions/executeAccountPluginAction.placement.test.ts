@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import fastify from 'fastify';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -42,7 +43,6 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRetainedAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
-import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -52,7 +52,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 it('arms an after-Action trigger for an installed Account Action from the retained CLI executor', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-action-trigger-'));
@@ -68,7 +68,7 @@ it('arms an after-Action trigger for an installed Account Action from the retain
     const saved = new Map<string, ReturnType<typeof AutomationDefinitionDetailSchema.parse>>();
     app.get(`/v1/machines/${machineId}`, async () => ({ machine: MachinePublishedRowV1Schema.parse({
         id: machineId, managedMachineRef: null, storageMode: 'plain', metadata: '{}', metadataVersion: 1,
-        daemonState: null, daemonStateVersion: 0,
+        daemonState: null, daemonStateVersion: 0, kind: 'persistent', accessClass: 'full',
         access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     }) }));
     app.get('/v3/automations', async () => ({ automations: [], nextCursor: null }));
@@ -112,7 +112,8 @@ it('arms an after-Action trigger for an installed Account Action from the retain
                 actionIds: [actionId], ...(subject === undefined ? {} : { subject }) },
         }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
             externalActionTarget: { kind: 'machine', machineId } });
-        expect(await arm(accountAction('echo'))).toMatchObject({ ok: true, result: { set: { triggers: [
+        const armed = await arm(accountAction('echo'));
+        expect(armed, JSON.stringify(armed)).toMatchObject({ ok: true, result: { set: { triggers: [
             { kind: 'action', phase: 'after', actionIds: [formatQualifiedPluginActionId({ pluginId: authored.pluginId, localId: 'echo' })] },
         ] } } });
         expect(await arm(accountAction('unknown'))).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
@@ -141,17 +142,13 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const accountKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
     const credentials: StoredCredentials = { token, encryption: accountKeys ? { type: 'dataKey',
-        machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey } : null, credentialProvenance: 'stored_session' };
-    if (encryptionMode === 'plain') registerAccountHomeHttp(app, { accountId, serverId: 'session-source-home' });
-    else {
-        app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
-        app.get('/v1/account/encryption', async () => ({ mode: encryptionMode, updatedAt: 1 }));
-        app.get('/v1/account/encryption/currentness', async () => ({ mode: encryptionMode, version: 1,
-            signingKeyFingerprint: 'fixture-signing', contentKeyFingerprint: 'fixture-content', updatedAt: 1 }));
-        app.get('/v1/account/profile', async () => ({ id: accountId }));
-        app.get('/v2/account/settings', async () => ({ content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {},
-            envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }), version: 1 }));
-    }
+        machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey, contentRoot: deriveAccountContentRootV2(accountKeys.secretKey) } : null, credentialProvenance: 'stored_session' };
+    const enrolled = accountKeys ? await createAccountSealCurrentnessFixture(credentials, 'srv_session_source_home') : null;
+    const homeFeatures = registerAccountHomeHttp(app, { accountId, serverId: 'srv_session_source_home', encryptionMode,
+        ...(enrolled ? { contentKeyFingerprint: enrolled.contentKeyFingerprint!, sealRecipient: enrolled,
+            settingsContent: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                credentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }) } : {}) });
+    vi.stubGlobal('fetch', async () => Response.json(homeFeatures));
     const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode, primary: {
         manifest: sessionSourceManifest, projectRoot: resolve(import.meta.dirname, '../../..'),
         entryPath: resolve(import.meta.dirname, 'accountSessionMachineSource.testkit.ts'),
@@ -189,7 +186,9 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
             status: 'sourceDeclarations', pluginId: authored.pluginId, sourceDeclarations: [{
                 manifest: { id: authored.pluginId, contributes: { actions: targetManifest.manifest.contributes.actions,
                     pluginContributionPoints: targetManifest.manifest.contributes.pluginContributionPoints,
-                    targetedPluginContributions: targetManifest.manifest.contributes.targetedPluginContributions, ui: { renderers: [] } } },
+                    // The daemon answers with the contributions made to the requested plugin only.
+                    targetedPluginContributions: targetManifest.manifest.contributes.targetedPluginContributions
+                        .filter(entry => entry.target.pluginId === authored.pluginId), ui: { renderers: [] } } },
                 occurrenceId: 'source-current', sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
             }, {
                 manifest: { id: sessionProviderManifest.id, contributes: { actions: providerManifest.manifest.contributes.actions,
@@ -211,7 +210,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
     try {
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => authored.publishArtifacts(credentials));
         const executor = createCliActionExecutor({ token, credentials,
-            happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'session-source-home', serverHttpBaseUrl });
+            happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'srv_session_source_home', serverHttpBaseUrl });
         // Mounted Ask's source input names an entry, while its containing
         // Session is carried in host context rather than an authored operand.
         for (const defaultSessionMachineId of [undefined, 'session-machine']) {
@@ -238,15 +237,15 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
         expect(machines.length).toBeGreaterThan(0);
         expect(new Set(machines)).toEqual(new Set(['session-machine']));
         const retained = createRetainedAccountExecutionRuntime(() => ({ happyHomeDir,
-            accountExecution: { credentials, serverUrl: serverHttpBaseUrl, serverId: 'session-source-home', machineId: 'ambient-machine', isCurrent: () => true } }));
+            accountExecution: { credentials, serverUrl: serverHttpBaseUrl, serverId: 'srv_session_source_home', machineId: 'ambient-machine', isCurrent: () => true } }));
         try {
             const host = { token, credentials, happyHomeDir, sessionId: 'cli-global', mode: 'plain' as const, ctx: null,
-                serverId: 'session-source-home', serverHttpBaseUrl };
+                serverId: 'srv_session_source_home', serverHttpBaseUrl };
             const { deps } = createCliActionExecutorHarness(host);
             for (const surface of ['agent', 'mcp'] as const) expect(await executeAccountPluginAction({ host, deps, accountRuntime: retained, actionId: 'action.invoke',
                 input: { action: { pluginId: authored.pluginId, localId: 'targeted' }, input: { sessionId } },
                 context: { surface, defaultSessionId: sessionId, defaultSessionMachineId: 'ambient-machine',
-                    runtimeAccountId: accountId, serverId: 'session-source-home', sessionListAccess: 'current_session' } }))
+                    runtimeAccountId: accountId, serverId: 'srv_session_source_home', sessionListAccess: 'current_session' } }))
                 .toEqual({ matched: true, result: { ok: true, result: { value: 'from-session-machine' } } });
         } finally { await retained.dispose(); }
         expectedMachineId = 'explicit-machine';
@@ -265,7 +264,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
         expect(await executeExact()).toMatchObject({ ok: false, errorCode: 'machine_offline' });
         exactMachineOffline = false;
         if (encryptionMode === 'plain') {
-            const serverIdentityId = 'session-source-home';
+            const serverIdentityId = 'srv_session_source_home';
             const custodianAccountId = 'installed-agent-host-owner';
             const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
             const installedCredentials = { ...credentials, token: installedToken };
@@ -322,7 +321,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
             .toMatchObject({ ok: false, errorCode: 'plugin_action_execution_origin_unavailable' });
         expect(machines).toEqual([]);
     } finally {
-        transport.mockRestore(); restore(); await app.close(); resetActiveAccountSettingsSnapshotForTests();
+        vi.unstubAllGlobals(); transport.mockRestore(); restore(); await app.close(); resetActiveAccountSettingsSnapshotForTests();
         await rm(happyHomeDir, { recursive: true, force: true });
     }
 });

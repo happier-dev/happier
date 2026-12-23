@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import type { StoredCredentials } from '@/persistence';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -34,6 +38,8 @@ function createArtifactFixtureServer(params: Readonly<{
   serverApiUrl: string;
   accountId: string;
   getAccountMode: () => 'e2ee' | 'plain';
+  /** An encrypted Account that saves; the Home answers with its enrolled key. */
+  sealing?: Readonly<{ credentials: StoredCredentials; serverId: string }>;
 }>) {
   const storedRows = new Map<string, Record<string, unknown>>();
   const counts = {
@@ -41,6 +47,7 @@ function createArtifactFixtureServer(params: Readonly<{
     authenticatedFeatures: 0,
     automationIndex: 0,
     accountEncryption: 0,
+    sealCurrentness: 0,
     artifactCreate: 0,
     artifactGet: 0,
   };
@@ -51,6 +58,10 @@ function createArtifactFixtureServer(params: Readonly<{
     if (pathname === '/v1/account/encryption') {
       counts.accountEncryption += 1;
       return { status: 200, data: { mode: params.getAccountMode(), updatedAt: 1 } };
+    }
+    if (pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && params.sealing) {
+      counts.sealCurrentness += 1;
+      return { status: 200, data: await createAccountSealCurrentnessFixture(params.sealing.credentials, params.sealing.serverId) };
     }
     if (pathname.startsWith('/v1/artifacts/')) {
       counts.artifactGet += 1;
@@ -123,7 +134,7 @@ afterEach(() => {
 describe('workflowCreate request budget', () => {
   it('eliminates public GET /v1/features and duplicate GET /v1/features/authenticated across workflow.definition.create and workflow.definition.get', async () => {
     const accountId = 'acct-wf-budget-1';
-    const serverId = 'srv-wf-budget-1';
+    const serverId = 'srv_wf-budget-1';
     const serverApiUrl = 'https://wf-budget-1.example.invalid';
     const token = makeJwt(accountId);
     const machineKey = new Uint8Array(32).fill(9);
@@ -133,6 +144,7 @@ describe('workflowCreate request budget', () => {
         type: 'dataKey' as const,
         machineKey,
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        contentRoot: deriveAccountContentRootV2(machineKey),
       },
       credentialProvenance: 'stored_session' as const,
     };
@@ -141,6 +153,7 @@ describe('workflowCreate request budget', () => {
       serverApiUrl,
       accountId,
       getAccountMode: () => 'e2ee',
+      sealing: { credentials, serverId },
     });
 
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -191,13 +204,14 @@ describe('workflowCreate request budget', () => {
     expect(fixture.counts.authenticatedFeatures).toBe(1);
     expect(fixture.counts.automationIndex).toBe(1);
     expect(fixture.counts.artifactCreate).toBe(1);
+    expect(fixture.counts.sealCurrentness).toBe(1);
     expect(fixture.counts.artifactGet).toBe(1);
     expect(fixture.authenticatedTokens).toEqual([`Bearer ${token}`]);
   });
 
   it('retries non-ready authenticated features and refreshes when the credential token rotates', async () => {
     const accountId = 'acct-wf-budget-2';
-    const serverId = 'srv-wf-budget-2';
+    const serverId = 'srv_wf-budget-2';
     const serverApiUrl = 'https://wf-budget-2.example.invalid';
     const token1 = makeJwt(accountId, 1);
     const token2 = makeJwt(accountId, 2);
@@ -282,7 +296,7 @@ describe('workflowCreate request budget', () => {
 
   it('reuses admittedAccountEncryptionMode on workflow artifact store while preserving fresh mode checks when unadmitted', async () => {
     const accountId = 'acct-wf-budget-3';
-    const serverId = 'srv-wf-budget-3';
+    const serverId = 'srv_wf-budget-3';
     const serverApiUrl = 'https://wf-budget-3.example.invalid';
     const token = makeJwt(accountId);
     const machineKey = new Uint8Array(32).fill(11);
@@ -292,6 +306,7 @@ describe('workflowCreate request budget', () => {
         type: 'dataKey' as const,
         machineKey,
         publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        contentRoot: deriveAccountContentRootV2(machineKey),
       },
       credentialProvenance: 'stored_session' as const,
     };
@@ -301,6 +316,7 @@ describe('workflowCreate request budget', () => {
       serverApiUrl,
       accountId,
       getAccountMode: () => serverMode,
+      sealing: { credentials, serverId },
     });
 
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
@@ -336,11 +352,12 @@ describe('workflowCreate request budget', () => {
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
     });
 
-    expect(await admittedExecutor.execute('workflow.definition.create', {
+    const admittedCreate = await admittedExecutor.execute('workflow.definition.create', {
       definitionId,
       metadata: { title: 'Admitted workflow' },
       definition: sampleDefinition,
-    }, context)).toMatchObject({ ok: true });
+    }, context);
+    expect(admittedCreate, JSON.stringify(admittedCreate)).toMatchObject({ ok: true });
     expect(await admittedExecutor.execute('workflow.definition.get', { definitionId }, context))
       .toMatchObject({ ok: true });
     expect(fixture.counts.accountEncryption).toBe(0);

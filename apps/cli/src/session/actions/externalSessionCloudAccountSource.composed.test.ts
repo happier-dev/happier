@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import * as undici from 'undici';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -268,7 +269,9 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
       return new undici.Response(await response.text(), { status: response.status, headers: response.headers });
     });
     const manifest = { ...cursorManifest, entrypoints: { daemon: './daemon.mjs' } };
-    const icon = await readFile(join(projectRoot, 'assets/agent-mark.svg'));
+    const resourceFiles = Object.fromEntries(await Promise.all(normalizePluginManifestV2(cursorManifest).contributes.resources
+      .flatMap(resource => 'path' in resource && typeof resource.path === 'string' ? [resource.path] : [])
+      .map(async path => [path, await readFile(join(projectRoot, path))] as const)));
     runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: home,
       coldStart: true, runtimeOptions: { connectedAccounts: installed },
       plugins: [{ manifest, files: {
@@ -280,7 +283,8 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
             cursorExternalSessionsContribution = history;
           }
         `,
-        'assets/agent-mark.svg': icon,
+        'assets/agent-mark.svg': await readFile(join(projectRoot, 'assets/agent-mark.svg')),
+        ...resourceFiles,
       },
         instantiateCommittedModule: module => {
           // Use the fixture's committed module boundary with the real author functions.

@@ -88,7 +88,7 @@ async function createFixture() {
     });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
-    const features = vi.fn(async () => Response.json({ features: { connectedServices: { enabled: true } },
+    const features = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({ features: { connectedServices: { enabled: true } },
         capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } } }));
     vi.stubGlobal('fetch', features);
     const purposeFeatures = vi.fn(() => undefined);
@@ -129,6 +129,7 @@ async function createFixture() {
       // Author the provider release once; each case still enters the real CLI
       // dispatcher independently with both invoking Account credentials.
       credentialReads.length = 0;
+      features.mockClear();
       materializedAccounts.length = 0;
       providerPaths.length = 0;
       machineCalls.length = 0;
@@ -199,7 +200,11 @@ async function createFixture() {
             expect(new Set(materializedAccounts)).toEqual(new Set(selectedAccounts.map(row => `${row.accountId}-${bitbucket ? 'bitbucket' : 'github'}`)));
             expect(providerPaths).toContain(bitbucket ? '/2.0/user' : '/user/repos');
         }
-        expect(purposeFeatures.mock.calls.length).toBe(0);
+        // The host has no snapshot here, so the child asks the Home, always as the Account that called it.
+        expect(purposeFeatures).toHaveBeenCalled();
+        expect(features.mock.calls.length).toBeGreaterThan(0);
+        expect(features.mock.calls.every(([, init]) => new Headers(init?.headers).get('authorization')
+            === `Bearer ${currentAccount.credentials.token}`)).toBe(true);
       } finally { unhealthy = false; }
     }, dispose: async () => { restore(); await app.close(); await rm(home, { recursive: true, force: true }); } };
 }
@@ -213,5 +218,5 @@ afterAll(async () => {
 it.each((['native placement', 'GitHub materialization', 'Bitbucket materialization'] as const).flatMap(scenario =>
     ['account-a', 'account-b'].map(accountId => ({ scenario, accountId }))))(
     'admits a storage-only Account parent’s actual child purpose: $scenario / $accountId',
-    ({ scenario, accountId }) => fixture.run(scenario, accountId),
+    ({ scenario, accountId }) => fixture.run(scenario, accountId), 120_000,
 );

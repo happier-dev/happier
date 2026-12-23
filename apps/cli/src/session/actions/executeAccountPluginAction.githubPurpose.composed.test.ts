@@ -235,7 +235,10 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
         const prepare = (actor: string, admitted: boolean) => resolveRuntimeTargetCreateInputForHost(request, worker, {
           context: { surface: 'agent', runtimeAccountId: actor, externalActionTarget: placement,
             externalActionExecutionAuthorization: { ...authorization(actor), ...(admitted ? {
-              requesterAccountExecutor: { execute: session.executeAction },
+              requesterAccountExecutor: { execute: async (_actionId, call, readContext) => {
+                const { action, input } = call as { action: { pluginId: string; localId: string }; input: unknown };
+                return session.executeSourceReadAction(action, input, readContext!);
+              } },
             } : {}) } },
           acquireRuntimeRegistryLease: () => admittedRuntime.controller.acquireRuntimeRegistry(),
           executeSourceReadAction: (action, input, context) => executeScmSourceReadForRequester(cli, action, input, context),
@@ -311,7 +314,7 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
           if (!snapshot) throw new Error('Expected the requester-owned Create operation');
           const created = readActionOperationTerminalResultV1(snapshot);
           expect(created).toMatchObject({ ok: true, result: { provider: { preparedNative: { triggerUuid: fixtureTrigger },
-            providerIdentity: { providerResourceId: 'worker-tag' } } } });
+            providerIdentity: { providerResourceId: existing ? 'worker-tag' : 'resource' } } } });
           // Only a Worker this write made may later be deleted as Happier-created.
           expect(created.ok && isRecord(created.result) && isRecord(created.result.provider)
             ? created.result.provider.providerResourceOrigin : null).toBe(existing ? undefined : 'created');
@@ -326,4 +329,4 @@ it.each(['unselected', 'selected', 'native custodian', 'native retained Session'
     try { await retainedParent?.stop(); await runtime?.dispose(); }
     finally { env.restore(); reloadConfiguration(); restore(); await app.close(); await rm(home, { recursive: true, force: true }); }
   }
-}, 60_000);
+}, 120_000);

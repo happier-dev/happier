@@ -177,6 +177,7 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
             environment.content.definition = { kind: 'repository', ref: sourceRef };
             app.get(`/v1/projects/sources/${environment.environment.projectSourceId}`, async () => ({ ok: true, canManage: true,
                 source: { id: environment.environment.projectSourceId, revision: 1, name: 'App', audience: [],
+                    owner: { kind: 'account', accountId },
                     createdByAccountId: accountId, attachments: [], repository: { protocol: 'https',
                         provider: { id: `${authored.pluginId}/forge`, kind: 'github', displayName: 'Fixture forge', baseUrl: 'https://github.com' },
                         repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' } } } }));
@@ -429,7 +430,7 @@ it.each(['native compact intent', 'compact repository', 'compact repository buil
             expect(reservations).toBe(0); expect(providerSends).toBe(0);
             return;
         }
-        if (!candidate.ok) throw new Error(candidate.errorCode);
+        if (!candidate.ok) throw new Error(JSON.stringify(candidate));
         note('candidate-prepared');
         if (compactRepository) {
             expect(candidate.content).toMatchObject({ sourceIntent: { kind: 'repository', sha: reviewedSha }, machines: [] });
@@ -563,7 +564,8 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
     const { API_TOKEN_FULL_GRANT_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
     const { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/accountApiTokens');
-    const { encodeBase64, wrapApiTokenEncryptionAccessV1 } = await import('@happier-dev/protocol');
+    const { wrapApiTokenEncryptionAccessV2 } = await import('@happier-dev/protocol/crypto/apiTokenEncryptionAccess');
+    const { sealExternalActionTransportCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { retainApiTokenDeploymentContentAccess } = await import('@/auth/apiTokenDeploymentCustody');
     const { prepareApiTokenDeploymentAccountProjection } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
     const { getActiveAccountSettingsSnapshotLifetimeToken } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
@@ -581,10 +583,10 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
         const credentialId = '00000000-0000-4000-8000-000000000077';
         const principalId = 'principal-e2ee-pat';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const accountKeys = tweetnacl.box.keyPair();
+        const { encryption, signedXWingRecipient } = await createEncryptedDeploymentAccount(serverId, accountId);
         const credentials: StoredCredentials = {
             token,
-            encryption: { type: 'dataKey', machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey },
+            encryption,
             credentialProvenance: 'stored_session',
         };
         const authored = await registerAuthoredAccountActionRelease(app, accountId, {
@@ -605,11 +607,13 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
             randomBytes: tweetnacl.randomBytes,
         });
         const wrappingSecret = tweetnacl.randomBytes(32);
-        const contentPublicKey = encodeBase64(accountKeys.publicKey, 'base64');
-        const encryptionAccess = wrapApiTokenEncryptionAccessV1({
-            context: { accountId, serverIdentityId: serverId, tokenId: credentialId, contentPublicKey },
+        const contentPublicKey = encodeBase64(encryption.publicKey, 'base64');
+        const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+            context: { accountId, serverIdentityId: serverId, tokenId: credentialId, contentPublicKey,
+                accountXWingPublicKey: signedXWingRecipient.binding.xWingDraft11Pk },
             wrappingSecret,
-            contentPrivateKey: accountKeys.secretKey,
+            contentPrivateKey: encryption.machineKey,
+            contentRoot: encryption.contentRoot,
             randomBytes: tweetnacl.randomBytes,
         });
         app.post(ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, async () => ({
@@ -617,7 +621,7 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
         }));
         app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
         app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
-            mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
+            mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: computeContentPublicKeyFingerprint(encryption.publicKey), signedXWingRecipient,
         }));
         app.get('/v1/account/profile', async () => ({ id: accountId }));
         app.get('/v2/account/settings', async () => ({ content: settingsContent, version: 1 }));
@@ -635,22 +639,8 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
         app.get('/v1/features', async () => features);
         app.get('/v1/features/authenticated', async () => features);
         const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
-        const { encodePluginUiArtifactArchiveBodyV1 } = await import('@happier-dev/protocol/plugins/ui/artifactArchive');
-        const { encryptWithDataKey } = await import('@/api/encryption');
-        const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
-        for (const artifact of authored.hostedArtifacts) {
-            const dataKey = tweetnacl.randomBytes(32);
-            const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-                purpose: 'artifact',
-                suite: 'legacy',
-                dataKey,
-                recipientPublicKey: accountKeys.publicKey,
-                randomBytes: tweetnacl.randomBytes,
-            }));
-            const header = encodeBase64(encryptWithDataKey(artifact.archive.header, dataKey));
-            const body = encodeBase64(encryptWithDataKey({ body: encodePluginUiArtifactArchiveBodyV1(artifact.archive.body) }, dataKey));
-            authored.artifacts.seed(artifact.artifactId, header, body, dataEncryptionKey);
-        }
+        // Only an archive the Account sealed itself may run without a person.
+        await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => authored.publishArtifacts(credentials));
 
         const inspectAction = { pluginId: authored.pluginId, localId: 'inspect' };
         const credentialRef = { service, accountId: 'recorded-linker' };
@@ -711,7 +701,11 @@ it('admits an E2EE PAT with explicit encryption access through executeAccountPlu
                 disposers.push(retainApiTokenDeploymentContentAccess(authorization, {
                     contentPublicKey,
                     wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
-                }));
+                }, { resolveAccountId: () => accountId, contentRoot: encryption.contentRoot,
+                    requestCiphertext: sealExternalActionTransportCiphertext({
+                        material: { type: 'contentRoot', contentRoot: encryption.contentRoot },
+                        framing: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                        payload: {}, randomBytes: tweetnacl.randomBytes }) }));
                 const projected = await prepareApiTokenDeploymentAccountProjection(authorization);
                 expect(projected).not.toBeNull();
                 disposers.push(projected!.dispose);
