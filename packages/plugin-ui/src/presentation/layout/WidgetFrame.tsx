@@ -443,10 +443,15 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     const next = event.nativeEvent.layout.width;
     setWidthPx((current) => (current === next ? current : next));
   }, []);
-  const [controlsWidthPx, setControlsWidthPx] = useState<number | null>(null);
-  const onControlsLayout = useCallback((event: HappierLayoutChangeEvent) => {
+  const [rowMetaWidthPx, setRowMetaWidthPx] = useState<number | null>(null);
+  const onRowMetaLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const next = event.nativeEvent.layout.width;
-    setControlsWidthPx((current) => (current === next ? current : next));
+    setRowMetaWidthPx((current) => (current === next ? current : next));
+  }, []);
+  const [rowAccessoryWidthPx, setRowAccessoryWidthPx] = useState<number | null>(null);
+  const onRowAccessoryLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const next = event.nativeEvent.layout.width;
+    setRowAccessoryWidthPx((current) => (current === next ? current : next));
   }, []);
   const testID = props.testID ?? 'widget-frame';
   const environmentTheme = useOptionalHappierUiTheme();
@@ -467,8 +472,11 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const previewItem = !plain && props.anatomy === 'previewItem';
   const item = previewItem || (!plain && props.anatomy === 'item');
   const row = !plain && props.anatomy === 'row';
-  // A row's controls are measured apart from the header's line, so moving them beneath never changes the answer.
-  const controlsBelow = row && widthPx !== null && controlsWidthPx !== null
+  // A row's meta and controls are measured apart from the header's line, so moving the meta beneath never changes the
+  // answer. Only the meta moves: the ⋯ keeps its place at the end of the title line in every card (Visual Check p369).
+  const controlsWidthPx = rowMetaWidthPx === null || rowAccessoryWidthPx === null ? null
+    : rowMetaWidthPx + rowAccessoryWidthPx + (isEmptySlot(props.accessory) ? 0 : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx);
+  const metaBelow = row && widthPx !== null && controlsWidthPx !== null && !isEmptySlot(props.meta)
     && widthPx - inset * 2 - controlsWidthPx < HAPPIER_WIDGET_FRAME_METRICS.rowTitleRoomPx * textScale
     && controlsWidthPx > widthPx * HAPPIER_WIDGET_FRAME_METRICS.rowControlsBelowShare;
   // An item card stacks its description under its title; a widget's source stands beside the title (under it
@@ -554,7 +562,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const identityRowPx = HAPPIER_WIDGET_FRAME_METRICS.identityRowPx;
   // A card's one-line header stands its title on the card's inset, as far down as in (owner 2026-11-11): the mark
   // and the controls keep their identity-row boxes but centre on the title's first line instead of growing it.
-  const onTitleLine = !plain && !stacked && !previewItem && !row;
+  const onTitleLine = !plain && !stacked && !previewItem && (!row || metaBelow);
+  // A name beside the title is whole or not there: "Con…" says nothing (Visual Check p369). It wraps onto a second line
+  // this one-line block does not show, so the title never gives way to it.
+  const sourceYields = !below && !fit && typeof props.source === 'string' && typeof props.title === 'string';
   const titleLineSlack = Math.max(0, (identityRowPx - Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight)) / 2);
   const plainStackedPadding = plain && below ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : 0;
   // A phone caption wrapped under the whole header keeps the room a caption placed below has under it,
@@ -606,9 +617,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
             testID={`${testID}.header`}
             style={{
               flexDirection: stacked ? 'column-reverse' : 'row',
-              ...(controlsBelow || sourceWrappedBelow ? { flexWrap: 'wrap' } as const : {}),
+              ...(metaBelow || sourceWrappedBelow ? { flexWrap: 'wrap' } as const : {}),
               ...(sourceWrappedBelow ? { rowGap: 1 } : {}),
-              alignItems: stacked ? 'stretch' : previewItem || controlsBelow || onTitleLine ? 'flex-start' : 'center',
+              alignItems: stacked ? 'stretch' : previewItem || onTitleLine ? 'flex-start' : 'center',
               gap: stacked ? HAPPIER_WIDGET_FRAME_METRICS.cardTitleGapPx : HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
               minHeight: plain ? HAPPIER_WIDGET_FRAME_METRICS.plainHeaderMinHeightPx : HAPPIER_WIDGET_FRAME_METRICS.headerMinHeightPx,
               paddingLeft: inset,
@@ -690,6 +701,8 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                       alignItems: fit ? 'baseline' : 'center',
                       // Fitting, a source too long for the title's line wraps whole beneath it, never cut mid-word.
                       ...(fit ? { flexWrap: 'wrap', columnGap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, rowGap: 1 } as const
+                        : sourceYields ? { flexWrap: 'wrap', columnGap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx,
+                          height: Math.ceil(Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight) * textScale), overflow: 'hidden' } as const
                         : { gap: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx }),
                       flex: 1,
                       minWidth: 0,
@@ -709,7 +722,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                   'title',
                   `${testID}.title`,
                   renderText,
-                  controlsBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : undefined,
+                  metaBelow ? HAPPIER_WIDGET_FRAME_METRICS.rowTitleLines : undefined,
                   props.frameStyle,
                 )}
               </View>
@@ -717,26 +730,30 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
                 <View key={fit ? `fit:${widthPx}` : 'inline'}
                   pointerEvents={typeof props.source === 'string' || typeof props.source === 'number' || isHappierWidgetFrameSourceDescriptor(props.source) ? 'none' : 'box-none'}
                   {...(fit ? { testID: `${testID}.sourceSlot`, onLayout: onFitSourceLayout } : {})}
-                  style={{ flexShrink: 1, minWidth: 0 }}>{source}</View>
+                  style={{ flexShrink: sourceYields ? 0 : 1, minWidth: 0 }}>{source}</View>
               ) : null}
             </View>
-            {!compact && (!plain || meta || props.accessory) ? <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: controlsBelow ? 'flex-start' : 'flex-end',
-              flexShrink: 0, ...(controlsBelow ? { width: '100%' } as const : {}),
+            {!compact && (!plain || meta || props.accessory) ? <View pointerEvents="box-none" style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end',
+              flexShrink: 0,
               // A stacked card's right slot shares the identity row's line: it stops short of the mark's box and its
               // words give way there, so a long state never draws over the mark.
               ...(stacked ? { paddingLeft: identityRowPx + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, minWidth: 0 } : {}),
-              ...(!plain && !previewItem && !row ? { minHeight: identityRowPx } : {}),
+              ...(!plain && !previewItem && (!row || metaBelow) ? { minHeight: identityRowPx } : {}),
               ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}) }}>
-              <View pointerEvents="box-none" {...(row ? { onLayout: onControlsLayout } : {})}
+              <View pointerEvents="box-none"
                 style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
-                {/* On a line of their own the meta's names shorten before the ⋯ leaves the card. */}
-                {meta ? <View pointerEvents="auto" style={controlsBelow ? { flexShrink: 1, minWidth: 0 } : { flexShrink: 0 }}>{meta}</View> : null}
+                {meta && !metaBelow ? <View pointerEvents="auto" {...(row ? { onLayout: onRowMetaLayout } : {})} style={{ flexShrink: 0 }}>{meta}</View> : null}
                 {/* The slot is a box around its controls, not a target: words in it (a card's reason) pass a press on.
                     A card keeps the box with no controls in it, so it takes no gap then: the meta ends on the content edge. */}
-                {!plain || props.accessory ? <View pointerEvents="box-none" style={props.accessoryPlacement === 'overlay'
-                  ? ACCESSORY_OVERLAY_STYLE : { flexShrink: controlsBelow ? 0 : 1, minWidth: 0,
-                    ...(meta && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}
+                {!plain || props.accessory ? <View key="accessory" pointerEvents="box-none" {...(row ? { onLayout: onRowAccessoryLayout } : {})}
+                  style={props.accessoryPlacement === 'overlay'
+                  ? ACCESSORY_OVERLAY_STYLE : { flexShrink: 1, minWidth: 0,
+                    ...(meta && !metaBelow && !isEmptySlot(props.accessory) ? { marginLeft: HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>{props.accessory ?? null}</View> : null}
               </View>
+            </View> : null}
+            {/* On a line of its own the meta's names shorten before they leave the card. */}
+            {metaBelow && meta ? <View pointerEvents="box-none" style={{ width: '100%', flexDirection: 'row' }}>
+              <View pointerEvents="auto" onLayout={onRowMetaLayout} style={{ flexShrink: 1, minWidth: 0 }}>{meta}</View>
             </View> : null}
             {sourceWrappedBelow && source ? <View pointerEvents="box-none" style={{ width: '100%', minWidth: 0 }}>{source}</View> : null}
           </View>

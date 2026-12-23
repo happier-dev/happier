@@ -94,8 +94,35 @@ it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390,
         const chip = layout.rect('board-machine-chip');
         expect(chip.top).toBeGreaterThanOrEqual(title.bottom);
         expect(chip.receivesPointer).toBe(true);
-        // A long Machine name shortens; the card's ⋯ stays inside it.
-        expect(layout.rect('board-view-menu').right).toBeLessThanOrEqual(layout.rect('board-view').right);
+        // A long Machine name shortens inside the card; the ⋯ stands where it does in a card without the chip.
+        expect(chip.right).toBeLessThanOrEqual(layout.rect('board-view').right);
+        const menu = layout.rect('board-view-menu');
+        expect(layout.rect('board-view').right - menu.right).toBeLessThanOrEqual(17);
+        expect(menu.top).toBeLessThan(title.top + 20);
+        expect(menu.bottom).toBeLessThanOrEqual(chip.top);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        dimensions.mockRestore();
+    }
+});
+
+it.each([[408, false], [700, true]])('shows the name beside a desktop title whole or not at all (%i px card)', async (cardWidth, shown) => {
+    const name = 'Conversation Channels';
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 844, scale: 1, fontScale: 1 });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="channels" placement="board" frameStyle="card" title="Channels"
+            source={name} meta={<View style={{ width: 166, height: 32 }} />} menu={<View style={{ width: 60, height: 28 }} />}
+            body={{ kind: 'content', children: <View /> }} /></View>));
+        const layout = await measureWebLayout(container, { viewport: { width: 1440, height: 844 }, settle: replay => act(replay) });
+        const title = layout.rect('channels.title');
+        const source = layout.rect('channels.source');
+        // Whole: every word is drawn. Not there: it lies past the title's one line, which clips it.
+        expect(source.scrollWidth).toBeLessThanOrEqual(source.clientWidth! + 1);
+        expect(source.top < title.bottom).toBe(shown);
     } finally {
         await act(async () => root.unmount());
         container.remove();
