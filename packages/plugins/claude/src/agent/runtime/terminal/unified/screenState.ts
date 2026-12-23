@@ -181,7 +181,8 @@ const FOCUSED_UNINDEXED_SELECTION_LINE = new RegExp(
   `^[^\\S\\n]*${SELECTION_FOCUS_GLYPH_SOURCE}[^\\S\\n]+(?!\\d+\\.|[◯◉○●◐◑])(.+?)[^\\S\\n]*$`,
   'u',
 );
-const SELECTION_CONFIRM_HINT = /enter to confirm[^\n]*esc to cancel/i;
+// Claude Code uses "Esc to disable" for external CLAUDE.md import consent.
+const SELECTION_CONFIRM_HINT = /enter to confirm[^\n]*esc to (?:cancel|disable)\b/i;
 // Claude Code 2.1.336 can clip the workspace trust chooser to the focused exit row and its footer.
 const CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION = new RegExp(
   `(?:^|\\n)[^\\S\\n]*${SELECTION_FOCUS_GLYPH_SOURCE}[^\\S\\n]+No, exit[^\\S\\n]*\\n\\s*Enter to confirm · Esc to cancel\\s*$`,
@@ -841,7 +842,7 @@ function resolveSecurityNotesContinuation(text: string): ClaudeUnifiedGenericNum
   // Match the active page's terminal continuation so historical notes above a composer cannot
   // acquire an Enter recipe. The existing dialog owner still waits for a user's decision.
   const heading = /(?:^|\n)[^\S\n]*Security notes:[^\S\n]*\n/iu.exec(text);
-  const continuation = /(?:^|\n)[^\S\n]*Press Enter to continue(?:\u2026|\.{3})[^\S\n]*(?:\n[^\S\n]*)*$/iu.exec(text);
+  const continuation = /(?:^|\n)[^\S\n]*Press Enter to continue(?:\u2026|\.{3})?[^\S\n]*(?:\n[^\S\n]*)*$/iu.exec(text);
   if (!heading || !continuation || continuation.index <= heading.index) return null;
   const context = text.slice(heading.index, continuation.index).split('\n')
     .map(line => line.trim()).filter(Boolean);

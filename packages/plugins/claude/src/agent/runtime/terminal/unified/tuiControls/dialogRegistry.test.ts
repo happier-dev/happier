@@ -380,4 +380,19 @@ describe('Claude unified recognized dialog registry', () => {
       happierDialog: { action: 'open_terminal' },
     });
   });
+
+  it('offers the existing security notes acknowledgement for a plain continuation footer', () => {
+    expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      ' Security notes:',
+      '',
+      ' 1. Claude can make mistakes.',
+      ' 2. Due to prompt injection risks, only use it with code you trust',
+      '',
+      ' Press Enter to continue',
+    ].join('\n')))).toMatchObject({
+      kind: 'unrecognized',
+      mode: 'generic',
+      options: [{ choice: 'continue', answer: { kind: 'key', key: 'Enter' } }],
+    });
+  });
 });

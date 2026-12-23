@@ -78,6 +78,38 @@ describe('native occurrences through the generalized Claude dialog owner', () =>
     }
   });
 
+  it.each([' ', '\n'])('keeps one safety permission request answerable across countdown ticks (separator: %j)', async (separator) => {
+    const command = 'rm -rf -- "$probeRoot/$probeItem"';
+    // Claude 2.1.325: only this timer changes during the same native tool occurrence.
+    const screen = (remaining: string) => [
+      'Bash command', command, '╌╌╌╌╌╌╌',
+      ' │ Dangerous rm operation on possibly-empty variable path: "$probeRoot/$probeItem"',
+      ` ⚠ Claude Code will automatically block this request in${separator}${remaining}, to avoid holding`,
+      ' up an unattended session', '', ' Do you want to proceed?',
+      ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel',
+    ].join('\n');
+    const h = createHarness([screen('0:29'), IDLE]);
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'permission-countdown', tool_name: 'Bash', tool_input: { command },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen('1:59')));
+      const pending = h.pending[0]!;
+      await h.handler.handle(parseClaudeScreenState(screen('1:14')));
+      expect(h.pending).toHaveLength(1);
+      expect(pending.options!.signal!.aborted).toBe(false);
+      expect(pending.request.input).toMatchObject({ description: expect.stringContaining('1:59') });
+      const result = { decision: 'approved' as const, nativeChoice: {
+        requirementId: pending.request.nativeChoices!.requirementId, choiceId: 'option_1',
+      } };
+      await pending.options!.acknowledgeDecisionApplication!(result);
+      pending.resolve(result);
+      await vi.waitFor(() => expect(h.handler.hasPendingUserAction()).toBe(false));
+      expect(h.port.sentKeys).toEqual(['Enter']);
+      expect(h.handler.hasNativePrompt()).toBe(false);
+    } finally { await h.handler.dispose(); }
+  });
+
   it.each([
     ['missing', {}, null],
     ['malformed', { command: 671 }, null],

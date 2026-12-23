@@ -52,13 +52,23 @@ const HIDDEN_TRUST_DIALOG = [
   'Enter to confirm · Esc to cancel',
 ].join('\n');
 
-const HIDDEN_UNKNOWN_DIALOG = [
-  'Allow external CLAUDE.md file imports?',
+const EXTERNAL_IMPORTS_DIALOG = [
+  '────────────────────────────────────────────────────────────────────────────────',
+  '  Allow external CLAUDE.md file imports?',
   '',
-  '❯ No, disable external imports',
-  '  Yes, allow external imports',
+  "  This project's CLAUDE.md or .claude/rules imports files outside the current",
+  '  working directory. Never allow this for third-party repositories.',
   '',
-  'Enter to confirm · Esc to cancel',
+  '  External imports:',
+  '    /home/user/probe-import.md',
+  '',
+  '  Important: Only use Claude Code with files you trust. Accessing untrusted',
+  '  files may pose security risks https://code.claude.com/docs/en/security',
+  '',
+  '  ❯ No, disable external imports',
+  '    Yes, allow external imports',
+  '',
+  '  Enter to confirm · Esc to disable',
 ].join('\n');
 
 function confirmOption(dialogId: 'effort_change') {
@@ -67,15 +77,15 @@ function confirmOption(dialogId: 'effort_change') {
 }
 
 describe('answerClaudeUnifiedRegisteredDialog', () => {
-  it('navigates a hidden-shortcut dialog to the semantic target and confirms it', async () => {
-    const state = parseClaudeScreenState(HIDDEN_TRUST_DIALOG);
+  it.each([HIDDEN_TRUST_DIALOG, '❯ No, exit\n  Yes, I trust this folder'])('navigates a visible trust chooser to the semantic target and confirms it (%s)', async (screen) => {
+    const state = parseClaudeScreenState(screen);
     const dialog = resolveClaudeUnifiedVisibleDialog(state);
     expect(dialog?.kind).toBe('recognized');
     const option = dialog?.kind === 'recognized'
       ? dialog.options.find((candidate) => candidate.choice === 'trust_once')
       : null;
-    const focusedTrust = HIDDEN_TRUST_DIALOG.replace('❯ No, exit', '  No, exit').replace('  Yes, I trust this folder', '❯ Yes, I trust this folder');
-    const port = createFakeControlPort({ captures: [HIDDEN_TRUST_DIALOG, focusedTrust, IDLE_COMPOSER] });
+    const focusedTrust = screen.replace('❯ No, exit', '  No, exit').replace('  Yes, I trust this folder', '❯ Yes, I trust this folder');
+    const port = createFakeControlPort({ captures: [screen, focusedTrust, IDLE_COMPOSER] });
 
     const result = await answerClaudeUnifiedRegisteredDialog({
       port,
@@ -110,15 +120,18 @@ describe('answerClaudeUnifiedRegisteredDialog', () => {
     expect(port.sentKeys).toEqual(['ArrowDown']);
   });
 
-  it('uses verified navigation for a future hidden-shortcut dialog parsed generically', async () => {
-    const state = parseClaudeScreenState(HIDDEN_UNKNOWN_DIALOG);
+  it('confirms the external imports choice after navigating to the last option', async () => {
+    const state = parseClaudeScreenState(EXTERNAL_IMPORTS_DIALOG);
     const dialog = resolveClaudeUnifiedVisibleDialog(state);
     expect(dialog?.kind).toBe('unrecognized');
-    const option = dialog?.kind === 'unrecognized' ? dialog.options[1] : null;
-    const focusedTarget = HIDDEN_UNKNOWN_DIALOG
+    const option = dialog?.kind === 'unrecognized'
+      ? dialog.options.find((candidate) => candidate.label === 'Yes, allow external imports')
+      : undefined;
+    expect(option).toBeDefined();
+    const focusedTarget = EXTERNAL_IMPORTS_DIALOG
       .replace('❯ No, disable external imports', '  No, disable external imports')
       .replace('  Yes, allow external imports', '❯ Yes, allow external imports');
-    const port = createFakeControlPort({ captures: [HIDDEN_UNKNOWN_DIALOG, focusedTarget, IDLE_COMPOSER] });
+    const port = createFakeControlPort({ captures: [EXTERNAL_IMPORTS_DIALOG, focusedTarget, IDLE_COMPOSER] });
 
     const result = await answerClaudeUnifiedRegisteredDialog({
       port,
@@ -287,6 +300,12 @@ const NATIVE_PERMISSION = [
   'Esc to cancel · Tab to amend',
 ].join('\n');
 
+const COUNTDOWN_PERMISSION = NATIVE_PERMISSION.replace('Do you want to proceed?', [
+  '│ Dangerous rm operation on possibly-empty variable path',
+  '⚠ Claude Code will automatically block this request in 0:29, to avoid holding',
+  'up an unattended session', 'Do you want to proceed?',
+].join('\n'));
+
 function nativePermission(state: ClaudeScreenState): ClaudeUnifiedVisibleNativeToolDialog | null {
   const presentation = parseClaudeNativePermissionScreen(state.text);
   if (!presentation) return null;
@@ -407,6 +426,21 @@ describe('native Claude permission answers', () => {
       initialState, expectedIdentity: getClaudeUnifiedDialogIdentity(initial), resolveDialog: nativePermission,
       isCurrent: () => true, settleMs: 0, wait: async () => undefined,
       verifyPollIntervalMs: 1, verifyPollTimeoutMs: 2,
+    })).resolves.toMatchObject({ status: 'dialog_changed' });
+    expect(port.sentKeys).toEqual([]);
+  });
+
+  it.each([
+    COUNTDOWN_PERMISSION.replace('possibly-empty variable path', 'a changed removal target'),
+    COUNTDOWN_PERMISSION.replace('remember python3 *', 'remember every command'),
+    COUNTDOWN_PERMISSION.replace('0:29, to avoid holding', '0:28, with a different safety warning'),
+  ])('keeps changed safety context and permission scopes blocked during a countdown', async (changed) => {
+    const initialState = parseClaudeScreenState(COUNTDOWN_PERMISSION);
+    const initial = nativePermission(initialState)!;
+    const port = createFakeControlPort({ captures: [changed] });
+    await expect(answerClaudeUnifiedRegisteredDialog({ port, dialogId: 'tool_permission', option: initial.options[0]!,
+      initialState, expectedIdentity: getClaudeUnifiedDialogIdentity(initial), resolveDialog: nativePermission,
+      isCurrent: () => true, settleMs: 0, wait: async () => undefined,
     })).resolves.toMatchObject({ status: 'dialog_changed' });
     expect(port.sentKeys).toEqual([]);
   });
