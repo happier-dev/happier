@@ -17,6 +17,7 @@ import {
 import type { TranscriptListShellRef } from './types';
 
 let capturedLegendListProps: any = null;
+let legendListRenders = 0;
 let assignedLegendRef: any = null;
 let legendStateOverride: any = null;
 let legendStateListeners: Map<string, Set<(value: any) => void>> = new Map();
@@ -117,6 +118,7 @@ function LegendRenderSuspender(): null {
 
 vi.mock('@legendapp/list/react-native', () => ({
     LegendList: React.forwardRef((props: any, ref: any) => {
+        legendListRenders += 1;
         capturedLegendListProps = captureLegendProps(props);
         const data = Array.isArray(props.data) ? props.data : [];
         const dataRef = React.useRef(data);
@@ -1021,6 +1023,60 @@ describe('Legend transcript renderer adapter', () => {
         expect(capturedLegendListProps.initialScrollAtEnd).toBe(false);
         // alignItemsAtEnd is layout-only (bottom-hugging padding) and stays on for all platforms.
         expect(capturedLegendListProps.alignItemsAtEnd).toBe(true);
+    });
+
+    it('counts end room that is there when the list opens as layout, and keeps room that comes later as scroll space', async () => {
+        const { legendListRenderer } = await import('./legendListRenderer');
+        const Renderer = legendListRenderer.Component;
+        const list = (endRoomPx: number) => (
+            <Renderer
+                webDomObservation={mountedWebDomObservation}
+                data={[{ id: 'row-1' }]}
+                dataKey="session-test"
+                keyExtractor={(item: { id: string }) => item.id}
+                renderItem={({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id })}
+                frame={resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web' })}
+                endRoomPx={endRoomPx}
+            />
+        );
+        // Legend counts padding in its tail alignment, first placement and following; it does not count margin.
+        const counted = () => capturedLegendListProps.contentContainerStyle?.paddingBottom ?? 0;
+        const scrollSpace = () => capturedLegendListProps.contentContainerStyle?.marginBottom ?? 0;
+
+        const withPet = await renderScreen(list(100));
+        expect([counted(), scrollSpace()]).toEqual([100, 0]);
+        // Something taller comes, then everything leaves: the counted room never changes under a reader.
+        await withPet.update(list(152));
+        expect([counted(), scrollSpace()]).toEqual([100, 52]);
+        await withPet.update(list(0));
+        expect([counted(), scrollSpace()]).toEqual([100, 0]);
+
+        // Nothing floats there: the list gets no style of its own, as before.
+        const withoutPet = await renderScreen(list(0));
+        expect(capturedLegendListProps.contentContainerStyle).toBeUndefined();
+        await withoutPet.update(list(100));
+        expect([counted(), scrollSpace()]).toEqual([0, 100]);
+    });
+
+    it('opens with one render of the list, whether or not something floats over its end', async () => {
+        const { legendListRenderer } = await import('./legendListRenderer');
+        const Renderer = legendListRenderer.Component;
+        for (const endRoomPx of [undefined, 100]) {
+            legendListRenders = 0;
+            const screen = await renderScreen(
+                <Renderer
+                    webDomObservation={mountedWebDomObservation}
+                    data={[{ id: 'row-1' }]}
+                    dataKey="session-test"
+                    keyExtractor={(item: { id: string }) => item.id}
+                    renderItem={({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id })}
+                    frame={resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web' })}
+                    {...(endRoomPx === undefined ? {} : { endRoomPx })}
+                />,
+            );
+            expect(legendListRenders).toBe(1);
+            await screen.unmount();
+        }
     });
 
     it('lets a short sidechain read from the top while the main transcript stays tail-aligned', async () => {
