@@ -304,6 +304,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           localActionContext: {
             ...localActionContext,
+            // The admitting host already decided this one Start, by an Ask where its profile wants one.
+            ...(isStart ? { bypassApprovals: true } : {}),
             // Private requester ports stay on this in-process dispatch only.
             ...(opts?.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             ...(opts?.reviewedChildActionContext ? { reviewedChildActionContext: opts.reviewedChildActionContext } : {}),
@@ -553,7 +555,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         token: params.token,
         sessionId: transport.sessionId,
         ...rpcAuthority,
-        ...(localActionContext ? { localActionContext } : {}),
+        // This Start is already decided here; its profile goes on deciding inside the Run.
+        ...(localActionContext ? { localActionContext: { ...localActionContext, bypassApprovals: true } } : {}),
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });

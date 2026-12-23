@@ -229,6 +229,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.agentStartWorkspaceWrites !== undefined ? { agentStartWorkspaceWrites: localActionContext.agentStartWorkspaceWrites } : {}),
         ...(localActionContext?.approvalProfileId !== undefined ? { approvalProfileId: localActionContext.approvalProfileId } : {}),
         ...(localActionContext?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+        ...(localActionContext?.bypassApprovals ? { bypassApprovals: true } : {}),
         ...(localActionContext?.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: localActionContext.sessionAgentSpawnPolicyV1 } : {}),
         ...(localActionContext?.operationProgress
             ? { operationProgress: localActionContext.operationProgress }

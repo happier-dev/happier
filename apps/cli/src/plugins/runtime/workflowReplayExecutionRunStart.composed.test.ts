@@ -287,6 +287,8 @@ it('hands an attached Session the profile its Workflow step inherited, and who c
     expect(result, JSON.stringify(result)).toMatchObject({ status: 'executed', value: { runId: 'review-run-1' } });
     expect(admittedContexts).toEqual([expect.objectContaining({
         approvalProfileId: 'team-profile', approvalProfileTeamOrGroupDerived: true,
+        // The Session's host must not ask again for a Start that is already decided.
+        bypassApprovals: true,
     })]);
     // Inside the request it would read as the step's own choice.
     expect(requests).toHaveLength(1);
