@@ -925,6 +925,11 @@ link reports broker unavailability instead of starting the requesting replica's
 version. Repair the link or mirror to resume. Older clients without this lookup
 must drain before relying on the binding across all replicas.
 
+On a rotational worker an exact run holds the writer turn while it checks out
+and prepares its tree. It gives the turn back before a test suite runs, in
+every resource class. Installs, builds, typechecks and suites that write by
+design keep it.
+
 The worker broker shares disk reservations per filesystem across the OS
 account's checkouts. A finite producer with a measured disk footprint can
 pass its additional write budget to `runHostAdmittedTask` and hold the grant

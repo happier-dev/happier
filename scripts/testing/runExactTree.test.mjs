@@ -1858,8 +1858,11 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
   const port = String(server.address().port);
   const vitest = [process.execPath, 'vitest.mjs', 'run'];
   const docker = [process.execPath, `../${dockerRunner}`, '--db', 'postgres', '--mode', 'contract'];
-  for (const [command, yieldWriter, checkConcurrent] of [
+  for (const [command, yieldWriter, checkConcurrent, resourceClass = request.resourceClass] of [
     [[process.execPath, '--test', 'case.test.mjs'], true],
+    // nl3 2026-12-23: an App suite in the compiler class kept the only turn for 75 minutes.
+    [[process.execPath, '--test', 'case.test.mjs'], true, false, 'compilation'],
+    [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false, false, 'compilation'],
     [[process.execPath, 'run-playwright-with-heartbeat.mjs'], true],
     [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false],
     [['./pnpm', 'install'], false],
@@ -1873,10 +1876,11 @@ workerTest('exact writer turns cover builds and snapshot updates but yield for p
     const scratch = mkdtempSync('/var/tmp/hstack-');
     t.after(() => rmSync(scratch, { recursive: true, force: true }));
     const input = join(scratch, 'request');
-    const placement = prepareExactTreeInput(repo, ['--base', request.green, '--component', request.component, '--', ...command]);
+    const placement = prepareExactTreeInput(repo, ['--base', request.green, '--component', request.component,
+      '--class', resourceClass, '--', ...command]);
     writeFileSync(input, JSON.stringify(placement));
     const options = { root, repoDir: repo, cacheBaseDir: repo, machine: 'fixture', floorKiB: 10,
-      className: request.resourceClass, noWait: true, env: { ...env, TMPDIR: scratch,
+      className: resourceClass, requiredAdditionalBytes: 1, noWait: true, env: { ...env, TMPDIR: scratch,
         EXACT_WRITER_TEST_PORT: port,
         HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_GIT_WORKER_REPOSITORY: remote,
         HAPPIER_GIT_WORKER_REQUEST: input, HAPPIER_DEV_TARGET_EXECUTION: '1' } };
