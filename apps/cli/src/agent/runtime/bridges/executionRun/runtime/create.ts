@@ -599,8 +599,10 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
             try { runnerAccount = prepareRunnerLaunch(); }
             catch (error) {
-                await connectedServicesEnv?.cleanup();
-                await providerLaunch?.cleanupOnExit?.();
+                // A failed release must not replace the preparation error.
+                await cleanupExecutionRunIsolationBundle(connectedServicesEnv);
+                await cleanupExecutionRunIsolationBundle(requesterHome);
+                await cleanupExecutionRunIsolationBundle({ cleanup: providerLaunch?.cleanupOnExit });
                 closeSecretReference();
                 throw error;
             }
