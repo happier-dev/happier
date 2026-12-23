@@ -1034,7 +1034,7 @@ function withoutAgentCliPathOverrides(): () => void {
         },
       }));
       expect(stripAnsi(prompts.join('\n'))).toContain('How will you connect to the Home?');
-      expect(stripAnsi(prompts.join('\n'))).toContain('Connect this computer to the selected Home now?');
+      expect(stripAnsi(prompts.join('\n'))).toContain('Connect this computer to studio now?');
     });
   });
 
@@ -2378,7 +2378,7 @@ function withoutAgentCliPathOverrides(): () => void {
             if (prompt.includes('How would you like to set up this computer?')) return 'e';
             if (prompt.includes('How will you connect to the Home?')) return 'h';
             if (prompt.includes('Home HTTPS address')) return 'https://home.example.test';
-            if (prompt.includes('Connect this computer to the selected Home now?')) return 'n';
+            if (prompt.includes('Connect this computer to https://home.example.test')) return 'n';
             return '';
           },
           runHappyCliStepFn: async (argv) => {

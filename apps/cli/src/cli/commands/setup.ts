@@ -9,7 +9,6 @@ import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import {
     cmd,
     createOutputBuilder,
-    errorFrame,
     neutral,
     ok,
     createSetupChoicePrompt,
@@ -519,7 +518,8 @@ async function continueSetupForSelectedHome(input: Readonly<{
                     code: 'home_create_reconciliation_failed',
                 });
             }
-            console.error(errorFrame('Error:', [`Setup step failed (exit ${exitCode}): ${display}`]));
+            // The step already said what went wrong or that it was cancelled.
+            console.error(warn('Setup is not finished. Run the same command again to continue.'));
             process.exitCode = exitCode;
             return { kind: 'failed', exitCode };
         }
@@ -870,7 +870,10 @@ export async function handleSetupCommand(
         const confirmationPrompt = useDefaultAccountService
             ? 'Sign in through your sign-in service (which may link or create its Account), find linked Homes, and continue now? [Y/n] '
             : parsedHomeTargetArgs.target
-                ? 'Connect this computer to the selected Home now? [Y/n] '
+                ? `Connect this computer to ${parsedHomeTargetArgs.target.kind === 'https_url'
+                    ? parsedHomeTargetArgs.target.url
+                    : parsedHomeTargetArgs.target.kind === 'saved_profile'
+                        ? parsedHomeTargetArgs.target.profileRef : 'this Home'} now? [Y/n] `
                 : 'Finish setting up this computer now? [Y/n] ';
         const confirm = (await promptInputFn(confirmationPrompt)).trim().toLowerCase();
         if (confirm.startsWith('n')) {
