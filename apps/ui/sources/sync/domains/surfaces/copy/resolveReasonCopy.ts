@@ -631,6 +631,7 @@ type StreamPlayerMessageKey =
 
 type PluginRuntimeMessageKey =
     | 'errors.authenticationFailed'
+    | 'errors.pluginArchiveAuthorshipRequired'
     | 'pluginRuntime.localArtifactFailure'
     | 'pluginRuntime.localArtifactLoadFailure'
     | 'ui.pluginUi.actionNoAnswer'

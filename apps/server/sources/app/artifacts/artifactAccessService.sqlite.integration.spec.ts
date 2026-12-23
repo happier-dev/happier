@@ -2015,7 +2015,7 @@ describe("Artifact document grants (real SQLite)", () => {
         await db.artifactGrant.createMany({ data: [recipients[0], plain].map(recipient => ({ principalKind: 'account',
             artifactId: artifact.id, accountId: recipient.id, accessLevel: 'edit', createdByAccountId: owner.id,
         })) });
-        const sealed = await Promise.all(recipients.map(async recipient => ({ recipientAccountId: recipient.id, ...await recipient.seal(key) })));
+        const sealed = await Promise.all(recipients.map(recipient => recipient.seal(key)));
         const entries = [...sealed, ...[plain, owner].map(recipient => ({ recipientAccountId: recipient.id,
             encryptedDataKey: privacyKit.encodeBase64(wrap(owner.contentPublicKey!)),
             recipientContentPublicKeyFingerprint: recipient.contentPublicKey ? computeContentPublicKeyFingerprint(recipient.contentPublicKey) : 'unavailable' }))];

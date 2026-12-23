@@ -924,7 +924,7 @@ describe('Home Account encryption material lifetime', () => {
             // The kept key never makes the Account encrypted.
             await expect(resolveScopedAccountEncryption({ serverId: home.id, serverUrl: url, credentials })).resolves.toBeNull();
             expect(requests).not.toContain(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
-            const reader = resolveSessionContentReader(null, home.id);
+            const reader = resolveSessionContentReader<Encryption>(null, home.id);
             if (!reader) throw new Error('Expected a reader for the kept key');
             expect(await reader.decryptEncryptionKeys(envelopes, { dataKeyPurpose: 'session', workClass: 'interactive' }))
                 .toEqual(opens ? dataKeys : [null, null, dataKeys[2]]);

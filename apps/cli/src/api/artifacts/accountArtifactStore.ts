@@ -1108,7 +1108,7 @@ export function createAccountArtifactStore(params: Readonly<{
           purpose, dataKey, openedDataEncryptionKey: stored.dataEncryptionKey,
           ownRecipient, randomBytes: getRandomBytes, ...(options?.signal ? { signal: options.signal } : {}),
           ...(authoredBy === 'account' ? { authoredBy, sealOwnDataKey: async key =>
-            sealOwnResourceDataKey(requireCredentials(contentCredentials).encryption, purpose, key) } : {}),
+            sealOwnResourceDataKey(requireCredentials(contentCredentials).encryption, purpose, key) } : { authoredBy: undefined }),
           opensContent: key => {
             const candidate = codecForArtifactDataKey(key, stored.dataEncryptionKey);
             try {

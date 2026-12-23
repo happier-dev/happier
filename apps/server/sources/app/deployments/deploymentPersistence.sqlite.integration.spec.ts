@@ -637,7 +637,7 @@ describe('deployment storage real SQLite boundary', () => {
             definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } },
         });
         const linkContent = await artifactFor('deployment-target-link.v1', {});
-        const preparedEnvironmentId = crypto.randomUUID();
+        const preparedEnvironmentId: string = crypto.randomUUID();
         const input = { ...environmentContent, serverId, preparedEnvironmentId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
             firstTargetLink: { ...linkContent, machines: [{ machineId: machine.id, installationId: machine.installationId! }] } };
