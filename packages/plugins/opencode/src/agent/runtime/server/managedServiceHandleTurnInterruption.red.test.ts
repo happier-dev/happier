@@ -18,6 +18,7 @@ const snapshot = (state: ManagedServiceSnapshot['state']): ManagedServiceSnapsho
 
 function createHarness() {
   let current = snapshot('healthy');
+  const turnSignal = new AbortController().signal;
   let active = true;
   let unreconciled = true;
   const reconcile = vi.fn(async () => undefined);
@@ -26,8 +27,9 @@ function createHarness() {
   const clear = vi.fn();
   const supervisor = createOpenCodeManagedServerTurnInterruptionSupervisor({
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    isTurnActive: () => active,
+    readActiveTurnSignal: () => active ? turnSignal : null,
     readManagedServiceSnapshot: () => current,
+    failTurnForTerminalService: vi.fn(async () => undefined),
     reconcileLiveKnownToolStateFromHistory: reconcile,
     hasUnreconciledActiveLiveKnownToolWork: () => unreconciled,
     failActiveTurnDueToManagedServiceLoss: fail,

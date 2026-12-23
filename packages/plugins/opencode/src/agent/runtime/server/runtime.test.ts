@@ -7044,6 +7044,83 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.filter(event => event.kind === 'turn-complete')).toHaveLength(1);
   });
 
+  it('releases the completion wait when cancellation retires a pending status read', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect: 'v2' });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+    let releaseRead!: () => void;
+    let enteredRead!: () => void;
+    const readEntered = new Promise<void>(resolve => { enteredRead = resolve; });
+    let statusSignal: AbortSignal | undefined;
+    vi.mocked(client.sessionStatus).mockImplementationOnce(input => {
+      statusSignal = input.signal;
+      return new Promise((resolve, reject) => {
+        releaseRead = () => resolve({ type: 'idle' });
+        statusSignal?.addEventListener('abort', () => reject(statusSignal?.reason), { once: true });
+        enteredRead();
+      });
+    });
+    let pollReturned = false;
+    const pendingPoll = runtime.waitForTurnCompletion().then(() => { pollReturned = true; });
+    try {
+      await readEntered;
+      await runtime.cancelTurn();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(pollReturned).toBe(true);
+      expect(statusSignal?.aborted).toBe(true);
+      expect(runtimeEvents.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+    } finally {
+      releaseRead();
+      await pendingPoll;
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it('releases the completion wait when cancellation retires managed-service recovery', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let snapshot = managedServiceSnapshot();
+    const runtime = await createStartedRuntime({
+      ctx, client, harness, dialect: 'v2', readManagedServiceSnapshot: () => snapshot,
+    });
+    await runtime.handleProviderEvent({ type: 'server.connected', properties: {} });
+    beginTestHostTurn(runtime);
+    await runtime.sendTurnPrompt('hello');
+    await flushMicrotasks();
+
+    let releaseRead!: () => void;
+    let enteredRead!: () => void;
+    const readEntered = new Promise<void>(resolve => { enteredRead = resolve; });
+    let recoverySignal: AbortSignal | undefined;
+    vi.mocked(client.sessionMessages).mockImplementationOnce(input => {
+      recoverySignal = input.signal;
+      return new Promise((resolve, reject) => {
+        releaseRead = () => resolve([]);
+        recoverySignal?.addEventListener('abort', () => reject(recoverySignal?.reason), { once: true });
+        enteredRead();
+      });
+    });
+    snapshot = managedServiceSnapshot({ state: 'stopping' });
+    const statusReadsBeforeRecovery = vi.mocked(client.sessionStatus).mock.calls.length;
+    const pendingPoll = runtime.waitForTurnCompletion();
+    const poll = observePromisePending(pendingPoll);
+    try {
+      await readEntered;
+      await runtime.cancelTurn();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(poll.isPending()).toBe(false);
+      expect(recoverySignal?.aborted).toBe(true);
+      expect(client.sessionStatus).toHaveBeenCalledTimes(statusReadsBeforeRecovery);
+      expect(runtimeEvents.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+    } finally {
+      releaseRead?.();
+      await pendingPoll;
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it.each([
     { observationCount: 2, firstObservation: 'push' },
     { observationCount: 20, firstObservation: 'push' },

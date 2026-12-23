@@ -17,10 +17,10 @@ type ManagedServiceTerminalSource = 'agent_process_exit' | 'agent_session_error'
 
 export type OpenCodeManagedServerTurnInterruptionDeps = Readonly<{
   logger: OpenCodeRuntimeContext['logger'];
-  isTurnActive: () => boolean;
+  readActiveTurnSignal: () => AbortSignal | null;
   readManagedServiceSnapshot: () => ManagedServiceSnapshot | null;
   failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource) => Promise<void>;
-  reconcileLiveKnownToolStateFromHistory: () => Promise<void>;
+  reconcileLiveKnownToolStateFromHistory: (signal: AbortSignal) => Promise<void>;
   hasUnreconciledActiveLiveKnownToolWork: () => boolean;
   failActiveTurnDueToManagedServiceLoss: (input: Readonly<{ sanitizedPreview: string }>) => Promise<void>;
   resetProviderWorkForInterruptedTurn: () => void;
@@ -81,11 +81,12 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
 
   const runReconciliationAndMaybeFail = async (
     current: ManagedServiceSnapshot | null,
+    signal: AbortSignal,
   ): Promise<void> => {
-    await deps.reconcileLiveKnownToolStateFromHistory().catch((error) => {
-      deps.logger.debug('[OpenCodeServer] managed-service-loss reconciliation failed (non-fatal)', { error });
+    await deps.reconcileLiveKnownToolStateFromHistory(signal).catch((error) => {
+      if (!signal.aborted) deps.logger.debug('[OpenCodeServer] managed-service-loss reconciliation failed (non-fatal)', { error });
     });
-    if (!deps.isTurnActive()) return;
+    if (signal.aborted) return;
     if (!deps.hasUnreconciledActiveLiveKnownToolWork()) {
       deps.logger.debug(
         '[OpenCodeServer] managed service was lost mid-turn; reconciled terminal work',
@@ -134,7 +135,8 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
     }
     if (lossHandled) return reconciliationInFlight ?? Promise.resolve();
     lossHandled = true;
-    if (!deps.isTurnActive()) {
+    const signal = deps.readActiveTurnSignal();
+    if (!signal) {
       deps.clearOrphanedProviderWork();
       deps.logger.debug(
         '[OpenCodeServer] managed service was lost with no active turn',
@@ -142,12 +144,12 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
       );
       return Promise.resolve();
     }
-    const pending = runReconciliationAndMaybeFail(current)
+    const pending = runReconciliationAndMaybeFail(current, signal)
       .catch((error) => {
         deps.logger.debug('[OpenCodeServer] managed-service-loss supervision failed (non-fatal)', { error });
       })
       .finally(() => {
-        reconciliationInFlight = null;
+        if (reconciliationInFlight === pending) reconciliationInFlight = null;
       });
     reconciliationInFlight = pending;
     return pending;

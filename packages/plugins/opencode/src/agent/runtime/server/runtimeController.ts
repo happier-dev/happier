@@ -220,6 +220,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let providerStatus: ProviderStatusObservation | null = null;
   let nextStatusObservationSequence = 0;
   let acceptedStatusObservationSequence = 0;
+  let turnCompletionReadAbort: AbortController | null = null;
+  const readTurnCompletionSignal = () => (turnCompletionReadAbort ??= new AbortController()).signal;
   const forgetTurnIdle = (): void => {
     if (providerStatus?.type === 'idle') providerStatus = null;
   };
@@ -605,6 +607,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const resetCurrentTurnObservations = (): void => {
+    turnCompletionReadAbort?.abort();
+    turnCompletionReadAbort = null;
     activeInventorySettlement?.abortController.abort();
     activeInventorySettlement = null;
     turnStartedAtMs = undefined;
@@ -1383,13 +1387,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
 
   const managedServerTurnInterruptionSupervisor = createOpenCodeManagedServerTurnInterruptionSupervisor({
     logger: params.ctx.logger,
-    isTurnActive: () => state.turnInFlight && state.activeTurnId !== null,
+    readActiveTurnSignal: () => state.turnInFlight && state.activeTurnId !== null ? readTurnCompletionSignal() : null,
     readManagedServiceSnapshot: () => params.readManagedServiceSnapshot?.() ?? null,
     failTurnForTerminalService,
-    reconcileLiveKnownToolStateFromHistory: async () => {
+    reconcileLiveKnownToolStateFromHistory: async (signal) => {
       const providerSessionId = state.providerSessionId;
       if (!providerSessionId) return;
-      const messages = await client.sessionMessages({ sessionId: providerSessionId });
+      const messages = await client.sessionMessages({ sessionId: providerSessionId, signal });
+      if (signal.aborted) return;
       for (const message of messages) {
         const record = asRecord(message);
         const parts = Array.isArray(record?.parts) ? record.parts : [];
@@ -3140,17 +3145,18 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot();
       if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return;
       const pollReadSequence = ++nextStatusObservationSequence;
+      const signal = readTurnCompletionSignal();
       let status: unknown;
       try {
-        status = await client.sessionStatus({ sessionId: state.providerSessionId });
+        status = await client.sessionStatus({ sessionId: state.providerSessionId, signal });
       } catch (error) {
-        if (!ownsActiveHostTurn(hostTurnId)) return;
+        if (signal.aborted || !ownsActiveHostTurn(hostTurnId)) return;
         await managedServerTurnInterruptionSupervisor.observeManagedServiceSnapshot({ statusRequestFailed: true });
         if (!ownsActiveHostTurn(hostTurnId)) return;
         params.ctx.logger.debug('[OpenCodeServer] status poll failed during turn completion', { error });
         return;
       }
-      if (!ownsActiveHostTurn(hostTurnId)) return;
+      if (signal.aborted || !ownsActiveHostTurn(hostTurnId)) return;
       await handleStatus(status, { pollReadSequence });
     },
     subscribeRuntimeEvents(handler) {

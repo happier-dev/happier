@@ -185,7 +185,7 @@ export type OpenCodeServerClient = Readonly<{
     model: OpenCodeServerPromptModel;
     auto: boolean;
   }>): Promise<void>;
-  sessionStatus(input: Readonly<{ directory?: string | null; sessionId: string }>): Promise<unknown>;
+  sessionStatus(input: Readonly<{ directory?: string | null; sessionId: string; signal?: AbortSignal }>): Promise<unknown>;
   sessionChildInventory(input: Readonly<{ parentSessionId: string; childSessionId?: string }>): Promise<
     readonly Readonly<{ info: unknown; status: OpenCodeNativeChildStatus | null }>[] | null
   >;
@@ -791,6 +791,21 @@ export function createOpenCodeServerClient(input: Readonly<{
   const httpTimeoutMs = input.httpTimeoutMs ?? 60_000;
   const isV2 = input.dialect === 'v2';
   const v2SessionPath = (sessionId: string) => `/api/session/${encodeURIComponent(sessionId)}`;
+  const readTimedJson = (
+    path: string,
+    query: Readonly<Record<string, string | undefined>> | undefined,
+    signal?: AbortSignal,
+  ) => {
+    // Keep the existing HTTP budget through JSON consumption for each read.
+    const deadline = AbortSignal.timeout(httpTimeoutMs);
+    return requestJson({
+      fetch: params.fetch,
+      method: 'GET',
+      path,
+      query,
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+  };
   const readV2Session = async (sessionId: string, signal?: AbortSignal) => {
     const response = await requestJson({ fetch: params.fetch, method: 'GET', path: v2SessionPath(sessionId), signal });
     return asRecord(readOpenCodeV2Data(response));
@@ -1300,19 +1315,10 @@ export function createOpenCodeServerClient(input: Readonly<{
       if (isV2) {
         // V2 has no per-session status route. `session.active` lists the
         // foreground drains this process owns; absence is the idle answer.
-        const response = await requestJson({
-          fetch: params.fetch,
-          method: 'GET',
-          path: '/api/session/active',
-        });
+        const response = await readTimedJson('/api/session/active', undefined, input.signal);
         return readOpenCodeV2SessionStatus(response, input.sessionId);
       }
-      const response = await requestJson({
-        fetch: params.fetch,
-        method: 'GET',
-        path: '/session/status',
-        query: directoryQuery(input.directory),
-      });
+      const response = await readTimedJson('/session/status', directoryQuery(input.directory), input.signal);
       return asRecord(response)?.[input.sessionId] ?? {};
     },
     async sessionChildInventory(input) {
@@ -1354,17 +1360,6 @@ export function createOpenCodeServerClient(input: Readonly<{
       }));
     },
     async sessionMessages(input) {
-      const readPage = (path: string, query: Readonly<Record<string, string | undefined>>) => {
-        // Keep the existing HTTP budget through JSON consumption on each page.
-        const deadline = AbortSignal.timeout(httpTimeoutMs);
-        return requestJson({
-          fetch: params.fetch,
-          method: 'GET',
-          path,
-          query,
-          signal: input.signal ? AbortSignal.any([input.signal, deadline]) : deadline,
-        });
-      };
       if (isV2) {
         // The V2 timeline is paged and ordered. `order` seeds the first page and
         // the opaque cursor carries that order forward, so it must not be sent
@@ -1374,7 +1369,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         const seenCursors = new Set<string>();
         let cursor: string | null = null;
         for (;;) {
-          const page = await readPage(path, cursor === null ? { order: 'asc' } : { cursor });
+          const page = await readTimedJson(path, cursor === null ? { order: 'asc' } : { cursor }, input.signal);
           const { messages, nextCursor } = readOpenCodeV2MessagePage(page);
           collected.push(...messages);
           if (nextCursor === null || messages.length === 0) break;
@@ -1384,8 +1379,8 @@ export function createOpenCodeServerClient(input: Readonly<{
         }
         return normalizeOpenCodeV2Messages(collected, input.sessionId);
       }
-      const response = await readPage(
-        `/session/${encodeURIComponent(input.sessionId)}/message`, directoryQuery(input.directory),
+      const response = await readTimedJson(
+        `/session/${encodeURIComponent(input.sessionId)}/message`, directoryQuery(input.directory), input.signal,
       );
       if (!Array.isArray(response)) throw new Error('OpenCode session message page is invalid');
       return response;
