@@ -4,10 +4,11 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
-// RN Web's TextInput stops keydown at the field; only the real component shows whether a
-// shortcut still reaches the window-level dispatcher.
+// RN Web's TextInput stops keydown at the field, and its Pressable stops Enter at the button; only the
+// real components show whether a shortcut still reaches the window-level dispatcher.
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 
+const { Pressable, Text } = await import('react-native');
 const { TextInput } = await import('@/components/ui/text/Text');
 const { KeyboardShortcutProvider, useKeyboardShortcutHandlers } = await import('./KeyboardShortcutProvider');
 
@@ -48,4 +49,18 @@ it('leaves a key the field handled itself, and ordinary typing, to the field', a
     const typed = await pressInField(<Editor onSave={save} />, { key: 's', code: 'KeyS' });
     expect(save).not.toHaveBeenCalled();
     expect(typed.defaultPrevented).toBe(false);
+});
+
+function RunPanel(props: Readonly<{ onRun: () => void }>) {
+    useKeyboardShortcutHandlers(React.useMemo(() => ({ 'workflow.run': props.onRun }), [props.onRun]));
+    return <Pressable testID="name" role="button" onPress={() => undefined}><Text>Machine</Text></Pressable>;
+}
+
+it('runs a Mod+Enter command while a button has focus, and leaves plain Enter to the button', async () => {
+    const run = vi.fn();
+    const event = await pressInField(<RunPanel onRun={run} />, { key: 'Enter', code: 'Enter', ctrlKey: true });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    await pressInField(<RunPanel onRun={run} />, { key: 'Enter', code: 'Enter' });
+    expect(run).toHaveBeenCalledTimes(1);
 });

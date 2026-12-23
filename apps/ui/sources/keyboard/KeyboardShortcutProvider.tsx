@@ -719,6 +719,10 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                 event.preventDefault(); event.stopImmediatePropagation(); return;
             }
             dispatchEvent(event, true);
+            // RN Web's Pressable stops every Enter at the button in focus, so a Mod+Enter command never reached
+            // the bubble listener from there. Plain Enter stays the button's own press.
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)
+                && (event.target as HTMLElement | null)?.closest?.('button, a[href], [role="button"]')) dispatchEvent(event, false);
         };
         const handleKeyUp = (event: KeyboardEvent) => {
             if ([...gestures.current].reverse().some(gesture => gesture.keyUp(event))) {
