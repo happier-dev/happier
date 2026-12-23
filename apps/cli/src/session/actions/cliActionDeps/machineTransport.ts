@@ -1,3 +1,4 @@
+import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -629,7 +630,8 @@ export function createCliMachineActionTransport(
         input: { sessionId: input.authorization.sessionId, stopIntent: 'lifecycle_control' },
         context: { ...originalContext, actionRequestId: requestId }, foreignTargetOnly: true,
         ...(input.signal ? { signal: input.signal } : {}) });
-      if (execution) return execution.ok ? execution.result : execution;
+      // That Machine runs their Sessions without this sign-in. Its process record admits the ordinary Stop below.
+      if (execution && !isActionRefusedWithoutRequesterSignInV1(execution)) return execution.ok ? execution.result : execution;
     }
     const transportRequester = readRequesterAccountActionTransportContext(input.context?.externalActionExecutionAuthorization);
     // Reviewed children the owner names spend the original requester's Account

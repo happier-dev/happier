@@ -54,6 +54,11 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import type { RpcHandler } from '@/api/rpc/types';
+import { MACHINE_SESSION_STOP_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
+import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const boundary = vi.hoisted(() => ({
   socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
@@ -132,6 +137,8 @@ describe('requestSessionStop machine transport', () => {
   let sessionMetadata: Record<string, unknown>;
   let metadataVersion: number;
   let afterPhysicalStop: (() => void) | undefined;
+  /** Another person's Machine, answering with its own content key and its real Stop admission. */
+  let receiveOnMachine: ((method: string, params: unknown) => Promise<unknown>) | undefined;
 
   function createDeleteExecutor() {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null });
@@ -194,6 +201,7 @@ describe('requestSessionStop machine transport', () => {
     issuedRequestIds = [];
     metadataVersion = 0;
     afterPhysicalStop = undefined;
+    receiveOnMachine = undefined;
     sessionMetadata = {
       encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), share: null,
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
@@ -255,6 +263,10 @@ describe('requestSessionStop machine transport', () => {
         issuedRequestIds.push(payload.requestId);
       }
       issuedMethods.push(request.method);
+      if (receiveOnMachine) {
+        callback?.(await receiveOnMachine(request.method, request.params));
+        return;
+      }
       if (boundary.stopAcknowledgement !== undefined) {
         callback?.(boundary.stopAcknowledgement);
         return;
@@ -299,7 +311,7 @@ describe('requestSessionStop machine transport', () => {
       if (boundary.mode === 'unavailable') callback?.({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
     };
     boundary.socket = {
-      io: { timeout: () => {}, on: () => {}, off: () => {} },
+      io: { opts: {}, timeout: () => {}, on: () => {}, off: () => {} },
       on: events.on.bind(events), off: events.off.bind(events),
       connect: () => boundary.mode === 'connect_error'
         ? events.emit('connect_error', new Error('Connection refused'))
@@ -394,6 +406,159 @@ describe('requestSessionStop machine transport', () => {
     expect(issuedMethods).toEqual(['owning-machine:stop-session']);
     expect(readPersistedStop()).toMatchObject({ v: 1, cause: 'explicit_stop', requestId: issuedRequestIds[0] });
     await expectStoppedSessionDelivery(pairedCredentials, sessionId, machineId, '/repo');
+  });
+
+  describe.each(['plain', 'e2ee'] as const)('a person signed in on this computer (%s Account)', mode => {
+    const home = 'https://stop.test';
+    const serverIdentityId = 'srv_stop_home';
+    const machineId = 'owning-machine';
+    const installationId = 'owner-installation';
+
+    /** Two people: `guest` runs this CLI, `custodian` owns the Machine, `startedBy` is in its process record. */
+    async function openHome(options: Readonly<{ custodian: 'guest' | 'owner'; startedBy?: 'guest' | 'another-guest'; online?: boolean;
+      signIn?: 'account' | 'terminal' }>) {
+      active = true;
+      const signIn = options.signIn ?? 'account';
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 4, provenance: { v: 1, kind: signIn,
+        authority: signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
+      const guest = { token, encryption: mode === 'e2ee' ? credentials.encryption : null, credentialProvenance: 'stored_session' as const };
+      const contentKeyFingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+        createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption }).contentPublicKeyFingerprint);
+      const fields = buildSessionMetadataEnvelopeFields({
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials: guest,
+        accountEncryptionMode: mode, storedContentMode: mode,
+        ...(mode === 'e2ee' ? { encryptionVariant: 'legacy' as const, encryptionKey: secret } : {}),
+        metadata: { machineId, path: '/repo', lifecycleState: 'running' }, agentState: null,
+      });
+      sessionMetadata = { ...sessionMetadata, encryptionMode: mode, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata };
+      const machineKey = mode === 'e2ee'
+        ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials, mode: 'e2ee' }) : null;
+      const sharedKey = machineKey?.mode === 'e2ee' ? machineKey : null;
+      const approvals: Record<string, unknown>[] = [];
+      const get = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (...args) => {
+        const path = new URL(String(args[0]), home).pathname;
+        if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(args[0]), []) };
+        if (path.startsWith('/v1/artifacts/')) {
+          const row = approvals.find(created => created.id === path.split('/').at(-1));
+          return row ? { status: 200, data: { ...row, ownerAccountId: 'guest', access: 'owner', encryptionMode: mode,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } } : { status: 404, data: { error: 'Artifact not found' } };
+        }
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint } };
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+        if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
+          id: machineId, active: options.online !== false, kind: 'persistent', storageMode: mode, revokedAt: null, replacedByMachineId: null,
+          managedMachineRef: null, installationId, installationPublicKey: encodeBase64(new Uint8Array(32).fill(9)), accessClass: 'full',
+          dataEncryptionKey: options.custodian === 'owner' ? sharedKey?.dataEncryptionKey ?? null : null,
+          access: { custodian: { accountId: options.custodian, displayName: 'Custodian' }, resourceMode: mode, accessState: 'ready',
+            // The Home's answer for a Machine that runs this person's Sessions without their sign-in.
+            ...(options.custodian === 'owner' ? { role: 'use', sessionStart: 'scoped' } : { role: 'manage' }) },
+        } } };
+        return await get(...args);
+      });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId } } }));
+      vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { v: 1, rows: [] } });
+      const signedActions: string[] = [];
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const path = new URL(String(url), home).pathname;
+        if (path === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
+        if (path === '/v1/artifacts') {
+          approvals.push({ ...Object(body) });
+          return { status: 200, data: { id: Reflect.get(Object(body), 'id'), headerVersion: 1, bodyVersion: 1 } };
+        }
+        signedActions.push(path);
+        return { status: 409, data: { ok: false, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable' } };
+      });
+
+      const handlers = new Map<string, RpcHandler>();
+      const stoppedSessions: string[] = [];
+      const received: unknown[] = [];
+      registerSessionLifecycleRpcHandlers({ rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+        scopes: MACHINE_SESSION_STOP_RPC_SCOPES,
+        // Ending the Session's process is the OS boundary; the Machine's admission and Stop owner stay real.
+        actionExecutor: createMachineSessionStopLifecycleActionExecutor({ stopSession: async id => {
+          stoppedSessions.push(id);
+          active = false;
+          return { status: 'stopped' };
+        } }),
+        requesterSessionRuntime: { serverId: serverIdentityId, resolve: async () => null, release: async () => {},
+          readSessionRequester: () => options.startedBy
+            ? { accountId: options.startedBy, serverId: serverIdentityId, machineId, installationId } : undefined },
+      });
+      const machineCodec = sharedKey ? createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: sharedKey.dataKey, encryptionVariant: 'dataKey' }) : null;
+      const machineContent: SocketRpcContent = machineCodec ? { mode: 'e2ee', cipher: {
+        encryptRaw: async value => machineCodec.encodeRpc(value), decryptRaw: async value => machineCodec.decodeRpc(value) } } : { mode: 'plain' };
+      receiveOnMachine = async (method, params) => {
+        const decoded = await socketRpcCodec.decodeRequestParams(machineContent, params, method);
+        received.push(decoded.params);
+        const result = await handlers.get(RPC_METHODS.STOP_SESSION)!(decoded.params, { signal: new AbortController().signal,
+          callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
+          machineAdmission: { actorAccountId: 'guest', custodianAccountId: options.custodian, machineId, installationId,
+            role: 'use', encryptionMode: mode } });
+        return { ok: true, result: await socketRpcCodec.encodeResponse(machineContent, result, decoded.callId) };
+      };
+      const stop = async (authority?: 'present_user' | 'account_automation',
+        actionsSettings = normalizeActionsSettingsV1({ v: 1 })) => await createCliActionExecutorFromCredentials({ credentials: guest,
+        serverId: serverIdentityId, serverIdentityId, serverApiUrl: home,
+        actionsSettingsProvider: { getActionsSettings: () => actionsSettings,
+          getAccountSettings: () => accountSettingsParse({ actionsSettingsV1: actionsSettings }) },
+      }).execute('session.stop', { sessionId }, { surface: 'cli', ...(authority ? { authority } : {}), serverId: serverIdentityId, serverIdentityId });
+      return { stop, signedActions, approvals, received, stoppedSessions };
+    }
+
+    it.each([
+      { signIn: 'account' }, { signIn: 'account', authority: 'present_user' },
+      { signIn: 'terminal' }, { signIn: 'terminal', authority: 'account_automation' },
+    ] as const)('stops the Session they started on someone else’s Machine and keeps their sign-in at home ($signIn, $authority)', async row => {
+      const shared = await openHome({ custodian: 'owner', startedBy: 'guest', signIn: row.signIn });
+      const result = await shared.stop('authority' in row ? row.authority : undefined);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
+      expect(shared.stoppedSessions).toEqual([sessionId]);
+      expect(shared.received).toEqual([{ sessionId }]);
+      expect(shared.signedActions).toEqual([]);
+    });
+
+    it.each([['another guest', 'another-guest'], ['nobody the Machine knows', undefined]] as const)(
+      'is refused by the Machine for a Session started by %s', async (_label, startedBy) => {
+        const shared = await openHome({ custodian: 'owner', startedBy });
+        const result = await shared.stop();
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+          failureCause: { phase: 'session.lifecycle.requester_runtime' } });
+        expect(shared.stoppedSessions).toEqual([]);
+        const failure = normalizeActionExecuteResult(result);
+        if (failure.ok) throw new Error('Expected the Machine to refuse');
+        expect(projectCliActionFailure(failure).message ?? '').not.toMatch(/has stopped|start a new Session/i);
+      });
+
+    // Approval is decided before the route, so one Account mode covers it.
+    it.runIf(mode === 'plain')('asks first when an Agent’s Stop needs approval', async () => {
+      const shared = await openHome({ custodian: 'owner', startedBy: 'guest', signIn: 'terminal' });
+      const result = await shared.stop('account_automation', normalizeActionsSettingsV1({ v: 1,
+        actions: { 'session.stop': { approvalRequiredSurfaces: ['cli'] } } }));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(shared.approvals).toHaveLength(1);
+      expect(shared.received).toEqual([]);
+      expect(shared.stoppedSessions).toEqual([]);
+    });
+
+    it('says the Stop is unconfirmed when the other person’s Machine is offline', async () => {
+      const shared = await openHome({ custodian: 'owner', startedBy: 'guest', online: false });
+      receiveOnMachine = async () => ({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+      const result = await shared.stop();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { stopped: false,
+        stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'target_daemon_unavailable' } } });
+      expect(shared.stoppedSessions).toEqual([]);
+    });
+
+    it.each([true, false])('still sends a Stop for their own Machine as their signed Action (online=%s)', async online => {
+      const own = await openHome({ custodian: 'guest', online });
+      const result = await own.stop();
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'project_transport_unavailable' });
+      expect(own.signedActions).toEqual(['/v1/actions/session.stop']);
+      expect(own.received).toEqual([]);
+    });
   });
 
   it.each(['confirmed', 'unconfirmed', 'inactive-offline'] as const)(
