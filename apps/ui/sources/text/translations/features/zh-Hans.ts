@@ -6513,6 +6513,7 @@ const externalSessionOperationTranslations = { zhHans: {
     operationMaterializeAvailable: '导入此关联会话，以便离线使用其记录或进行共享。',
     operationTitleContinueInNewSession: '在新会话中继续',
     operationContinueInNewSessionAvailable: '如需继续，请在以此对话为起点的新会话中继续。',
+    operationContinueInNewSessionToSend: "在新会话中继续以发送消息",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} 上的 ${machine}：${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

@@ -5012,6 +5012,7 @@ export function useSessionComposerController({
         targetMachinePlatform,
     });
     const externalControlFooter = useSessionViewExternalControlFooter({
+        readContinuationDraftText: composerTextStore.getPrompt,
         sessionId,
         session,
         hasWriteAccess,
@@ -5031,6 +5032,10 @@ export function useSessionComposerController({
         executionRunsEnabled,
         router,
     });
+
+    const externalSendUnavailableReason = externalControlFooter?.continueInNewSession
+        ? t('externalSessions.operationContinueInNewSessionToSend')
+        : undefined;
 
     const localLaunchStarting = React.useMemo(
         () => pendingMessages.some((message) => isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
@@ -7179,7 +7184,7 @@ export function useSessionComposerController({
                         ? guardComposerState.placeholder
                     : externalSessionOperationShell.composerPlaceholderKey
                         ? t(externalSessionOperationShell.composerPlaceholderKey)
-                        : walkthroughRecipient
+                        : externalSendUnavailableReason ?? (walkthroughRecipient
                             ? t('agentStart.pane.replyTo', { agent: t('walkthrough.eyebrow') })
                         // A question waits in the tray above: typing here answers it too (lab R6 A1).
                         : pendingQuestionRequests.length > 0
@@ -7187,7 +7192,9 @@ export function useSessionComposerController({
                             // An open Session invites a reply to its agent (calm-shell C2); without a known agent it keeps the open question.
                             : embedded?.composerPlaceholder ?? (agentInputAgentType
                                 ? t('agentStart.pane.replyTo', { agent: currentAgentLabel })
-                                : t('session.inputPlaceholder'))}
+                                : t('session.inputPlaceholder')))}
+                submitAccessibilityLabel={externalSendUnavailableReason}
+                submitTooltipLabel={externalSendUnavailableReason}
                 onChangeText={setVisibleComposerDraftValue}
                 onComposerFocusChange={onComposerFocusChange}
                 onComposerFocusRequestChange={onComposerFocusRequestChange}
@@ -9073,6 +9080,7 @@ export function useSessionComposerController({
                     || isResuming
                     || isReadOnly
                     || isUploadingAttachments
+                    || externalSendUnavailableReason !== undefined
                     || externalSessionOperationShell.blocksNewOperation
                     || composerInputEffects.composerInputLock !== null
                 }

@@ -36,6 +36,7 @@ type ReplayForkLauncherParams = Parameters<
 export function useSessionViewExternalControlFooter(
   params: Readonly<{
     sessionId: string;
+    readContinuationDraftText: () => string;
     session: Session;
     hasWriteAccess: boolean;
     externalSessionRuntime: ReturnType<typeof useExternalSessionRuntime>;
@@ -128,6 +129,8 @@ export function useSessionViewExternalControlFooter(
     machineId: params.machineId ?? null,
     enabled: externalSessionRuntime.externalSessionLink !== null,
     executionRunsEnabled: params.executionRunsEnabled,
+    readDraftText: params.readContinuationDraftText,
+    draftAccountLifetime: params.sessionAccountLifetime,
     router: params.router,
   });
   const sessionReplayEnabled = useSetting('sessionReplayEnabled') === true;

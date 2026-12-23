@@ -8,6 +8,7 @@ import {
     presentExternalSessionOperationProgress,
     resolveExternalSessionOperationStatusSummaryKey,
 } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
+import type { ExternalSessionRuntimeStatus } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -18,6 +19,13 @@ export type UseExternalSessionContinueInNewSessionResult = Readonly<{
     inFlight: boolean;
     requestContinue: () => Promise<void>;
 }>;
+
+/** The linked transcript needs a new Session when neither takeover route is available. */
+export function externalSessionNeedsNewSession(
+    status: Partial<Pick<ExternalSessionRuntimeStatus, 'runnerActive' | 'canTakeOverDirect' | 'canTakeOverPersist'>>,
+): boolean {
+    return status.runnerActive !== true && status.canTakeOverDirect !== true && status.canTakeOverPersist !== true;
+}
 
 type ContinuePhase =
     | Readonly<{ kind: 'idle' }>

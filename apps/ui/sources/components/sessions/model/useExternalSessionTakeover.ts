@@ -8,6 +8,7 @@ import {
     type ExternalSessionTakeoverSourceIdentity,
 } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { Modal } from '@/modal';
+import { externalSessionNeedsNewSession } from '@/components/sessions/model/useExternalSessionContinueInNewSession';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { startConfirmedUiExternalSessionTakeover } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { randomUUID } from '@/platform/randomUUID';
@@ -304,6 +305,10 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         }
 
         if (!isRequestCurrent()) {
+            return false;
+        }
+        if (externalSessionNeedsNewSession(latestStatus)) {
+            Modal.alert(t('common.error'), t('chatFooter.externalSessionLinkedContinuationUnavailable'));
             return false;
         }
         const resolution = await showExternalSessionTakeoverDialog({

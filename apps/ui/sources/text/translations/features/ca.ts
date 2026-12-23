@@ -6617,6 +6617,7 @@ const externalSessionOperationTranslations = { ca: {
     operationMaterializeAvailable: 'Importa aquesta sessió enllaçada per utilitzar-ne la transcripció sense connexió o compartir-la.',
     operationTitleContinueInNewSession: 'Continua en una sessió nova',
     operationContinueInNewSessionAvailable: 'Per continuar, obre una sessió nova que comenci a partir d’aquesta conversa.',
+    operationContinueInNewSessionToSend: "Continua en una sessió nova per enviar",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} a ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

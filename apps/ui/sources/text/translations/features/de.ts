@@ -6628,6 +6628,7 @@ const externalSessionOperationTranslations = { de: {
     operationMaterializeAvailable: 'Importier diese verknüpfte Session, um ihr Transkript offline zu nutzen oder zu teilen.',
     operationTitleContinueInNewSession: 'In neuer Session fortsetzen',
     operationContinueInNewSessionAvailable: 'Um weiterzumachen, setz sie in einer neuen Session fort, die mit diesem Gespräch beginnt.',
+    operationContinueInNewSessionToSend: "Zum Senden in neuer Session fortsetzen",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} auf ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

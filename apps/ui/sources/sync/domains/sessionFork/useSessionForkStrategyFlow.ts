@@ -10,6 +10,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -33,6 +34,7 @@ export type SessionForkStrategyRequest = Readonly<{
     replayMaxSeedChars?: number;
     replaySummaryRunner?: LlmTaskRunnerConfigV1;
     restoredDraftText?: string | null;
+    restoredDraftAccountLifetime?: ServerAccountScopeLifetime;
     sourceMessageId?: string | null;
 }>;
 
@@ -169,8 +171,14 @@ export function useSessionForkStrategyFlow(params: Readonly<{
     const openChild = React.useCallback(async (
         route: SessionForkOperationRoute,
         childSessionId: string,
-        acknowledgedDraftFallback?: AcknowledgedDraftFallback,
+        restoreAcknowledgedDraft: boolean,
     ): Promise<void> => {
+        const acknowledgedDraftFallback = restoreAcknowledgedDraft && request.restoredDraftText ? {
+            forkPoint: request.forkPoint,
+            text: request.restoredDraftText,
+            sourceMessageId: request.sourceMessageId,
+            accountLifetime: request.restoredDraftAccountLifetime,
+        } : undefined;
         if (!mountedRef.current) return;
         const opening = { type: 'opening', route, childSessionId, stalled: false, acknowledgedDraftFallback } as const;
         applyPhase(opening);
@@ -251,9 +259,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
             }
             const outcome = classifySessionForkRpcOutcome(result.data);
             if (outcome.type === 'created') {
-                await openChild(route, outcome.childSessionId, request.restoredDraftText
-                    ? { forkPoint: request.forkPoint, text: request.restoredDraftText, sourceMessageId: request.sourceMessageId }
-                    : undefined);
+                await openChild(route, outcome.childSessionId, true);
                 return;
             }
             if (outcome.type === 'unknown') {
@@ -304,7 +310,8 @@ export function useSessionForkStrategyFlow(params: Readonly<{
                 knownChildSessionIds: knownChildrenRef.current,
             });
             if (lookup.type === 'found') {
-                await openChild(route, lookup.childSessionId);
+                // Only an exact reconciled request can carry the external Session's typed draft.
+                await openChild(route, lookup.childSessionId, request.restoredDraftAccountLifetime !== undefined);
                 return;
             }
             applyPhase({
@@ -323,7 +330,7 @@ export function useSessionForkStrategyFlow(params: Readonly<{
         if (phase.type !== 'opening') return;
         inFlightRef.current = true;
         try {
-            await openChild(phase.route, phase.childSessionId, phase.acknowledgedDraftFallback);
+            await openChild(phase.route, phase.childSessionId, phase.acknowledgedDraftFallback !== undefined);
         } finally {
             inFlightRef.current = false;
         }

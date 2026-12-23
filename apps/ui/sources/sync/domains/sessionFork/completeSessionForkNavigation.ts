@@ -3,6 +3,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionMetadataLayoutVersion } from '@/sync/domains/session/parsePlainSessionPayload';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getSessionDraftSnapshot, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
@@ -23,6 +24,7 @@ export type CompleteSessionForkNavigationParams = Readonly<{
         forkPoint: SessionForkPoint;
         text: string;
         sourceMessageId?: string | null;
+        accountLifetime?: ServerAccountScopeLifetime;
     }>;
 }>;
 
@@ -42,11 +44,13 @@ function isExpectedForkChild(session: Session, parentSessionId: string): boolean
 }
 
 function writeRestoredDraft(input: Readonly<{ childSessionId: string; parentSessionId: string; text: string;
-    sourceMessageId?: string | null; serverId?: string | null }>): void {
+    sourceMessageId?: string | null; serverId?: string | null; accountLifetime?: ServerAccountScopeLifetime }>): void {
     try {
-        const activeScope = getActiveServerAccountScope();
+        if (input.accountLifetime && !input.accountLifetime.isCurrent()) return;
+        const activeScope = input.accountLifetime?.scope ?? getActiveServerAccountScope();
         if (!activeScope) return;
-        const scope = { serverId: normalizeServerId(input.serverId) ?? activeScope.serverId, accountId: activeScope.accountId };
+        const scope = input.accountLifetime?.scope
+            ?? { serverId: normalizeServerId(input.serverId) ?? activeScope.serverId, accountId: activeScope.accountId };
         if (getSessionDraftSnapshot(scope, { kind: 'session', sessionId: input.childSessionId })) return;
         const source = input.sourceMessageId
             ? storage.getState().sessionMessages[input.parentSessionId]?.messagesById[input.sourceMessageId] : null;
@@ -85,7 +89,14 @@ export async function completeSessionForkNavigation(
     // A wrong or still-unhydrated child must never receive the parent's draft.
     // Keep this immediately before navigation, after the canonical route owner
     // proved the expected child and without a fork-specific polling loop.
-    if (draft?.text.trim()) writeRestoredDraft({ ...params, text: draft.text, sourceMessageId: draft.sourceMessageId });
+    if (draft?.text.trim()) {
+        writeRestoredDraft({
+            ...params,
+            text: draft.text,
+            sourceMessageId: draft.sourceMessageId,
+            accountLifetime: draft === fallback ? fallback?.accountLifetime : undefined,
+        });
+    }
     await params.navigate(
         params.childSessionId,
         serverId ? { serverId } : undefined,

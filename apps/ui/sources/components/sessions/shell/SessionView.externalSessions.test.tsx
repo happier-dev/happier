@@ -991,6 +991,18 @@ describe('SessionView (direct sessions)', () => {
         executionRunRequestedAction: recipientStateState.current.executionRunRequestedAction });
     }
     syncShellStorageStore();
+    publishWireSession();
+    return renderScreen(
+      <InjectedAuthProvider credentials={shellCredentials}>
+        <AppPaneProvider>
+          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} presentation={presentation} />)}
+        </AppPaneProvider>
+      </InjectedAuthProvider>,
+    );
+  }
+
+  /** The Home answers Session reads with the state the App is given, so a fresh read never takes it back. */
+  function publishWireSession() {
     const session = storageState.sessions.s1;
     wireSession = SessionCurrentProjectionRecordV1Schema.parse({
       ...session, metadataLayoutVersion: 0, metadata: JSON.stringify(session.metadata),
@@ -999,13 +1011,6 @@ describe('SessionView (direct sessions)', () => {
       responsibleAccountId: null, responsibleAccount: null, share: null,
       archivedAt: null, agentState: null, dataEncryptionKey: null, pendingCount: 0, pendingVersion: session.pendingVersion ?? 0,
     });
-    return renderScreen(
-      <InjectedAuthProvider credentials={shellCredentials}>
-        <AppPaneProvider>
-          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} presentation={presentation} />)}
-        </AppPaneProvider>
-      </InjectedAuthProvider>,
-    );
   }
 
   async function renderSessionViewAndSettle() {
@@ -1340,6 +1345,7 @@ describe('SessionView (direct sessions)', () => {
     session.currentStorageState = 'snapshot_complete';
     session.publishedThroughServerSeq = 1;
     session.materializedThroughSourceAt = Date.now();
+    session.transcriptShareable = true;
     session.metadata.flavor = agentId;
     session.metadata.externalSessionV1 = { ...session.metadata.externalSessionV1, machineId: linkedMachineId, agentId, source };
     machineProjectionReplies.set(linkedMachineId, externalSessionAgentProjection(agentId, source.kind, writerSafety));
@@ -1687,8 +1693,10 @@ describe('SessionView (direct sessions)', () => {
         acceptedThroughServerSeq: 12,
         publishedThroughServerSeq: 12,
         materializedThroughSourceAt: Date.now() - 60_000,
+        transcriptShareable: true,
       };
       syncShellStorageStore();
+      publishWireSession();
     });
     await settleExternalSessionView();
 
@@ -3477,6 +3485,60 @@ describe('SessionView (direct sessions)', () => {
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
     agentInput = findAgentInput(screen);
     expect(readComposerText(agentInput)).toBe('keep this execution draft');
+  });
+
+  it('disables external Send and continues with only an unsent draft when takeover is unavailable', async () => {
+    const { Modal } = await import('@/modal');
+    const show = vi.mocked(Modal.show);
+    show.mockClear();
+    settingByKeyState.current.sessionReplayEnabled = true;
+    const session = storageState.sessions.s1;
+    session.currentStorageState = 'snapshot_complete';
+    session.publishedThroughServerSeq = 1;
+    session.materializedThroughSourceAt = Date.now();
+    session.transcriptShareable = true;
+    daemonMergedProjectionState.current = {
+      phase: 'ready',
+      inputs: { pluginProjectionById: {}, pluginProjectionV2: externalSessionAgentProjection('codex', 'codexHome', 'native_prevention') },
+    };
+    machineExternalSessionStatusGetSpy.mockResolvedValue({
+      ok: true,
+      machineOnline: true,
+      runnerActive: false,
+      activity: 'idle',
+      canTakeOverDirect: false,
+      canTakeOverPersist: false,
+      canForceStop: false,
+    });
+    const screen = await renderSessionView();
+    // The mounted footer reads the external status itself.
+    await settleExternalSessionView();
+
+    const continueAction = sessionChatFooterPropsSpy.mock.calls.at(-1)?.[0]?.externalControl?.continueInNewSession;
+    expect(continueAction).toMatchObject({ requestEnabled: true });
+    const input = findAgentInput(screen);
+    const reason = 'externalSessions.operationContinueInNewSessionToSend';
+    const draft = 'Keep this draft for my next Session';
+    await act(async () => input.props.onChangeText(draft));
+    const typedInput = findAgentInput(screen);
+    expect.soft(typedInput.props.isSendDisabled).toBe(true);
+    expect.soft(typedInput.props.submitAccessibilityLabel).toBe(reason);
+    expect.soft(typedInput.props.placeholder).toBe(reason);
+    // The alternate composer command uses this same send owner even when the button is disabled.
+    await act(async () => findAgentInput(screen).props.onSend());
+    expect.soft(readComposerText(findAgentInput(screen))).toBe(draft);
+    expect.soft(showExternalSessionTakeoverDialogSpy).not.toHaveBeenCalled();
+    expect.soft(outboundMessageAckSpy).not.toHaveBeenCalled();
+    expect.soft(pendingHttpSpy).not.toHaveBeenCalled();
+
+    await act(async () => { await continueAction.onRequest(); });
+    const forkModal = show.mock.calls.map(([config]) => config).find(config => 'chrome' in config
+      && config.chrome?.testID === 'session-fork-strategy-modal');
+    expect(forkModal && 'props' in forkModal ? forkModal.props : null).toMatchObject({
+      request: { parentSessionId: 's1', restoredDraftText: draft },
+    });
+    expect(outboundMessageAckSpy).not.toHaveBeenCalled();
+    expect(pendingHttpSpy).not.toHaveBeenCalled();
   });
 
   it('keeps the composer text when direct takeover is cancelled from the send prompt', async () => {

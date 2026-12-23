@@ -7,6 +7,7 @@ import { openNewSessionSourceContextNavigation } from '@/components/sessions/new
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import {
     offersAnySessionForkRoute,
@@ -46,6 +47,7 @@ export type OpenSessionForkStrategyFlowParams = Readonly<{
      */
     agentSwitchingEnabled: boolean;
     restoredDraftText?: string | null;
+    restoredDraftAccountLifetime?: ServerAccountScopeLifetime;
     sourceMessageId?: string | null;
     sourcePreview?: string | null;
     navigateToSession: (childSessionId: string, options?: Readonly<{ serverId?: string }>) => void | Promise<void>;
@@ -93,6 +95,7 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
             machineId: params.machineId,
             forkPoint: params.forkPoint,
             restoredDraftText: params.restoredDraftText ?? null,
+            restoredDraftAccountLifetime: params.restoredDraftAccountLifetime,
             sourceMessageId: params.sourceMessageId ?? null,
             ...replayOptions,
         },
@@ -129,7 +132,10 @@ export function openSessionForkStrategyFlow(params: OpenSessionForkStrategyFlowP
                         sourceSessionId: params.sessionId, forkPoint,
                         serverId: account.serverId,
                         accountLifetime: lifetime,
-                        restoredDraftText: params.restoredDraftText ?? null,
+                        restoredDraftText: !params.restoredDraftAccountLifetime
+                            || (params.restoredDraftAccountLifetime.isCurrent()
+                                && areServerAccountScopesEqual(params.restoredDraftAccountLifetime.scope, lifetime.scope))
+                            ? params.restoredDraftText ?? null : null,
                         navigateToNewSession: params.navigateToNewSession,
                     });
                     // The shared authoring opener presents every refusal.

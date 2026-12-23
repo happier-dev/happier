@@ -6573,6 +6573,7 @@ const externalSessionOperationTranslations = { ja: {
     operationMaterializeAvailable: 'このリンク済みセッションをインポートすると、オフラインでトランスクリプトを使用したり共有したりできます。',
     operationTitleContinueInNewSession: '新しいセッションで続ける',
     operationContinueInNewSessionAvailable: '続けるには、この会話から始まる新しいセッションで続行します。',
+    operationContinueInNewSessionToSend: "送信するには新しいセッションで続ける",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} 上の ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

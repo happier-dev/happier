@@ -6640,6 +6640,7 @@ const externalSessionOperationTranslations = { pl: {
     operationMaterializeAvailable: 'Zaimportuj tę połączoną sesję, aby korzystać z transkrypcji offline lub ją udostępnić.',
     operationTitleContinueInNewSession: 'Kontynuuj w nowej sesji',
     operationContinueInNewSessionAvailable: 'Aby kontynuować, przejdź do nowej sesji, która zaczyna się od tej rozmowy.',
+    operationContinueInNewSessionToSend: "Kontynuuj w nowej sesji, aby wysłać",
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} na ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

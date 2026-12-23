@@ -10,10 +10,11 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { SessionForkSupportSource } from '@/sync/domains/sessionFork/forkUiSupport';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { storage } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
- * Opens the existing fork strategy modal on this Session's latest state and lets it submit Replay
- * itself, so the modal stays the one progress, approval, failure and unknown-outcome surface. Every
+ * Opens the existing fork strategy modal on this Session's latest state. The same modal owns
+ * the strategy choice, progress, approval, failure and unknown-outcome state. Every
  * fact it passes is the same one the other fork entry points resolve (header menu, transcript rows).
  * An external Session's footer uses it for its one-step "continue with this history". A Session of
  * its own whose conversation is gone continues through the composer's continuation instead, which
@@ -27,6 +28,8 @@ export function useSessionReplayForkLauncher(params: Readonly<{
     /** Whether this surface can launch it now; otherwise the capability read is skipped. */
     enabled: boolean;
     executionRunsEnabled: boolean;
+    readDraftText: () => string;
+    draftAccountLifetime?: ServerAccountScopeLifetime | null;
     router: Pick<ImperativeRouter, 'push'>;
 }>): () => void {
     const commandBridge = useCurrentUiContextCommandBridge();
@@ -58,7 +61,10 @@ export function useSessionReplayForkLauncher(params: Readonly<{
             currentAgentCapabilities,
             executionRunsEnabled: params.executionRunsEnabled,
             agentSwitchingEnabled,
-            autoSubmitRoute: 'replay',
+            ...(params.draftAccountLifetime?.isCurrent() ? {
+                restoredDraftText: params.readDraftText(),
+                restoredDraftAccountLifetime: params.draftAccountLifetime,
+            } : {}),
             navigateToSession: (childSessionId, options) => {
                 params.router.push(buildScopedSessionRouteHref({
                     sessionId: childSessionId,

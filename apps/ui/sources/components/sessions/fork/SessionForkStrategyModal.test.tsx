@@ -177,6 +177,35 @@ describe('SessionForkStrategyModal', () => {
         expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ forkPoint, strategy: 'first_prompt' }));
     });
 
+    it('opens the actual Replay child with the scoped draft in its composer before navigation', async () => {
+        const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { requireComposerDraftDocument } = await import('@/dev/testkit');
+        const account = await resolveServerCredentialAccountScope(serverId);
+        if (account.kind !== 'bound') throw new Error('Expected the mounted Home Account');
+        const lifetime = captureServerCredentialAccountScopeLifetime(account);
+        await prepareSessionDraftPersistenceStorage();
+        const text = 'Keep this draft for my next Session';
+        let draftAtNavigation: string | undefined;
+        const navigate = vi.fn(() => {
+            const draft = getSessionDraftSnapshot(lifetime.scope, { kind: 'session', sessionId: 'child_1' });
+            if (draft) draftAtNavigation = requireComposerDraftDocument(draft.document).composer.text.value;
+        });
+        forkSessionMock.mockResolvedValue({ ok: true, childSessionId: 'child_1' });
+        const { screen } = await renderModal({
+            request: { ...REQUEST, serverId, forkPoint: { type: 'latest' }, restoredDraftText: text, restoredDraftAccountLifetime: lifetime },
+            availability: { native: false, replay: true, configure: false, nativeUnavailableReason: null },
+            onConfigureNewSession: null,
+            navigate,
+        });
+        await screen.pressByTestIdAsync('session-fork-strategy-replay');
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith('child_1', { serverId }));
+        expect(draftAtNavigation).toBe(text);
+        expect(outgoing).toHaveLength(1);
+        expect(forkSessionMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ strategy: 'replay' }));
+    });
+
     it('offers every available route before any fork effect', async () => {
         const { screen } = await renderModal();
         expect(screen.findByTestId('session-fork-strategy-native')).toBeTruthy();
