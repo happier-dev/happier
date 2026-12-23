@@ -62,6 +62,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 
 export type ExecutionRunRpcHandlerContext = Readonly<{
+  readMachineMetadataSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['readMachineMetadataSnapshot'];
   attachActionOperationOwner?: import('@/daemon/actionOperations/createHostActionOperationRuntime').HostActionOperationRuntime['attachOwner'];
   /** Fixed handler scope: a concrete Session or the daemon-owned detached scope. */
   sessionId: string | null;
@@ -225,6 +226,7 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,
     resolveProtectedVoicePromptPreparation: ctx.resolveProtectedVoicePromptPreparation,
     resolveVoicePromptPreparation: async ({ sessionId, signal, workingDirectory }) => {
       const credentials = await ctx.readPromptCredentials?.();

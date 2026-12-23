@@ -30,6 +30,10 @@ import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
+import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import type {
@@ -216,6 +220,37 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           approvalProfileTeamOrGroupDerived: selection === undefined,
         });
       } finally { await fixture.bridge!.stop(started.runId); await fixture.bridge!.waitForTerminal(started.runId); }
+    } });
+  });
+  it('reads the Machine isolation policy for a detached Run started through the registered handlers', async () => {
+    await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
+      let manager: ExecutionRunHostBridge | undefined;
+      const registration = registerExecutionRunHandlers(
+        new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' }), {
+          sessionId: null, cwd: fixture.directory, machineId: fixture.requesterWorkAttributionV1.machineId,
+          serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+          parentProvider: 'claude', sendAcp: async () => {}, readPromptCredentials: async () => fixture.credentials,
+          resolveExecutionRunProfileCatalog: () => acquireExecutionRunRuntimeSnapshot({ sessionId: null,
+            machineId: fixture.requesterWorkAttributionV1.machineId }),
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
+            isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' },
+            isolationPolicyV1: { configuredSandboxes: {}, workKinds: {
+              sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
+            }, agentNativeSandboxEnabled: true },
+          } }),
+          onManagerCreated: created => { manager = created; },
+        });
+      try {
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+        await expect(manager!.start({ sessionId: null, intent: 'plan', backendTarget: { kind: 'builtInAgent', agentId },
+          instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', modelSelection: null, connectedServices: null, promptCredentials: fixture.credentials,
+        })).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable', details: {
+          issues: [{ code: 'not_available_in_sandbox_type', path: ['configuration', 'nativeSandbox'] }],
+        } });
+        expect(fixture.nativeDetachedOpen).not.toHaveBeenCalled();
+      } finally { registration.dispose(); }
     } });
   });
   it('refuses an unavailable Machine sandbox choice before creating a detached Run', async () => {
