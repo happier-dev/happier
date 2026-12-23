@@ -2046,17 +2046,17 @@ async function runHostedSessionRuntime(
       : null,
     lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
   };
-  const sessionOwnerAccountId = readAccountIdFromToken(runtimeAuthority.sessionCredentials.token);
+  const scheduledWakeAccountId = readAccountIdFromToken(runtimeAuthority.sessionCredentials.token);
   let scheduledWakeOwner: { sessionId: string; wakes: ReturnType<typeof createScheduledSessionWakes> } | undefined;
   const readScheduledWakes = () => {
-    if (!sessionOwnerAccountId) return undefined;
+    if (!scheduledWakeAccountId) return undefined;
     const sessionId = currentLifecycleSession.sessionId;
     if (scheduledWakeOwner?.sessionId !== sessionId) {
       scheduledWakeOwner = { sessionId, wakes: createScheduledSessionWakes({
         homeDir: configuration.happyHomeDir, deviceKeyFile: configuration.deviceLocalSecretKeyFile,
         // Use the startup routing anchor, which is available before the socket reports Home features.
         home: sessionOpenContext.home.serverUrl,
-        accountId: sessionOwnerAccountId, sessionId,
+        accountId: scheduledWakeAccountId, sessionId,
         connection: {
           readEpoch: () => currentLifecycleSession.getEphemeralStreamConnectionEpoch(),
           subscribe: (listener) => currentLifecycleSession.subscribeToSessionConnectionState((state) => {
@@ -3204,7 +3204,7 @@ async function runHostedSessionRuntime(
     const skillSessionId = currentLifecycleSession.sessionId;
     const readAdmittedFacts = readProtectedAdmittedFacts();
     const runnerMcpSession = applyRunnerMcpSessionContext(currentLifecycleSession, {
-      ...(sessionOwnerAccountId ? { sessionWakeControl } : {}),
+      ...(scheduledWakeAccountId ? { sessionWakeControl } : {}),
       ...(agentToolsDelivery !== 'unsupported' ? { publishHappierSessionTasks: makeSessionTaskPublisher(session) } : {}),
       getSessionRoleContext: () => sessionRoleContext,
       readCodingPromptBehavior: () => resolveFreshSessionSystemPrompt?.readCodingPromptBehavior?.() ?? null,
@@ -3659,7 +3659,6 @@ async function runHostedSessionRuntime(
           const { admitNativeRealtimeInput } = await import('@/agent/runtime/session/realtime/admitNativeRealtimeInput');
           return admitNativeRealtimeInput({
             runtime: hookRuntime, admission, conversation, sessionId, signal, starterDepth: currentLifecycleSession.getWorkDepth?.(),
-            owner: sessionOwnerAccountId ? { serverId: configuration.activeServerId, accountId: sessionOwnerAccountId } : null,
           });
         },
         isOccurrenceCurrent: voiceAuthority.isCurrent,

@@ -329,7 +329,7 @@ describe('native accepted-open applied selection', () => {
             expect(created.operations.readActiveTurnAdmissionWitness?.()).toBeNull();
         } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
     });
-    it('names the owner only on turns their speech started while voice is open', async () => {
+    it('refuses App Actions on turns that voice left unnamed, and tells the owner what works', async () => {
         const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
             start: async () => ({ status: 'busy' }) };
         const { created, hookRuntime, emit } = await openSession(undefined, [], undefined, false, conversation);
@@ -347,34 +347,20 @@ describe('native accepted-open applied selection', () => {
                 ...(witness.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const } : {}),
                 actionRequestAttributionV1: witness.actionRequestAttributionV1 });
         };
-        const refusal = () => readRefusal()?.errorCode ?? 'runs';
         try {
             const voice = hookRuntime.admitAgentSessionRealtimeInput?.({ conversation, agentStartCaller: caller, signal: new AbortController().signal,
-                admission: { admissionId: 'voice', occurrenceId: 'occurrence', attemptId: 'attempt' }, actionRequestAttributionV1: asked('owner') });
+                admission: { admissionId: 'voice', occurrenceId: 'occurrence', attemptId: 'attempt' } });
             if (!voice) throw new Error('Voice was not admitted');
-            // A goal a contributor set continues by itself while the owner's voice is open.
-            emit({ kind: 'turn-start', ...base('goal-turn'), agentTurnId: 'agent-goal', startedBy: 'provider' });
-            expect(refusal()).toBe('client_not_available');
-            // The owner is the one speaking, so "only the owner may ask" would be a wrong reason; typing it is what works.
-            expect(readRefusal()?.error).toMatch(/voice.*type/i);
-            // Speech that started another turn says nothing about this one.
-            voice.recordSpeechTurn('agent-speech');
-            expect(refusal()).toBe('client_not_available');
-            emit({ kind: 'turn-complete', ...base('goal-turn') });
-            emit({ kind: 'turn-start', ...base('speech-turn'), agentTurnId: 'agent-speech', startedBy: 'provider' });
-            expect(refusal()).toBe('runs');
-            emit({ kind: 'turn-complete', ...base('speech-turn') });
-            // The report can also arrive just after the turn began.
-            emit({ kind: 'turn-start', ...base('late-report'), agentTurnId: 'agent-late', startedBy: 'provider' });
-            expect(refusal()).toBe('client_not_available');
-            voice.recordSpeechTurn('agent-late');
-            expect(refusal()).toBe('runs');
-            emit({ kind: 'turn-complete', ...base('late-report') });
+            // The owner's speech or a goal a contributor set: the Agent starts both by itself and doesn't say which it was.
+            emit({ kind: 'turn-start', ...base('unnamed-turn'), agentTurnId: 'agent-turn', startedBy: 'provider' });
+            // The owner may be the one speaking, so "only the owner may ask" would be a wrong reason; typing it is what works.
+            expect(readRefusal()).toMatchObject({ errorCode: 'client_not_available', error: expect.stringMatching(/voice.*type/i) });
+            emit({ kind: 'turn-complete', ...base('unnamed-turn') });
             await created.operations.sendTurnPrompt('open the database', { localId: 'contributor-text', turnId: 'contributor-turn',
                 agentStartCaller: caller, userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: asked('contributor') });
             emit({ kind: 'turn-start', ...base('contributor-turn'), agentTurnId: 'agent-text', startedBy: 'host' });
             expect(created.operations.readActiveTurnAdmissionWitness?.()).toMatchObject({ actionRequestAttributionV1: asked('contributor') });
-            expect(refusal()).toBe('client_not_available');
+            expect(readRefusal()).toMatchObject({ errorCode: 'client_not_available', error: expect.not.stringMatching(/voice/i) });
         } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
     });
     it('keeps native realtime reachable through the real host adapter and retires it with the Session', async () => {

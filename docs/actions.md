@@ -7848,14 +7848,13 @@ requester. When someone else in a shared Session sent the message, or the turn n
 requester, the daemon answers `client_not_available` before it reaches an App. Built-in
 current-context Actions use the same rule. A Workflow or schedule that the Account's own
 person started carries that person as the requester.
-Native realtime voice can name the Session owner, the only person who can start it, only on
-a turn that the Agent reports as started by their speech (`onSpeechTurnStarted`). No bundled
-Agent reports one today, so an App Action in a native voice turn is refused, with a reason
-that asks the owner to type the request. Codex 0.177.3 records which turn a spoken request
-started, but its app-server never sends that record, and it keeps one for
-`thread/realtime/list` only when its `realtime_frames_local` feature is on, which is off by
-default. The task text Codex does send marks words as the person's even when nobody spoke
-them, so it is not evidence.
+A turn that starts while native realtime voice is open names nobody: it can be the Session
+owner's speech, or a goal someone else set that the Agent continues by itself. App Actions in
+such a turn are refused, with a reason that asks the owner to type the request. Codex 0.177.3
+records which turn a spoken request started, but its app-server never sends that record, and
+it keeps one for `thread/realtime/list` only when its `realtime_frames_local` feature is on,
+which is off by default. The task text Codex does send marks words as the person's even when
+nobody spoke them, so it is not evidence.
 Wakes from followed work and from `session.wake.schedule` name no requester yet, so an
 App Action in such a turn is refused until the owner sends a message.
 When only the Session's or Workflow's approval profile asks, the App cannot know it. The

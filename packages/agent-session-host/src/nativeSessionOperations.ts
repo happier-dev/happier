@@ -354,9 +354,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let activeTurnAuthority: NativeTurnAuthority | null = null;
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
-        actionRequestAttributionV1?: NativeAgentNewTurnAdmissionWitness['actionRequestAttributionV1'];
-        /** The Agent's ids of the turns speech started; every other turn names nobody. */
-        speechTurnIds: Set<string>;
         agentStartCaller: AgentStartSessionCallerV1;
         signal: AbortSignal;
         dispose(): void;
@@ -408,17 +405,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         rollbackEligible?: boolean;
     }>> = initialRollbackTurns.map((turn) => Object.freeze({ ...turn, requestAttribution: undefined }));
     const pendingRollbackJoinByLocalId = new Map<string, Readonly<{ turnId: string }>>();
-    let nativeRealtimeAgentTurnId: string | undefined;
-    // Voice being open does not say who caused a turn: a goal can start one too. Only the Agent's own
-    // report that speech started this exact turn names the person, and never once other input joined it.
-    const nameSpeechTurnRequester = (): void => {
-        if (!nativeRealtimeInput?.actionRequestAttributionV1 || nativeRealtimeInput.signal.aborted
-            || !activeTurnAuthority || activeTurnAuthority.source
-            || activeTurnAuthority.admitted.nativeRealtimeAdmission !== nativeRealtimeInput.admission
-            || !nativeRealtimeAgentTurnId || !nativeRealtimeInput.speechTurnIds.has(nativeRealtimeAgentTurnId)) return;
-        activeTurnAuthority = { ...activeTurnAuthority, admitted: Object.freeze({ ...activeTurnAuthority.admitted,
-            actionRequestAttributionV1: nativeRealtimeInput.actionRequestAttributionV1 }) };
-    };
     const readActiveTurnAuthority = (): NativeTurnAuthority | null => {
         const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
         const record = activeTurnAuthority;
@@ -842,8 +828,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         agentStartCaller: nativeRealtimeInput.agentStartCaller,
                         signal: nativeRealtimeInput.signal,
                     }) };
-                    nativeRealtimeAgentTurnId = event.agentTurnId;
-                    nameSpeechTurnRequester();
                 }
                 // Only the host's admitted Queue correlation establishes the start
                 // input. Discard any Agent-supplied claim before public publication.
@@ -1614,7 +1598,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             const controller = new AbortController();
             const signal = AbortSignal.any([input.signal, controller.signal, directFacets.context.signal]);
             const admission = Object.freeze({ ...input.admission });
-            const speechTurnIds = new Set<string>();
             const dispose = () => {
                 if (nativeRealtimeInput?.admission === admission) {
                     nativeRealtimeInput = null;
@@ -1623,14 +1606,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 input.signal.removeEventListener('abort', dispose);
                 controller.abort();
             };
-            nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose, speechTurnIds,
-                ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}) });
+            nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose });
             input.signal.addEventListener('abort', dispose, { once: true });
             if (input.signal.aborted) dispose();
-            return Object.freeze({ signal, dispose, recordSpeechTurn(agentTurnId: string) {
-                speechTurnIds.add(agentTurnId);
-                nameSpeechTurnRequester();
-            } });
+            return Object.freeze({ signal, dispose });
         },
         readAgentSessionRealtimeConversation: () => {
             if (activeControlUnavailable() || !('realtimeConversation' in session) || session.realtimeConversation == null) return null;

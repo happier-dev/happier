@@ -149,7 +149,7 @@ it.each(['start-policy', 'registered-agent-tool', 'mcp-http', 'native-realtime']
             });
             try {
               const admitted = await admitNativeRealtimeInput({ runtime: native, conversation, sessionId,
-                starterDepth: 0, owner: null, signal: lifetime.signal,
+                starterDepth: 0, signal: lifetime.signal,
                 admission: { admissionId: `input:${sessionId}`, occurrenceId: `owner:${sessionId}`, attemptId: `voice:${sessionId}` } });
               results.set(sessionId, 'admitted');
               await admitted.dispose();

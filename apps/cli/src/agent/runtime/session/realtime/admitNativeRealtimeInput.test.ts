@@ -10,8 +10,6 @@ import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/eng
 import { AgentRuntimeDaemonServiceRequestV1Schema } from '../process/agentRuntimeDaemonServiceProtocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler } from '@/api/rpc/types';
-import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '../process/agentRuntimeDaemonServiceTurnWitness';
-import { readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
 import { admitNativeRealtimeInput } from './admitNativeRealtimeInput';
 import { registerAgentSessionRealtimeVoiceRpc } from './registerAgentSessionRealtimeVoiceRpc';
 
@@ -26,7 +24,6 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 describe('native Realtime Start input admission', () => {
     it.each(['end', 'runtime_retirement', 'replacement_during_admission'] as const)('withdraws the same real host fact at %s without a Pending input', async ending => {
         const sessionId = 'native-session';
-        const owner = { serverId: 'home', accountId: 'session-owner' };
         const command = 'node /runtime/.runner-snapshots/native-input/dist/index.mjs';
         const runner = { pid: process.pid, processStartTimeMs: 23_346,
             processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:native-input' };
@@ -70,15 +67,12 @@ describe('native Realtime Start input admission', () => {
         if (!address || typeof address === 'string') throw new Error('Expected daemon fixture address');
         const published = await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability: 'A'.repeat(43) });
         let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-        let reportSpeechTurn: ((agentTurnId: string) => void) | undefined;
         const stop = vi.fn(async () => ({ status: 'stopped' as const }));
         const conversation: AgentSessionRealtimeConversation = { inspect: async () => ({ status: 'available', transport: 'webrtc' }),
-            start: async (_input, options) => {
-                if (ending !== 'end') return { status: 'busy' };
-                reportSpeechTurn = options?.onSpeechTurnStarted;
-                return { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
-                    handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } };
-            } };
+            start: async () => ending === 'end'
+                ? { status: 'started', transport: { kind: 'webrtc', answerSdp: 'answer' },
+                    handle: { stop, watch: () => ({ dispose() {} }), dispose() {} } }
+                : { status: 'busy' } };
         const provider: AgentSessionRuntime & { realtimeConversation: AgentSessionRealtimeConversation } = {
             realtimeConversation: conversation, send: async () => { throw new Error('Realtime does not enqueue a prompt'); },
             watch: callback => { listener = callback; return { dispose() {} }; }, dispose() {} };
@@ -104,7 +98,7 @@ describe('native Realtime Start input admission', () => {
             resolveConversation: () => ({ conversation, retirementSignal: null }),
             admitNativeInput: async input => {
                 admission = input.admission;
-                return await admitNativeRealtimeInput({ ...input, runtime: native, starterDepth: 2, owner });
+                return await admitNativeRealtimeInput({ ...input, runtime: native, starterDepth: 2 });
             },
         });
         const context = { signal: lifetime.signal, callerAuthority: 'present_user' as const,
@@ -119,7 +113,7 @@ describe('native Realtime Start input admission', () => {
             } else {
                 const admitting = admitNativeRealtimeInput({ runtime: {
                     admitAgentSessionRealtimeInput: input => currentNative.admitAgentSessionRealtimeInput?.(input) ?? null,
-                }, conversation, sessionId, starterDepth: 2, owner, admission, signal: lifetime.signal });
+                }, conversation, sessionId, starterDepth: 2, admission, signal: lifetime.signal });
                 if (ending === 'replacement_during_admission') {
                     await expect(admitting).rejects.toThrow();
                     expect(replacement.readActiveTurnAdmissionWitness?.()).toBeNull();
@@ -128,20 +122,12 @@ describe('native Realtime Start input admission', () => {
                 }
                 admitted = await admitting;
             }
-            listener?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'provider-native-turn', agentTurnId: 'agent-turn', startedBy: 'provider' });
-            expect(native.readActiveTurnAdmissionWitness?.()).not.toHaveProperty('actionRequestAttributionV1');
-            if (admitted) admitted.recordSpeechTurn('agent-turn');
-            else reportSpeechTurn?.('agent-turn');
+            listener?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'provider-native-turn', startedBy: 'provider' });
             const witness = native.readActiveTurnAdmissionWitness?.();
             expect(witness).toMatchObject({ inputId: admission.admissionId, turnId: 'provider-native-turn',
                 agentStartCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 0 },
                 nativeRealtimeAdmission: admission, userMessageSeq: null, userMessageSeqs: [] });
             expect(native.readTurnStartingInputId?.('provider-native-turn')).toBeNull();
-            // The daemon decides an App Action from this projected turn: the owner's speech is the owner's own request.
-            const { actionRequestAttributionV1, agentStartCaller } = projectAgentRuntimeDaemonServiceTurnWitnessV1(witness!);
-            const spoken = { actionCaller: agentStartCaller, actionRequestAttributionV1 };
-            expect(readClientActionRequesterRefusal({ ...spoken, runtimeAccountId: owner.accountId })).toBeNull();
-            expect(readClientActionRequesterRefusal({ ...spoken, runtimeAccountId: 'machine-custodian' })).toMatchObject({ errorCode: 'client_not_available' });
             if (ending === 'end') {
                 stopping = Promise.resolve(handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_STOP)!({ v: 1,
                     provider: providerRef, applicationAttemptId: admission.attemptId }, context));
