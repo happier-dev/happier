@@ -1585,7 +1585,8 @@ export function createDaemonControlApp({
         context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
           authority: 'account_automation',
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}) },
+          ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
+          ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}) },
       });
       const response = BrowserRuntimeActionControlResponseSchema.safeParse({ result });
       return response.success ? response.data : {

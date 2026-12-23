@@ -7846,7 +7846,10 @@ An agent's call runs only on its own Account's turn. The Session sends it over i
 authenticated daemon channel, which keeps the Session caller and the turn's admitted
 requester. When someone else in a shared Session sent the message, or the turn names no
 requester, the daemon answers `client_not_available` before it reaches an App. Built-in
-current-context Actions use the same rule. A Workflow or schedule that the Account's own
+current-context, Side Chat, app icon and supporter code Actions use the same rule. Every other
+built-in client Action, the Session's browser in the App, a recording of the page shown there and a
+mounted Design render refuse work that names another person, such as their turn or a Workflow it
+started, unless the Session owner approved that Action. Work that names nobody still runs them. A Workflow or schedule that the Account's own
 person started carries that person as the requester.
 A turn that starts while native realtime voice is open names nobody: it can be the Session
 owner's speech, or a goal someone else set that the Agent continues by itself. App Actions in

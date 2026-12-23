@@ -12,6 +12,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/ar
 import { mountedRenderMethodV1, MountedRenderRequestV1Schema, type MountedRenderResponseV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { readMachineResourcesPolicyV1SnapshotFromMetadata } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, runDesignRenderAction } from '@happier-dev/plugins-design';
 import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../../../../../packages/plugins/design/src/artifacts/designPackageV1';
@@ -142,6 +143,33 @@ describe('Design render Actions', () => {
             .rejects.toMatchObject({ code: 'design_content_unavailable' });
         expect(crossAccount.render).not.toHaveBeenCalled();
     });
+});
+
+it.each([
+    { turn: 'the owner’s own', accountId: 'design-owner', mounted: true },
+    { turn: 'a contributor’s', accountId: 'contributor', mounted: false },
+])('mounts a Design render in the owner’s App only on the Session owner’s own turn ($turn turn)', async ({ accountId, mounted }) => {
+    const owner = 'design-owner';
+    const sessionId = 'design-session';
+    const reverse = vi.fn(async (): Promise<MountedRenderResponseV1> => stale);
+    const route = createDaemonDesignRenderRoute({
+        credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`, encryption: null },
+        serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1:9', reverse,
+        sessionImages: createSessionImageMediaWriter({ workingDirectory: tmpdir(), storage: 'daemon',
+            pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
+        readSessionAccountId: () => owner,
+        render: async () => ({ ok: true as const, observations: [{ kind: 'styles' as const, observation }] }),
+    });
+    const invocation = { signal: new AbortController().signal } as Parameters<typeof route>[2];
+    await route(DESIGN_ACTION_IDS.stylesRead, input, invocation, {
+        surface: 'agent', authority: 'account_automation', runtimeAccountId: owner,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+            requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId }, origin: null,
+        }),
+    }).catch(() => undefined);
+    expect(reverse).toHaveBeenCalledTimes(mounted ? 1 : 0);
 });
 
 it('executes a source-admitted Design render against the canonical mount when CLI input uses its local profile', async () => {

@@ -7,7 +7,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ReverseCaptureMachineRpcClient } from '../recording/reverseChannel/desktopReverseCaptureUiCall';
 import { browserCommandDispatchFailure } from '../control/types';
-import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readActionPrincipalAccountId, readContributorClientActionRefusal } from '@/session/actions/actionPrincipalAccount';
 import {
   MountedRenderResponseV1Schema,
   mountedRenderMethodV1,
@@ -73,6 +73,8 @@ export function createBrowserAutomationReverseDispatcher(input: Readonly<{
   getMachineClient: () => ReverseCaptureMachineRpcClient | null | undefined;
 }>): RuntimeActionExecute {
   return async (args) => {
+    const requesterRefusal = readContributorClientActionRefusal(args.context);
+    if (requesterRefusal) return requesterRefusal;
     const record = args.input && typeof args.input === 'object' ? args.input as Record<string, unknown> : {};
     if (typeof record.browserSessionId !== 'string' || typeof record.viewId !== 'string') return unavailable;
     const method = uiBrowserAutomationDispatchMethod({ browserSessionId: record.browserSessionId, viewId: record.viewId });

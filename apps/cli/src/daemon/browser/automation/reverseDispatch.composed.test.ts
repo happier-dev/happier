@@ -15,6 +15,7 @@ import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserAutomationReverseDispatcher } from './reverseDispatch';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 const view = { browserSessionId: 'visible-session', viewId: 'visible-view' };
 const request = { v: 1, ...view, automationRequestId: 'click-1', actionKind: 'click', navigationGeneration: 0,
@@ -23,6 +24,33 @@ const args: RuntimeActionExecuteArgs = { actionId: 'browser.automation.click', i
   context: { surface: 'agent', authority: 'account_automation', defaultSessionId: 'happier-session' } };
 
 describe('daemon browser reverse dispatch protocol boundary', () => {
+  it.each([
+    { turn: 'the owner’s own', accountId: 'alice', delivered: true },
+    { turn: 'a contributor’s', accountId: 'bob', delivered: false },
+    { turn: 'an unnamed', accountId: null, delivered: true },
+  ] as const)('drives the Session’s App browser unless the turn names another person ($turn turn)', async ({ accountId, delivered }) => {
+    let calls = 0;
+    const execute = createBrowserAutomationReverseDispatcher({ getMachineClient: () => ({
+      hasConnectedClientRpcHandler: () => true,
+      callConnectedClientRpc: async () => {
+        calls++;
+        return { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+      },
+    }) });
+    const sessionId = 'happier-session';
+    const result = await execute({ ...args, context: { ...args.context, runtimeAccountId: 'alice',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      ...(accountId ? { actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+        requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId }, origin: null,
+      }) } : {}) } });
+    if (delivered) expect(calls).toBe(1);
+    else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      expect(calls).toBe(0);
+    }
+  });
+
   it('refuses two live clients advertising the same exact view without choosing the first', async () => {
     const { selectRpcTarget } = await import('../../../../../server/sources/app/api/socket/rpc/rpcTargetSelection');
     let effects = 0;

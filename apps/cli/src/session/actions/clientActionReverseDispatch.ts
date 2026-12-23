@@ -23,7 +23,7 @@ import { isWorkflowAuthoringActionId, workflowDraftClientRpcMethod, WorkflowDraf
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from '@happier-dev/protocol/actions/pluginExecutionOriginActionFamily';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
 import { readCliActionBoundSessionId } from './resolveCliActionCallerSession';
-import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from './actionPrincipalAccount';
+import { readActionPrincipalAccountId, readClientActionRequesterRefusal, readContributorClientActionRefusal } from './actionPrincipalAccount';
 import { retainAdmittedClientActionParent } from './admittedClientActionChildren';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
@@ -62,8 +62,9 @@ export function createClientActionReverseDispatcher(
     const sideChatAction = isSideChatActionId(actionId);
     const requesterPlanAppAction = actionId === APP_ICON_LIST_ACTION_ID_V1 || actionId === APP_ICON_SET_ACTION_ID_V1
       || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
-    const requesterRefusal = (currentUiContextAction || sideChatAction || requesterPlanAppAction) && !voiceRun
-      ? readClientActionRequesterRefusal(context) : null;
+    // The owning Voice Run frontdoor is the owner speaking.
+    const requesterRefusal = voiceRun ? null : currentUiContextAction || sideChatAction || requesterPlanAppAction
+      ? readClientActionRequesterRefusal(context) : readContributorClientActionRefusal(context);
     if (requesterRefusal) return requesterRefusal;
     if (exactUiRoute?.rendererId === null) return clientNotAvailable();
     const requestedClientId: unknown = input && typeof input === 'object' ? Reflect.get(input, 'clientId') : undefined;

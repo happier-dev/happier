@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { z as mini } from 'zod/mini';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { RuntimeActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -10,6 +11,7 @@ import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/act
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
 
 import { daemonPost } from '@/daemon/controlHttp';
+import { readContributorClientActionRefusal } from '@/session/actions/actionPrincipalAccount';
 
 export const BROWSER_RUNTIME_ACTION_CONTROL_PATH = '/browser/runtime-actions/execute';
 
@@ -20,6 +22,8 @@ export const BrowserRuntimeActionControlRequestSchema = z.strictObject({
   sessionId: z.string().check(z.trim(), z.minLength(1)),
   /** Authenticated host IPC carries Action-policy admission (approval, waiver or bypass), not caller authority. */
   approvalAdmitted: z.optional(z.literal(true)),
+  /** Names the person who caused the work only when it isn't the acting person. */
+  actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
 }).check(z.superRefine((request, ctx) => {
   const schema = (BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS as Readonly<Record<string, z.ZodMiniType>>)[request.actionId]
     ?? (COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS as Readonly<Record<string, z.ZodMiniType>>)[request.actionId];
@@ -47,6 +51,7 @@ export function createCliBrowserRuntimeActionExecutor(params: Readonly<{ session
     const response: unknown = await daemonPost(BROWSER_RUNTIME_ACTION_CONTROL_PATH, {
       actionId: args.actionId, input: args.input, sessionId,
       ...(args.context.bypassApprovals ? { approvalAdmitted: true } : {}),
+      ...(readContributorClientActionRefusal(args.context) ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}),
     }, {
       timeoutMs: null,
       mutation: runtimeActionSideEffectClass(args.actionId) !== 'read',

@@ -19,7 +19,7 @@ import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncr
 import type { StoredCredentials } from '@/persistence';
 import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
 import { isServerProfileHomeIdentity, resolveAdmittedServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { readActionPrincipalAccountId } from '@/session/actions/actionPrincipalAccount';
+import { readActionPrincipalAccountId, readContributorClientActionRefusal } from '@/session/actions/actionPrincipalAccount';
 import { decodeSessionMediaBase64 } from '@/session/media/base64';
 import type { SessionImageMediaWriter } from '@/session/media/createSessionImageMediaWriter';
 
@@ -101,6 +101,8 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
             async reverse(request, clientId) {
+                // A mount renders in the owner's open App; for a contributor's turn the daemon renders instead.
+                if (readContributorClientActionRefusal(admitted)) return { v: 1, status: 'unavailable', reason: 'mount_unavailable' } as const;
                 const { target } = request;
                 const serverId = await requireRenderHome(target);
                 const routed = serverId === target.ref.serverId ? request

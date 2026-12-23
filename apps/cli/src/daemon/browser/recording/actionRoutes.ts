@@ -1,6 +1,7 @@
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol';
 
+import { readContributorClientActionRefusal } from '@/session/actions/actionPrincipalAccount';
 import type { BrowserRecordingCleanupOptions, BrowserRecordingRoutes } from './routes';
 import type { RecordingStopContext } from '../../recording/service';
 import type { RecordingOperationContext } from '../../recording/sessionMediaHost';
@@ -22,7 +23,8 @@ export type BrowserRecordingActionRouteFailure = Readonly<{
 
 export type BrowserRecordingActionRoutes = Readonly<{
   getRecordingStatus?: BrowserRecordingRoutes['getRecordingStatus'];
-  dispatch(actionId: RuntimeActionIdV1, input: unknown, context?: RecordingOperationContext & RecordingStopContext, options?: BrowserRecordingCleanupOptions): Promise<unknown>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, context?: RecordingOperationContext & RecordingStopContext
+    & Parameters<typeof readContributorClientActionRefusal>[0], options?: BrowserRecordingCleanupOptions): Promise<unknown>;
 }>;
 
 const invalidParameters: BrowserRecordingActionRouteFailure = {
@@ -50,6 +52,11 @@ export function createBrowserRecordingActionRoutes(input: Readonly<{
       const value = parsed.value as never;
       switch (actionId) {
         case 'browser.recording.start':
+          // This capture reads the page in the person's open desktop App.
+          if (Reflect.get(parsed.value as object, 'captureKind') === 'nativeViewCapture') {
+            const refusal = readContributorClientActionRefusal(context);
+            if (refusal) return refusal;
+          }
           return await routes.startRecording(value, context);
         case 'browser.recording.stop':
           return await routes.stopRecording(value, context);

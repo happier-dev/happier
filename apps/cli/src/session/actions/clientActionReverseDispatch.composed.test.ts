@@ -313,6 +313,57 @@ describe('client Action reverse delivery', () => {
     },
   );
 
+  it.each([
+    { turn: 'the owner’s own', accountId: 'alice', delivered: true },
+    { turn: 'a contributor’s', accountId: 'bob', delivered: false },
+    { turn: 'an unnamed', accountId: null, delivered: true },
+  ] as const)('runs a client Action unless the turn names another person ($turn turn)', async ({ accountId, delivered }) => {
+    const sessionId = 'shared-session';
+    const deliveries: string[] = [];
+    const client: ClientActionMachineRpc = {
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (_method, raw, options) => {
+        deliveries.push(UiActionDispatchRequestV1Schema.parse(raw).actionId);
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result: { results: [] } } } };
+      },
+    };
+    const result = await executor(client).execute('inbox.mark_all_read', { targets: [] }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', defaultSessionId: sessionId,
+      runtimeAccountId: 'alice', bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      ...(accountId ? { actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+        requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId }, origin: null,
+      }) } : {}),
+    });
+    expect(result).toMatchObject(delivered ? { ok: true } : { ok: false, errorCode: 'client_not_available' });
+    expect(deliveries).toEqual(delivered ? ['inbox.mark_all_read'] : []);
+  });
+
+  it.each([
+    { turn: 'the owner’s own', accountId: 'alice', read: true },
+    { turn: 'a contributor’s', accountId: 'bob', read: false },
+  ] as const)('reads the owner’s Inbox without an open App only on the Session owner’s own turn ($turn turn)', async ({ accountId, read }) => {
+    const sessionId = 'shared-session';
+    const headlessReads: string[] = [];
+    const actions = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      clientActionExecute: createClientActionReverseDispatcher(() => disconnectedClient),
+      appShellAction: async ({ actionId }) => { headlessReads.push(actionId); return { status: 'unavailable' }; },
+      settingsDeclarationAction: createCliSettingsDeclarationAction({}) });
+    const result = await actions.execute('inbox.get', {}, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', defaultSessionId: sessionId,
+      runtimeAccountId: 'alice', bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({
+        requestRef: 'admitted-turn', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId }, origin: null,
+      }),
+    });
+    expect(headlessReads).toEqual(read ? ['inbox.get'] : []);
+    if (!read) expect(result).toMatchObject({ ok: false, errorCode: 'client_not_available' });
+  });
+
   it('routes Side Chat window Actions to the requester’s App and refuses another requester before delivery', async () => {
     const sessionId = 'shared-session';
     const target = { serverId: 'home', sessionId: 'target' };

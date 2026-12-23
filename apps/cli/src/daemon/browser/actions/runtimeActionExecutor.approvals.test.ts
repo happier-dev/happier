@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, ApprovalRequestSchema, FeaturesResponseSchema, accountSettingsParse, createActionExecutor,
     type ActionExecutorDeps, type ActionExecutorContext, type ApprovalRequest } from '@happier-dev/protocol';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { SessionInputAdmissionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { BrowserCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
@@ -70,6 +71,26 @@ async function createMountedRuntime() {
 }
 
 describe('approved Reload strict Browser replay', () => {
+    it.each([
+        { start: 'the owner’s own Workflow', accountId: 'alice', delivered: true },
+        { start: 'a Workflow a contributor started', accountId: 'bob', delivered: false },
+        { start: 'a contributor’s request the owner approved', accountId: 'bob', approvedBy: 'alice', delivered: true },
+    ])('runs a Workflow’s browser step in the owner’s App only for the owner ($start)', async ({ accountId, approvedBy, delivered }) => {
+        const runtime = await createMountedRuntime();
+        try {
+            const result = await runtime.execute({ actionId: 'browser.reload', input: command, context: {
+                surface: 'agent', authority: 'account_automation', defaultSessionId: SESSION_ID, bypassApprovals: true, runtimeAccountId: 'alice',
+                actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' } } },
+                actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
+                    requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: SESSION_ID }, origin: null }),
+                ...(approvedBy ? { presentUserApproval: { artifactId: 'approval', actionId: 'browser.reload',
+                    requestId: 'request', inputDigest: 'digest', requestSurface: 'agent', decidingAccountId: approvedBy } } : {}),
+            } });
+            expect(result).toMatchObject(delivered ? { status: 'dispatched' } : { ok: false, errorCode: 'client_not_available' });
+            expect(runtime.reverseRequests).toHaveLength(delivered ? 1 : 0);
+        } finally { await runtime.app.close(); }
+    });
+
     it.each([
         ['browser.control.takeControl', { kind: 'takeControl' }],
         ['browser.control.handBack', { kind: 'handBack' }],
