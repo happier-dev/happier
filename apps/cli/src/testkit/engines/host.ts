@@ -38,6 +38,7 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
+import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -245,7 +246,10 @@ export async function openSession(engine: SimulatedEngine, text: string, resume?
 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine) {
-  const { agent, pluginId, backend } = readAgent(engine);
+  const { agent: declared, pluginId, backend } = readAgent(engine);
+  const agent = engine.connectedAccountLaunch && declared.catalogEntry ? { ...declared, catalogEntry: { ...declared.catalogEntry,
+    ...projectAgentConnectedAccountLaunchCatalogEntry({ pluginId, agentId: declared.id, connectedAccountLaunch: engine.connectedAccountLaunch,
+      hostAccess: declared.hostAccess, isCurrent: () => true }) } } : declared;
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
   const engineAdapter = await resolveBackendRuntimeCore({
