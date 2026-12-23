@@ -678,8 +678,7 @@ function toSharedFieldRow(row: ApprovalFieldRow, serverId: string | null, exactR
     const value = row.valueFormat === 'clear' ? literalApprovalValue(row, label)
         : governance && isGovernancePrincipal(row.reference)
         ? t('common.unavailable') : readGovernanceChoice(row, actionId) ?? literalApprovalValue(row);
-    const plainUnavailable = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        && (row.reference?.kind === 'home' || row.reference?.kind === 'agentModel');
+    const plainUnavailable = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && row.reference?.kind === 'home';
     return { kind: 'value', key: row.path, label, value,
         // An exact literal with no name reads in the code face, as the page's value does.
         ...(row.valueFormat === 'code' ? { format: 'code' as const } : {}),

@@ -1090,9 +1090,9 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
         return { text: reference.id, named: false };
     }
     if (reference?.kind === 'agentModel') {
-        // The Agent catalog's own title for its model ("GPT-6 Luna"), as every Session surface reads it.
+        // The Agent catalog's own title for its model ("GPT-6 Luna"), as every Session surface reads it; a hand-typed one reads by its id.
         const title = resolveRunNativeModelLabel(reference.agentTargetKey, sources.nativeModelCatalog)(reference.id);
-        return { text: title ?? '', named: Boolean(title) };
+        return { text: resolveModelDisplayName({ id: reference.id, name: title ?? undefined }, []), named: true };
     }
     if (reference?.kind === 'providerModel') {
         const name = sources.providerModelName;

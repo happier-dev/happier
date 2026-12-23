@@ -449,7 +449,7 @@ it('uses the admitted Home identity to name a Workflow startup routed through it
     }
 });
 
-it('keeps unresolved Session launch Home and Model values plain and their handles in Technical details', async () => {
+it('shows a hand-typed Agent model by its id at Session launch, and keeps an unresolved Home plain with its handle in Technical details', async () => {
     const spec = getActionSpec('session.spawn_new');
     const homeId = 'unlisted-startup-home';
     const modelId = 'unlisted-startup-model';
@@ -462,16 +462,21 @@ it('keeps unresolved Session launch Home and Model values plain and their handle
     });
     const request = { actionId: spec.id, actionArgs, preview: null };
     const presentation = describeApprovalActionFields(request);
-    for (const [fieldPath, technicalValue] of [['executionTarget.serverId', homeId], ['modelSelection', modelId]] as const) {
-        const screen = await renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
-            presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === fieldPath) }} />);
-        expect(screen.getTextContent()).toContain(t('common.unavailable'));
-        expect(screen.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
-        expect(screen.getTextContent()).not.toContain(technicalValue);
-        await expandDisclosureAsync(screen.findAllByTestId('approvals.technical-details'));
-        expect(screen.getTextContent()).toContain(technicalValue);
-        await screen.unmount();
-    }
+    const show = (fieldPath: string) => renderScreen(<ActionApprovalFieldsCard anatomy="page" request={request}
+        presentation={{ ...presentation, rows: presentation.rows.filter(row => row.path === fieldPath) }} />);
+    const home = await show('executionTarget.serverId');
+    expect(home.getTextContent()).toContain(t('common.unavailable'));
+    expect(home.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
+    expect(home.getTextContent()).not.toContain(homeId);
+    await expandDisclosureAsync(home.findAllByTestId('approvals.technical-details'));
+    expect(home.getTextContent()).toContain(homeId);
+    await home.unmount();
+    // No catalog lists a hand-typed model; the person still reads what they allow.
+    const model = await show('modelSelection');
+    expect(model.getTextContent()).toContain(modelId);
+    expect(model.getTextContent()).not.toContain(t('common.unavailable'));
+    expect(model.getTextContent()).not.toContain(t('approvals.referenceNameUnavailable'));
+    await model.unmount();
 });
 
 it('names a Machine this device cannot read as an em dash with its reason, never an id label beside "Unavailable"', async () => {
