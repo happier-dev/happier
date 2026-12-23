@@ -6778,6 +6778,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           || artifactActionId === 'artifact.publish_from_file' && 'kind' in artifactInput
             && !getArtifactKindPolicyV1(artifactInput.kind).browserListed) return internalKindRefusal;
         let admittedDeleteKind: string | null | undefined;
+        let updateOpenedArtifact: ((input: unknown) => Promise<unknown>) | undefined;
         // The local workspace host admits the same row it opens for the write.
         // A signed requester or a client download still crosses the host read boundary here.
         const exportNeedsHostRead = artifactActionId === 'artifact.export'
@@ -6790,7 +6791,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // The existing expected-revision writer still decides stale/current mutations.
           // It needs no recipient key repair, so it stays one exact detail read.
           const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
-            readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
+            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: update => { updateOpenedArtifact = update; } } : {}) });
           const refusal = readActionFailureEnvelope(opened);
           if (refusal) return refusal;
           const admitted = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
@@ -6840,11 +6842,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: true, result: { artifactId, deleted: result.data.deleted } };
           }
         }
-        const result = await deps.artifactAction({ actionId: artifactActionId,
-          input: artifactInput, context: ctx,
-          ...(admittedDeleteKind !== undefined ? { admittedDeleteKind } : {}),
-          ...(artifactActionId === 'artifact.get' && hostInternal && ctx.artifactReadOnly ? { readOnly: true as const } : {}),
-          ...(ctx.signal ? { signal: ctx.signal } : {}) });
+        const result = updateOpenedArtifact
+          ? await updateOpenedArtifact(artifactInput)
+          : await deps.artifactAction({ actionId: artifactActionId, input: artifactInput, context: ctx,
+            ...(admittedDeleteKind !== undefined ? { admittedDeleteKind } : {}),
+            ...(artifactActionId === 'artifact.get' && hostInternal && ctx.artifactReadOnly ? { readOnly: true as const } : {}),
+            ...(ctx.signal ? { signal: ctx.signal } : {}) });
         const refusal = readActionFailureEnvelope(result);
         if (refusal) return refusal;
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);

@@ -15373,6 +15373,155 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
 });
 
 describe('mounted Design browser Account placement', () => {
+    it('reuses the admitted Artifact update basis while saving a Studio Text layer', async () => {
+        const { JSDOM } = await import('jsdom');
+        const { act: domAct } = await import('react');
+        const { plugin, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { DESIGN_STUDIO_ID } = await import('../../../../../../packages/plugins/design/src/ui/designPage');
+        const { createStarterDesignWork } = await import('../../../../../../packages/plugins/design/src/ui/native/designNativeActions');
+        const { readDesignWorkDocument } = await import('../../../../../../packages/plugins/design/src/ui/designArtifactReads');
+        const { ArtifactActionOutputSchemasV1 } = await import('@happier-dev/protocol/artifacts/artifactActionsV1');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createUiArtifactAction } = await import('@/sync/ops/actions/artifactActionDeps');
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const serverId = await homes.addHome({ name: 'Studio Home', serverUrl: 'https://studio-work.test',
+            accountId: 'test-account', currentAccount: true, accountEncryptionMode: 'plain' });
+        const account = await captureLazyActionAccountContext(serverId);
+        const lifetime = account.accountLifetime;
+        const localId = DESIGN_ACTION_IDS.create;
+        const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
+        if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
+        const target = declaration.execution.account;
+        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+        const activation = createClientActionActivation({
+            pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
+            accountPlacement: true, accountLifetime: lifetime, accountManifest: plugin.manifest, accountActivate: activateAccount,
+            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+                artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
+                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+            }),
+        });
+        const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+            'artifact.create': ['plugin'], 'artifact.update': ['plugin'],
+        } });
+        const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({
+            artifactAction: createUiArtifactAction(account),
+            readActionsSettings: () => actionsSettings,
+        })));
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: DESIGN_STUDIO_ID };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
+            actionAccountLifetime: lifetime, clientAction: {},
+            resolveContributedAction: identity => activation.projection.actionsById[buildQualifiedPluginContributionKey(identity)] ?? null,
+            hostAction: { execute, context: { serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user' } },
+        });
+        const dom = new JSDOM('<main></main>', { url: 'https://studio-work.test' });
+        Object.defineProperty(dom.window, 'innerWidth', { value: 1440 });
+        for (const key of ['window', 'document', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'Element', 'Node', 'ShadowRoot', 'MouseEvent', 'CustomEvent', 'DOMParser', 'XMLSerializer', 'HTMLImageElement', 'HTMLButtonElement', 'HTMLDivElement', 'SVGElement', 'MutationObserver', 'getComputedStyle'] as const) {
+            vi.stubGlobal(key, key === 'getComputedStyle' ? dom.window.getComputedStyle.bind(dom.window) : dom.window[key]);
+        }
+        vi.stubGlobal('innerWidth', 1440);
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const view = new AbortController();
+        let carrier: Awaited<ReturnType<typeof physicalHostApiCarrier>> | undefined;
+        let detach: (() => void) | undefined;
+        accountBrowserRelay.enabled = true;
+        nestedActionConfirmation.onShow = approve => approve();
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', accountScope: lifetime.scope,
+                target: { kind: 'app' }, mount: { kind: 'destination', destination: {
+                    pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID,
+                }, container: 'appPage' },
+            });
+            carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            const api = carrier.api;
+            Reflect.set(globalThis, 'window', dom.window);
+            const { mountDesignEditor } = await import('../../../../../../packages/plugins/design/src/ui/mountDesignEditor');
+            const created = ArtifactActionOutputSchemasV1['artifact.create'].parse(await api.executeAction(DESIGN_ACTION_IDS.create, {
+                title: 'Untitled design', work: createStarterDesignWork(),
+            }));
+            const readWork = () => readDesignWorkDocument((id, input, options) => api.executeAction(id, input, options),
+                undefined, created.artifactId, {}, { signal: view.signal });
+            const reopen = async () => {
+                const { artifact, work } = await readWork();
+                return { artifactId: artifact.artifactId, revision: artifact.revision,
+                    title: typeof artifact.header.title === 'string' ? artifact.header.title : '',
+                    canEdit: artifact.access !== 'view', work };
+            };
+            const opened = await reopen();
+            expect(opened).toMatchObject({ canEdit: true, revision: created.revision });
+            expect(opened.work.frames['frame-1']?.layerTree.roots).toEqual([]);
+            const edited = vi.fn((input: PluginUiJsonValueV1, options?: Parameters<typeof api.executeAction>[2]) =>
+                api.executeAction(DESIGN_ACTION_IDS.edit, input, options));
+            const element = document.querySelector<HTMLElement>('main')!;
+            const status: string[] = [];
+            await domAct(async () => { detach = mountDesignEditor({
+                element, signal: view.signal, serverId: lifetime.scope.serverId, chrome: 'studio', opened, reopen,
+                executeAction: (id, input, options) => id === DESIGN_ACTION_IDS.edit ? edited(input, options) : api.executeAction(id, input, options),
+                onStatus: message => status.push(message),
+            }); });
+            const readsSince = homes.requests.length;
+            const textTool = element.querySelector<HTMLButtonElement>('button[aria-label="Text"]');
+            expect(textTool).toBeTruthy();
+            await domAct(async () => textTool!.click());
+            const canvas = element.querySelector('.dce-canvas')!;
+            await domAct(async () => {
+                for (const type of ['pointerdown', 'pointerup'] as const) {
+                    const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true,
+                        clientX: 76, clientY: 134, button: 0, buttons: type === 'pointerdown' ? 1 : 0 });
+                    Object.defineProperty(event, 'pointerId', { value: 1 });
+                    canvas.dispatchEvent(event);
+                }
+            });
+            await vi.waitFor(() => expect(edited.mock.results, status.join('\n')).toHaveLength(1));
+            const settlement = await settleComposed(edited.mock.results[0]!.value);
+            expect(settlement, JSON.stringify(settlement)).toMatchObject({
+                settled: 'fulfilled', result: { verdict: 'committed', artifactId: created.artifactId,
+                    revision: { bodyVersion: created.revision.bodyVersion + 1 } },
+            });
+            const editRequests = homes.requests.slice(readsSince);
+            const writePath = `/v1/artifacts/${created.artifactId}`;
+            const workWrites = () => homes.requestsFor(writePath).filter(request => request.method === 'POST');
+            const isWrite = (request: (typeof editRequests)[number]) => request.method === 'POST' && request.path === writePath;
+            expect(editRequests.filter(isWrite)).toHaveLength(1);
+            const writeIndex = editRequests.findIndex(isWrite);
+            // The plaintext Home serves this Work body on the single-Artifact endpoint.
+            const workBodies = (requests: typeof editRequests) => requests.filter(request => request.method === 'GET' && request.path === writePath);
+            const saved = await reopen();
+            expect(settlement).toMatchObject({ result: { revision: saved.revision } });
+            expect(Object.values(saved.work.frames['frame-1']!.layerTree.nodes))
+                .toContainEqual({ kind: 'text', text: 'Text' });
+
+            const writes = workWrites().length;
+            const stale = await settleComposed(api.executeAction(DESIGN_ACTION_IDS.edit, edited.mock.calls[0]![0]));
+            expect(stale).toMatchObject({ settled: 'rejected', code: 'version_mismatch' });
+            expect(workWrites()).toHaveLength(writes);
+            expect((await reopen()).revision).toEqual(saved.revision);
+
+            expect(workBodies(editRequests.slice(writeIndex + 1)), 'The direct acknowledgement folds the scene without reopening it').toHaveLength(0);
+            expect(workBodies(editRequests.slice(0, writeIndex)), 'One Design open and one Artifact admission feed the same write').toHaveLength(2);
+        } finally {
+            await domAct(async () => detach?.());
+            view.abort();
+            await carrier?.dispose();
+            dom.window.close();
+            vi.unstubAllGlobals();
+            accountBrowserRelay.enabled = false;
+            nestedActionConfirmation.onShow = null;
+            host.dispose?.();
+            await activation.composition.unload();
+            account.dispose();
+            await homes.reset();
+        }
+    });
+
     it('settles an explicitly confirmed mounted Design proposal through the exact Home decision owner', async () => {
         const { plugin, activateAccount } = await import('../../../../../../packages/plugins/design/src/manifest');
         const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');

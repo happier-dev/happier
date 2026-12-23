@@ -4474,6 +4474,8 @@ export type ActionExecutorDeps = Readonly<{
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
+    /** Internal get/update handoff. The executor invokes the retained writer only after admitting the same Artifact. */
+    retainArtifactUpdate?: (update: (input: unknown) => Promise<unknown>) => void;
   }>) => Promise<unknown>;
   cloudSocialPostAction?: (args: Readonly<{
     actionId: import('../../growth/socialScheduledPostActionsV1.js').SocialScheduledPostActionIdV1;

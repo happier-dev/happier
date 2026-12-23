@@ -2,7 +2,7 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignP
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_UPDATE_ACTION_ID_V1, isCloudDesignPreviewOwnerActionIdV1, type CloudDesignPreviewOwnerActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
@@ -391,7 +391,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             });
             return join(args);
         } : null;
-    return async invocation => {
+    const execute = async (
+        invocation: Parameters<NonNullable<ActionExecutorDeps['artifactAction']>>[0],
+        admittedUpdateTarget?: DecryptedArtifact,
+    ): Promise<unknown> => {
         const { actionId, input, context, signal } = invocation;
         try {
             account.assertCurrent();
@@ -529,6 +532,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         capture?.(artifact, read);
                         if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal));
                     }
+                    invocation.retainArtifactUpdate?.(updateInput =>
+                        execute({ actionId: ARTIFACT_UPDATE_ACTION_ID_V1, input: updateInput, context, signal }, artifact));
                     return { artifact: document };
                 }
                 case 'artifact.list': {
@@ -568,7 +573,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
                         authorityCeiling: artifactWriteAuthorityCeilingFromActionContextV1(context),
-                    });
+                    }, admittedUpdateTarget);
                     if (result.ok) staged?.committed(result.revision);
                     return result.ok ? { artifactId: args.artifactId, revision: result.revision } : result;
                 }
@@ -657,4 +662,5 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 ...(error instanceof Error && 'reason' in error && typeof error.reason === 'string' ? { details: { reason: error.reason } } : {}) })!;
         }
     };
+    return execute;
 }
