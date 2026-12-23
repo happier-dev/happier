@@ -18,7 +18,7 @@ import {
     isHomeProfileAdoptionPartialCommitFailure,
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
@@ -389,6 +389,13 @@ export function useReversePairingSession(params: Readonly<{
                     || published.homeServerIdentityId !== descriptor.homeServerIdentityId
                     || createServerUrlComparableKey(published.canonicalServerUrl) !== createServerUrlComparableKey(descriptor.canonicalServerUrl)) {
                     publish(attempt, { phase: 'retryable_error', descriptor, partialCommit: null });
+                    return;
+                }
+                // Adoption writes the credential under this Home's identity, so the saved Home has to carry it first.
+                const observed = await setServerProfileIdentityForUrl(profile.serverUrl, observation.serverIdentityId);
+                if (!isCurrent(attempt)) return;
+                if (observed?.serverIdentityId !== descriptor.homeServerIdentityId) {
+                    publish(attempt, { phase: 'target_failure', reason: 'identity_conflict', descriptor });
                     return;
                 }
                 adoptionDescriptor = published;
