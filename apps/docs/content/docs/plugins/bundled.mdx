@@ -250,6 +250,8 @@ In 0.3 development builds, press **Insert** (or `I`) in Studio to open one panel
 
 In 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Project has no attached Design System, the sheet defaults to your **Personal library**. Saving your first block there creates the library.
 
+In 0.3 development builds, an Agent's Design save that includes an image and asks for approval needs a Session run by the daemon. In a Session that runs its own plugins, the save is refused with a note to review the approval setting, and the request stays in your Inbox until you decline it.
+
 | Plugin | Id | What it does |
 | --- | --- | --- |
 | **Design** | `happier.design` | Create design work and generate React from your design layers. |
