@@ -47,6 +47,29 @@ Hosted plugin loading also requires an authenticated SELF envelope for E2EE
 and compares the opened archive kind and logical graph ID with the selected
 link. An older genuine version of an item can be shown again.
 
+## What encryption does not cover
+
+These limits are known and accepted for 0.3. Feature pages describe their own
+details; this list is the overview.
+
+- **Team membership comes from the Home.** An owner's sealed share record names
+  the people and Teams they chose. Who belongs to a named Team is the Home's
+  answer. The same is true for the current keys of a person who was named.
+- **An older genuine record or request can be repeated.** The content is
+  authentic, but encryption alone does not prove that it is the newest one.
+- **A key that was handed out cannot be called back.** Removing a person stops
+  new access. What they could already open may have been copied.
+- **Items from before a key replacement keep their authorship.** They stay
+  usable, so the older key still counts for them. It no longer signs in.
+- **Computers a Home creates.** When a Home creates a hosted computer (not
+  offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
+  able to read its private data.
+- **Sharing a Run includes its steps.** The recipient gets the keys of the
+  Sessions the Run's steps created.
+- **Operational facts stay visible.** The Home sees ids, times, sizes and
+  states it needs to route work, including an Agent's own conversation id in
+  diagnostics.
+
 ## Account-mode invariant
 
 A plaintext Account operates without client E2EE material:
