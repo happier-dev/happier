@@ -92,12 +92,12 @@ describe('Authored choices in signed Session and Run ingress', () => {
     const profile = { v: 3, id: presetId, name, createdAt: now, updatedAt: now,
       startsAs: { kind: 'role', roleId }, preferredAgentTargetKey: targetKey,
       defaultPermissionModeByTargetKey: { [targetKey]: permission } };
-    expect(await runAction('session_presets.create' as ActionId, { profile, expectedRevision: 'absent' }))
+    expect(await runAction('launch_profiles.create', { profile, expectedRevision: 'absent' }))
       .toMatchObject({ status: 'updated', id: presetId });
     return profile;
   }
 
-  async function inviteModel(selection: { agentTarget: typeof target; permissionMode: 'read-only' } | { presetId: string }) {
+  async function inviteModel(selection: { agentTarget: typeof target; permissionMode: 'read-only' } | { agentTarget: typeof target; profileId: string }) {
     const { discussion } = DiscussionCreateResultV1Schema.parse(await runAction('discussion.create', {
       title: 'Release evidence', firstMessage: { content: { v: 1, parts: [{ t: 'text', text: 'Which evidence is missing?' }] } },
     }));
@@ -273,9 +273,9 @@ describe('Authored choices in signed Session and Run ingress', () => {
     await startReview();
   });
 
-  it.fails('launches a Discussion participant from its selected saved Preset (F17, PC-SPINE U1 and U5)', async () => {
+  it('launches a Discussion participant from its selected saved Preset (F17, PC-SPINE U1 and U5)', async () => {
     const { id } = await savePreset('read-only', 'Release discussion');
-    const sessionId = await inviteModel({ presetId: id });
+    const sessionId = await inviteModel({ agentTarget: target, profileId: id });
     expect(await author.readSessionMetadata(sessionId)).toMatchObject({ machineId: machine.target.machineId, permissionMode: 'read-only' });
   });
 
