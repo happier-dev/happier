@@ -1,6 +1,8 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
+import type { IconName } from '@/components/ui/icons/Icon';
+import { resolveHostActionIcon } from '@/sync/domains/workflows/workflowActionPresentation';
 import { resolveActionTitle } from '@/text/actionTitles';
 
 import type { AgentInputControlPlacement, AgentInputPlacementContext } from '../controls/agentInputControlTypes';
@@ -11,12 +13,18 @@ export function getAgentInputActionShortcutKey(context: AgentInputActionShortcut
     return `${context === 'session' ? 'session-action' : 'new-session-action'}:${actionId}`;
 }
 
-export function getAgentInputActionShortcutPlacement(params: Readonly<{ key: string; label: string }>): AgentInputControlPlacement {
-    return { id: `shortcuts:${params.key}`, title: params.label, icon: 'lightning', defaultPlacement: 'overflow' };
+export type AgentInputActionShortcutPresentation = Readonly<{ key: string; label: string; icon: IconName }>;
+
+export function getAgentInputActionShortcutPlacement(params: AgentInputActionShortcutPresentation): AgentInputControlPlacement {
+    return { id: `shortcuts:${params.key}`, title: params.label, icon: params.icon, defaultPlacement: 'overflow' };
 }
 
-export function getAgentInputActionShortcutDefinition(context: AgentInputActionShortcutContext, actionId: ActionId): Readonly<{ key: string; label: string }> {
-    return { key: getAgentInputActionShortcutKey(context, actionId), label: resolveActionTitle(actionId, getActionSpec(actionId)) };
+export function getAgentInputActionShortcutDefinition(context: AgentInputActionShortcutContext, actionId: ActionId): AgentInputActionShortcutPresentation {
+    return {
+        key: getAgentInputActionShortcutKey(context, actionId),
+        label: resolveActionTitle(actionId, getActionSpec(actionId)),
+        icon: resolveHostActionIcon(actionId),
+    };
 }
 
 export function buildConfiguredActionShortcutPlacementDefinitions(actionIds: readonly ActionId[]): readonly Readonly<{

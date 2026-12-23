@@ -1,11 +1,13 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
-
+import { getAgentInputActionShortcutDefinition } from './agentInputActionShortcutPlacements';
 import { createAgentInputActionShortcutChip } from './createAgentInputActionShortcutChip';
 import { createWorkflowRunActionChip } from './createWorkflowRunActionChip';
+import { buildAgentInputActionMenuActions } from '../actionMenuActions';
+import { buildAgentInputPlacementDescriptors } from '../controls/buildAgentInputPlacementDescriptors';
 import { buildCollapsedExtraControlActions } from '../controls/buildCollapsedExtraControlActions';
+import { resolveAgentInputControlLines } from '../controls/resolveAgentInputControlLines';
 import { AgentInputRailChip } from '../definitions/agentInputChipRowReach';
 
 vi.mock('react-native', async () => {
@@ -29,16 +31,6 @@ vi.mock('@/components/ui/rendering/normalizeNodeForView', () => ({
 vi.mock('@/components/ui/text/Text', () => ({
     Text: 'Text',
 }));
-
-function expectSingleCollapsedAction(
-    action: ActionListItem | readonly ActionListItem[] | undefined,
-): ActionListItem {
-    expect(Array.isArray(action)).toBe(false);
-    if (!action || Array.isArray(action)) {
-        throw new Error('expected a single collapsed action');
-    }
-    return action as ActionListItem;
-}
 
 describe('createAgentInputActionShortcutChip', () => {
     it('keeps the Workflow descriptor cold and shares one demand/content owner for chip and overflow', () => {
@@ -70,12 +62,11 @@ describe('createAgentInputActionShortcutChip', () => {
         expect(detailRead).toHaveBeenCalledOnce();
     });
 
-    it('renders a row-layout shortcut chip and invokes the press handler', () => {
+    it('shows the Review Action icon on the pill and its overflow row and invokes both press handlers', () => {
         const onPress = vi.fn();
         const dismiss = vi.fn();
         const chip = createAgentInputActionShortcutChip({
-            key: 'shortcut:review.start',
-            label: 'Start review',
+            ...getAgentInputActionShortcutDefinition('newSession', 'review.start'),
             onPress,
             layout: 'row',
         });
@@ -89,22 +80,36 @@ describe('createAgentInputActionShortcutChip', () => {
             popoverAnchorRef: { current: null },
         }) as React.ReactElement<{ onPress?: () => void; children?: React.ReactNode }>;
 
-        expect(chip.key).toBe('shortcut:review.start');
+        expect(chip.key).toBe('new-session-action:review.start');
         expect(rendered.type).toBe(AgentInputRailChip);
 
         const children = React.Children.toArray(rendered.props.children);
         const contentRow = children[0] as React.ReactElement<{ children?: React.ReactNode }>;
         expect(contentRow.type).toBe('View');
         expect(chip.controlId).toBe('shortcuts');
-        expect(chip.placement?.id).toBe('shortcuts:shortcut:review.start');
-
-        const collapsedAction = expectSingleCollapsedAction(chip.collapsedAction?.({
+        const placementId = 'shortcuts:new-session-action:review.start';
+        const actions = buildCollapsedExtraControlActions({
+            chips: [chip],
             tint: '#000',
             dismiss,
             blurInput: () => {},
-            openCollapsedPopover: () => {},
-        }));
-        collapsedAction.onPress?.();
+            openCollapsedOptionsPopover: () => {},
+        });
+        const controls = buildAgentInputPlacementDescriptors({ coreControls: [], chips: [chip] });
+        const [overflowRow] = buildAgentInputActionMenuActions({
+            resolvedControls: resolveAgentInputControlLines({ controls }),
+            tint: '#000',
+            agentId: 'codex',
+            profileLabel: null,
+            profileIcon: 'user-circle',
+            dismiss,
+            blurInput: () => {},
+            extraControlActions: actions,
+        });
+        expect(overflowRow?.icon).toMatchObject({ props: { name: 'shield-check' } });
+        expect(React.Children.toArray(contentRow.props.children)[0]).toMatchObject({ props: { name: 'shield-check' } });
+        expect(chip.placement).toMatchObject({ id: placementId, icon: 'shield-check' });
+        overflowRow?.onPress?.();
         rendered.props.onPress?.();
 
         expect(dismiss).toHaveBeenCalledTimes(1);

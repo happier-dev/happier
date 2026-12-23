@@ -6,15 +6,13 @@ import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeFor
 import { Text } from '@/components/ui/text/Text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '../definitions/agentInputChipIconMetrics';
-import { getAgentInputActionShortcutPlacement } from './agentInputActionShortcutPlacements';
+import { getAgentInputActionShortcutPlacement, type AgentInputActionShortcutPresentation } from './agentInputActionShortcutPlacements';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 export { getAgentInputActionShortcutPlacement } from './agentInputActionShortcutPlacements';
 
 type ShortcutChipLayout = 'inline' | 'row';
 
-export function createAgentInputActionShortcutChip(params: Readonly<{
-    key: string;
-    label: string;
+export function createAgentInputActionShortcutChip(params: AgentInputActionShortcutPresentation & Readonly<{
     onPress: () => void;
     layout?: ShortcutChipLayout;
 }>): AgentInputExtraActionChip {
@@ -34,7 +32,7 @@ export function createAgentInputActionShortcutChip(params: Readonly<{
             },
         }),
         render: ({ chipStyle, iconColor, showLabel, textStyle }) => {
-            const iconNode = normalizeNodeForView(<Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />);
+            const iconNode = normalizeNodeForView(<Icon name={params.icon} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />);
             const labelNode = showLabel ? (
                 <Text numberOfLines={1} style={textStyle}>
                     {params.label}
