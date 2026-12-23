@@ -931,15 +931,13 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   if (!cleanup.success || !cleanup.data.ok) {
     // An unreachable daemon or malformed reply cannot prove a cleanup failure.
     // Only the release owner's validated response can establish that fact.
+    // The caller still gets why the preparation itself failed.
     const errorCode = cleanup.success && !cleanup.data.ok
       ? cleanup.data.errorCode : 'connected_service_run_cleanup_unavailable';
     const { logger } = await import('@/ui/logger');
     logger.warn('[EXECUTION RUN] Abandoned materialization cleanup did not complete', {
       runId: request.runId, activationId, errorCode,
     });
-    return { ok: false, errorCode, errorMessage: errorCode === 'connected_service_run_cleanup_unavailable'
-      ? 'Execution-run connected-services cleanup could not be confirmed'
-      : 'Execution-run connected-services cleanup did not complete' };
   }
   if (parsed.success && !identityMatches) {
     return { ok: false, errorCode: 'connected_service_run_activation_mismatch',

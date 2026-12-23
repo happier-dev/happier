@@ -333,7 +333,8 @@ describe('resolveExecutionRunConnectedServiceMaterializeTimeoutMs', () => {
     expect(offered).not.toBe(foreignActivationId);
   });
 
-  it('keeps abandoned cleanup failures observable without replaying materialization', async () => {
+  it('reports the lost sign-in answer and logs its failed cleanup without replaying it', async () => {
+    const warn = vi.spyOn(logger, 'warn');
     const paths: string[] = [];
     stubUndiciFetch(vi.fn(async (url: string) => {
       paths.push(new URL(url).pathname);
@@ -341,8 +342,11 @@ describe('resolveExecutionRunConnectedServiceMaterializeTimeoutMs', () => {
       return new Response(JSON.stringify({ ok: false, errorCode: 'connected_service_run_cleanup_failed' }), { status: 200 });
     }));
     await expect(requestExecutionRunConnectedServicesMaterialization(materializeRequest)).resolves.toMatchObject({
-      ok: false, errorCode: 'connected_service_run_cleanup_failed',
+      ok: false, error: expect.stringContaining('response lost'),
     });
+    expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      runId: materializeRequest.runId, errorCode: 'connected_service_run_cleanup_failed',
+    }));
     expect(paths).toEqual(['/connected-service-run/materialize', '/connected-service-run/release']);
   });
 

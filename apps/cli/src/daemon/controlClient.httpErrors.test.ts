@@ -90,19 +90,22 @@ describe('daemon control client (HTTP error responses)', () => {
   });
 
   it.each([
-    { cleanup: 'disconnected', errorCode: 'connected_service_run_cleanup_unavailable' },
-    { cleanup: 'malformed', errorCode: 'connected_service_run_cleanup_unavailable' },
-    { cleanup: 'failed', errorCode: 'connected_service_run_cleanup_failed' },
-  ] as const)('distinguishes an unconfirmed Run cleanup from a confirmed failure ($cleanup)', async ({ cleanup, errorCode }) => {
+    { cleanup: 'disconnected' }, { cleanup: 'malformed' }, { cleanup: 'failed' },
+  ] as const)('keeps why a Run could not be signed in when its cleanup is $cleanup', async ({ cleanup }) => {
     const requests: Array<{ path: string | undefined; activationId: string }> = [];
     const server = http.createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { activationId: string };
       requests.push({ path: request.url, activationId: body.activationId });
-      // Reproduce a lost materialization response, then observe the exact
-      // activation's cleanup through the real control HTTP client.
-      if (request.url?.endsWith('/materialize') || cleanup === 'disconnected') {
+      if (request.url?.endsWith('/materialize')) {
+        response.statusCode = 409;
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ ok: false, errorCode: 'connected_service_run_materialization_blocked',
+          errorMessage: 'Sign in to Codex again' }));
+        return;
+      }
+      if (cleanup === 'disconnected') {
         request.socket.destroy();
         return;
       }
@@ -124,7 +127,8 @@ describe('daemon control client (HTTP error responses)', () => {
         connectedServices: { v: 2, bindingsByServiceId: {
           'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
         } },
-      })).resolves.toMatchObject({ ok: false, errorCode });
+      })).resolves.toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_blocked',
+        errorMessage: 'Sign in to Codex again' });
       expect(requests.map(request => request.path)).toEqual([
         '/connected-service-run/materialize', '/connected-service-run/release',
       ]);
