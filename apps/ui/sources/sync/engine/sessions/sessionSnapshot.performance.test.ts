@@ -574,7 +574,8 @@ it('projects Account-opened full-detail owner envelopes through the shared title
     const addresses = rows.map(row => ({ serverId: home, sessionId: row.id }));
     const titles = await renderHook(() => useSessionDisplayTitles(addresses));
     expect(titles.getCurrent()).toEqual(['Owner release review', t('session.untitled'),
-        t('session.access.lockedTitleFallback'), t('session.access.lockedTitleFallback')]);
+        // The last one has no owner title for this viewer and nobody has read its content yet.
+        t('session.access.lockedTitleFallback'), t('message.provenanceSession')]);
     const readable = await renderHook(() => useSessionDisplayNameProjections(addresses, readableSessionDisplayTitle));
     expect(readable.getCurrent()).toEqual(['Owner release review', t('session.untitled'), null, null]);
     expect(addresses.map(address => readComposerSessionSuggestionDisplay(address)?.title)).toEqual(titles.getCurrent());

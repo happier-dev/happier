@@ -4,7 +4,7 @@ import { createSessionFixture, createSessionListRenderableSessionFixture } from 
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { readSessionLineage } from './sessionLineage';
-import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { t } from '@/text';
 
 function session(id: string, name: string, lead: string | null): Session {
   return createSessionFixture({
@@ -16,12 +16,12 @@ function session(id: string, name: string, lead: string | null): Session {
 }
 
 describe('Session lineage (the manager chain above a Session)', () => {
-  it('names an unhydrated lead with the canonical locked identity', () => {
+  it('names a lead nobody has read yet a Session, not an encrypted one', () => {
     const sessions = { child: session('child', 'Child', 'lead') };
     const rows = { 'home-a': { lead: createSessionListRenderableSessionFixture({ id: 'lead',
       metadata: null, encryptionMode: 'e2ee', encryptedContentAvailability: undefined }) } };
     expect(readSessionLineage(sessions, 'child', 'home-a', rows)).toEqual([
-      { sessionId: 'lead', title: readLockedSessionName() },
+      { sessionId: 'lead', title: t('message.provenanceSession') },
     ]);
   });
   it('names an unopened lead from the qualified list rather than a same-id transcript from another Home', () => {

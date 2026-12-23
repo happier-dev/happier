@@ -2357,7 +2357,8 @@ describe('getSessionName', () => {
         expect(name).toBe('session.untitled');
         expect(isUntitledSessionName(name)).toBe(true);
         expect(isUntitledSessionName('Linked Direct Session')).toBe(false);
-        expect(resolveLockedSessionTitle(name)).toBe('session.access.lockedTitleFallback');
+        const blocked = { ...session, encryptionMode: 'e2ee' as const, encryptedContentAvailability: 'encrypted_content_unavailable' as const };
+        expect(resolveLockedSessionTitle(blocked, name)).toBe('session.access.lockedTitleFallback');
     });
 
     it('falls back to metadata name before path segments', async () => {

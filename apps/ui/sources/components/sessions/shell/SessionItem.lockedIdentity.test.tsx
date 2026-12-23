@@ -74,6 +74,17 @@ describe('SessionItem locked-session identity', () => {
         expect(row?.props.accessibilityLabel).not.toContain('session.access.lockedTitleFallback');
     });
 
+    it('shows its title as loading, never as encrypted, while nobody has read its content', async () => {
+        const { SessionItem } = await import('./SessionItem');
+        const session = createSessionFixture({ id: 'session-unread-row', encryptionMode: 'e2ee',
+            encryptedContentAvailability: undefined, metadata: null });
+        const screen = await renderScreen(<SessionItem session={session} rowViewModel={createSessionItemRowViewModel({ session })} />);
+
+        expect(screen.findByTestId('session-list-title-loading-session-unread-row')).toBeTruthy();
+        expect(screen.findByTestId('session-list-item-session-unread-row')?.props.accessibilityLabel)
+            .not.toContain('session.access.lockedTitleFallback');
+    });
+
     it('falls back to the locked name only when no safe cached name exists', async () => {
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionFixture({

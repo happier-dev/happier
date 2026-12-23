@@ -1070,6 +1070,16 @@ describe('/session/[id]/info', () => {
         expect(screen.findByTestId('session-info-collaboration')).toBeNull();
     });
 
+    it('calls a Session nobody has read yet a Session, not an encrypted one', async () => {
+        mockSession = createSessionFixture({ id: 'session-1', serverId: 'server-1', encryptionMode: 'e2ee',
+            encryptedContentAvailability: undefined, metadata: null, ownerMetadataView: null, agentState: null });
+
+        const screen = await renderInfoScreen();
+
+        expect(screen.getTextContent()).toContain('message.provenanceSession');
+        expect(screen.getTextContent()).not.toContain('session.access.lockedTitleFallback');
+    });
+
     it('renders an archived locked owner as unavailable with only eligible Delete instead of Loading', async () => {
         sessionIsConnected = false;
         mockSession = createSessionFixture({

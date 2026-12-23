@@ -314,7 +314,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         // The locked-title rule lives with the list row's owner so both surfaces name a
         // locked Session identically.
         return {
-            title: resolveLockedSessionTitle(title),
+            title: resolveLockedSessionTitle(session, title),
             subtitle,
             subtitleEllipsizeMode,
             subtitleState,

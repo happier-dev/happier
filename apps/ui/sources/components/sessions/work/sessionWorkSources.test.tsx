@@ -33,7 +33,7 @@ vi.mock('@/utils/sessions/sessionUtils', async (importOriginal) => {
 });
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
-const { readLockedSessionName } = await import('@/utils/sessions/sessionUtils');
+const { t } = await import('@/text');
 // Load the real Work graph at collection so the test budget measures the journey.
 const { useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
 const { useSessionLineage } = await import('./sessionLineage');
@@ -216,7 +216,7 @@ describe('the Session Work operation source', () => {
     it('names a report whose encrypted content is still undecided like the sidebar does, then preserves its held list name and Agent', async () => {
         // A cold archived row: listed, but nothing has decided its content or title yet.
         const undecided = { ...createSessionFixture({ id: 'child', metadata: null }), encryptionMode: 'e2ee' as const, encryptedContentAvailability: null };
-        expect(toWorkReportSessionSource(undecided, Date.now()).title).toBe(readLockedSessionName());
+        expect(toWorkReportSessionSource(undecided, Date.now()).title).toBe(t('message.provenanceSession'));
         const settled = { ...createSessionFixture({ id: 'child', metadata: { ...createSessionFixture().metadata!, summaryText: 'Fix flaky retries' } }),
             encryptionMode: 'e2ee' as const, encryptedContentAvailability: 'ready' as const };
         expect(toWorkReportSessionSource(settled, Date.now()).title).toBe('Fix flaky retries');

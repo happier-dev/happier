@@ -70,7 +70,8 @@ describe('resolveSessionViewHeaderProps blocked surfaces', () => {
 
     it('names an encrypted Session that has no safe title yet', () => {
         const blocked = resolveSessionViewHeaderProps({
-            ...createHeaderInput(createSessionFixture({ id: 'blocked-session', metadata: null })),
+            ...createHeaderInput(createSessionFixture({ id: 'blocked-session', metadata: null,
+                encryptionMode: 'e2ee', encryptedContentAvailability: 'encrypted_content_unavailable' })),
             blockedSurface: 'content_blocked',
         });
 

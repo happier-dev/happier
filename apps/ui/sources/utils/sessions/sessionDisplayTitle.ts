@@ -27,7 +27,7 @@ export function sessionDisplayTitle(source: SessionDisplayNameSource | null, ser
 export function sessionDisplayTitle(source: SessionDisplayNameSource | null, serverId?: string | null, options?: SessionDisplayTitleOptions): string | null {
     if (!source) return null;
     const title = getSessionName(source, serverId ?? source.serverId, options);
-    return isSessionTitleReadable(source) ? title : resolveLockedSessionTitle(title);
+    return isSessionTitleReadable(source) ? title : resolveLockedSessionTitle(source, title);
 }
 
 /** A source byline may use a title only while its shared or Account-owned title view is readable. */

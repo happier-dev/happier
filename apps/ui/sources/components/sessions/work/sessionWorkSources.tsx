@@ -166,7 +166,7 @@ export function toWorkReportSessionSource(
         sessionId: session.id,
         managerSessionId: normalizeId(readSessionManagerSessionIdV1(presentationSource?.relations ?? session)),
         // The one display-title owner: a row whose content is still undecided names itself like the sidebar does
-        // ("Encrypted session"), not "Untitled session", until hydration settles it.
+        // ("Session"), not "Untitled session", until hydration settles it.
         title: sessionDisplayTitle(display),
         agentId,
         facts: location && location !== context.leadLocation ? [location] : [],

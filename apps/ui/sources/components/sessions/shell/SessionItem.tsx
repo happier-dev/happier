@@ -63,7 +63,7 @@ import { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { getSessionStatus, isUntitledSessionName, presentSessionAwarenessNowLineV1, readLockedSessionName, type SessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionStatus, isUntitledSessionName, presentSessionAwarenessNowLineV1, readSessionNameOnceRead, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { HappierCollectionRowContentProps } from '@happier-dev/plugin-ui/presentation';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -665,7 +665,7 @@ const SessionItemContent = React.memo(
         // person, finished, stopped, offline) is settled and says its name.
         const titleLoading = workflowOccurrence?.title == null && (isSessionIdentityLoading
             || (!metadataUnavailable && ((isUntitledSessionName(savedSessionName) && sessionStatus.bucket === 'working')
-                || (isSessionContentUnsettled(session) && savedSessionName === readLockedSessionName()))));
+                || (isSessionContentUnsettled(session) && savedSessionName === readSessionNameOnceRead(session)))));
         const mention = useEntityComposerMention();
         const mentionScope = useActiveServerAccountScope();
         const materialColor = useHappierMaterialColorResolver();

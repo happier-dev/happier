@@ -551,17 +551,17 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
  * The title an authorized Session may safely show while its content stays locked.
  *
  * A safe cached title is kept: encryption pending is not a reason to forget the name
- * this device already legitimately holds. Only when none exists does the locked
- * fallback apply — `getSessionName` would otherwise return the generic unknown
- * label, which reads as a defect rather than as encryption.
+ * this device already legitimately holds. Only when none exists does
+ * `readSessionNameOnceRead` name it: encrypted once its content is decided unreadable,
+ * only "Session" while nobody has read it yet.
  *
  * One owner on purpose, so the list row and the detail header can never disagree
  * about what a locked Session is called.
  */
-export function resolveLockedSessionTitle(title: string): string {
+export function resolveLockedSessionTitle(session: SessionContentNameSource, title: string): string {
     return title.trim().length > 0 && !isUntitledSessionName(title)
         ? title
-        : readLockedSessionName();
+        : readSessionNameOnceRead(session);
 }
 
 /**

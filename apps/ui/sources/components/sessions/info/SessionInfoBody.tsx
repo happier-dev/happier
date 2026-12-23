@@ -280,7 +280,7 @@ function SessionInfoContent({
     address: sessionPluginAddress,
   });
   const sessionName = contentUnavailable
-    ? resolveLockedSessionTitle(getSessionName(session))
+    ? resolveLockedSessionTitle(session, getSessionName(session))
     : getSessionName(session);
   const sessionStatus = useSessionStatus(session, {
     subscribeToSession: false,

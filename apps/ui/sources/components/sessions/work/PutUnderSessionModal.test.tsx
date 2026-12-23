@@ -32,7 +32,7 @@ vi.mock('@/modal', async () => {
 import { PutUnderSessionModal } from './PutUnderSessionModal';
 import { PUT_UNDER_TOP_LEVEL_OPTION_ID } from './putUnderChooser';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { t } from '@/text';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
@@ -148,7 +148,7 @@ describe('PutUnderSessionModal captured scope', () => {
                 review: buildSessionListRenderableFromSession(declared),
             } } });
         const screen = await renderScreen(<PutUnderSessionModal sessionId="worker" serverId={account.home.id} onClose={vi.fn()} />);
-        expect((await captureDisplayedChoice(screen, 'lead')).option.label).toBe(readLockedSessionName());
+        expect((await captureDisplayedChoice(screen, 'lead')).option.label).toBe(t('message.provenanceSession'));
         const review = (await captureDisplayedChoice(screen, 'review')).option;
         expect(review.label).toBe('Review release');
         expect(React.isValidElement<{ agentId: string | null }>(review.icon) && review.icon.type === SessionAgentCatalogIdentityIcon
