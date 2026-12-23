@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -365,6 +365,7 @@ export function ApprovalCardSpecimen(
   props: Readonly<{ scene: ApprovalCardScene; roomPx: number }>,
 ) {
   const scope = useActiveServerAccountScope();
+  const { height: windowHeight } = useWindowDimensions();
   const source = useSpecimenTranscriptSource(props.scene === 'question' ? QUESTION_AGENT_STATE : null);
   React.useEffect(() => {
     if (!scope || !['projectCommand', 'spawnHere', 'spawnNoAgent'].includes(props.scene) && !readPolicyDefaultsScene(props.scene, scope.serverId)) return;
@@ -426,7 +427,9 @@ export function ApprovalCardSpecimen(
             metadata={null}
             canApprovePermissions
             maxHeightPx={props.roomPx}
-            maxHeightCeilingPx={props.roomPx}
+            // As the composer passes it: what the page leaves the tray to grow into so a decision stays whole. The
+            // specimen has no input row beneath the tray, so that is the window's height.
+            maxHeightCeilingPx={windowHeight}
             presentation="oneAtATime"
             onContentSizeChange={noop}
             onLayout={noop}
