@@ -125,3 +125,34 @@ export async function expectBuildsShareOneStagedCopy(): Promise<void> {
         expect(await fixture.stored()).toEqual({ layouts: 1, entries: rows * fixture.indexes, staged: 0 });
     } finally { await fixture.close(); }
 }
+
+/** What a promotion stores for a row is what an ordinary write of the same content stores. */
+export async function expectPromotedRowsMatchOrdinaryWrites(): Promise<void> {
+    const fixture = await createCollectionLayoutChangeFixture();
+    const rows = 130;
+    const snapshot = async () => ({
+        projections: (await db.pluginCollectionProjection.findMany({ where: { accountId: fixture.accountId },
+            select: { rowId: true, fieldId: true, typedEncodedValue: true, pluginId: true, collectionId: true } }))
+            .map(row => JSON.stringify(Object.entries(row).sort())).sort(),
+        entries: (await db.pluginCollectionIndexEntry.findMany({ where: { indexState: { accountId: fixture.accountId } },
+            select: { rowId: true, encodedSortKey: true, indexState: { select: { indexId: true } } } }))
+            .map(row => `${row.indexState.indexId} ${row.rowId} ${Buffer.from(row.encodedSortKey).toString("hex")}`).sort(),
+    });
+    try {
+        await fixture.seed(rows);
+        await fixture.stage(2);
+        const started = Date.now();
+        await fixture.promote(2);
+        const promoted = await snapshot();
+        expect(promoted.projections).toHaveLength(rows * fixture.indexes);
+        expect(promoted.entries).toHaveLength(rows * fixture.indexes);
+        const stamps = await db.pluginCollectionProjection.findFirstOrThrow({ where: { accountId: fixture.accountId }, select: { createdAt: true, updatedAt: true } });
+        for (const stamp of [stamps.createdAt, stamps.updatedAt]) expect(Math.abs(stamp.getTime() - started)).toBeLessThan(120_000);
+        const current = await db.pluginCollectionRow.findMany({ where: { accountId: fixture.accountId }, orderBy: { rowId: "asc" }, select: { rowId: true, revision: true } });
+        for (let start = 0; start < rows; start += 100) {
+            expect(await fixture.write(current.slice(start, start + 100).map(row =>
+                fixture.put(row.rowId, row.revision, Number(row.rowId.slice(4)) % 2 ? "open" : "closed")))).toMatchObject({ status: "updated" });
+        }
+        expect(await snapshot()).toEqual(promoted);
+    } finally { await fixture.close(); }
+}

@@ -1,5 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { expectBuildsShareOneStagedCopy, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
+import { expectBuildsShareOneStagedCopy, expectPromotedRowsMatchOrdinaryWrites, expectPromotionKeepsOnlyTheCurrentIndex } from "./collectionLayoutChange.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
 import { buildPluginDomainAccountChangeEntityId, sealPluginCollectionPrivatePayloadV1, openPluginCollectionPrivatePayloadV1 } from "@happier-dev/protocol";
@@ -461,6 +461,8 @@ describe("plugin Collection candidate preparation", () => {
             () => db.account.deleteMany(),
         ]);
     });
+
+    it("stores promoted rows exactly like ordinary writes", expectPromotedRowsMatchOrdinaryWrites, 120_000);
 
     it("stages one copy per layout, whichever build prepares it", expectBuildsShareOneStagedCopy, 120_000);
 

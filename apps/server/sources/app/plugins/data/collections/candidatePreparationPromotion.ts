@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getDbProviderFromEnv, type DbProvider } from "@/storage/prisma";
@@ -285,6 +287,35 @@ export async function applyCandidatePromotionRowUpdatesSetwiseInTx(
     return affectedRows === input.rows.length;
 }
 
+/**
+ * A layout change writes one small row per field and index of every stored row.
+ * Building those through createMany cost several times what the database needed
+ * to store them, so they go in as plain multi-row inserts, one form for every provider.
+ */
+async function insertPromotedRowsInTx(input: Readonly<{
+    tx: Pick<Tx, "$executeRawUnsafe">;
+    provider: DbProvider;
+    table: "PluginCollectionProjection" | "PluginCollectionIndexEntry";
+    columns: readonly string[];
+    rows: readonly (readonly unknown[])[];
+    /** Set by the database where Prisma would otherwise maintain it. */
+    currentTimestampColumn?: string;
+}>): Promise<void> {
+    const quote = (name: string) => input.provider === "mysql" ? `\`${name}\`` : `"${name}"`;
+    const columns = ["id", ...input.columns, ...(input.currentTimestampColumn ? [input.currentTimestampColumn] : [])];
+    for (const chunk of portableQueryChunks({ values: input.rows, bindingsPerValue: input.columns.length + 1 })) {
+        let position = 0;
+        const placeholder = () => input.provider === "postgres" || input.provider === "pglite" ? `$${++position}` : "?";
+        const values = chunk.map(row => `(${[...Array.from({ length: row.length + 1 }, placeholder),
+            ...(input.currentTimestampColumn ? ["CURRENT_TIMESTAMP"] : [])].join(", ")})`);
+        await input.tx.$executeRawUnsafe(
+            `INSERT INTO ${quote(input.table)} (${columns.map(quote).join(", ")}) VALUES ${values.join(", ")}`,
+            // As long as the cuid Prisma would generate: MySQL's id columns hold exactly 25 characters.
+            ...chunk.flatMap(row => [`c${randomBytes(12).toString("hex")}`, ...row]),
+        );
+    }
+}
+
 function boundedChunks<T>(items: readonly T[], maximumSize: number): T[][] {
     if (!Number.isSafeInteger(maximumSize) || maximumSize < 1) {
         throw new Error("Candidate promotion batch size must be a positive safe integer.");
@@ -397,18 +428,6 @@ export async function materializeCandidatePromotionSetwiseInTx(
             values: row.indexValues,
         })
     ));
-    const projectionsByRowDbId = new Map<string, typeof projections>();
-    for (const projection of projections) {
-        const existing = projectionsByRowDbId.get(projection.rowDbId) ?? [];
-        existing.push(projection);
-        projectionsByRowDbId.set(projection.rowDbId, existing);
-    }
-    const indexEntriesByRowId = new Map<string, typeof indexEntries>();
-    for (const entry of indexEntries) {
-        const existing = indexEntriesByRowId.get(entry.rowId) ?? [];
-        existing.push(entry);
-        indexEntriesByRowId.set(entry.rowId, existing);
-    }
     const provider = getDbProviderFromEnv(process.env, "postgres");
 
     // All relation/index/projection/content validation happened before target
@@ -443,18 +462,17 @@ export async function materializeCandidatePromotionSetwiseInTx(
             });
         }
     }
-    for (const rows of boundedChunks(input.rows, input.maximumBatchRows)) {
-        const batch = rows.flatMap((row) => projectionsByRowDbId.get(row.id) ?? []);
-        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 11 })) {
-            await input.tx.pluginCollectionProjection.createMany({ data: [...chunk] });
-        }
-    }
-    for (const rows of boundedChunks(input.rows, input.maximumBatchRows)) {
-        const batch = rows.flatMap((row) => indexEntriesByRowId.get(row.rowId) ?? []);
-        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 6 })) {
-            await input.tx.pluginCollectionIndexEntry.createMany({ data: [...chunk] });
-        }
-    }
+    await insertPromotedRowsInTx({
+        tx: input.tx, provider, table: "PluginCollectionProjection", currentTimestampColumn: "updatedAt",
+        columns: ["rowDbId", "accountId", "pluginId", "collectionId", "rowId", "fieldId", "typedEncodedValue", "rowRevision"],
+        rows: projections.map(row => [row.rowDbId, row.accountId, row.pluginId, row.collectionId, row.rowId, row.fieldId,
+            row.typedEncodedValue, row.rowRevision]),
+    });
+    await insertPromotedRowsInTx({
+        tx: input.tx, provider, table: "PluginCollectionIndexEntry",
+        columns: ["indexStateId", "encodedSortKey", "rowId", "rowRevision"],
+        rows: indexEntries.map(row => [row.indexStateId, Buffer.from(row.encodedSortKey), row.rowId, row.rowRevision]),
+    });
     if (input.finalizeDerivedState !== false) {
         await finalizePluginCollectionDerivedStateForPromotionInTx({
             tx: input.tx,
