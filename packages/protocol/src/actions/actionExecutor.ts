@@ -40,6 +40,7 @@ import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.j
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
+import { isHomeAuthorizationRefusalCauseV1 } from './externalActionAuthorizationRefusalPhase.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
@@ -2507,6 +2508,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const approvalOrigin = ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1);
       const isSessionActionApproval = approvalOrigin.success && approvalOrigin.data.caller.kind === 'session'
         && !request.requesterConfirmation;
+      // Home refused the signed request this Ask would run with. Approving again repeats that answer, so it ends the
+      // Ask. Shared requester consent retains its separate admission lifecycle.
+      const isRefusedAtHome = (cause: ActionExecuteFailure['failureCause']) => !request.requesterConfirmation
+        && isHomeAuthorizationRefusalCauseV1(cause);
       let staleFailure: ActionExecuteFailure | undefined;
       let originIsCurrentBeforeClaim: boolean;
       try {
@@ -2516,13 +2521,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // here. Shared requester consent retains its separate admission lifecycle.
           const isApiCredentialRevoked = approvalOrigin.success && approvalOrigin.data.surface === 'api'
             && reason === 'credential_changed' && !request.requesterConfirmation;
-          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked
+          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked || isRefusedAtHome(cause)
             || args.retainedExecution && reason === 'live_invocation_unavailable')
             ? { ...failure, effectAttempted: false } : failure;
         });
       } catch (error) {
         return await settleApprovalDecisionFailure({ error, effectMayHaveStarted: false,
-          settle: failure => persistExecutionFailure(request, failure) });
+          settle: failure => persistExecutionFailure(request,
+            isRefusedAtHome(failure.failureCause) ? { ...failure, effectAttempted: false } : failure) });
       }
       if (!originIsCurrentBeforeClaim) {
         return await persistExecutionFailure(request, staleFailure ?? approvalContextUnavailable());

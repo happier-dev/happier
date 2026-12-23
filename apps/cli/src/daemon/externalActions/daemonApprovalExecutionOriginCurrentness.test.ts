@@ -162,12 +162,14 @@ describe('daemon approval execution-origin currentness', () => {
     { source: 'controller', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: true, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: false, homeCurrent: true, staleReason: 'session_changed' },
-    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed' },
+    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', authorizationRefusal: 'effect_family' },
+    // A bare 403 names no refusal of Home's, so the person's approval stays usable.
+    { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'credential_changed', keepsApproval: true },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'session_changed', authorizationRefusal: 'source_before_principal' },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: 'session_changed', authorizationRefusal: 'source_after_principal' },
     { source: 'controller', locallyTracked: false, homeCurrent: false, staleReason: null, authorizationRefusal: 'authorization_token' },
   ])('replays an approved terminal list from $source (local=$locallyTracked, Home=$homeCurrent, refusal=$authorizationRefusal)', async ({
-    source, locallyTracked, homeCurrent, staleReason, authorizationRefusal,
+    source, locallyTracked, homeCurrent, staleReason, authorizationRefusal, keepsApproval,
   }) => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
     const actionId = 'machines.terminal.list';
@@ -221,8 +223,10 @@ describe('daemon approval execution-origin currentness', () => {
       machineTerminalAction: terminalRead,
     });
     const decider = createActionExecutor({ ...shared,
-      approvalRequestApprovedReplay: async ({ artifactId, onReplayDispatched }) => {
+      approvalRequestApprovedReplay: async ({ artifactId, decision, context, onReplayDispatched }) => {
         onReplayDispatched?.();
+        // The App leaves a deferred Ask open and forwards the person's decision for the daemon to record.
+        if (decision) return executor.execute('approval.request.decide', { artifactId, decision }, context);
         return executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user' });
       },
     });
@@ -231,6 +235,7 @@ describe('daemon approval execution-origin currentness', () => {
       expect(url).toBe(`https://home.example/v1/actions/${actionId}/execution-authorization/verify`);
       expect(body).toMatchObject({ binding: authorization.binding });
       expect(config?.headers).toMatchObject({ [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' });
+      if (authorizationRefusal === 'effect_family') return { status: 403, data: { error: 'credential_scope_denied', authorizationRefusal } };
       if (authorizationRefusal) return { status: 401, data: { error: 'invalid_token', authorizationRefusal } };
       return { status: homeCurrent ? 200 : 403, data: homeCurrent ? { ok: true } : {} };
     });
@@ -241,6 +246,13 @@ describe('daemon approval execution-origin currentness', () => {
       if (staleReason || authorizationRefusal) {
         const failure = staleReason ? { errorCode: 'approval_stale', details: { reason: staleReason } }
           : { errorCode: 'invalid_token' };
+        if (keepsApproval) {
+          expect(result).toMatchObject({ ok: false, effectAttempted: false, ...failure });
+          expect(request).toMatchObject({ status: 'approved', actionArgs });
+          expect(request.execution).toBeUndefined();
+          expect(terminalRead).not.toHaveBeenCalled();
+          return;
+        }
         expect(request, JSON.stringify(result)).toMatchObject({ status: 'failed',
           execution: { ok: false, effectAttempted: false, ...failure } });
         expect(projectApprovalExecutionForObservation(request)).toMatchObject({

@@ -28,3 +28,9 @@ export type ExternalActionAuthorizationRefusalPhase = z.infer<typeof ExternalAct
 
 /** Failure-cause phase namespace under which every carrier reports Home's refusal location. */
 export const HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1 = 'home.authorization.';
+
+/** Home answered and named the check that refused the signed request. A bare status or a lost answer names none. */
+export function isHomeAuthorizationRefusalCauseV1(cause: Readonly<{ phase?: string }> | undefined): boolean {
+  return cause?.phase?.startsWith(HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1) === true
+    && ExternalActionAuthorizationRefusalPhaseSchema.safeParse(cause.phase.slice(HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1.length)).success;
+}
