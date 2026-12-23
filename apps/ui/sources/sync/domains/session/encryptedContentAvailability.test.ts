@@ -147,6 +147,8 @@ describe('content availability decision sites', () => {
         'sync/domains/session/listing/sessionListRenderableSessionProjection.ts',
         // Retains an unchanged Session option by comparing its copied facts (254852ff45).
         'components/workflows/screens/useWorkflowExistingSessionOptions.ts',
+        // Retains unchanged Side Chat header facts by comparing the copied fields (fe96e995879).
+        'components/sessions/sideChat/SideChatWindowChrome.tsx',
     ]);
 
     function listSources(dir: string): string[] {
