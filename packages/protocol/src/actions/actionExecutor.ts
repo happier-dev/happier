@@ -1402,6 +1402,22 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return deps.runtimeActionExecute({ actionId, input, context: ctx, hostInternal: true });
   };
 
+  /** Whether a saved Project default or trigger changes its approval profile: only its stored row can tell. */
+  async function readApprovalProfileChangeFacts(actionId: ActionId, input: unknown, ctx: ActionExecutorContext): Promise<ActionExecuteFailure
+    | Pick<ActionExecutorContext, 'approvalProfileChange' | 'workflowTriggerMutationAdmission'>> {
+    if (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 || actionId === 'projects.organization.update') {
+      const projectProfile = actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
+        ? await readProjectSourceProfileChange(input as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
+        : await readProjectOrganizationProfileChange(input as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
+      return 'ok' in projectProfile || projectProfile.approvalProfileChange ? projectProfile : {};
+    }
+    if (isWorkflowTriggerMutationActionId(actionId) && deps.workflowAction?.prepareTriggerMutation) {
+      return await deps.workflowAction.prepareTriggerMutation({ actionId, input, context: ctx } as
+        import('./executor/types.js').WorkflowActionExecuteArgs<import('./workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>) ?? {};
+    }
+    return {};
+  }
+
   async function readDiscussionPublicationPolicy(actionId: string, input: unknown, ctx: ActionExecutorContext,
     originalSessionId?: string): Promise<DiscussionPublicationPolicy> {
     if (actionId !== 'discussion.post' && actionId !== 'discussion.reply') return null;
@@ -5043,20 +5059,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       contextualUiConfirmation ??= declared.uiConfirmationRequired;
     }
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-    if (!existingAdmission && (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 || actionId === 'projects.organization.update')) {
-      const projectProfile = actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
-        ? await readProjectSourceProfileChange(
-          admittedInput as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
-        : await readProjectOrganizationProfileChange(
-          admittedInput as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
-      if ('ok' in projectProfile) return projectProfile;
-      if (projectProfile.approvalProfileChange) ctx = { ...ctx, approvalProfileChange: true };
-    }
-    if (!existingAdmission && isWorkflowTriggerMutationActionId(actionId) && deps.workflowAction?.prepareTriggerMutation) {
-      const prepared = await deps.workflowAction.prepareTriggerMutation({ actionId, input: admittedInput, context: ctx } as
-        import('./executor/types.js').WorkflowActionExecuteArgs<import('./workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>);
-      if (prepared && 'ok' in prepared) return prepared;
-      if (prepared) ctx = { ...ctx, ...prepared };
+    if (!existingAdmission) {
+      const profileChange = await readApprovalProfileChangeFacts(actionId, admittedInput, ctx);
+      if ('ok' in profileChange) return profileChange;
+      ctx = { ...ctx, ...profileChange };
     }
     const scopeAdmission = existingAdmission ? { approvalScope: existingAdmission.approvalScope,
       globalEnvironmentScope: existingAdmission.globalEnvironmentScope,
@@ -9534,11 +9540,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // Explicit creation returns an Artifact, never a retained invocation.
         // The routing owner defers durable input even when the target result
         // is live-only, so its deciding person can receive the fresh result.
+        // A request an Agent files itself needs the same person as its direct call would.
+        const profileChange = await readApprovalProfileChangeFacts(targetActionId, approvalActionArgs, ctx);
+        if ('ok' in profileChange) return profileChange;
         const approvalRouting = resolveActionApprovalRouting({
           actionId: targetActionId,
           spec: targetSpec,
           input: approvalActionArgs,
-          context: { surface: ctx.surface, authority: resolveHostStampedAuthority(ctx), actionCaller: ctx.actionCaller },
+          context: { surface: ctx.surface, authority: resolveHostStampedAuthority(ctx), actionCaller: ctx.actionCaller,
+            approvalProfileId: ctx.approvalProfileId, approvalProfileTeamOrGroupDerived: ctx.approvalProfileTeamOrGroupDerived, ...profileChange },
           requiredByPolicy: true,
           explicitApprovalRequest: true,
           deciderRequirement: creatorDeciderRequirement,

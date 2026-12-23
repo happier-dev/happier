@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import * as z from '../zodRuntimePolicy.js';
 
-import { createActionExecutor } from './actionExecutor.js';
+import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
@@ -110,6 +111,41 @@ describe('profile and admitted target inputs at the approval router', () => {
       input: input({ kind: 'prComment', enabled: true, ...choice }), context }).required;
     expect([asks({ defaultApprovalProfileId: 'looser-profile' }), asks({ defaultApprovalProfileId: null }), asks({ defaultApprovalProfileId: own })]).toEqual([true, true, true]);
     expect([asks({}), asks({ defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })]).toEqual([false, false]);
+  });
+
+  it.each([
+    ['no profile at all', 'session.spawn_new', { executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/work' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'worker' } } }, { approvalProfileId: null }, { approvalProfileId: own }],
+    ['a Project default', 'projects.sources.update', { serverId: 'home', sourceId: 'source', expectedRevision: 1 },
+      { patch: { sessionDefaults: { expectedRevision: 1, defaults: { approvalProfileId: 'looser-profile' } } } },
+      { patch: { sessionDefaults: { expectedRevision: 1, defaults: { approvalProfileId: 'saved-profile' } } } }],
+  ] as const)('keeps a request an Agent files itself for a person when it chooses %s', async (_name, carrierId, input, changed, unchanged) => {
+    const file = async (choice: Record<string, unknown>) => {
+      let stored: ApprovalRequestV2 | null = null;
+      const row = { ok: true as const, canManage: true, canManageSessionDefaults: true, sessionDefaults: { revision: 1, defaults: { approvalProfileId: 'saved-profile' } },
+        source: { id: 'source', name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], attachments: [] } };
+      const executor = createActionExecutor({
+        readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'approval.request.create': ['agent'], 'approval.request.decide': ['agent'], [carrierId]: ['agent'] } }),
+        projectSourcesRead: async () => row, projectSourcesUpdate: async () => row,
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'filed' }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async () => ({ ok: true }),
+        resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+          baseline: { machineId: 'm1', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'yolo' }),
+      } as ActionExecutorDeps);
+      const agent = { ...context, approvalProfile: undefined, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', defaultSessionId: 'session',
+        actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 } };
+      const filed = await executor.execute('approval.request.create', { actionId: carrierId, summary: 'Start it', createdBy: { surface: 'agent', sessionId: 'session' }, actionArgs: { ...input, ...choice } }, { ...agent, actionRequestId: 'file' });
+      const decided = await executor.execute('approval.request.decide', { artifactId: 'filed', decision: 'approve' }, { ...agent, actionRequestId: 'decide' });
+      return { filed, decided, needs: (stored as ApprovalRequestV2 | null)?.deciderRequirement };
+    };
+    const looser = await file(changed);
+    expect(looser.filed, JSON.stringify(looser.filed)).toMatchObject({ ok: true });
+    expect(looser.needs).toBe('person');
+    expect(looser.decided).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    const same = await file(unchanged);
+    expect(same.filed, JSON.stringify(same.filed)).toMatchObject({ ok: true });
+    expect(same.needs).toBeUndefined();
   });
 
   it('knows every field an Action input can choose an approval profile with', () => {
