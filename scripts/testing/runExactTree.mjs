@@ -17,7 +17,7 @@ import { CLI_SOURCE_ONLY_PREPARATION } from '../../apps/cli/scripts/vitestPrepar
 import { readOwnJobScopeMemoryMax } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
 import { withRemoteValidationDependencies } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
 import { exactPayloadWrites, isDirectVitestCommand, resolveCommandWorkspaceLocks, resolveDirectVitestConfig, resolveExactTreeRunnerPlacement } from '../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
-import { handOffPreparedVitestWriter, setCommitAdmissionDiskIdle } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
+import { handOffPreparedVitestWriter, setCommitAdmissionDiskIdle, uiVitestShardArgs } from '../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { isRoutedCommandScratch } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { redactFailureDiagnostic, runCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from '../workspaces/commitLockfile.mjs';
@@ -432,7 +432,8 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
           delete env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
         } else if (seedCount === undefined && env.HAPPIER_ADMISSION_DISK_SLOT) {
           const { argv } = readExactTreeCommand(command);
-          if (isDirectVitestCommand(argv, cwd)) {
+          // The UI script prepares browser bundles, then its shard runner yields the writer.
+          if (isDirectVitestCommand(argv, cwd) || uiVitestShardArgs(argv, component)) {
             await handOffPreparedVitestWriter(env, argv, { repoDir: source, componentRelativeDir: component });
           } else if (!exactPayloadWrites(argv, { repoRoot: source, cwd, resourceClass: request.resourceClass, validationKind })) {
             await setCommitAdmissionDiskIdle(env, true);

@@ -929,8 +929,9 @@ must drain before relying on the binding across all replicas.
 
 On a rotational worker an exact run holds the writer turn while it checks out
 and prepares its tree. It gives the turn back before a test suite runs, in
-every resource class. Installs, builds, typechecks and suites that write by
-design keep it.
+every resource class. The App's `test:unit` script gives it back once it has
+prepared its browser bundles, also when it runs through a nested `hstack-exec`.
+Installs, builds, typechecks and suites that write by design keep it.
 
 An hourly clean-up on the controller starts `worker_disk_reclaim.mjs` on a Linux
 worker with less than 100 GB free, at idle I/O priority. It removes run folders

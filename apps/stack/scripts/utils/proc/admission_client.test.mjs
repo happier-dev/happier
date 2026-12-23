@@ -432,17 +432,36 @@ test('a routed finite Vitest yields only its own rotational writer through paylo
           return { promise: once(process.stdin, 'end').then(() => ({ ok: true, code: 0, signal: null })) };
         } });
       `];
-      const args = [pnpm, 'run', '--silent', 'test:unit:local', 'example.test.tsx'];
-      for (const flags of [[], ['--update']]) {
-        await withPayload([...args, ...flags], async (child, lines) => {
+      // `test:unit` is the public alias that re-enters through `test:unit:local`.
+      for (const script of [['--silent', 'test:unit:local'], ['test:unit']]) {
+        const args = [pnpm, 'run', ...script, 'example.test.tsx'];
+        for (const flags of [[], ['--update']]) {
+          await withPayload([...args, ...flags], async (child, lines) => {
+            await refusesWriter();
+            const started = once(lines, 'line');
+            child.stdin.write('start');
+            assert.deepEqual(await started, ['shard entered']);
+            if (flags.length) await refusesWriter();
+            else assert.equal((await probe()).activeCount, 2);
+          }, { payload });
+        }
+      }
+
+      // An exact tree owns the writer and runs the UI script through a nested
+      // admission. The shard runner still yields the exact tree's turn after setup.
+      await admissionClient.runAdmittedTask({ ...options, className: 'validation' }, async granted => {
+        const exactEnv = { ...granted };
+        assert.ok(exactEnv.HAPPIER_ADMISSION_DISK_SLOT);
+        await admissionClient.handOffPreparedVitestWriter(exactEnv, [pnpm, 'run', 'test:unit', 'example.test.tsx'],
+          { repoDir: fixture.root, componentRelativeDir: 'apps/ui' });
+        await withPayload([pnpm, 'run', '--silent', 'test:unit:local', 'example.test.tsx'], async (child, lines) => {
           await refusesWriter();
           const started = once(lines, 'line');
           child.stdin.write('start');
           assert.deepEqual(await started, ['shard entered']);
-          if (flags.length) await refusesWriter();
-          else assert.equal((await probe()).activeCount, 2);
-        }, { payload });
-      }
+          assert.ok((await probe()).activeCount >= 2);
+        }, { payload, payloadEnv: exactEnv, className: 'compilation' });
+      });
     });
 
     await t.test('the core heartbeat keeps the writer through global setup and yields at the first module', async () => {

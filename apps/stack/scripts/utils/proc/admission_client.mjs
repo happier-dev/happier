@@ -888,11 +888,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             if (reportProgress && FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) {
               acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS = slotServer.address();
             } else delete acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
+            // A nested UI shard runner yields the writer its producer handed over.
+            const handedWriter = payloadEnv.HAPPIER_VITEST_YIELD_AFTER_SETUP ? payloadEnv.HAPPIER_ADMISSION_DISK_SLOT : undefined;
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             delete acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
             if (response.focusedSourceClaimed === true) acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED = revisionInstall.identity;
             if (seedBytes) acquiredEnv.HAPPIER_EXACT_FOCUSED_SEED_COUNT = String(seedCount);
-            if (diskSlotAddress) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress;
+            if (diskSlotAddress ?? handedWriter) acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT = diskSlotAddress ?? handedWriter;
             const workers = selectedWorkers ?? selectedCpuCores;
             if (workers !== undefined && (response.diskParentSlot === undefined || (!modernInherited && selectedWorkers > 0))) {
               applyWorkerLimit(acquiredEnv, workers, className,
@@ -1134,11 +1136,17 @@ export async function handOffPreparedVitestWriter(env, authoredArgs, prepared, l
   }
   const program = admissionExecutableName(payload[0]);
   const component = prepared.componentRelativeDir;
-  const shards = component === 'apps/ui' && program === 'pnpm' && payload[1] === 'run'
-    && payload[2] === '--silent' && payload[3] === 'test:unit:local';
-  if (finiteVitestHeartbeat(payload, component) || (shards && finiteVitestArgs(['run', ...payload.slice(4)], true))) {
+  const shardArgs = uiVitestShardArgs(payload, component);
+  if (finiteVitestHeartbeat(payload, component) || (shardArgs && finiteVitestArgs(['run', ...shardArgs], true))) {
     env.HAPPIER_VITEST_YIELD_AFTER_SETUP = '1';
   }
+}
+
+// `test:unit` is the public alias that re-enters `test:unit:local` through hstack-exec.
+export function uiVitestShardArgs(payload, component) {
+  if (component !== 'apps/ui' || admissionExecutableName(payload[0]) !== 'pnpm' || payload[1] !== 'run') return null;
+  const script = payload[2] === '--silent' ? 3 : 2;
+  return payload[script] === 'test:unit:local' || payload[script] === 'test:unit' ? payload.slice(script + 1) : null;
 }
 
 async function resolveRoutedLocalVitest(continuation, { repoDir, componentRelativeDir }) {
