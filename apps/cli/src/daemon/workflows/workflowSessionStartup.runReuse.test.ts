@@ -1090,6 +1090,36 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     });
   });
 
+  // Another step chose yolo, so the Run's ceiling is yolo. This step chose nothing.
+  it.each([
+    { name: 'nobody saved a default', provenance: 'stored_session', saved: {}, ceiling: 'yolo', expected: 'default' },
+    { name: 'an API token cannot read the read-only default', provenance: 'api_token', saved: 'read-only', ceiling: 'yolo', expected: 'default' },
+    { name: 'the Run itself is read-only', provenance: 'stored_session', saved: {}, ceiling: 'read-only', expected: 'read-only' },
+  ] as const)('starts a step without a permission at $expected when $name', async ({ name, provenance, saved, ceiling, expected }) => {
+    const credentials: persistence.StoredCredentials = {
+      token: makeToken(`workflow-account-unset-${provenance}-${ceiling}`), encryption: null, credentialProvenance: provenance,
+    };
+    const claudeTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const boundary = installHomeAndMachineBoundaries(credentials, {
+      getAccountSettingsResponse: () => ({ version: 10, settings: saved === 'read-only'
+        ? { sessionDefaultPermissionModeByTargetKey: { [buildBackendTargetKeyV2(claudeTarget)]: saved } } : saved }),
+    });
+    const claim = new AbortController();
+    const runStartupScope = createWorkflowRunSessionStartupScope({ signal: claim.signal });
+    const createStep = createAdmittedFreshWorkflowSessionConversation({
+      credentials, serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'workflow-run-unset',
+      runStartupScope, machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }),
+    });
+    await runWithServerHttpBaseUrl(configuration.apiServerUrl, () => createStep({
+      selection: { agentTarget: claudeTarget },
+      workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+      startupAuthorization: { principal: { kind: 'host' }, admittedPermissionCeiling: ceiling },
+      creationKey: `workflow:unset:${name}`, signal: claim.signal,
+    }));
+    runStartupScope.dispose();
+    expect(boundary.spawnedRequests.map(request => request.permissionMode)).toEqual([expected]);
+  });
+
   it('fails closed with a typed retryable error instead of falling back to a permissive encrypted disk snapshot when the forced per-step settings read fails (SEC-CUT72 F10)', async () => {
     const secret = new Uint8Array(32).fill(9);
     const credentials: persistence.StoredCredentials = {

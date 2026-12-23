@@ -8709,8 +8709,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
           }
           if (!deps.sessionSpawnNew) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          // A step that chose nothing counts as `default` in the Run's ceiling, so it starts there when no default is known.
           const permissionResolution = assertAgentPermission(ctx, admittedSpawnInput.permissionMode, undefined,
-            ctx.sessionCreationDefaults?.defaultPermissionMode);
+            ctx.sessionCreationDefaults?.defaultPermissionMode ?? (ctx.actionCaller?.kind === 'workflowRun' ? 'default' : undefined));
           if (!permissionResolution.ok) {
             return permissionResolution.error;
           }

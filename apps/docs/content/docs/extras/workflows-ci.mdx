@@ -29,6 +29,11 @@ running CI. An **Ask first** setting needs a person to approve; a token does not
 bypass it. See [API Tokens](/security/api-tokens#choose-what-automation-and-plugins-may-do)
 for access and approval controls.
 
+Set a permission on every Agent step. A Run started with an API Token can't read
+your personal defaults. A Session step without a permission therefore starts with
+**Default**, or lower if the Run allows less, even if your own default is
+**Read only**.
+
 ## Save the Workflow in the repository
 
 Commit a repository Workflow YAML file under `.happier/workflows/` in your
