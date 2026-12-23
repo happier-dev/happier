@@ -514,7 +514,8 @@ describe('Environment Telemetry tabs', () => {
     await preloadTranslationsForSettings('de');
     setPreferredLanguageFromSettings('en');
     // Words the App's own copy doesn't have, so only the installed plugin can supply them.
-    const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: { 'happier.telemetry': { bundles: {
+    const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, translationsByPluginId: { 'happier.telemetry': {
+      id: 'happier.telemetry', pluginId: 'happier.telemetry', contributionKind: 'translations' as const, locales: ['en', 'de'], bundles: {
       en: { 'plugins.telemetry.capture.errorRate': 'Failure share' },
       de: { 'plugins.telemetry.capture.errorRate': 'Fehleranteil' },
     } } } };

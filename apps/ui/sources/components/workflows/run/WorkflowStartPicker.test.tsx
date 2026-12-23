@@ -1229,7 +1229,10 @@ describe('WorkflowStartPicker plugin workflows', () => {
           ...{ onChooseWorkflowMachine: setSelectedMachineId },
         },
       });
-      return composer ?? <>{chip.collapsedContentPopover?.renderContent({ requestClose: () => {}, maxHeight: 420 })}</>;
+      if (composer) return composer;
+      const renderContent = chip.collapsedContentPopover?.renderContent;
+      if (typeof renderContent !== 'function') throw new Error('missing_workflow_picker_renderer');
+      return <>{renderContent({ requestClose: () => {}, maxHeight: 420 })}</>;
     }
     const screen = await renderScreen(<NewWorkflowDraft />, {
       wrapper: ({ children }) => <CurrentContext>{withPanes({ children })}</CurrentContext>,
