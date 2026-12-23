@@ -1,4 +1,4 @@
-import { isPluginError, isRecord, PluginError, projectPluginFailureText, type LoggerService } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, projectPluginFailureText, type LoggerService } from '@happier-dev/plugin-sdk';
 import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
 import {
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
@@ -14,7 +14,6 @@ import type {
   AgentSessionRuntimeEvent,
   AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { buildOpenCodeQualifiedAuthContent, materializeOpenCodeAuthEnvironment, type OpenCodeNativeAccountCredential } from './materialize/index.js';
 import type { OpenCodeConfigPart } from '../../runtime/server/opencodeConfigContent.js';
@@ -411,18 +410,14 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
       const diagnostic = 'issue' in event ? event.issue : event.diagnostic;
       if (!diagnostic || !isRecord(diagnostic.details)) return event;
       const evidence = diagnostic.details.nativeProviderFailure;
-      if (!isRecord(evidence) || evidence.httpStatus !== 429
-        || !isOpenCodeNativeProvider(evidence.providerId)) return event;
+      const usageLimit = diagnostic.details.usageLimit;
+      if (!isRecord(usageLimit) || !isRecord(evidence) || !isOpenCodeNativeProvider(evidence.providerId)) return event;
       const service = qualifiedAuth.nativeAccountServicesByProvider[evidence.providerId];
       if (!service) return event; // Proxy slots already report exact failures at their request-auth leaf.
-      const classification = {
-        kind: 'rate_limit', limitCategory: 'rate_limit', quotaScope: 'unknown',
-        serviceId: `${service.pluginId}/${service.localId}`, profileId: null, groupId: null,
-        resetsAtMs: null, retryAfterMs: null, planType: null, rateLimits: null,
-        source: 'structured_provider_error',
-      };
       return { ...event, ['issue' in event ? 'issue' : 'diagnostic']: { ...diagnostic, details: {
-        ...diagnostic.details, runtimeAuthClassification: AgentRuntimeJsonValueSchema.parse(classification),
+        ...diagnostic.details, usageLimit: {
+          ...usageLimit, connectedService: { serviceId: buildQualifiedPluginContributionKey(service), profileId: null, groupId: null },
+        },
       } } };
     }
     const hasDirectAccountSource = qualifiedAuth

@@ -3,19 +3,21 @@ import { describe, expect, it } from 'vitest';
 import { buildOpenCodeRetryStatusError } from './openCodeRetryStatus.js';
 
 describe('OpenCode server runtime utilities', () => {
-  it('classifies retry status next as retry timing without quota reset fields', () => {
+  it('reads the native Go retry action and keeps retry timing distinct from quota reset fields', () => {
     const nowMs = Date.now();
     const error = buildOpenCodeRetryStatusError({
       type: 'retry',
       attempt: 2,
-      message: 'The usage limit has been reached',
+      message: 'Try again later',
+      action: { reason: 'account_rate_limit', provider: 'opencode' },
       next: nowMs + 10_000,
     });
 
     expect(error).toMatchObject({
       code: 'opencode_session_retry',
       type: 'opencode_session_retry',
-      name: 'OpenCodeUsageLimitRetryError',
+      allowanceCode: 'GoUsageLimitError',
+      providerId: 'opencode',
       metadata: { attempt: 2 },
     });
     expect(error?.nextRetryAtMs).toBe(nowMs + 10_000);

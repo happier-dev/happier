@@ -10,7 +10,6 @@ export * from './agent/auth/state.js';
 export * from './agent/auth/services/materialize.js';
 export * from './agent/auth/services/resumeReachability.js';
 export * from './agent/auth/services/stateSharing.js';
-export * from './agent/auth/services/usageLimit.js';
 export * from './agent/cli/auth.js';
 export * from './agent/cli/capability.js';
 export * from './agent/cli/checklist.js';

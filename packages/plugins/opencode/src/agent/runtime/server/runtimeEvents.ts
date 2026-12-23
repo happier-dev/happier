@@ -8,15 +8,9 @@ export type OpenCodeRuntimeIssue = Readonly<{
   occurredAt: number;
   agentId: 'opencode';
   sanitizedPreview: string | null;
-  usageLimit?: Readonly<{
-    v: 1;
-    resetAtMs: number | null;
-    retryAfterMs: number | null;
-    quotaScope: string;
-    recoverability: string;
-    limitCategory: string;
-  }>;
-  nativeProviderFailure?: Readonly<{ providerId: string; httpStatus: number }>;
+  usageLimit?: SessionRuntimeIssueV1['usageLimit'];
+  usageLimitEvidence?: 'terminal_text';
+  nativeProviderFailure?: Readonly<{ providerId: string; httpStatus?: number }>;
   failureCause?: NonNullable<SessionRuntimeIssueV1['failureCause']>;
 }>;
 

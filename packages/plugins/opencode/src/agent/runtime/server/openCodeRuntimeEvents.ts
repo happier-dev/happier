@@ -1,4 +1,5 @@
 import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
+import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { isOpenCodeServerAuthFailure } from './openCodeServerClient.js';
@@ -37,6 +38,7 @@ export function buildOpenCodeRuntimeIssue(params: Readonly<{
   message?: string | null;
   occurredAt: number;
   usageLimit?: OpenCodeRuntimeIssue['usageLimit'];
+  usageLimitEvidence?: OpenCodeRuntimeIssue['usageLimitEvidence'];
   nativeProviderFailure?: OpenCodeRuntimeIssue['nativeProviderFailure'];
   failureCause?: OpenCodeRuntimeIssue['failureCause'];
 }>): OpenCodeRuntimeIssue {
@@ -48,8 +50,27 @@ export function buildOpenCodeRuntimeIssue(params: Readonly<{
     agentId: 'opencode',
     sanitizedPreview: params.message ?? null,
     ...(params.usageLimit ? { usageLimit: params.usageLimit } : {}),
+    ...(params.usageLimitEvidence ? { usageLimitEvidence: params.usageLimitEvidence } : {}),
     ...(params.nativeProviderFailure ? { nativeProviderFailure: params.nativeProviderFailure } : {}),
     ...(params.failureCause ? { failureCause: params.failureCause } : {}),
+  };
+}
+
+export function projectOpenCodeLimitEvidence(
+  input: unknown,
+  timing: ReturnType<typeof parseProviderResetAt>,
+): Pick<OpenCodeRuntimeIssue, 'usageLimit' | 'usageLimitEvidence'> {
+  const { category, quotaScope, provenance } = classifyProviderLimitEvidence(input);
+  if (category !== 'usage_limit' && category !== 'rate_limit') return {};
+  return {
+    usageLimit: {
+      v: 1,
+      ...timing,
+      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      recoverability: 'wait',
+      limitCategory: category,
+    },
+    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' } : {}),
   };
 }
 
@@ -112,9 +133,24 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   // Provider attribution retains the native wire evidence contract; generic host HTTP errors are separate.
   const nativeHttpStatus = typeof record?.type === 'string' ? record.status
     : record?.name === 'APIError' ? data?.statusCode : undefined;
-  const nativeProviderFailure = params.providerId && typeof nativeHttpStatus === 'number'
-    && Number.isInteger(nativeHttpStatus) && nativeHttpStatus >= 100 && nativeHttpStatus <= 599
-    ? { providerId: params.providerId, httpStatus: nativeHttpStatus } : null;
+  const nativeProviderFailure = params.providerId && (nativeType || record?.name === 'APIError')
+    ? {
+      providerId: params.providerId,
+      ...(typeof nativeHttpStatus === 'number' && nativeHttpStatus === httpStatus ? { httpStatus: nativeHttpStatus } : {}),
+    } : null;
+  // V2 tags these allowance refusals with the equivalent V1 provider error names.
+  const allowanceCode = nativeType === 'provider.go-limit' ? 'GoUsageLimitError'
+    : nativeType === 'provider.free-limit' ? 'FreeUsageLimitError' : undefined;
+  const limit = authFailure ? {} : projectOpenCodeLimitEvidence({
+    code: allowanceCode ?? vendorFacts.code,
+    status: httpStatus,
+    error: response,
+    data: params.error,
+  }, parseProviderResetAt({
+    nowMs: params.occurredAt,
+    headers: data?.responseHeaders ?? asRecord(record?.response)?.headers ?? record?.headers,
+    body: { ...response, ...(record?.retryAfterMs === undefined ? {} : { retryAfterMs: record.retryAfterMs }) },
+  }));
   // OpenCode V2 cannot route the selected model or variant: the selection failed, and retrying it fails again.
   const typedFailureCause = nativeType === 'provider.no-route'
     ? { ...(failureCause ?? { phase: params.phase ?? 'turn', providerErrorCode: nativeType }),
@@ -122,9 +158,10 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     : failureCause;
   return buildOpenCodeRuntimeIssue({
     code: params.code,
-    source: authFailure ? 'auth_error' : 'agent_session_error',
+    source: authFailure ? 'auth_error' : limit.usageLimit ? 'usage_limit' : 'agent_session_error',
     message,
     occurredAt: params.occurredAt,
+    ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
     ...(typedFailureCause ? { failureCause: typedFailureCause } : {}),
   });
@@ -141,6 +178,7 @@ export function projectOpenCodeRuntimeIssueDiagnostic(issue: OpenCodeRuntimeIssu
       source: issue.source,
       agentId: issue.agentId,
       ...(issue.usageLimit ? { usageLimit: issue.usageLimit } : {}),
+      ...(issue.usageLimitEvidence ? { usageLimitEvidence: issue.usageLimitEvidence } : {}),
       ...(issue.nativeProviderFailure ? { nativeProviderFailure: issue.nativeProviderFailure } : {}),
       ...(issue.failureCause ? { failureCause: issue.failureCause } : {}),
     },

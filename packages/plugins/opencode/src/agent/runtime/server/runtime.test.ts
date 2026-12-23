@@ -6592,7 +6592,7 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
     expect(nativeEvents).toContainEqual(expect.objectContaining({
       kind: 'turn-failed', diagnostic: expect.objectContaining({
-        details: expect.objectContaining({ usageLimit: expect.objectContaining({
+        details: expect.objectContaining({ usageLimitEvidence: 'terminal_text', usageLimit: expect.objectContaining({
           limitCategory: 'usage_limit', quotaScope: 'unknown', retryAfterMs: expect.any(Number),
         }) }),
       }),
@@ -6657,6 +6657,8 @@ describe('createOpenCodeServerRuntime', () => {
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, presentation: true },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: true, scope: 'run' },
     { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, wire: 'v1' },
+    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, wire: 'v1', quota: true },
+    { purpose: 'openai-api-key', service: { pluginId: 'happier.voice.openai', localId: 'openai' }, slot: 'openai', providerId: 'openai', status: 429, classify: true, proxy: false, resync: false, scope: 'run', quota: true },
   ] as const)('attributes native HTTP evidence only to the actually materialized direct Account ($purpose, $providerId, $status, proxy=$proxy, resync=$resync)', async row => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();
@@ -6712,28 +6714,33 @@ describe('createOpenCodeServerRuntime', () => {
       if ('presentation' in row) { listeners.get(row.purpose)?.({ kind: 'resync', authorityChanged: false }); await flushMicrotasks(); }
       // V1 v1.2.27 uses Assistant.providerID and APIError.data.statusCode. V2
       // v2.0.15 uses Assistant.model.providerID and SessionError.status.
+      const quota = 'quota' in row && row.quota;
+      const body = quota ? JSON.stringify({ error: { code: 'project_spend_limit_exceeded' } }) : undefined;
       client.setMessages('wire' in row && row.wire === 'v1' ? [
         { info: { id: providerUserMessageId, role: 'user', sessionID: 'ses-1', time: { created: 10 } }, parts: [{ type: 'text', text: 'hello' }] },
         { info: { id: 'msg_native_account_failure', role: 'assistant', sessionID: 'ses-1', parentID: providerUserMessageId,
           providerID: row.providerId, modelID: 'native-model', time: { created: 11, completed: 12 },
-          error: { name: 'APIError', data: { message: 'Provider rejected request', statusCode: row.status, isRetryable: true } } }, parts: [] },
+          error: { name: 'APIError', data: { message: 'Provider rejected request', statusCode: row.status, isRetryable: true, ...(body ? { responseBody: body, responseHeaders: { 'retry-after': '90' } } : {}) } } }, parts: [] },
       ] : normalizeOpenCodeV2Messages([
         { id: providerUserMessageId, type: 'user', text: 'hello', time: { created: '2026-10-13T01:00:00.000Z' } },
         { id: 'msg_native_account_failure', type: 'assistant', content: [],
           model: { providerID: row.providerId, id: 'native-model' }, time: { created: '2026-10-13T01:00:01.000Z', completed: '2026-10-13T01:00:02.000Z' },
-          error: { type: 'api_error', message: 'Provider rejected request', status: row.status } },
+          error: { type: 'api_error', message: 'Provider rejected request', status: row.status, ...(body ? { response: { body }, retryAfterMs: 90_000 } : {}) } },
       ], 'ses-1'));
       await operations.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: 'ses-1' } } });
       const failure = events.find(event => event.kind === 'turn-failed' || event.kind === 'run-failed');
+      expect(failure?.diagnostic.details ?? {}).not.toHaveProperty('runtimeAuthClassification');
       if (row.classify) {
         expect(failure).toMatchObject({ kind: isRun ? 'run-failed' : 'turn-failed',
           ...(isRun ? { runId: runRequest.runId } : { sessionId: 'happy-session-1' }),
-          diagnostic: { details: { runtimeAuthClassification: {
-          kind: 'rate_limit', limitCategory: 'rate_limit', serviceId: `${row.service.pluginId}/${row.service.localId}`,
-          profileId: null, groupId: null, quotaScope: 'unknown', source: 'structured_provider_error',
-        } } } });
+          diagnostic: { details: { usageLimit: {
+            limitCategory: quota ? 'usage_limit' : 'rate_limit',
+            quotaScope: quota ? 'workspace' : 'unknown',
+            retryAfterMs: quota ? 90_000 : null,
+            connectedService: { serviceId: `${row.service.pluginId}/${row.service.localId}`, profileId: null, groupId: null },
+          } } } });
       } else {
-        expect(failure?.diagnostic.details ?? {}).not.toHaveProperty('runtimeAuthClassification');
+        expect(failure?.diagnostic.details ?? {}).not.toHaveProperty('usageLimit.connectedService');
       }
       if (isRun) expect(events.every(event => !('sessionId' in event))).toBe(true);
       if (row.resync && !isRun) {

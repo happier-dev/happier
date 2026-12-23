@@ -40,11 +40,6 @@
       "types": "./dist/agent/auth/services/stateSharing.d.ts",
       "default": "./dist/agent/auth/services/stateSharing.js"
     },
-    "./agent/auth/services/usageLimit": {
-      "happier-source": "./src/agent/auth/services/usageLimit.ts",
-      "types": "./dist/agent/auth/services/usageLimit.d.ts",
-      "default": "./dist/agent/auth/services/usageLimit.js"
-    },
     "./agent/cli/auth": {
       "happier-source": "./src/agent/cli/auth.ts",
       "types": "./dist/agent/cli/auth.d.ts",

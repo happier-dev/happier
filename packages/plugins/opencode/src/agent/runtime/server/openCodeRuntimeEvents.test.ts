@@ -3,6 +3,17 @@ import { describe, expect, it } from 'vitest';
 import { buildOpenCodeProviderErrorIssue, projectOpenCodeTurnCancellationCause } from './openCodeRuntimeEvents.js';
 
 describe('projectOpenCodeTurnCancellationCause', () => {
+  it.each(['provider.go-limit', 'provider.free-limit'])('projects the native %s without an HTTP status', (type) => {
+    const issue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1,
+      providerId: 'opencode', error: { type, message: 'Provider request failed', retryAfterMs: 90_000 },
+    });
+    expect(issue).toMatchObject({
+      source: 'usage_limit',
+      usageLimit: { limitCategory: 'usage_limit', retryAfterMs: 90_000 },
+      nativeProviderFailure: { providerId: 'opencode' },
+    });
+  });
+
   it.each([true, false])('retains the native APIError retryability decision (%s)', (retryable) => {
     const issue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1,
       error: { name: 'APIError', data: { statusCode: 503, isRetryable: retryable,
