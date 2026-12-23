@@ -14,7 +14,7 @@ import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/proto
 import { createNativeSoftwareInstallFixture, osStore } from '@/testkit/machines/nativeSoftwareInstall';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { nativeTerminal, packageOs } from '@/testkit/machines/nativeSoftwareOs';
+import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
 import { createMachineSetupPlanAction } from './machineSetupAction';
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
 import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
@@ -24,7 +24,6 @@ import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSet
 import { hydrateManagedOpaqueSetupSourcePresentationsV1 } from '@happier-dev/cli-common/machines/managed';
 import { openManagedMachinePresetRecipientProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { installPackage } from '../../../../../packages/plugins/machine-recipes/src/installPackage';
-import { REPAIR_ACCESS_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/repairAccess';
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -34,7 +33,6 @@ import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 
 describe('admitted Machine setup snapshot lifetime', () => {
   beforeEach(() => {
@@ -368,48 +366,6 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(MachineSetupPlanResultV1Schema.parse(await read())).toMatchObject({
       desiredRevision: 3, sources: [{ kind: 'direct', setup: { items: [replacement] } }],
     });
-  });
-  it('refuses reviewed repair access before native Apply when no independently pinned enrollment matches it', async () => {
-    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', additionalPlugins: [{ files: {}, manifest: {
-      schemaVersion: 2, id: 'happier.machine.recipes', version: '1.0.0', displayName: 'Machine recipes',
-      runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{ id: 'repair-access', revision: REPAIR_ACCESS_RECIPE.revision,
-        title: REPAIR_ACCESS_RECIPE.title, inputSchema: REPAIR_ACCESS_RECIPE.inputSchema,
-        steps: [{ id: 'repair-key', kind: 'command', executable: 'fixture-repair-key', args: [],
-          check: { executable: 'fixture-repair-key', args: [], unsatisfiedExitCodes: [1] } }],
-      }] },
-    } }] });
-    let rootNativeCalls = 0;
-    packageOs.runNative = async command => {
-      if (command.executable !== 'fixture-repair-key') return null;
-      if (command.env?.HAPPIER_FIXTURE_NATIVE_ROOT === '1') {
-        rootNativeCalls++;
-        return { code: 0, stdout: '', stderr: '' };
-      }
-      return { code: 1, stdout: '', stderr: '' };
-    };
-    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
-    const sources = [{ kind: 'direct' as const, setup: { items: [{ kind: 'setupRecipe' as const, selection: {
-      ref: REPAIR_ACCESS_RECIPE_REF_V1,
-      inputs: {
-        publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
-        repairTarget: { address: '203.0.113.8', port: 2202 },
-        administrator: { username: 'admin', host: 'operator.example', address: '198.51.100.10' },
-        sshServiceUnit: 'ssh.service',
-      },
-    } }] } }];
-    const plan = MachineSetupPlanResultV1Schema.parse(await fixture.machineSetupPlan({
-      input: { ...target, sources, mode: 'effects' }, context: fixture.context('machines.setup.plan'),
-    }));
-    expect(plan.recipePlans).toHaveLength(1);
-    const nativeEffects = fixture.rootLaunches.length;
-    const metadataWrites = fixture.metadataWrites.length;
-
-    expect(await fixture.apply({ input: { ...target, desiredRevision: plan.desiredRevision,
-      sources: plan.sources, exclusions: plan.exclusions, recipePlans: plan.recipePlans ?? [] },
-    context: fixture.context('machines.setup.apply') })).toMatchObject({ ok: false, errorCode: 'plan_changed' });
-    expect(fixture.rootLaunches).toHaveLength(nativeEffects);
-    expect(fixture.metadataWrites).toHaveLength(metadataWrites);
-    expect(rootNativeCalls).toBe(0);
   });
   it.each([['plain', false], ['plain', true], ['e2ee', false], ['e2ee', true]] as const)('continues the frozen reviewed Workflow setup after partial publication (%s, recipes %s)', async (accountEncryptionMode, withRecipes) => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode });

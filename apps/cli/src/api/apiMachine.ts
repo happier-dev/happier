@@ -86,9 +86,6 @@ import type { MachineDaemonRightsV1 } from '@happier-dev/protocol';
 import type { MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
 import { createMachineRebootAction, type DaemonMachineRebootRoutes, type MachineRebootDirectTargetInvocation } from '@/daemon/lifecycle/machineReboot';
-import { createPrivateRepairBrokerDaemon, readPrivateRepairBrokerGuestEnrollment } from '@/daemon/lifecycle/privateRepairBrokerDaemon';
-import { observePrivateRepairBrokerKeyRemoval, removePrivateRepairBrokerKey } from '@/machines/setup/repairAccessWithdrawal';
-import { MACHINE_REPAIR_BROKER_CHALLENGE_RPC_METHOD_V1, MACHINE_REPAIR_BROKER_LIVE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repairBrokerV1';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { MachineSecurityInspectInputV1Schema } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import type { MachineMetadataFieldReadV1, MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -165,7 +162,7 @@ import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnect';
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
-import { createExternalActionMachineRpcExecution, readOpenedMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent, type ExternalActionMachineRequestSigningKey } from './externalActionExecutionAuthorization';
+import { createExternalActionMachineRpcExecution, readOpenedMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -2309,7 +2306,7 @@ export class ApiMachineClient {
                         ? { serverId: this.machineRuntimeServerId, machineId: this.machine.id, installationId, custodianAccountId } : null;
                 },
             };
-            const machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
+            this.machineRebootAction = createMachineRebootAction({ routes, operations: this.actionOperationRuntime,
                 captureElevation: () => {
                     const installationId = routes.target()?.installationId;
                     if (!installationId) throw new Error('admission_unavailable');
@@ -2317,30 +2314,6 @@ export class ApiMachineClient {
                         ...(reboot.spawnElevation ? { spawn: reboot.spawnElevation } : {}) };
                 },
             });
-            this.machineRebootAction = machineRebootAction;
-            const repair = createPrivateRepairBrokerDaemon({
-                readPin: () => readPrivateRepairBrokerGuestEnrollment(configuration.happyHomeDir),
-                readInstallation: async (homeId, signal) => {
-                    const target = routes.target();
-                    if (!target || !await isServerProfileHomeIdentity(target.serverId, homeId) || signal.aborted) return null;
-                    const installation = readInstallationIdentityIfExistsSync();
-                    return installation?.installationId === target.installationId ? { homeId, machineId: target.machineId,
-                        accountId: target.custodianAccountId, installationId: target.installationId, privateKey: installation.privateKey } : null;
-                },
-                observeKeyRemoval: (enrollment, signal) => observePrivateRepairBrokerKeyRemoval({ enrollment, signal }),
-                removeKey: (enrollment, signal) => removePrivateRepairBrokerKey({ enrollment, signal }),
-                reboot: ({ homeId, accountId, machineId, installationId, operationId }, signal) =>
-                    machineRebootAction({
-                        input: { serverId: homeId, machineId, expectedInstallationId: installationId }, signal,
-                        context: { signal, runtimeAccountId: accountId, serverId: homeId, actionRequestId: operationId,
-                            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId,
-                                machineId, installationId, role: 'manage', encryptionMode: this.machineContentCodec.mode } },
-                    }),
-            });
-            this.rpcHandlerManager.registerHandler(MACHINE_REPAIR_BROKER_CHALLENGE_RPC_METHOD_V1,
-                (raw, context) => repair.challenge(raw, context?.signal ?? AbortSignal.abort()));
-            this.rpcHandlerManager.registerHandler(MACHINE_REPAIR_BROKER_LIVE_RPC_METHOD_V1,
-                (raw, context) => repair.dispatch(raw, context?.signal ?? AbortSignal.abort()));
         }
         // Always register independently of service observation/launcher presence.
         // Resolution is late through the incumbent receiving credential factory;
@@ -6571,23 +6544,6 @@ export class ApiMachineClient {
             if (!state) throw new Error('Machine daemon state is unavailable');
             return { ...state, setup: projectMachineSetupAppliedObservation(state.setup, this.machine.metadata, plans) };
         });
-    }
-
-    /** A successful native repair Apply publishes its installed host-key witness to the Home's sealed custody. */
-    async publishMachineRepairSetupReceipt(
-        body: import('@happier-dev/protocol/machines/managed/repairCredentialV1').MachineRepairSetupReceiptBodyV1,
-        installationPrivateKey: ExternalActionMachineRequestSigningKey,
-    ): Promise<void> {
-        const accountId = readAccountIdFromToken(this.token);
-        if (!accountId || body.machineId !== this.machine.id) throw new Error('repair_setup_unavailable');
-        const { computeMachineRepairSetupReceiptDigestV1 } = await import('@happier-dev/protocol/machines/managed/repairCredentialV1');
-        const proof = signMachineInstallationProof({ privateKey: installationPrivateKey, payload: {
-            version: 1, machineId: body.machineId, installationId: body.installationId, accountId,
-            machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
-        } });
-        await axios.post(`${this.readMachineRuntimeServerHttpBaseUrl()}/v1/machines/${encodeURIComponent(body.machineId)}/repair/setup-receipt`,
-            { ...body, proof }, { headers: { Authorization: `Bearer ${this.token}` },
-                timeout: configuration.sessionControlHttpTimeoutMs });
     }
 
     /** Setup-native observations are published through the Machine state owner. */

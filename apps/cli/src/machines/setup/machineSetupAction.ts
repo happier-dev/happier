@@ -1,5 +1,4 @@
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
-import { isRepairAccessRecipeSelection, matchesPrivateRepairBrokerEnrollmentForRepairSetup, projectRepairSetupReceipts } from './repairAccessResult';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { observeMachineSetupInitialPresence } from './initialPresence';
@@ -23,7 +22,6 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { readPrivateRepairBrokerGuestEnrollment } from '@/daemon/lifecycle/privateRepairBrokerDaemon';
 import { createProjectNativeInvocationCustody, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { applyMachineSetup, removeMachineSetup, prepareMachineSetupStages, isMachineSetupResultUnsettled } from './applyMachineSetup';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
@@ -554,15 +552,6 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           mode: candidateScope?.mode ?? (continuingScripts || input.removeItemKeys === undefined
             ? 'recovery' as const : 'update' as const) };
         const administrator = params.apiMachine.captureMachineAdminAccess();
-        if (mode === 'apply') {
-          const repairEnrollmentMatches = await matchesPrivateRepairBrokerEnrollmentForRepairSetup({ entries: reviewedRecipePlans,
-            readEnrollment: async () => (await readPrivateRepairBrokerGuestEnrollment(configuration.happyHomeDir))?.enrollment ?? null,
-            readDaemonService: async () => (await administrator.observe()).daemonService,
-            scope: { homeId: params.homeId, accountId: custodianAccountId,
-              machineId: params.machineId, installationId: params.installation.installationId } });
-          if (cancellationSignal.aborted) return fail('cancelled');
-          if (!repairEnrollmentMatches) return fail('plan_changed');
-        }
         const prepared = mode === 'remove' ? undefined
           : prepareMachineSetupStages(setups, reviewedRecipePlans, exclusions, sourceChange);
         for (const [index, source] of sources.entries()) {
@@ -779,30 +768,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           const backupReceivers = projectBackupReceiverPlanResults({ machineId: params.machineId,
             installationId: params.installation.installationId, entries: input.recipePlans,
             nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0 });
-          const repairRequested = input.recipePlans.some(entry => isRepairAccessRecipeSelection(
-            entry.plan.basis.kind === 'setup' ? entry.plan.basis.selection : undefined,
-          ));
-          const repairBodies = repairRequested ? projectRepairSetupReceipts({ machineId: params.machineId,
-            installationId: params.installation.installationId, entries: input.recipePlans,
-            nativeHostKeys: receiverHostKeys, planIndexOffset: planned.removalPlans?.length ?? 0,
-            daemonObservation: { kind: 'dedicated-linux-v1' } }) : [];
-          let repairSetups: Array<{ machineId: string; status: 'active' | 'unavailable' }> = [];
-          if (repairRequested) {
-            let status: 'active' | 'unavailable' = 'unavailable';
-            if (repairBodies.length === 1) {
-              try {
-                await params.apiMachine.publishMachineRepairSetupReceipt(repairBodies[0]!, params.installation.privateKey);
-                status = 'active';
-              } catch {
-                logger.warn('[Machine setup] Repair access receipt publication failed');
-              }
-            }
-            repairSetups = [{ machineId: params.machineId, status }];
-          }
-          if (backupReceivers.length || repairSetups.length) return { ok: true, result: {
-            ...result.result, ...(backupReceivers.length ? { backupReceivers } : {}),
-            ...(repairSetups.length ? { repairSetups } : {}),
-          } };
+          if (backupReceivers.length) return { ok: true, result: { ...result.result, backupReceivers } };
         }
         return result;
       } catch (error) {
