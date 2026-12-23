@@ -52,6 +52,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
         maxWidth: '100%',
     },
+    /** Beside an address the name stays whole; the address gives way in its middle. */
+    lineLabelBesideAddress: {
+        flexShrink: 0,
+        maxWidth: '50%',
+    },
     lineValue: {
         flexShrink: 1,
         minWidth: 0,
@@ -79,7 +84,8 @@ export function HomeContextLine({ label, address, accessibilityLabel, testID, li
             accessibilityLabel={accessibilityLabel ?? (label && address ? `${label} · ${address}` : address ?? label)}
         >
             <Icon name="house" size={14} color={theme.colors.text.secondary} />
-            {label ? <Text testID={address ? undefined : lineTestID} numberOfLines={1} style={styles.lineValue}>
+            {label ? <Text testID={address ? undefined : lineTestID} numberOfLines={1}
+                style={[styles.lineValue, address ? styles.lineLabelBesideAddress : null]}>
                 {address ? `${label} ·` : label}
             </Text> : null}
             {address ? <MiddleEllipsisText testID={lineTestID} value={address} style={styles.lineValue} /> : null}
