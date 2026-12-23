@@ -340,7 +340,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     }
   };
 
-  const drainPending = async (drainOpts?: DrainPendingOptions): Promise<DrainPendingResult> => {
+  const drainPending = async (drainOpts?: DrainPendingOptions, rejoinOnRetry = false): Promise<DrainPendingResult> => {
     const previousTurn = drainPendingTurn;
     let releaseTurn: () => void = () => {};
     const currentTurn = new Promise<void>((resolve) => {
@@ -379,7 +379,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
             && (callerShouldContinue?.() ?? true)
           ),
         },
-      ));
+      ), rejoinOnRetry ? (opts.metadataWaitRetryBackoffMs ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS) : undefined);
     } finally {
       releaseTurn();
     }
@@ -445,7 +445,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       await pumpPendingWhileActive({
         ...pumpOpts,
         waitForPendingEligibilityUpdate: admissionTrackedSession.waitForPendingEligibilityUpdate,
-        drainPending,
+        drainPending: (drainOpts) => drainPending(drainOpts, true),
+        metadataWaitRetryBackoffMs: opts.metadataWaitRetryBackoffMs ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
       });
     },
   };
@@ -455,8 +456,10 @@ async function pumpPendingWhileActive(
   opts: ActiveTurnPendingPumpOptions & Readonly<{
     waitForPendingEligibilityUpdate: SessionProviderInputConsumerSession['waitForPendingEligibilityUpdate'];
     drainPending: (drainOpts?: DrainPendingOptions) => Promise<DrainPendingResult>;
+    metadataWaitRetryBackoffMs: number;
   }>,
 ): Promise<void> {
+  let timedRejoinConsumed = false;
   while (!opts.abortSignal.aborted && (opts.shouldContinue?.() ?? true)) {
     const wakeController = new AbortController();
     const onAbort = () => wakeController.abort(opts.abortSignal.reason);
@@ -467,7 +470,7 @@ async function pumpPendingWhileActive(
     const armedWake = waitForWakeSignal({
       waitForPendingEligibilityUpdate: opts.waitForPendingEligibilityUpdate,
       controller: wakeController,
-      metadataWaitRetryBackoffMs: DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
+      metadataWaitRetryBackoffMs: opts.metadataWaitRetryBackoffMs,
     }).then((winner) => {
       const updated = winner.kind === 'meta' ? winner.ok : winner.hasMessages;
       if (updated) passDirty = true;
@@ -485,8 +488,25 @@ async function pumpPendingWhileActive(
         || result.stoppedReason === 'aborted'
         || result.stoppedReason === 'auth_failure'
       ) return;
-      if (passDirty) continue;
+      if (passDirty) {
+        timedRejoinConsumed = false;
+        continue;
+      }
+      if (result.retryAfterMs !== undefined && !timedRejoinConsumed) {
+        timedRejoinConsumed = true;
+        const winner = await Promise.race([
+          armedWake,
+          waitForSessionMetadataRetryBackoff({
+            abortSignal: wakeController.signal,
+            backoffMs: result.retryAfterMs,
+          }).then(() => null),
+        ]);
+        if (winner === false) return;
+        if (winner === true) timedRejoinConsumed = false;
+        continue;
+      }
       if (!await armedWake) return;
+      timedRejoinConsumed = false;
     } finally {
       opts.abortSignal.removeEventListener('abort', onAbort);
       wakeController.abort('active-turn-pending-pass-complete');
@@ -698,18 +718,24 @@ async function materializePendingMessage<Mode, Message>(
   }
   if (result.type !== 'retryable_transport') return null;
 
+  return await resolveMaterializationRetryDelay(opts.session, result, opts.metadataWaitRetryBackoffMs);
+}
+
+async function resolveMaterializationRetryDelay(
+  session: SessionProviderInputConsumerSession,
+  result: Extract<PendingMaterializationResult, { type: 'retryable_transport' }>,
+  defaultDelayMs = DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
+): Promise<number> {
   // A transport retry without a server-provided delay can otherwise consume the only
   // eligibility wake and then wait forever for another event. Reuse the session client's
   // authoritative reconciliation hook before one bounded local retry; connection recovery
   // remains responsible for publishing subsequent wakes, so this is not a polling loop.
-  if (opts.session.reconcilePendingQueueState) {
-    await Promise.resolve(opts.session.reconcilePendingQueueState({ force: true })).catch((error: unknown) => {
+  if (session.reconcilePendingQueueState) {
+    await Promise.resolve(session.reconcilePendingQueueState({ force: true })).catch((error: unknown) => {
       logger.debug('[pendingQueue] retryable transport reconciliation failed (non-fatal)', error);
     });
   }
-  return result.retryAfterMs
-    ?? opts.metadataWaitRetryBackoffMs
-    ?? DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS;
+  return result.retryAfterMs ?? defaultDelayMs;
 }
 
 function withDefaultDrainOptions(
@@ -737,6 +763,7 @@ function withDefaultDrainOptions(
 
 async function drainPendingMessages(
   opts: DrainPendingOptions & { session: SessionProviderInputConsumerSession },
+  metadataWaitRetryBackoffMs?: number,
 ): Promise<DrainPendingResult> {
   // A materialized row has already left durable server custody and may be replaced locally by a
   // later isolate/control prompt, so one drain claims at most one row; the provider loop consumes
@@ -763,61 +790,48 @@ async function drainPendingMessages(
       }
     }
 
-    const result = await materializeNextPendingForDrain(
-      opts.session,
-      opts,
-    );
-    return result === 'materialized'
-      ? { materialized: 1, stoppedReason: 'max_pop_per_wake' }
-      : { materialized: 0, stoppedReason: result };
-  } catch (error) {
-    return { materialized: 0, stoppedReason: readDrainErrorStoppedReason(error, opts) };
-  }
-}
-
-async function materializeNextPendingForDrain(
-  session: SessionProviderInputConsumerSession,
-  opts: DrainPendingOptions,
-): Promise<Exclude<DrainPendingResult['stoppedReason'], 'aborted' | 'drain_disallowed' | 'materialization_blocked' | 'max_pop_per_wake'> | 'materialized'> {
-  try {
+    const session = opts.session;
     const reconcileWhenEmpty = 'force';
-    let activeTurnSteerability = readActiveTurnSteerability(opts);
-    if (opts.shouldContinue && !opts.shouldContinue()) return 'no_pending';
-    activeTurnSteerability = readActiveTurnSteerability(opts);
-    const pendingQueueDeliveryTiming = readPendingQueueDeliveryTiming(opts);
+    if (opts.shouldContinue && !opts.shouldContinue()) return { materialized: 0, stoppedReason: 'no_pending' };
+    const liveSteerability = readActiveTurnSteerability(opts);
+    const liveDeliveryTiming = readPendingQueueDeliveryTiming(opts);
     const result = await materializeWithRuntimeActivityTail(
       session,
       buildMaterializeOptions(
         reconcileWhenEmpty,
-        activeTurnSteerability,
-        pendingQueueDeliveryTiming,
+        liveSteerability,
+        liveDeliveryTiming,
       ),
       opts.abortSignal ?? new AbortController().signal,
     );
     logInputConsumerMaterializationDecision({
       source: 'drainPending',
       reconcileWhenEmpty,
-      activeTurnSteerability,
+      activeTurnSteerability: liveSteerability,
       result,
     });
     if (result.type === 'materialized') {
-      return 'materialized';
+      return { materialized: 1, stoppedReason: 'max_pop_per_wake' };
     }
     if (result.type === 'deferred') {
       if (result.reason === 'supervisor_auth_failed') {
         logTerminalAuthDrainStop(opts, null);
-        return 'auth_failure';
+        return { materialized: 0, stoppedReason: 'auth_failure' };
       }
-      return 'deferred';
+      return { materialized: 0, stoppedReason: 'deferred' };
     }
     if (result.type === 'auth_failure') {
       logTerminalAuthDrainStop(opts, result.statusCode);
-      return 'auth_failure';
+      return { materialized: 0, stoppedReason: 'auth_failure' };
     }
-    if (result.type === 'retryable_transport') return 'error';
-    return 'no_pending';
+    if (result.type === 'retryable_transport') {
+      if (metadataWaitRetryBackoffMs === undefined) return { materialized: 0, stoppedReason: 'error' };
+      const retryAfterMs = await resolveMaterializationRetryDelay(session, result, metadataWaitRetryBackoffMs);
+      return { materialized: 0, stoppedReason: 'error', retryAfterMs };
+    }
+    return { materialized: 0, stoppedReason: 'no_pending' };
   } catch (error) {
-    return readDrainErrorStoppedReason(error, opts);
+    return { materialized: 0, stoppedReason: readDrainErrorStoppedReason(error, opts) };
   }
 }
 

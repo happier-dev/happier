@@ -54,6 +54,8 @@ import {
 } from './sharedManagedServer';
 import type { OpenCodeGlobalEvent } from './types';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/ProviderEnforcedPermissionHandler';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { AgentState } from '@/api/types';
 
@@ -180,7 +182,7 @@ function createFakeClient(opts: Readonly<{
     sessionAbort: vi.fn(async (_input?: unknown) => {}),
     sessionFork: vi.fn(async () => ({ id: 'ses_fork' })),
     sessionTodo: vi.fn(async () => ([] as unknown[])),
-    sessionStatusList: vi.fn(async () => ({ ses_1: { type: statusType } })),
+    sessionStatusList: vi.fn(async (): Promise<Record<string, { type: string }>> => ({ ses_1: { type: statusType } })),
     setDirectoryOverride: vi.fn((next: string) => {
       const changed = directoryOverride !== null && directoryOverride !== next;
       directoryOverride = next;
@@ -568,7 +570,9 @@ async function beginOpenCodePromptForTest(opts?: {
   session?: ReturnType<typeof createFakeSession>;
   permissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
   localId?: string;
+  resumeId?: string;
   env?: NodeJS.ProcessEnv;
+  pendingQueue?: Parameters<typeof createOpenCodeServerRuntime>[0]['pendingQueue'];
   getPermissionMode?: () => 'default' | 'read-only' | 'plan' | 'yolo' | 'acceptEdits' | 'bypassPermissions';
 }) {
   const client = opts?.client ?? createFakeClient();
@@ -583,11 +587,12 @@ async function beginOpenCodePromptForTest(opts?: {
     permissionHandler: (opts?.permissionHandler ?? createFakePermissionHandler()) as unknown as ProviderEnforcedPermissionHandler,
     onThinkingChange,
     getPermissionMode: opts?.getPermissionMode,
+    pendingQueue: opts?.pendingQueue,
   }, {
     createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
   });
 
-  await runtime.startOrLoad({});
+  await runtime.startOrLoad({ resumeId: opts?.resumeId, importHistory: false });
   runtime.beginTurn();
   const promptPromise = (runtime as unknown as {
     sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
@@ -705,6 +710,7 @@ describe('createOpenCodeServerRuntime', () => {
     const accepted = vi.fn();
 
     expect(runtime.supportsInFlightSteer()).toBe(true);
+    await expect.poll(runtime.canSteerPrompt).toBe(true);
     await runtime.steerPrompt('adjust course', {
       localId: 'local-steer',
       metadata: { happierStructuredInputV1: {
@@ -938,6 +944,7 @@ describe('createOpenCodeServerRuntime', () => {
     const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client });
     try {
       const accepted = vi.fn();
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
       await runtime.steerPrompt('/review exact  arguments', {
         localId: 'local-native-steer', onProviderPromptAccepted: accepted,
         metadata: { happierStructuredInputV1: { v: 1, skillMentions: [{ id: 'review-directory', name: 'review', path: '/skills/review/SKILL.md' }] } },
@@ -5036,6 +5043,11 @@ describe('createOpenCodeServerRuntime', () => {
       payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
     });
 
+    await emitAssistantMessageUpdated(client, {
+      messageId: 'msg_old_asst',
+      finish: 'stop',
+      extraInfo: { parentID: 'msg_old_user' },
+    });
     const early = await Promise.race([
       promptPromise.then(() => 'resolved' as const),
       new Promise<'pending'>((resolve) => {
@@ -5158,6 +5170,7 @@ describe('createOpenCodeServerRuntime', () => {
         },
       },
     } as const;
+    client.questionList.mockResolvedValue([event.payload.properties]);
 
     await client.__emit(event);
     await expect.poll(() => client.questionReject.mock.calls.length).toBe(1);
@@ -5166,8 +5179,6 @@ describe('createOpenCodeServerRuntime', () => {
     expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
     expect(client.questionReject).toHaveBeenCalledTimes(1);
     rejectFirstDelivery(new Error('transient question rejection delivery failure'));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await client.__emit(event);
     await expect.poll(() => client.questionReject.mock.calls.length).toBe(2);
     await new Promise<void>((resolve) => setImmediate(resolve));
     await client.__emit(event);
@@ -5241,6 +5252,7 @@ describe('createOpenCodeServerRuntime', () => {
     'fences stale fail-closed rejection %s from a new runtime lifecycle with the same request key',
     async (retiredOutcome) => {
       const client = createFakeClient();
+      client.supportsInFlightSteer.mockReturnValue(false);
       const session = createFakeSession();
       let resolveRetiredDelivery: (value: boolean) => void = () => {
         throw new Error('retired question rejection delivery did not start');
@@ -5611,7 +5623,7 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.questionReply).toHaveBeenCalledWith({ requestId: 'que_other_combo', answers: [['Custom goal, with commas']] });
   });
 
-  it('uses SSE as the sole permission/question owner while status polling remains a bounded completion fallback', async () => {
+  it('does not poll permission or question inventories during normal live delivery', async () => {
     const restoreEnv = withEnvForTest({
       HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '2000',
       HAPPIER_OPENCODE_SERVER_ACTIVE_CONTROL_POLL_INTERVAL_MS: '250',
@@ -5638,6 +5650,8 @@ describe('createOpenCodeServerRuntime', () => {
       });
       runtime = started.runtime;
       promptPromise = started.promptPromise;
+      client.permissionList.mockClear();
+      client.questionList.mockClear();
 
       const permissionEvent: OpenCodeGlobalEvent = {
         directory: '/tmp',
@@ -5716,6 +5730,8 @@ describe('createOpenCodeServerRuntime', () => {
     });
 
     try {
+      client.permissionList.mockClear();
+      client.questionList.mockClear();
       await client.__emitLive({
         directory: '/tmp',
         payload: {
@@ -7457,7 +7473,7 @@ describe('createOpenCodeServerRuntime', () => {
       client.sessionPromptAsync = vi.fn(async (input) => {
         promptUserMessageId = input.messageId ?? '';
       });
-      client.sessionMessagesList = vi.fn(async () => [
+      client.sessionMessagesList = vi.fn(async () => promptUserMessageId ? [
         {
           info: { id: promptUserMessageId, role: 'user', sessionID: 'ses_1', time: { created: 10 } },
           parts: [{ id: 'part_current_user', type: 'text', text: 'hello' }],
@@ -7473,7 +7489,7 @@ describe('createOpenCodeServerRuntime', () => {
           },
           parts: [{ id: 'part_current_success', type: 'text', text: 'ok' }],
         },
-      ]);
+      ] : []);
 
       const started = await beginOpenCodePromptForTest({
         client,
@@ -10416,6 +10432,109 @@ describe('createOpenCodeServerRuntime', () => {
     );
   });
 
+  it('keeps a cancelled turn’s late diff and completion out of the next turn', async () => {
+    const client = createFakeClient();
+    let finishDiff: ((diff: unknown[]) => void) | undefined;
+    client.sessionDiff.mockImplementationOnce(() => new Promise((resolve) => {
+      finishDiff = resolve;
+    }));
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({ client });
+    let nextPrompt: Promise<void> | undefined;
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'old_turn_assistant' });
+      await expect.poll(() => finishDiff !== undefined).toBe(true);
+      await runtime.cancelActiveTurnForInterrupt();
+      await expect(promptPromise).rejects.toThrow();
+
+      runtime.beginTurn();
+      nextPrompt = runtime.sendPromptWithMeta({ text: 'next turn', localId: 'next-turn' });
+      void nextPrompt.catch(() => undefined);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+      finishDiff?.([{ path: 'old.ts', oldText: 'a', newText: 'b' }]);
+      await flushTranscriptCommitMicrotasks();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).toHaveLength(0);
+      expect(runtime.isTurnInFlight()).toBe(true);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'new_turn_assistant' });
+      await expect(nextPrompt).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      finishDiff?.([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await nextPrompt?.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('keeps cancelled turn history from claiming or rejecting the replacement input', async () => {
+    const client = createFakeClient();
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({ client, resumeId: 'ses_1' });
+    let finishInventory: ((messages: unknown[]) => void) | undefined;
+    client.sessionMessagesListRaw.mockImplementationOnce(() => new Promise((resolve) => {
+      finishInventory = resolve;
+    }));
+    let nextPrompt: Promise<void> | undefined;
+    try {
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await expect.poll(() => finishInventory !== undefined).toBe(true);
+      await runtime.cancelActiveTurnForInterrupt();
+      await expect(promptPromise).rejects.toThrow();
+
+      runtime.beginTurn();
+      nextPrompt = runtime.sendPromptWithMeta({ text: 'hello', localId: 'replacement-input' });
+      const outcome = observePromiseSettlement(nextPrompt);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+      finishInventory?.([
+        {
+          info: { id: 'old_user', role: 'user', sessionID: 'ses_1', time: { created: 10 } },
+          parts: [{ type: 'text', text: 'hello' }],
+        },
+        {
+          info: {
+            id: 'old_assistant', role: 'assistant', sessionID: 'ses_1', parentID: 'old_user',
+            time: { created: 11, completed: 12 }, error: { name: 'UnknownError', data: { message: 'Old provider failure' } },
+          },
+          parts: [],
+        },
+      ]);
+      await flushTranscriptCommitMicrotasks();
+      expect(outcome.status).toBe('pending');
+      expect(JSON.stringify(session.getMetadataSnapshot())).not.toContain('old_user');
+
+      client.sessionMessagesListRaw.mockResolvedValue([
+        {
+          info: { id: 'replacement_user', role: 'user', sessionID: 'ses_1', time: { created: 20 } },
+          parts: [{ type: 'text', text: 'hello' }],
+        },
+        {
+          info: {
+            id: 'replacement_assistant', role: 'assistant', sessionID: 'ses_1', parentID: 'replacement_user',
+            finish: 'stop', time: { created: 21, completed: 22 },
+          },
+          parts: [{ type: 'text', text: 'OK' }],
+        },
+      ]);
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await expect.poll(() => JSON.stringify(session.getMetadataSnapshot())).toContain('replacement_user');
+      await expect(nextPrompt).resolves.toBeUndefined();
+    } finally {
+      finishInventory?.([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await nextPrompt?.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
   it('does not hang turn completion when native session diff never resolves', async () => {
     const prior = process.env.HAPPIER_OPENCODE_SERVER_SESSION_DIFF_TIMEOUT_MS;
     process.env.HAPPIER_OPENCODE_SERVER_SESSION_DIFF_TIMEOUT_MS = '25';
@@ -11120,8 +11239,11 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('settles parent foreground work while its known child still has a running tool', async () => {
-    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest();
+  it('keeps the parent steerable and settles it while its background child awaits permission', async () => {
+    const permissionHandler = createFakePermissionHandler();
+    const decision = createDeferred<Awaited<ReturnType<typeof permissionHandler.handleToolCall>>>();
+    permissionHandler.handleToolCall.mockReturnValueOnce(decision.promise);
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ permissionHandler });
     await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
       id: 'parent-task', type: 'tool', sessionID: 'ses_1', messageID: 'parent-tool-message', callID: 'parent-task-call', tool: 'task',
       state: { status: 'completed', input: { description: 'Child' }, metadata: { sessionId: 'ses_child', background: true } },
@@ -11130,11 +11252,26 @@ describe('createOpenCodeServerRuntime', () => {
       id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message', callID: 'child-call', tool: 'bash',
       state: { status: 'running', input: { command: 'sleep while parent completes' } },
     } } } });
+    await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
+      id: 'child-waiting-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
+    } } });
+    await expect.poll(() => permissionHandler.handleToolCall.mock.calls.length).toBe(1);
     const parentSettlement = observePromiseSettlement(promptPromise);
     try {
+      expect(runtime.canSteerPrompt()).toBe(true);
       await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
       await expect.poll(() => parentSettlement.status).toBe('resolved');
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: {
+        id: 'child-waiting-permission', sessionID: 'ses_child', permission: 'bash', patterns: ['echo child'],
+      } } });
+      await flushTranscriptCommitMicrotasks();
+      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+      decision.resolve({ decision: 'approved' });
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: 'child-waiting-permission', reply: 'once' }],
+      ]);
     } finally {
+      decision.resolve({ decision: 'approved' });
       await runtime.reset();
       await promptPromise.catch(() => undefined);
     }
@@ -13940,5 +14077,377 @@ describe('buildOpenCodeRetryStatusError', () => {
     }).name).toBe('FreeUsageLimitError');
     expect(buildOpenCodeRetryStatusError({ type: 'retry', message: 'Usage limit reached for today' }).name)
       .toBe('FreeUsageLimitError');
+  });
+});
+
+describe('OpenCode V2 steer delivery', () => {
+
+  function createPermissionFixture() {
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: session.sessionId,
+      getAgentStateSnapshot: () => agentState,
+      updateAgentState: async (updater) => { agentState = updater(agentState); },
+      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
+    } });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    return {
+      session,
+      permissionHandler,
+      async approve(id: string) {
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toEqual([id]);
+        await permissionSession.rpcHandlerManager.invokeLocal('permission', {
+          id, approved: true, decision: 'approved',
+        });
+      },
+    };
+  }
+  it('keeps an unacknowledged answer recoverable without asking again', async () => {
+    const client = createFakeClient();
+    client.supportsInFlightSteer.mockReturnValue(false);
+    client.getApiGeneration.mockResolvedValue('v1');
+    const permissions = createPermissionFixture();
+    const permission = { id: 'perm-unacknowledged', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
+    try {
+      client.permissionReply.mockResolvedValueOnce(false);
+      const event = { directory: '/tmp', payload: { type: 'permission.asked', properties: permission } };
+      await client.__emit(event);
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
+      await flushTranscriptCommitMicrotasks();
+      await client.__emit(event);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+        [{ requestId: permission.id, reply: 'once' }],
+      ]);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('rechecks automatic approval after the permission mode tightens', async () => {
+    const client = createFakeClient();
+    const permissions = createPermissionFixture();
+    const permission = { id: 'perm-mode-change', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    let mode: 'yolo' | 'read-only' = 'yolo';
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client, getPermissionMode: () => mode });
+    try {
+      client.permissionReply.mockImplementationOnce(async () => {
+        mode = 'read-only';
+        throw new Error('fetch failed');
+      });
+      client.permissionList.mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+        [{ requestId: permission.id, reply: 'reject' }],
+      ]);
+      expect(permissions.session.getAgentStateSnapshot()).toMatchObject({ requests: {}, completedRequests: {} });
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('finishes cancelling even if an old status read has not returned', async () => {
+    const client = createFakeClient();
+    let finishStatusRead: ((status: { ses_1: { type: string } }) => void) | undefined;
+    client.sessionStatusList.mockImplementationOnce(() => new Promise((resolve) => {
+      finishStatusRead = resolve;
+    }));
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client });
+    const outcome = vi.fn();
+    void promptPromise.then(outcome, outcome);
+    try {
+      await expect.poll(() => finishStatusRead !== undefined).toBe(true);
+      await runtime.cancelActiveTurnForInterrupt();
+      await expect.poll(() => outcome.mock.calls.length).toBe(1);
+      expect(runtime.isTurnInFlight()).toBe(false);
+      finishStatusRead?.({ ses_1: { type: 'busy' } });
+      await flushTranscriptCommitMicrotasks();
+      expect(runtime.isTurnInFlight()).toBe(false);
+    } finally {
+      finishStatusRead?.({ ses_1: { type: 'busy' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it.each([false, true])('recovers a permission first observed in the authoritative inventory after reconnect (transient list failure: %s)', async (failFirstRead) => {
+    const client = createFakeClient();
+    const permissions = createPermissionFixture();
+    const permission = { id: 'perm-while-disconnected', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    const foreignPermission = { ...permission, id: 'perm-foreign', sessionID: 'ses_other' };
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    try {
+      if (failFirstRead) client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable'));
+      client.permissionList.mockResolvedValue([foreignPermission, permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+      ]);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('discovers a background child request even when its parent completes during the inventory read', async () => {
+    const permissions = createPermissionFixture();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest(permissions);
+    let finishInventory: ((requests: unknown[]) => void) | undefined;
+    try {
+      await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        id: 'parent-task', type: 'tool', sessionID: 'ses_1', messageID: 'parent-tool-message', callID: 'parent-task-call', tool: 'task',
+        state: { status: 'completed', input: { description: 'Child' }, metadata: { sessionId: 'ses_child', background: true } },
+      } } } });
+      client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+        finishInventory = resolve;
+      }));
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(() => finishInventory !== undefined).toBe(true);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'parent-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      finishInventory?.([
+        { id: 'perm-retired-parent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'] },
+        { id: 'perm-child', sessionID: 'ses_child', permission: 'bash', patterns: ['ls'] },
+      ]);
+      await permissions.approve('perm-child');
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: 'perm-child', reply: 'once' }],
+      ]);
+    } finally {
+      finishInventory?.([]);
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('does not retry discovery indefinitely while a reconnected session has no live work', async () => {
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(runtime.isTurnInFlight()).toBe(false);
+
+      vi.useFakeTimers();
+      client.sessionStatusList.mockResolvedValue({});
+      client.permissionList.mockRejectedValue(new Error('inventory unavailable'));
+      const priorPermissionReads = client.permissionList.mock.calls.length;
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.permissionList.mock.calls.length - priorPermissionReads).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it.each([false, true])('recovers external work missed during disconnect (transient status failure: %s)', async (failFirstStatus) => {
+    const permissions = createPermissionFixture();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    const permission = { id: 'perm-external', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'foreground-finished' });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(runtime.isTurnInFlight()).toBe(false);
+
+      if (failFirstStatus) client.sessionStatusList.mockRejectedValueOnce(new Error('status unavailable'));
+      client.sessionStatusList.mockResolvedValue({ ses_1: { type: 'busy' } });
+      client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable')).mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+      ]);
+    } finally {
+      await runtime.reset();
+    }
+  });
+
+  it('ignores a permission discovered by an inventory read across cancellation', async () => {
+    const client = createFakeClient();
+    const permissions = createPermissionFixture();
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
+    let finishInventory: ((requests: unknown[]) => void) | undefined;
+    try {
+      client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+        finishInventory = resolve;
+      }));
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(() => finishInventory !== undefined).toBe(true);
+      await runtime.cancelActiveTurnForInterrupt();
+      await expect(promptPromise).rejects.toThrow();
+      finishInventory?.([{ id: 'perm-retired', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} }]);
+      await flushTranscriptCommitMicrotasks();
+      expect(permissions.session.getAgentStateSnapshot()).toMatchObject({ requests: {}, completedRequests: {} });
+      expect(client.permissionReply).not.toHaveBeenCalled();
+    } finally {
+      finishInventory?.([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('recovers the original permission answer after reconnect confirms it is still open', async () => {
+    const client = createFakeClient();
+    const permissions = createPermissionFixture();
+    const permission = { id: 'perm-reconnect', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
+    try {
+      const initialReads = client.permissionList.mock.calls.length;
+      client.permissionReply.mockRejectedValueOnce(new Error('fetch failed'));
+      client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable')).mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionList.mock.calls.length).toBe(initialReads + 1);
+      await flushTranscriptCommitMicrotasks();
+      expect(runtime.canSteerPrompt()).toBe(false);
+
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: permission.id, reply: 'once' }],
+        [{ requestId: permission.id, reply: 'once' }],
+      ]);
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('recovers an outstanding permission after repeated delivery failures without a reconnect', async () => {
+    const client = createFakeClient();
+    const permissions = createPermissionFixture();
+    const permission = { id: 'perm-multiple-retries', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
+    });
+    try {
+      client.permissionReply
+        .mockRejectedValueOnce(new Error('initial reply failed'))
+        .mockRejectedValueOnce(new Error('second reply failed'));
+      client.permissionList
+        .mockRejectedValueOnce(new Error('inventory unavailable'))
+        .mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('keeps steering unavailable when OpenCode still lists a permission whose reply failed', async () => {
+    const client = createFakeClient();
+    const permission = { id: 'perm-still-open', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
+    client.permissionReply.mockRejectedValue(new Error('fetch failed'));
+    const permissions = createPermissionFixture();
+    const materialize = vi.fn(async () => ({ type: 'no_pending' as const }));
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: new MessageQueue2<string>(() => 'mode'),
+      session: {
+        materializeNextPendingMessageSafely: materialize,
+        waitForPendingEligibilityUpdate: (signal) => new Promise<boolean>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+      },
+    });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client, pendingQueue: consumer });
+    try {
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
+      const initialReads = client.permissionList.mock.calls.length;
+      client.permissionList.mockResolvedValue([permission]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
+      await expect.poll(() => client.permissionList.mock.calls.length).toBe(initialReads + 1);
+      await flushTranscriptCommitMicrotasks();
+      expect(runtime.canSteerPrompt()).toBe(false);
+      expect(materialize).toHaveBeenCalledTimes(1);
+
+      client.permissionList.mockResolvedValue([]);
+      await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
+      // The provider eligibility transition is the only wake in this fixture.
+      await expect.poll(() => materialize.mock.calls.length).toBe(2);
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('settles the incumbent when an accepted steer is still in the provider inbox', async () => {
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    try {
+      const { messageId } = readOpenCodePromptAsyncCall(client, 0);
+      const accepted = vi.fn();
+      await expect.poll(runtime.canSteerPrompt).toBe(true);
+      await runtime.steerPrompt('Follow up when ready', {
+        localId: 'local-inbox-follow-up',
+        onProviderPromptAccepted: accepted,
+      });
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(readOpenCodePromptAsyncCall(client, 1)).toMatchObject({ delivery: 'steer' });
+
+      const assistant = {
+        id: 'msg_a_original', role: 'assistant', parentID: messageId, sessionID: 'ses_1',
+        finish: 'stop', time: { created: 100, completed: 110 },
+      };
+      client.sessionMessagesList.mockResolvedValue([
+        { info: { id: messageId, role: 'user', sessionID: 'ses_1', time: { created: 99 } }, parts: [] },
+        { info: assistant, parts: [{ type: 'text', text: 'Original reply' }] },
+      ]);
+      await emitAssistantMessageUpdated(client, {
+        messageId: assistant.id, finish: 'stop',
+        extraInfo: { parentID: messageId, time: assistant.time },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+
+      const outcome = observePromiseSettlement(promptPromise);
+      await expect.poll(() => outcome.status, { timeout: 1_000 }).toBe('resolved');
+
+      // The pending interrupt may be claimed while the first turn is active but
+      // reach the runtime after it settles. A follow-up then needs no abort.
+      await expect(runtime.cancelActiveTurnForInterrupt?.()).resolves.toBeUndefined();
+      expect(client.sessionAbort).not.toHaveBeenCalled();
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
   });
 });

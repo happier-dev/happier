@@ -14,7 +14,7 @@ The shared goal is the same: let you send new context while something is already
 
 Session steering means you send a new lead message while the main session is still in the middle of a turn.
 
-When the current backend/runtime supports in-flight steering, Happier can inject the message into the active turn instead of forcing you to wait.
+When the current runtime supports in-flight steering, Happier tries to deliver the message while the agent is working.
 
 If steering is not available for that session/runtime, Happier falls back to the normal busy-send path for the main session.
 
@@ -24,11 +24,13 @@ The main session composer's **Stop run** control follows the active agent's turn
 
 In the app, open **Settings → Session → Message sending** and choose what happens when you send while the agent is working:
 
-- **Steer into the current turn** lets a steerable turn read your message. If the foreground is ready, your message can start a turn while background work continues. If an active foreground turn cannot accept steering, the message waits in Pending until there is an available input slot.
+- **Steer into the current turn** lets Happier try to send a message during an active turn. If the foreground is ready, your message can start a new turn while background work continues. If the active turn cannot accept it, such as while the agent is waiting for a permission or question answer, the message stays in Pending for another delivery opportunity.
 - **Queue until the turn ends**: keep the message in Pending; it is sent after the turn.
 - **Interrupt and send**: stop the current turn, then send.
 
 See [Pending queue](/sessions/pending-queue#message-sending-settings) for details.
+
+OpenCode V2 accepts steering as session input. If the current turn finishes before OpenCode reads the message, it can start a follow-up. See [OpenCode server sessions](/agents/opencode).
 
 ## Execution-run delivery modes
 

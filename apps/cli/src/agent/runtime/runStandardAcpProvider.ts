@@ -74,6 +74,7 @@ type RuntimeForLoop = {
   listSkills?: () => Promise<unknown>;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   supportsInFlightSteer?: () => boolean;
+  canSteerPrompt?: () => boolean;
   isTurnInFlight?: () => boolean;
   steerPrompt?: (
     message: string,
@@ -86,6 +87,7 @@ type RuntimeForLoop = {
   reset: () => Promise<void>;
   getSessionId: () => string | null;
   cancel: (options?: AgentCancelOptions) => Promise<void>;
+  cancelActiveTurnForInterrupt?: () => Promise<void>;
   setSessionMode: (modeId: string) => Promise<void>;
   clearSessionModeOverride?: () => Promise<void>;
   applyPermissionModeInPlace?: () => Promise<boolean>;
@@ -385,6 +387,7 @@ export async function runStandardAcpProvider(
 
   const inFlightSteerController: InFlightSteerController = {
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
+    canSteerPrompt: () => runtimeForInFlightSteer?.canSteerPrompt?.(),
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
     isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
@@ -441,7 +444,11 @@ export async function runStandardAcpProvider(
       if (!runtime) {
         throw new Error('active-turn cancellation is not available');
       }
-      await runtime.cancel();
+      if (runtime.cancelActiveTurnForInterrupt) {
+        await runtime.cancelActiveTurnForInterrupt();
+      } else {
+        await runtime.cancel();
+      }
     },
   };
 
@@ -603,7 +610,8 @@ export async function runStandardAcpProvider(
       const runtime = runtimeForInFlightSteer;
       return resolveRuntimeAwarePendingForegroundSteerability({
         hasActiveProviderTurn: runtime?.isTurnInFlight?.() === true,
-        canSteerPrompt: runtime?.supportsInFlightSteer?.() === true && typeof runtime.steerPrompt === 'function',
+        canSteerPrompt: (runtime?.canSteerPrompt?.() ?? runtime?.supportsInFlightSteer?.()) === true
+          && typeof runtime?.steerPrompt === 'function',
       });
     },
   });

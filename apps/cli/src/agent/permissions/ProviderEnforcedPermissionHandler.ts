@@ -142,7 +142,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     }
     if (context?.requiresExplicitDecision) return null;
     if (isFullAccessPermissionMode(context?.permissionMode ?? this.currentPermissionMode) && resolveAgentRequestKind(toolName) === 'permission') {
-      return { decision: 'approved' };
+      return { decision: 'approved', permissionModeApproval: true };
     }
     if (this.isAlwaysAutoApprove(toolName, input)) {
       return { decision: 'approved' };

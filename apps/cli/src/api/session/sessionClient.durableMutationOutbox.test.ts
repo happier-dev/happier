@@ -974,7 +974,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     let ordinaryAck: Promise<void> | undefined;
     try {
       await expect(handler.handleToolCall('automatic', automatic.tool, automatic.arguments))
-        .resolves.toEqual({ decision: 'approved' });
+        .resolves.toMatchObject({ decision: 'approved' });
       failAcknowledgement.resolve();
       if (failure === 'ack') {
         await enteredDiskAdmission.promise;
