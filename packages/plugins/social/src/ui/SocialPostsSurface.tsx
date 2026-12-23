@@ -18,7 +18,7 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, automationProject, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  DESIGN_HOME_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
   type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
@@ -362,12 +362,15 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       ? result.result as unknown as StoredAttachment : null;
   };
 
+  const historyRecovery = useMemo(() => projectSocialReadRecovery(historyRead, t), [historyRead, t]);
+
   if (handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
-  const historyFailed = historyRead?.status === 'rejected';
+  const historyFailed = historyRead?.status === 'rejected' && historyRecovery === null;
   const historyReady = historyRead?.status === 'fulfilled';
   const historyState = historyReady ? null
+    : historyRecovery ? <Action.Failure execution={historyRecovery} kind="unavailable" />
     : historyFailed
       ? <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />
       : <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
@@ -449,7 +452,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       })}
       {activeTab === 'replies' && inbox.error !== null
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
-      {activeTab === 'replies' && inbox.needsHistory && historyRead?.status === 'rejected'
+      {activeTab === 'replies' && inbox.needsHistory && historyFailed
         ? <ErrorState layout="line" title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}

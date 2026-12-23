@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
@@ -225,6 +225,16 @@ export function useSocialRead<T>(
     return () => controller.abort();
   }, [active, enabled, host, read, revision]);
   return [readResult?.host === host && readResult.read === read ? readResult.result : undefined, reload] as const;
+}
+
+/**
+ * A read the host refused with its own recovery, such as Add a machine on an Account with no Machine, is presented
+ * with that recovery rather than as a Social read failure to retry. Null for every other result.
+ */
+export function projectSocialReadRecovery(read: PromiseSettledResult<unknown> | undefined,
+  t: Parameters<typeof projectPluginActionRejectionV1>[1]) {
+  const error = read?.status === 'rejected' ? read.reason : undefined;
+  return isPluginError(error) && error.remediation?.kind === 'openSettings' ? projectPluginActionRejectionV1(error, t) : null;
 }
 
 /** Happier Design's home, where Design visual makes the image a post's Send to Social brings back. */

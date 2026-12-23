@@ -290,6 +290,31 @@ describe('Social native surfaces', () => {
     expect(opened).toHaveLength(1);
   });
 
+  it('presents Add Machine, not a history failure, on an Account without a Machine', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const message = 'Add or connect a machine to use this here.';
+    const remediation = { kind: 'openSettings', path: '/settings/machines/add' } as const;
+    const presentActionFailure = vi.fn(() => ({ reason: message, nextStep: null, technicalDetails: [] }));
+    const history = vi.fn();
+    // As the host refuses a Machine-placed read when the Account has no Machine (pluginSurfaceActionAcquisition.ts).
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) history();
+        throw new PluginError({ code: 'unavailable', message, remediation, retryable: false,
+          diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
+      },
+      presentActionFailure,
+    });
+    await page.getByRole('button', { name: 'Open Settings → Social' });
+    await vi.waitFor(() => expect(history).toHaveBeenCalled());
+    await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+    expect(document.body.textContent).not.toContain('Social posts could not be loaded');
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'unavailable', message, remediation }) }),
+    );
+  });
+
   it('reads Social history once while the qualified account profile is still pending', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const profile = Promise.withResolvers<null>();
