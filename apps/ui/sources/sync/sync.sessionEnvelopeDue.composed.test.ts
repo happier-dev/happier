@@ -6,7 +6,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import type { ResourceCurrentAccountRecipientV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import type { ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
+import { removeAccountFromShareStatementV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -116,7 +116,7 @@ it('reads the due list once on a start with nothing to catch up on, and again af
     expect(reads).toBe(2);
 });
 
-it('delivers only to the Embed key and Sessions the owner proved', async () => {
+it('delivers on return only to proved Embeds and named people, once per due grant', async () => {
     const { Encryption } = await import('./encryption/encryption');
     const serverIdentityId = 'srv_embed_due_fixture';
     const secret = new Uint8Array(32).fill(81);
@@ -140,12 +140,13 @@ it('delivers only to the Embed key and Sessions the owner proved', async () => {
         return { dataKey, detail };
     };
     const person = await createReadyPerson(serverIdentityId, 'person');
+    const sharedWithPerson = { v: 1, teamIds: [], accountIds: ['person'] } satisfies ShareStatementV1;
     const sessions = new Map([
         ['chosen', await createSession('chosen', 11, null)],
         ['on-chosen-machine', await createSession('on-chosen-machine', 12, 'laptop')],
         ['private', await createSession('private', 13, 'desktop')],
-        // Until the owner decides about unattended delivery to people, even a named person waits for a share.
-        ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', { v: 1, teamIds: [], accountIds: ['person'] })],
+        ['shared-with-person', await createSession('shared-with-person', 14, 'desktop', sharedWithPerson)],
+        ['withdrawn', await createSession('withdrawn', 15, 'desktop', removeAccountFromShareStatementV1(sharedWithPerson, 'person') ?? undefined)],
     ]);
     const targets = { sessions: ['chosen'], machines: ['laptop'] };
     const createEmbed = async (embedTokenId: string, fill: number) => {
@@ -171,7 +172,7 @@ it('delivers only to the Embed key and Sessions the owner proved', async () => {
             due('chosen', unproven),
             // A real key and proof, listed with other targets than the proven ones.
             due('private', widened),
-            ...['private', 'shared-with-person'].map(sessionId => ({ sessionId, recipient: { kind: 'account', directGrantId: `grant-${sessionId}`,
+            ...['private', 'shared-with-person', 'withdrawn'].map(sessionId => ({ sessionId, recipient: { kind: 'account', directGrantId: `grant-${sessionId}`,
                 accountId: 'person', currentRecipient: person } })),
         ],
         embeds: [listEmbed(owned, prove(owned), targets), listEmbed(unproven, prove(owned), targets), listEmbed(widened, prove(widened), null)],
@@ -179,12 +180,19 @@ it('delivers only to the Embed key and Sessions the owner proved', async () => {
     };
     const deliveries: Array<Readonly<{ sessionId: string; body: unknown }>> = [];
     let started = false;
+    let dueReads = 0;
     await restoreTestAccount({
         serverIdentityId, accountMode: 'e2ee', connectedSocket: true,
         credentials: { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') },
         physicalRequest: (url, init) => {
             const { pathname } = new URL(url);
-            if (pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) return Promise.resolve(jsonResponse(started ? page : NOTHING_DUE));
+            if (pathname === SESSION_DATA_KEY_ENVELOPE_DUE_PATH_V1) {
+                if (!started) return Promise.resolve(jsonResponse(NOTHING_DUE));
+                dueReads += 1;
+                return Promise.resolve(jsonResponse({
+                    ...page, items: page.items.filter(item => !deliveries.some(delivery => delivery.sessionId === item.sessionId)),
+                }));
+            }
             const delivered = /^\/v2\/sessions\/([^/]+)\/data-key\/envelopes$/u.exec(pathname);
             if (delivered && init?.method === 'PATCH') {
                 deliveries.push({ sessionId: delivered[1]!, body: JSON.parse(String(init.body)) });
@@ -203,10 +211,15 @@ it('delivers only to the Embed key and Sessions the owner proved', async () => {
     await syncRuntime.resumeSync('socket-reconnect');
     await waitForHomeGovernance(() => expect(deliveries.length).toBeGreaterThanOrEqual(2));
     await flushHookEffects({ cycles: 20, turns: 5 });
-    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'on-chosen-machine']);
+    expect(deliveries.map(({ sessionId }) => sessionId).sort()).toEqual(['chosen', 'on-chosen-machine', 'shared-with-person']);
     const kem = await loadXWingDraft11();
     for (const { sessionId, body } of deliveries) {
         const delivery = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(body);
+        if (sessionId === 'shared-with-person') {
+            expect(delivery.delivery).toEqual({ kind: 'account', directGrantId: 'grant-shared-with-person' });
+            expect('entries' in delivery && delivery.entries.map(entry => entry.recipientAccountId)).toEqual(['person']);
+            continue;
+        }
         expect(delivery.delivery).toEqual({ kind: 'embed', embedTokenId: owned.embedTokenId, recipientPublicKey: owned.recipientPublicKey });
         if (!('encryptedDataKey' in delivery)) throw new Error('Expected exact Embed recipient material');
         expect(openEncryptedDataKeyEnvelopeV1({
@@ -214,6 +227,10 @@ it('delivers only to the Embed key and Sessions the owner proved', async () => {
             context: createSessionEmbedRecipientContextV1({ serverIdentityId, accountId: ACCOUNT_ID, sessionId, tokenId: owned.embedTokenId }),
         })).toEqual(sessions.get(sessionId)!.dataKey);
     }
+    await syncRuntime.resumeSync('socket-reconnect');
+    await waitForHomeGovernance(() => expect(dueReads).toBe(2));
+    await flushHookEffects({ cycles: 20, turns: 5 });
+    expect(deliveries).toHaveLength(3);
 });
 
 it('renews the proof for a changed Embed scope, then runs the due pass without waiting for a reconnect', async () => {

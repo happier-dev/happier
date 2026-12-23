@@ -30,6 +30,7 @@ import { SESSION_DATA_KEY_SEAL_CHUNK_SIZE } from './directShareEncryption';
 import { DEFAULT_CRYPTO_BATCH_YIELD_CHUNK_SIZE } from './cryptoBatchYield';
 
 const SERVER_ID = 'home-1';
+const TEAM_ID = 'team-1';
 const RECIPIENT_ACCOUNT_ID = 'account-recipient';
 /** The server's atomic page/commit bound. It is a transport bound, never a local crypto budget. */
 const PAGE_MAX = SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1;
@@ -41,6 +42,7 @@ const otherSigningKeyPair = tweetnacl.sign.keyPair();
 
 const scope: MembershipHistoryPreparationScope = {
     serverId: SERVER_ID,
+    teamId: TEAM_ID,
     recipientAccountId: RECIPIENT_ACCOUNT_ID,
 };
 
@@ -56,7 +58,9 @@ function dataKeyFor(seed: number): Uint8Array {
 const boundMetadataByKeyByte = new Map<number, string>();
 beforeAll(async () => {
     for (let byte = 0; byte < 256; byte += 1) {
-        const [sealed] = await new AES256Encryption(new Uint8Array(32).fill(byte)).encrypt([{ v: 1 }]);
+        const [sealed] = await new AES256Encryption(new Uint8Array(32).fill(byte)).encrypt([
+            { v: 1, teamShareStatementV1: { v: 1, teamIds: [TEAM_ID] } },
+        ]);
         boundMetadataByKeyByte.set(byte, encodeBase64(sealed!, 'base64'));
     }
 });

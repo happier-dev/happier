@@ -10703,9 +10703,11 @@ about Sessions; a Session is its first user. What each path asks:
   or to the Home's audience once it names a Team. Someone it doesn't name shows as
   waiting for a share. Choosing that person names them first, then seals. People who got
   access before statements existed, including in 0.2, use the same action.
+- When preparing history for a new Team or Group member, the App seals keys only for Sessions
+  whose sealed statements name that Team. A Session carried over from 0.2 gets that statement
+  when a key holder shares it with the Team.
 - The App's own pass at start, on reconnect and after an Embed changes delivers to Embeds with
-  a valid binding. It delivers to no person: unattended delivery to people is off
-  (`DELIVERS_TO_PEOPLE_UNATTENDED`).
+  a valid binding and waiting people named in the sealed statement.
 
 Every path that seals a Session key the Home served to someone else first proves the key is
 that Session's. The Protocol predicate `readSessionKeyBoundSharedMetadataV1` accepts only

@@ -273,6 +273,7 @@ export async function prepareMembershipHistoryEnvelopesForScope(
             return await prepareMembershipHistorySessionDataKeyEnvelopes({
                 scope: {
                     serverId: bound.authority.scope.serverId,
+                    teamId: options.address.teamId,
                     recipientAccountId: options.recipientAccountId,
                 },
                 transport,

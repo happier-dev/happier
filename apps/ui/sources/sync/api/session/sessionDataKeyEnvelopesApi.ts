@@ -97,12 +97,6 @@ async function runWithEnvelopeCollectionAuthority<TResult>(
     return await runWithSessionEnvelopeAuthority(options, bound => operation({ ...bound, sessionId: options.sessionId }));
 }
 
-/**
- * Whether this pass gives a waiting person the first key with nobody present. Off: a
- * person gets the key when someone shares with them or prepares access.
- */
-const DELIVERS_TO_PEOPLE_UNATTENDED: boolean = false;
-
 /** From the owner metadata only this Account can seal, never from the Home's own row. */
 function readOwnSessionMachineId(
     envelope: SessionOwnerMetadataEnvelopeV1 | null | undefined,
@@ -135,8 +129,7 @@ function isChosenByOwner(
 ): boolean {
     const { sessionId, recipient } = item;
     if (recipient.kind === 'account') {
-        return DELIVERS_TO_PEOPLE_UNATTENDED
-            && shareStatementNamesRecipientV1(owner.shareStatement, { kind: 'account', accountId: recipient.accountId });
+        return shareStatementNamesRecipientV1(owner.shareStatement, { kind: 'account', accountId: recipient.accountId });
     }
     const embed = provenEmbeds.get(recipient.embedTokenId);
     if (embed?.recipientPublicKey !== recipient.recipientPublicKey) return false;

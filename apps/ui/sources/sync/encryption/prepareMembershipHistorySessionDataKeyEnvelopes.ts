@@ -1,6 +1,7 @@
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { shareStatementNamesRecipientV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { TeamMembershipHistoryPreparationResultV1 } from '@happier-dev/protocol/teams/membershipHistoryPreparationV1';
 import type { MembershipSessionDataKeyEnvelopeExceptionsV1, MembershipSessionDataKeyEnvelopeItemV1, MembershipSessionDataKeyEnvelopePageV1, PatchMembershipSessionDataKeyEnvelopesResultV1, PatchMembershipSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
@@ -41,7 +42,8 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 /**
  * The only facts the crypto pass consumes: the Home identity that scopes
  * encryption generation and qualified Session addresses, plus the captured
- * discovery target echoed on PATCH.
+ * discovery target echoed on PATCH. The Team id binds opened metadata to the
+ * expected audience, including when the membership is for one of its Groups.
  *
  * The exact Team/Group route, membership identity and Account realm are bound
  * once at the transport host, which owns path construction and currentness. The
@@ -50,6 +52,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
  */
 export type MembershipHistoryPreparationScope = Readonly<{
     serverId: string;
+    teamId: string;
     /** The discovery target echoed on PATCH, independently of the membership identity. */
     recipientAccountId: string;
 }>;
@@ -250,9 +253,13 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                     continue;
                 }
                 // The Home names each key as a Session's; only that Session's own metadata proves it.
-                const isBound = boundResults[candidatePos++] != null;
-                if (!isBound) {
+                const sharedMetadata = boundResults[candidatePos++];
+                if (!sharedMetadata) {
                     skip(item.sessionId, sessionKeyUnprovenSessions);
+                    continue;
+                }
+                if (!shareStatementNamesRecipientV1(sharedMetadata.teamShareStatementV1, { kind: 'team', teamId: scope.teamId })) {
+                    failedItemKeys.push(item.sessionId);
                     continue;
                 }
                 sealable.push({ sessionId: item.sessionId, dataKey });

@@ -594,7 +594,7 @@ describe('membership history preparation host', () => {
         }
     });
 
-    it('replays Team history for a cold Session OTHER envelope without replacing its data key', async () => {
+    it('replays Team history for a cold Session OTHER envelope, and only Sessions shared with that Team', async () => {
         const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -624,8 +624,13 @@ describe('membership history preparation host', () => {
             accountId: 'target-account', homeId, dataKey, randomBytes: tweetnacl.randomBytes,
         });
         if (!callerEnvelope) throw new Error('Expected the manager Session envelope');
-        const item = { sessionId, callerDataKeyEnvelope: callerEnvelope.encryptedDataKey,
-            ...await sessionBoundMetadata(dataKey, { v: 1 }) };
+        const sharedWith = (teamIds: string[]) => sessionBoundMetadata(dataKey, { v: 1, teamShareStatementV1: { v: 1, teamIds } });
+        const item = { sessionId, callerDataKeyEnvelope: callerEnvelope.encryptedDataKey, ...await sharedWith([TEAM_ID]) };
+        // The manager can open both, but neither names this Team.
+        const otherSessions = [
+            { ...item, sessionId: 'private-session', ...await sessionBoundMetadata(dataKey, { v: 1 }) },
+            { ...item, sessionId: 'other-team-session', ...await sharedWith(['another-team']) },
+        ];
         const writes: Array<unknown> = [];
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
@@ -639,7 +644,7 @@ describe('membership history preparation host', () => {
                 status: 'ready', recipientAccountId,
                 contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
                 currentRecipient: recipient.projection,
-                items: writes.length === 0 ? [item] : [],
+                items: writes.length === 0 ? [item, ...otherSessions] : otherSessions,
                 exceptions: null, nextCursor: null,
             });
         });
@@ -652,7 +657,7 @@ describe('membership history preparation host', () => {
         expect(result.ok).toBe(true);
         if (!result.ok) throw new Error(result.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(result.result)).toMatchObject({
-            status: 'complete', preparedCount: 1, repairRequiredCount: 0,
+            status: 'incomplete', preparedCount: 1, skippedCount: 2, repairRequiredCount: 0, sessionKeyUnprovenCount: 0,
         });
         const { PatchMembershipSessionDataKeyEnvelopesV1Schema } =
             await import('@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes');
@@ -672,7 +677,7 @@ describe('membership history preparation host', () => {
         expect(replay.ok).toBe(true);
         if (!replay.ok) throw new Error(replay.errorCode);
         expect(TeamMembershipHistoryPreparationResultV1Schema.parse(replay.result)).toMatchObject({
-            status: 'complete', preparedCount: 0,
+            status: 'incomplete', preparedCount: 0,
         });
         expect(writes).toHaveLength(1);
     });
