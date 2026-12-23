@@ -114,7 +114,7 @@ describe('client placement delivery after canonical admission', () => {
     { actionId: 'bugreport.submit', input: { draft: { title: 'Report', summary: 'Summary', reproductionStepsText: '', whatChangedRecently: '', environment: { appVersion: '0.3', platform: 'web', deploymentType: 'self-hosted' }, includeDiagnostics: false, acceptedPrivacyNotice: false }, destination: { providerUrl: 'https://reports.example.test', issueOwner: 'happier-dev', issueRepo: 'happier' } }, result: { mode: 'submitted', reportId: 'report', issueNumber: 1, issueUrl: 'https://github.com/happier-dev/happier/issues/1', artifactCount: 0 } },
   ] as const)('admits CLI $actionId through the strict client carrier and refuses absent owners', async request => {
     // The answering app is a separate process; keep admission and both wire schemas real.
-    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async invocation => {
+    const clientActionExecute: NonNullable<ActionExecutorDeps['clientActionExecute']> = async ({ execute: _continueHere, executeChild: _childPort, ...invocation }) => {
       const wire = UiActionDispatchRequestV1Schema.parse({ v: 1, ...invocation,
         context: { surface: invocation.context.surface, authority: invocation.context.authority } });
       expect(wire).toMatchObject({ actionId: request.actionId, input: request.input,
