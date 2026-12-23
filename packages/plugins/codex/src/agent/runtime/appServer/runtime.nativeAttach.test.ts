@@ -9,6 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import type {
   AgentExecutionRunConversationEventV1,
+  AgentSessionModelsSource,
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -997,6 +998,38 @@ describe('native Codex attachment preparation', () => {
     } finally {
       publications.dispose();
     }
+  });
+
+  it('shows the model Codex really answers with when it leaves the chosen one, until the next turn', async () => {
+    let readModels: AgentSessionModelsSource['read'] | undefined;
+    const readShown = () => ({ model: readModels?.().currentModelId, evidence: readModels?.().currentModelEvidence });
+    await withFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watch = session.watch(event => events.push(event));
+      const send = async (id: string) => await expect(session.send({
+        inputIds: [id], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: id },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      const reroute = (threadId: string, toModel: string) => emitNotification('model/rerouted', { threadId, turnId: 'provider-turn-1',
+        fromModel: 'gpt-chosen', toModel, reason: 'highRiskCyberActivity' });
+      try {
+        await send('first');
+        expect(readShown().model).toBe('gpt-chosen');
+        reroute('another-thread', 'gpt-of-another-thread');
+        reroute('fresh-thread', 'gpt-other');
+        await vi.waitFor(() => expect(readShown()).not.toMatchObject({ model: 'gpt-chosen' }));
+        expect(readShown()).toEqual({ model: 'gpt-other', evidence: 'provider_observed' });
+        emitNotification('turn/completed', { threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' } });
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'first' })));
+        await send('second');
+        expect(requests.findLast(({ method }) => method === 'turn/start')?.params).not.toMatchObject({ model: 'gpt-other' });
+        expect(readShown().model).toBe('gpt-chosen');
+      } finally {
+        watch.dispose();
+        await session.dispose();
+      }
+    }, { threadStartModel: 'gpt-chosen', turnStartModel: 'gpt-chosen',
+      models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
   it('preserves native connection retry policy for interactive Sessions', async () => {

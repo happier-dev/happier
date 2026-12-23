@@ -2538,6 +2538,11 @@ export function createCodexAppServerRuntime(
         });
       });
     });
+    nextClient.registerNotificationHandler('model/rerouted', (notificationParams) => {
+      if (notificationMatchesPendingTurn(notificationParams)) {
+        publishCurrentModel(trimStringValue(readRecord(notificationParams)?.toModel));
+      }
+    });
     nextClient.registerNotificationHandler('thread/started', nativeChildren.registerProvenance);
     nextClient.registerNotificationHandler('turn/started', (notificationParams): void | Promise<void> => {
       const childNotification = nativeChildren.observe('turn/started', notificationParams);
