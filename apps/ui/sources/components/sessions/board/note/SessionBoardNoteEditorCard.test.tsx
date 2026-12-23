@@ -200,7 +200,8 @@ describe('SessionBoardNoteEditorCard', () => {
 
     it('keeps the draft visible and explains when Save is awaiting approval', async () => {
         const approvalsCreate = vi.fn(async () => ({ artifactId: 'approval-1' }));
-        const approvalActions = realBoardActions(async () => {
+        const approvalActions = realBoardActions(async (_path, init) => {
+            if (init?.method !== 'PUT') return Response.json({ record: null });
             throw new Error('Approval must precede the Board mutation');
         }, approvalsCreate, { serverId: 'home-1', sessionId: 'session-1' });
         const screen = await renderScreen(
