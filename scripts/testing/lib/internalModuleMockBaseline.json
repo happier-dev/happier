@@ -3749,7 +3749,6 @@
   "apps/ui/sources/sync/ops/actions/projectWorkerAction.test.ts": 1,
   "apps/ui/sources/sync/ops/actions/publicProfileActionDeps.test.ts": 1,
   "apps/ui/sources/sync/ops/actions/scmActionDeps.test.ts": 1,
-  "apps/ui/sources/sync/ops/actions/sessionSpawnNewAction.composed.real.integration.test.ts": 1,
   "apps/ui/sources/sync/ops/actions/sessionSpawnNewAction.transport.test.ts": 1,
   "apps/ui/sources/sync/ops/actions/settingsDeclarationAction.test.ts": 3,
   "apps/ui/sources/sync/ops/actions/voiceConversationAction.test.ts": 1,

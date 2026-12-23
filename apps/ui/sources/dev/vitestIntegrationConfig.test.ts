@@ -37,7 +37,7 @@ describe('vitest integration config', () => {
             include: [],
         });
         try {
-            const importer = fileURLToPath(new URL('../sync/ops/actions/sessionSpawnNewAction.composed.real.integration.test.ts', import.meta.url));
+            const importer = fileURLToPath(new URL('../sync/ops/actions/projectsOpenAction.composed.real.integration.test.ts', import.meta.url));
             const resolved = await runtime.vite.pluginContainer.resolveId('@/sync/ops/actions/defaultActionExecutor', importer);
             expect(resolved?.id).toBe(fileURLToPath(new URL('../sync/ops/actions/defaultActionExecutor.ts', import.meta.url)));
         } finally {

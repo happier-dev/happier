@@ -1172,7 +1172,9 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
             ...(kind === 'runtime' ? { service } : { tail: true }) });
         const result = DeploymentActionOutputSchemasV1['deployments.logs.read'].parse({ ok: true, ...target, kind,
             ...(kind === 'runtime' ? { service } : {}), logs: { kind: 'unavailable', reason: 'secret_redaction_unavailable' } });
+        const readers: unknown[] = [];
         await answerControllerAction('deployments.logs.read', machineId, (admitted, transport) => {
+            readers.push({ surface: transport.invocation?.surface, authority: transport.invocation?.authority });
             expect(transport.target).toEqual({ kind: 'machine', machineId });
             expect(admitted).toEqual({ ...input, serverId: requireAccount().serverIdentityId });
             return result;
@@ -1192,6 +1194,11 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         expect(addressed, JSON.stringify(addressed)).toMatchObject({ ok: true, result });
         expect(environmentReads).toBe(kind === 'build' ? 2 : 4);
         expect(homes.requestsFor('/v1/actions/deployments.logs.read')).toHaveLength(2);
+        // The computer hides secret values from an Agent, so an Agent's read never arrives as the person's.
+        expect(await execute('deployments.logs.read', input, { surface: 'agent', authority: 'account_automation',
+            actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'owner' })).toMatchObject({ ok: true, result });
+        expect(readers).toEqual([{ surface: 'ui', authority: 'present_user' }, { surface: 'ui', authority: 'present_user' },
+            { surface: 'agent', authority: 'account_automation' }]);
         expect(homes.requests.filter(request => request.serverId === focusedHome)).toHaveLength(0);
     });
 

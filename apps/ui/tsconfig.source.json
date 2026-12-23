@@ -3550,7 +3550,6 @@
     "sources/dev/testkit/harness/externalSessionBrowseHome.ts",
     "sources/dev/testkit/harness/foregroundVoiceTextTurnQaBridge.ts",
     "sources/dev/testkit/harness/frontDoorActionExecutorBoundary.ts",
-    "sources/dev/testkit/harness/hiddenVoiceStartCanary.ts",
     "sources/dev/testkit/harness/hitFrameReach.ts",
     "sources/dev/testkit/harness/homeGovernanceHarness.ts",
     "sources/dev/testkit/harness/homeHubArtifactHttpBoundary.ts",

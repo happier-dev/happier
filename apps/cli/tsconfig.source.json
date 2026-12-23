@@ -411,7 +411,6 @@
     "src/testkit/backends/createTestApiSessionClient.ts",
     "src/testkit/backends/deploymentChildRequesterHarness.ts",
     "src/testkit/backends/externalSessionFixtures.ts",
-    "src/testkit/backends/inProcessAgentSessionRunner.ts",
     "src/testkit/backends/permissionHandler.ts",
     "src/testkit/backends/requesterCurrentnessSocketHarness.ts",
     "src/testkit/backends/sessionFixtures.ts",
