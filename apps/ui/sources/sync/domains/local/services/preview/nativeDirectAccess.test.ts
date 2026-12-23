@@ -435,8 +435,9 @@ describe('native preview viewer access', () => {
         await flushHookEffects();
         expect(boundaries.fetch.mock.calls.some(([, init]) => isServerAccessCall(init))).toBe(false);
         const nativeDefault = boundaries.invoke.getMockImplementation()!;
-        boundaries.invoke.mockImplementation((command, args) => command === 'iroh_get_availability'
-            ? Promise.resolve({ available: false }) : nativeDefault(command, args));
+        // The device answered its availability already; its next tunnel is what fails.
+        boundaries.invoke.mockImplementation((command, args) => command === 'iroh_start_machine_tunnel'
+            ? Promise.reject(new Error('unavailable')) : nativeDefault(command, args));
         await hook.rerender({ ...input, requestedUrl: 'http://127.0.0.1:42123/docs?app=1#heading' });
         await flushHookEffects({ cycles: 40 });
         expect(hook.getCurrent()).toMatchObject({ url: 'https://preview.example.test/docs?app=1&previewToken=fresh-server-admission#heading', acquiring: false });

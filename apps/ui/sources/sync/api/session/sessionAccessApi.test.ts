@@ -129,7 +129,7 @@ describe('Session access exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', details: {} }, code: 'session_access_request_failed' },
+        { payload: { error: 'credential_scope_denied', unexpected: true }, code: 'session_access_request_failed' },
     ])('preserves only the strict scope refusal across access and responsibility: $code', async ({ payload, code }) => {
         const env = await setup();
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
@@ -1157,8 +1157,12 @@ describe('Session access exact Account transport', () => {
         const env = await setup();
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { Modal } = await import('@/modal');
-        // The public-link Action asks this present user before publishing.
+        // Removing a public link asks this present user first; the dialog is the native boundary.
         vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        vi.spyOn(Modal, 'show').mockImplementation(config => {
+            (config as unknown as { props: { onAnswer(confirmed: boolean): void } }).props.onAnswer(true);
+            return 'public-link-review';
+        });
         const bodies: Array<Record<string, unknown>> = [];
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
