@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
 import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -202,10 +202,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; ofSetup?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; ofRecovery?: boolean }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, ofSetup?: boolean) =>
-        setFailure(diagnostic === null ? null : { diagnostic, reason, ofSetup }), []);
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, ofRecovery?: boolean) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, ofRecovery }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -468,7 +468,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
                     t('common.requestFailed'), { closedCodesOnly: true, ...(actionId === 'machines.setup.apply'
                         ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }) ?? undefined,
-                actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip');
+                actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip'
+                    || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -839,7 +840,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         onReset: resetPolicy };
     const keepChannel = useLiveValueChannel(keep);
     const installationOperation = currentManagedCreationOperation(machine, operation);
-    // A Setup failure answers beside the row that was pressed; the others close the page.
+    // A Setup or installation failure answers beside the row that was pressed; the others close the page.
     const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
         ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
             ? t('managedController.moveIncomplete') : failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
@@ -848,7 +849,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
     const setupRecovery = canPresentCreationRecovery && machine.enrolledMachineId ? {
-        pending: setupActionPending, disabled: !canRecoverCreation, failure: failure?.ofSetup ? failureCard : undefined,
+        pending: setupActionPending, disabled: !canRecoverCreation,
         ...(machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
             homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
@@ -955,7 +956,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 title={t('approvals.title')} description={t('approvals.status.open')}
                 action={approvalAction} />
             : null}
-        <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} provider={providerName}
+        <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.ofRecovery ? failureCard : undefined} provider={providerName}
             enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
             startWaiting={creationContext.startWaiting}
             guestPayloadStale={guestPayloadStale}
@@ -1114,7 +1115,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ? t('managedMachines.detail.cancelDescriptionBound') : t('managedMachines.detail.cancelDescription')}
             confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canRecoverCreation,
                 loading: pending === 'machines.managed.cancel', onPress: cancelCreation }} /> : null}
-        {failure?.ofSetup && setupRecovery ? null : failureCard}
+        {failure?.ofRecovery ? null : failureCard}
     </ManagedReceiptColumns>;
 }
 

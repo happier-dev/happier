@@ -1576,7 +1576,13 @@ describe('managed Machine detail', () => {
             if (url.pathname.startsWith('/v1/actions/')) {
                 const actionId = url.pathname.slice('/v1/actions/'.length);
                 const request = readNativeControllerRequest(init);
-                if (actionId === 'machines.managed.bootstrap.retry') retries.push(request.input);
+                if (actionId === 'machines.managed.bootstrap.retry') {
+                    retries.push(request.input);
+                    if (retries.length === 1) return Response.json({ v: 1, requestId: request.requestId, actionId,
+                        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                            failureCause: { phase: 'managed.bootstrap', errorClass: 'Error',
+                                errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE', httpStatus: null } } });
+                }
                 return Response.json({ v: 1, requestId: request.requestId, actionId, execution: { ok: true,
                     result: actionId === 'machines.managed.get' ? machine : actionId === 'machines.managed.list' ? { machines: [machine] }
                         : { kind: 'approval_request_created', artifactId: 'same-resource-retry', actionId } } });
@@ -1610,10 +1616,22 @@ describe('managed Machine detail', () => {
                 expect(catalog?.props.action?.onPress).toEqual(expect.any(Function));
             });
             expect(retries).toEqual([]);
+            const retried = { homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
             await screen.pressByTestIdAsync('managed-machine.installation-retry');
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(retries).toEqual([{ homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision }]);
+                expect(retries).toEqual([retried]);
+                // A refused retry answers beside the installation that was pressed, before the page's other sections.
+                const words = screen.getTextContent();
+                const reason = words.indexOf(t('settingsProviders.errors.pluginRuntimeUnavailableDescription'));
+                expect(reason).toBeGreaterThan(-1);
+                expect(reason).toBeLessThan(words.indexOf(t('managedMachines.config.managedFrom')));
+                expect(words.lastIndexOf(t('settingsProviders.errors.pluginRuntimeUnavailableDescription'))).toBe(reason);
+            });
+            await screen.pressByTestIdAsync('managed-machine.installation-retry');
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(retries).toEqual([retried, retried]);
             });
             expect(screen.tree.findByType(ManagedCreationProgress).props.machine.resource).toEqual(machine.resource);
         } finally { await screen.unmount(); }

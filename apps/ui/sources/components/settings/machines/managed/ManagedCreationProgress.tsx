@@ -41,7 +41,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
-    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean; failure?: React.ReactNode }>;
+    setupRecovery?: Readonly<{ retry?: () => void; skip?: () => void; pending?: 'retry' | 'skip'; disabled?: boolean }>;
+    /** Why the Setup or installation press was refused: it answers in the block that holds the button. */
+    recoveryFailure?: React.ReactNode;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
@@ -263,8 +265,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                         testID="managed-machine.setup-retry" onPress={retrySetup}
                         loading={setupActionPending === 'retry'} disabled={setupActionsDisabled === true && setupActionPending !== 'retry'} /> : null}
                 </View> : undefined} />
-            {props.setupRecovery?.failure ?? null}
             {installationLeads ? operationRows : null}
+            {props.recoveryFailure ?? null}
             {/* One step leads. What else is known, and its Retry install or Check now, waits one press away. */}
             {foldsMore ? <CountedDisclosureItem title={t('approvals.technicalDetails')} testID="managed-machine.setup-more">
                 <ItemGroupRowPositionBoundary>
@@ -275,6 +277,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
         </ItemGroup> : null}
         {foldsOperation || installationLeads ? null : operationGroup}
         {foldsState ? null : stateGroup}
+        {showSetup ? null : props.recoveryFailure ?? null}
         {/* Recovery is on-demand detail: what to look for, with where to look said once above it, never a title-weight row (TH D-J). */}
         {needsRecovery && (machine.resource || machine.recovery) ? <ItemGroup title={t('managedMachines.detail.recoveryTitle')} testID="managed-machine.recovery"
             description={machine.allocation !== 'confirmed-absent' && (machine.cleanup || machine.allocation === 'may-exist')
