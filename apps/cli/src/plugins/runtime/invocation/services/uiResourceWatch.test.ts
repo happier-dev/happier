@@ -28,6 +28,7 @@ import {
 } from './resources';
 import { createStablePluginUiResourceWatchOwner, UI_RESOURCE_WATCH_DELIVERY_LIMITS, type HostResourceWatchError } from './uiResourceWatch';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { createDaemonShutdownController } from '@/daemon/lifecycle/shutdown';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -595,6 +596,44 @@ describe('daemon plugin UI resource invalidation transport (EU-4b)', () => {
             resetActiveAccountSettingsSnapshotForTests();
         }
     });
+    it('tells an open host view that the Machine is unavailable when the daemon stops, not that access ended', async () => {
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account-a' });
+        const resources = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution(CALLER, 'live', 'surface')]), generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: new Map([[CALLER, GENERATION]]),
+            bindDynamicResourceActions: () => ({ async readAction() { throw new Error('unused'); },
+                async observeAction() { return { dispose() {} }; } }),
+            dynamicProducers: [{ pluginId: CALLER, localId: 'live', runtime: {
+                read: () => '{}', observe: () => ({ dispose() {} }),
+                createProducer: () => ({ read: () => '{"rows":1}', observe: () => ({ dispose() {} }), dispose() {} }),
+            } }],
+        });
+        const watches = createWatchOwner(resources);
+        const processEvents = ['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection', 'exit', 'beforeExit'];
+        const installed = new Map(processEvents.map(event => [event, new Set(process.listeners(event as 'exit'))]));
+        const lifecycle = createDaemonShutdownController({ beforeAccountRetirement: () => watches.retire() });
+        const hostResource = { hostRead: 'machines.services.list' as const, input: { serverId: 'home', machineId: 'machine' } };
+        try {
+            await watches.open({ subscriptionId: 'rows', callerPluginId: CALLER, resourceId: 'live', requesterAccountId: 'requester',
+                selectedHostResource: hostResource, context: { kind: 'surface', mountInstanceKey: 'view', launchInput: null } });
+            const next = watches.next({ hostAccountId: 'requester', subscriptionId: 'rows', resource: hostResource,
+                waitMs: DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS });
+            lifecycle.requestShutdown('os-signal');
+            await expect(next).resolves.toMatchObject({ status: 'event', event: {
+                kind: 'error', code: 'unavailable', diagnostics: ['service_transport_unavailable'] } });
+        } finally {
+            for (const event of processEvents) {
+                for (const listener of process.listeners(event as 'exit')) {
+                    if (!installed.get(event)!.has(listener)) process.removeListener(event, listener);
+                }
+            }
+            watches.retire();
+            resources.retirePlugin(CALLER);
+            resetActiveAccountSettingsSnapshotForTests();
+        }
+    });
+
     it('retires only watches owned by changed plugin occurrences', async () => {
         const listeners = new Map<string, () => void>();
         const values = new Map([

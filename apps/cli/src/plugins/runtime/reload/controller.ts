@@ -192,6 +192,8 @@ export type PluginReloadController = Readonly<{
     applyResourceSessionAccessWitness: (params: ResourceSessionAccessWitness) => void;
     /** Releases one requester's host watches across every still-held registry. */
     retireHostResourceWatches: (accountId: string) => Promise<void>;
+    /** Ends every open Resource watch when the daemon begins to stop. */
+    retireResourceWatches: () => void;
     shutdown: (params?: Readonly<{ timeoutMs?: number }>) => Promise<void>;
     getState: () => PluginReloadState;
     /** Notified after daemon-owned initialization or prepared-registry adoption settles. */
@@ -1027,6 +1029,9 @@ export function createPluginReloadController(params?: Readonly<{
         async retireHostResourceWatches(accountId) {
             await Promise.all([...resourceSessionRegistries()].map(registry =>
                 registry.uiResourceWatches?.retireHostAccount(accountId)));
+        },
+        retireResourceWatches() {
+            for (const registry of resourceSessionRegistries()) registry.uiResourceWatches?.retire();
         },
         applyResourceSessionAccessWitness(input) {
             const nextWitness: ResourceSessionAccessWitness = input.witness === undefined

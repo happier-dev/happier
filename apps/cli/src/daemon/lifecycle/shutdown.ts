@@ -11,7 +11,10 @@ export type DaemonShutdownRequest = {
   errorMessage?: string;
 };
 
-export function createDaemonShutdownController(): {
+export function createDaemonShutdownController(input?: Readonly<{
+  /** Ends open views as Machine unavailable, before their Account authority goes. */
+  beforeAccountRetirement?: () => void;
+}>): {
   requestShutdown: (source: DaemonShutdownSource, errorMessage?: string) => void;
   resolvesWhenShutdownRequested: Promise<DaemonShutdownRequest>;
 } {
@@ -26,10 +29,16 @@ export function createDaemonShutdownController(): {
       // A stopped daemon must revoke its local Account incumbent before any
       // asynchronous drain/cleanup work runs. The shutdown controller is the
       // lifecycle owner shared by authenticated control stop and OS shutdown.
-      clearActiveAccountSettingsSnapshot();
+      // Open views end first: clearing the Account would tell them that a
+      // person's access was withdrawn, and an App must then drop what it shows.
+      try {
+        input?.beforeAccountRetirement?.();
+      } finally {
+        clearActiveAccountSettingsSnapshot();
 
-      // Start graceful shutdown
-      resolve({ source, errorMessage });
+        // Start graceful shutdown
+        resolve({ source, errorMessage });
+      }
     };
   });
 

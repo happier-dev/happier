@@ -473,7 +473,9 @@ export async function startDaemon(
   // 3. Once our setup is complete - if all goes well - we await this promise
   // 4. When it resolves we can cleanup and exit
   //
-  const { requestShutdown, resolvesWhenShutdownRequested } = createDaemonShutdownController();
+  const { requestShutdown, resolvesWhenShutdownRequested } = createDaemonShutdownController({
+    beforeAccountRetirement: () => pluginReloadController.retireResourceWatches(),
+  });
   const homeTransportCancellation = new AbortController();
   let approvalRecovery: Promise<void> | undefined;
   let stopTailscaleTransferServeLifecycle: (() => Promise<void>) | undefined;
