@@ -225,4 +225,41 @@ describe('plugin installation manifest contracts', () => {
       stringifySpy.mockRestore();
     }
   });
+
+  it('avoids JSON.stringify calls for printable ASCII keys and strings while preserving exact escaping and ordering', async () => {
+    const manifest = {
+      id: 'acme.ascii',
+      version: '1.0.0',
+      contributes: {
+        actions: [
+          { id: 'run', title: 'Run check', inputSchema: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } } },
+        ],
+      },
+      extra: { b: 2, a: 1, '10': 'ten', '2': 'two', __proto__: { ignored: true } },
+    };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let canonical = '';
+    let stringifyCalls = -1;
+    try {
+      canonical = stringifyPluginInstallationManifestCanonicalJsonV1(manifest);
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+    expect(stringifyCalls).toBe(0);
+    expect(JSON.parse(canonical)).toEqual({
+      id: 'acme.ascii',
+      version: '1.0.0',
+      contributes: {
+        actions: [
+          { id: 'run', title: 'Run check', inputSchema: { additionalProperties: false, properties: { name: { type: 'string' } }, type: 'object' } },
+        ],
+      },
+      extra: { '2': 'two', '10': 'ten', a: 1, b: 2 },
+    });
+
+    // Escaped quotes, backslashes, control chars, and non-ASCII still produce exact JSON.stringify output.
+    const tricky = { msg: 'line1\n"quoted"\\slash\u0000雪' };
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1(tricky)).toBe(JSON.stringify(tricky));
+  });
 });

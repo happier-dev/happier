@@ -411,6 +411,291 @@ function decodedSchemaText(value: unknown): string | undefined {
   }
 }
 
+const PLUGIN_JSON_SCHEMA_REF_REGEX = /^#(?:\/.*)?$/u;
+const PLUGIN_JSON_SCHEMA_TYPES = new Set(['null', 'boolean', 'number', 'integer', 'string', 'array', 'object']);
+const PLUGIN_JSON_SCHEMA_FORMATS = new Set([
+  'date-time', 'time', 'date', 'duration', 'uri', 'uri-reference', 'uri-template',
+  'url', 'email', 'hostname', 'ipv4', 'ipv6', 'regex', 'uuid', 'json-pointer',
+  'relative-json-pointer', 'byte',
+]);
+const SCHEMA_FAST_INVALID = Symbol('schema-fast-invalid');
+
+function tryCloneValidPluginJsonValueFast(root: unknown): unknown {
+  if (root === null || typeof root === 'boolean' || typeof root === 'string') return root;
+  if (typeof root === 'number') return Number.isFinite(root) ? root : SCHEMA_FAST_INVALID;
+  if (typeof root !== 'object') return SCHEMA_FAST_INVALID;
+
+  let output: unknown;
+  const ancestors = new WeakSet<object>();
+  type ValTask =
+    | { kind: 'visit'; value: unknown; target: Record<string, unknown> | unknown[] | undefined; key: string | number }
+    | { kind: 'finish'; source: object };
+  const pending: ValTask[] = [{ kind: 'visit', value: root, target: undefined, key: '' }];
+
+  while (pending.length > 0) {
+    const task = pending.pop()!;
+    if (task.kind === 'finish') {
+      ancestors.delete(task.source);
+      continue;
+    }
+    const current = task.value;
+    if (current === null || typeof current === 'boolean' || typeof current === 'string') {
+      if (task.target === undefined) output = current;
+      else if (Array.isArray(task.target)) task.target[task.key as number] = current;
+      else setPlainObjectMember(task.target, task.key as string, current);
+      continue;
+    }
+    if (typeof current === 'number') {
+      if (!Number.isFinite(current)) return SCHEMA_FAST_INVALID;
+      if (task.target === undefined) output = current;
+      else if (Array.isArray(task.target)) task.target[task.key as number] = current;
+      else setPlainObjectMember(task.target, task.key as string, current);
+      continue;
+    }
+    if (typeof current !== 'object' || ancestors.has(current)) return SCHEMA_FAST_INVALID;
+    if (Array.isArray(current)) {
+      const len = current.length;
+      const copy = new Array<unknown>(len);
+      if (task.target === undefined) output = copy;
+      else if (Array.isArray(task.target)) task.target[task.key as number] = copy;
+      else setPlainObjectMember(task.target, task.key as string, copy);
+      ancestors.add(current);
+      pending.push({ kind: 'finish', source: current });
+      for (let i = len - 1; i >= 0; i -= 1) {
+        const el = current[i];
+        if (el === null || typeof el === 'boolean' || typeof el === 'string'
+          || (typeof el === 'number' && Number.isFinite(el))) {
+          copy[i] = el;
+        } else {
+          pending.push({ kind: 'visit', value: el, target: copy, key: i });
+        }
+      }
+      continue;
+    }
+    const proto = Object.getPrototypeOf(current);
+    if (proto !== Object.prototype && proto !== null) return SCHEMA_FAST_INVALID;
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record);
+    const copy: Record<string, unknown> = {};
+    if (task.target === undefined) output = copy;
+    else if (Array.isArray(task.target)) task.target[task.key as number] = copy;
+    else setPlainObjectMember(task.target, task.key as string, copy);
+    ancestors.add(current);
+    pending.push({ kind: 'finish', source: current });
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const el = record[key];
+      if (el === null || typeof el === 'boolean' || typeof el === 'string'
+        || (typeof el === 'number' && Number.isFinite(el))) {
+        setPlainObjectMember(copy, key, el);
+      } else {
+        setPlainObjectMember(copy, key, undefined);
+        pending.push({ kind: 'visit', value: el, target: copy, key });
+      }
+    }
+  }
+  return output;
+}
+
+/**
+ * Direct iterative parser for valid PluginJsonSchemaV2 documents.
+ * Inspects only the keys actually present on each schema node instead of
+ * executing all 35 Zod optional field parsers per node. Any invalid field,
+ * unknown key, cycle, or non-plain object returns SCHEMA_FAST_INVALID so the
+ * caller delegates to PluginJsonSchemaV2Definition for identical Zod issues.
+ */
+function tryParseValidPluginJsonSchemaV2(root: unknown): PluginJsonSchemaV2 | typeof SCHEMA_FAST_INVALID {
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return SCHEMA_FAST_INVALID;
+  let output: PluginJsonSchemaV2 | undefined;
+  const ancestors = new WeakSet<object>();
+  type SchemaTask =
+    | { kind: 'visit'; value: unknown; target: Record<string, unknown> | unknown[] | undefined; key: string | number }
+    | { kind: 'finish'; source: object };
+  const pending: SchemaTask[] = [{ kind: 'visit', value: root, target: undefined, key: '' }];
+
+  const publish = (target: Record<string, unknown> | unknown[] | undefined, key: string | number, val: unknown): void => {
+    if (target === undefined) output = val as PluginJsonSchemaV2;
+    else if (Array.isArray(target)) target[key as number] = val;
+    else setPlainObjectMember(target, key as string, val);
+  };
+
+  while (pending.length > 0) {
+    const task = pending.pop()!;
+    if (task.kind === 'finish') {
+      ancestors.delete(task.source);
+      continue;
+    }
+    const current = task.value;
+    if (isNormalizedPluginJsonSchema(current)) {
+      publish(task.target, task.key, current);
+      continue;
+    }
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) return SCHEMA_FAST_INVALID;
+    const proto = Object.getPrototypeOf(current);
+    if (proto !== Object.prototype && proto !== null) return SCHEMA_FAST_INVALID;
+    if (ancestors.has(current)) return SCHEMA_FAST_INVALID;
+
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record);
+    const out: Record<string, unknown> = {};
+    publish(task.target, task.key, out);
+    ancestors.add(current);
+    pending.push({ kind: 'finish', source: current });
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const val = record[key];
+      if (val === undefined) continue;
+      switch (key) {
+        case '$schema':
+          if (val !== 'http://json-schema.org/draft-07/schema#') return SCHEMA_FAST_INVALID;
+          out.$schema = val;
+          break;
+        case '$ref':
+          if (typeof val !== 'string' || !PLUGIN_JSON_SCHEMA_REF_REGEX.test(val)) return SCHEMA_FAST_INVALID;
+          out.$ref = val;
+          break;
+        case 'type':
+          if (typeof val !== 'string' || !PLUGIN_JSON_SCHEMA_TYPES.has(val)) return SCHEMA_FAST_INVALID;
+          out.type = val;
+          break;
+        case 'format':
+          if (typeof val !== 'string' || !PLUGIN_JSON_SCHEMA_FORMATS.has(val)) return SCHEMA_FAST_INVALID;
+          out.format = val;
+          break;
+        case 'title':
+        case 'description':
+        case 'pattern':
+          if (typeof val !== 'string') return SCHEMA_FAST_INVALID;
+          out[key] = val;
+          break;
+        case 'uniqueItems':
+          if (typeof val !== 'boolean') return SCHEMA_FAST_INVALID;
+          out.uniqueItems = val;
+          break;
+        case 'minItems':
+        case 'maxItems':
+        case 'minLength':
+        case 'maxLength':
+          if (typeof val !== 'number' || !Number.isInteger(val) || val < 0) return SCHEMA_FAST_INVALID;
+          out[key] = val;
+          break;
+        case 'minimum':
+        case 'maximum':
+        case 'exclusiveMinimum':
+        case 'exclusiveMaximum':
+          if (typeof val !== 'number' || !Number.isFinite(val)) return SCHEMA_FAST_INVALID;
+          out[key] = val;
+          break;
+        case 'multipleOf':
+          if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return SCHEMA_FAST_INVALID;
+          out.multipleOf = val;
+          break;
+        case 'x-happier-max-utf8-bytes':
+        case 'x-happier-max-serialized-utf8-bytes':
+        case 'x-happier-length-multiple-of':
+          if (typeof val !== 'number' || !Number.isInteger(val) || val <= 0 || val > Number.MAX_SAFE_INTEGER) {
+            return SCHEMA_FAST_INVALID;
+          }
+          out[key] = val;
+          break;
+        case 'x-happier-value-constraints': {
+          const parsedConstraints = ProtocolValueConstraintsSchema.safeParse(val);
+          if (!parsedConstraints.success) return SCHEMA_FAST_INVALID;
+          out[key] = parsedConstraints.data;
+          break;
+        }
+        case 'required': {
+          if (!Array.isArray(val)) return SCHEMA_FAST_INVALID;
+          const reqCopy = new Array<string>(val.length);
+          for (let j = 0; j < val.length; j += 1) {
+            const item = val[j];
+            if (typeof item !== 'string') return SCHEMA_FAST_INVALID;
+            reqCopy[j] = item;
+          }
+          out.required = reqCopy;
+          break;
+        }
+        case 'default':
+        case 'const': {
+          const cloned = tryCloneValidPluginJsonValueFast(val);
+          if (cloned === SCHEMA_FAST_INVALID) return SCHEMA_FAST_INVALID;
+          out[key] = cloned;
+          break;
+        }
+        case 'enum': {
+          if (!Array.isArray(val)) return SCHEMA_FAST_INVALID;
+          const enumCopy = new Array<unknown>(val.length);
+          for (let j = 0; j < val.length; j += 1) {
+            const cloned = tryCloneValidPluginJsonValueFast(val[j]);
+            if (cloned === SCHEMA_FAST_INVALID) return SCHEMA_FAST_INVALID;
+            enumCopy[j] = cloned;
+          }
+          out.enum = enumCopy;
+          break;
+        }
+        case 'additionalProperties':
+        case 'additionalItems':
+          if (typeof val === 'boolean') {
+            out[key] = val;
+          } else {
+            out[key] = undefined;
+            pending.push({ kind: 'visit', value: val, target: out, key });
+          }
+          break;
+        case 'propertyNames':
+        case 'not':
+          out[key] = undefined;
+          pending.push({ kind: 'visit', value: val, target: out, key });
+          break;
+        case 'items':
+          if (Array.isArray(val)) {
+            const arr = new Array<unknown>(val.length);
+            out.items = arr;
+            for (let j = val.length - 1; j >= 0; j -= 1) {
+              pending.push({ kind: 'visit', value: val[j], target: arr, key: j });
+            }
+          } else {
+            out.items = undefined;
+            pending.push({ kind: 'visit', value: val, target: out, key: 'items' });
+          }
+          break;
+        case 'anyOf':
+        case 'oneOf':
+        case 'allOf': {
+          if (!Array.isArray(val)) return SCHEMA_FAST_INVALID;
+          const arr = new Array<unknown>(val.length);
+          out[key] = arr;
+          for (let j = val.length - 1; j >= 0; j -= 1) {
+            pending.push({ kind: 'visit', value: val[j], target: arr, key: j });
+          }
+          break;
+        }
+        case 'properties':
+        case 'definitions':
+        case '$defs': {
+          if (val === null || typeof val !== 'object' || Array.isArray(val)) return SCHEMA_FAST_INVALID;
+          const mapProto = Object.getPrototypeOf(val);
+          if (mapProto !== Object.prototype && mapProto !== null) return SCHEMA_FAST_INVALID;
+          const mapRecord = val as Record<string, unknown>;
+          const mapKeys = Object.keys(mapRecord);
+          const mapOut: Record<string, unknown> = {};
+          out[key] = mapOut;
+          for (let j = mapKeys.length - 1; j >= 0; j -= 1) {
+            const mk = mapKeys[j]!;
+            setPlainObjectMember(mapOut, mk, undefined);
+            pending.push({ kind: 'visit', value: mapRecord[mk], target: mapOut, key: mk });
+          }
+          break;
+        }
+        default:
+          return SCHEMA_FAST_INVALID;
+      }
+    }
+  }
+  return output === undefined ? SCHEMA_FAST_INVALID : output;
+}
+
 // Keep admission in the pipeline's shared inner schema so contribution
 // schemas that add their own checks reuse it too.
 const PluginJsonSchemaDocumentV2Schema = z.lazy(() => PluginJsonSchemaV2Definition);
@@ -418,6 +703,13 @@ PluginJsonSchemaDocumentV2Schema._zod.run = PluginJsonSchemaDocumentV2Schema._zo
   if (isNormalizedPluginJsonSchema(payload.value)) return payload;
   const { [decodedSchemaAdmission]: admission } = context as DecodedSchemaAdmissionContext;
   if (!admission || !context.async || context.skipChecks || context.direction === 'backward') {
+    if (!context.skipChecks && context.direction !== 'backward') {
+      const fast = tryParseValidPluginJsonSchemaV2(payload.value);
+      if (fast !== SCHEMA_FAST_INVALID) {
+        payload.value = fast;
+        return payload;
+      }
+    }
     return PluginJsonSchemaV2Definition._zod.run(payload, context);
   }
   return admission.enqueue(async () => {
@@ -425,6 +717,12 @@ PluginJsonSchemaDocumentV2Schema._zod.run = PluginJsonSchemaDocumentV2Schema._zo
     const existing = text === undefined ? undefined : admission.documents.get(text);
     if (existing) {
       payload.value = structuredClone(existing);
+      return payload;
+    }
+    const fast = tryParseValidPluginJsonSchemaV2(payload.value);
+    if (fast !== SCHEMA_FAST_INVALID) {
+      payload.value = fast;
+      if (text !== undefined) admission.documents.set(text, fast);
       return payload;
     }
     // The recursive grammar uses one parse context without re-queuing or

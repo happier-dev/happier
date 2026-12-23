@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PluginJsonValueV2Schema } from './jsonSchema.js';
+import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
 
 import { forEachJsonSchemaChild, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { SessionRunStreamReadEnvelopeSchema } from '../../sessions/control/contract.js';
@@ -87,5 +87,82 @@ describe('PluginJsonValueV2Schema direct traversal', () => {
     if (!badCycle.success) {
       expect(badCycle.error.issues[0]?.path).toEqual(['self']);
     }
+  });
+});
+
+describe('PluginJsonSchemaV2Schema direct structural parser', () => {
+  it('validates nested plugin JSON schemas without calling Object.keys more than once per schema node and preserves Zod error paths', () => {
+    const sample = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      title: 'Deploy input',
+      required: ['projectId', 'env'],
+      additionalProperties: false,
+      properties: {
+        projectId: { type: 'string', minLength: 1, maxLength: 128, format: 'uuid' },
+        env: { type: 'string', enum: ['prod', 'preview'], default: 'preview' },
+        retries: { type: 'integer', minimum: 0, maximum: 5, multipleOf: 1 },
+        tags: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 0, maxItems: 10, uniqueItems: true },
+        meta: { anyOf: [{ type: 'null' }, { type: 'object', additionalProperties: false, properties: { note: { type: 'string' } } }] },
+      },
+      $defs: {
+        refNode: { $ref: '#/$defs/refNode' },
+      },
+    };
+    const keysSpy = vi.spyOn(Object, 'keys');
+    let parsed: ReturnType<typeof PluginJsonSchemaV2Schema.safeParse>;
+    let totalKeysCalls = -1;
+    try {
+      parsed = PluginJsonSchemaV2Schema.safeParse(sample);
+      totalKeysCalls = keysSpy.mock.calls.length;
+    } finally {
+      keysSpy.mockRestore();
+    }
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data).toEqual(sample);
+      expect(parsed.data).not.toBe(sample);
+    }
+    // 10 schema nodes + 2 properties records + 1 $defs record = 13 plain objects total.
+    expect(totalKeysCalls).toBeLessThanOrEqual(15);
+
+    // Count property reads on a 2-key schema node: Zod's 35-field strictObject reads all 35
+    // optional keys on every node, whereas the direct structural parser reads only the 2 present keys.
+    let propReads = 0;
+    const leafProxy = new Proxy({ type: 'string', minLength: 1 } as Record<string, unknown>, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string') propReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const leafParsed = PluginJsonSchemaV2Schema.safeParse(leafProxy);
+    expect(leafParsed.success).toBe(true);
+    expect(propReads).toBe(2);
+
+    // Invalid cases delegate to canonical Zod definition and preserve exact error codes/paths.
+    const badUnknown = PluginJsonSchemaV2Schema.safeParse({ type: 'object', properties: { a: { type: 'string', unknownKey: true } } });
+    expect(badUnknown.success).toBe(false);
+    if (!badUnknown.success) {
+      expect(badUnknown.error.issues[0]?.code).toBe('unrecognized_keys');
+      expect(badUnknown.error.issues[0]?.path).toEqual(['properties', 'a']);
+    }
+
+    const badRef = PluginJsonSchemaV2Schema.safeParse({ $ref: 'https://evil.example/schema.json' });
+    expect(badRef.success).toBe(false);
+
+    const badMinLen = PluginJsonSchemaV2Schema.safeParse({ type: 'string', minLength: -1 });
+    expect(badMinLen.success).toBe(false);
+    if (!badMinLen.success) {
+      expect(badMinLen.error.issues[0]?.path).toEqual(['minLength']);
+    }
+
+    const badFormat = PluginJsonSchemaV2Schema.safeParse({ type: 'string', format: 'not-a-format' });
+    expect(badFormat.success).toBe(false);
+
+    const badConstraints = PluginJsonSchemaV2Schema.safeParse({
+      type: 'object',
+      'x-happier-value-constraints': [{ kind: 'invalid_kind', left: { value: 1 }, right: { value: 2 } }],
+    });
+    expect(badConstraints.success).toBe(false);
   });
 });
