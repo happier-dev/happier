@@ -47,7 +47,8 @@ import { createPqEnrolledTestAccount } from '../auth.ts';
 import { setUsername } from '../socialFriends.ts';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
-import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { databaseWorkbenchFrameBasis, databaseWorkbenchFrames } from './databaseWorkbenchFrames.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
 function actionResult(value) {
@@ -557,6 +558,40 @@ async function verifyRecipientViewOnBoard(fixture, ownerPage, ownerOpen, { board
     }
 }
 
+/** A saved query reopened from its connection, and Search naming that connection as a database. */
+async function captureConnectionGallery({ fixture, page, open, target, label, pagePath }) {
+    page.setDefaultTimeout(45_000);
+    const frames = databaseWorkbenchFrames(databaseWorkbenchFrameBasis(config, fixture.capture));
+    const visible = locator => locator.filter({ visible: true }).last();
+    const title = 'Invoice by ID';
+    assert((await open(pagePath('console')))?.ok());
+    await visible(page.locator('.monaco-editor')).waitFor();
+    await focusMonacoEditor(page.locator('body'), expect);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText('SELECT target FROM public.sentinel WHERE id = $1::integer');
+    await saveConsoleQuery(page, title, '1');
+    await frames.scene(page, 'saved-query', async () => {
+        assert((await open(pagePath('overview')))?.ok());
+        await visible(page.getByText(title, { exact: true })).click();
+        await visible(page.locator('.monaco-editor')).waitFor();
+        const value = visible(page.getByRole('textbox', { name: 'Value of $1', exact: true }));
+        await value.waitFor();
+        return { anchor: value, observed: { reopened: title } };
+    });
+    await frames.scene(page, 'palette', async () => {
+        assert((await open('/'))?.ok());
+        await page.getByTestId('navigation-sidebar').or(page.getByTestId('main-app-tabbar')).filter({ visible: true }).first().waitFor();
+        await page.keyboard.press('ControlOrMeta+k');
+        const search = visible(page.getByTestId('universal-search-host'));
+        await search.getByPlaceholder('Search or run a command…', { exact: true }).fill(label);
+        const option = search.locator(`[data-testid*=":option:"][data-testid*="${target.connectionId}"]:visible`).getByText(label, { exact: true });
+        await option.waitFor();
+        return { anchor: option, observed: { savedConnection: true } };
+    });
+    await attestDatabaseWorkbenchRuntime(config);
+    frames.finish();
+}
+
 async function checkNeonInsights(page, open, pageIdentity, descriptor, schema) {
     const path = mode => buildPluginAppPageRoutePath({
         ...pageIdentity, subPath: encodeWorkbenchPageSubPath(descriptor, { mode }),
@@ -608,7 +643,7 @@ const supabase = journey === 'supabase-named-console';
 const neonInsights = journey === 'neon-insights';
 const neonSchema = config.values['neon-schema'];
 assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
-    'native-console-chart-editor', 'supabase-named-console', 'neon-insights', 'saved-query'].includes(journey), 'Unknown Palette journey');
+    'native-console-chart-editor', 'supabase-named-console', 'neon-insights', 'saved-query', 'gallery-connection'].includes(journey), 'Unknown Palette journey');
 assert.equal(Boolean(config.values['neon-reader-file']), neonInsights, 'Only the Neon Insights journey takes a Neon reader file');
 assert.equal(Boolean(neonSchema), neonInsights, 'Only the Neon Insights journey takes a seeded schema');
 if (neonInsights) assert.match(neonSchema, /^dbw_perf_[0-9a-f]{12}$/u);
@@ -720,6 +755,15 @@ if (config.values['check-config']) {
                     await checkNeonInsights(page, open, pageIdentity, descriptor, neonSchema);
                 }, { restoreAccount: true });
                 console.log(JSON.stringify({ journey, result: 'pass' }));
+                return;
+            }
+            if (journey === 'gallery-connection') {
+                await fixture.browserStep(async (page, open) => {
+                    await restoreDatabaseWorkbenchBrowserAccount({ fixture, page, open });
+                    await captureConnectionGallery({ fixture, page, open, target, label, pagePath: mode => buildPluginAppPageRoutePath({
+                        ...pageIdentity, subPath: encodeWorkbenchPageSubPath(descriptor, { mode }),
+                    }) });
+                }, { restoreAccount: true });
                 return;
             }
             const workbenchPath = buildPluginAppPageRoutePath(pageIdentity);
