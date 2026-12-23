@@ -488,7 +488,12 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
         ...(signal ? { signal } : {}),
     });
     if (!owed.ok || owed.value.resources.length === 0 || signal?.aborted) return;
-    const catalog = await readSavedSecretCatalog(params.scope, signal);
+    // A replaced recovery key leaves this Account's own envelope owed; its retained copy opens through recovery history.
+    const ownEnvelopeOwed = owed.value.resources.some(census =>
+        census.recipients.some(recipient => recipient.account.accountId === params.scope.accountId));
+    let catalog = await readSavedSecretCatalog(params.scope, signal, ownEnvelopeOwed ? 'read' : undefined);
+    // A browser refuses the preference on an earlier Home at another origin; other people's envelopes are still repaired.
+    if (!catalog.ok && ownEnvelopeOwed && !signal?.aborted) catalog = await readSavedSecretCatalog(params.scope, signal);
     if (!catalog.ok) return;
     for (const census of owed.value.resources) {
         if (signal?.aborted) return;
@@ -498,11 +503,15 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
         // The census and the owner's own envelope must describe the same revision.
         if (!resource?.recipientEnvelope || resource.entry.revision !== census.revision) continue;
         const resourceDataKey = await params.encryption.decryptEncryptionKey(resource.recipientEnvelope.encryptedDataKey, {
-            ...params.scope, dataKeyPurpose: 'saved-secret', signal,
+            // The owner's own copy may need recovery history, which only interactive work reads.
+            ...params.scope, dataKeyPurpose: 'saved-secret', signal, ...(ownEnvelopeOwed ? { workClass: 'interactive' as const } : {}),
         }).catch(() => null);
         if (!resourceDataKey) continue;
         try {
             if (signal?.aborted) return;
+            // An old envelope doesn't say what it belongs to: only a key that opens this Secret's own content is sealed on.
+            if (!openSavedSecretResourceStoredContentV1({ resourceId: census.resourceId, mode: 'e2ee',
+                storedContent: resource.storedContent, resourceDataKey })) continue;
             await writeSavedSecretResourceRecipientEnvelopes({ scope: params.scope, resourceId: census.resourceId,
                 expectedRevision: census.revision, resourceDataKey, recipients: census.recipients, ...(signal ? { signal } : {}) }).catch(() => false);
         } finally {

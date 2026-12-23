@@ -1,5 +1,5 @@
 import {
-    SavedSecretResourceMaterialsResponseV1Schema,
+    SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
     type SavedSecretResourceMaterialV1,
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -87,10 +87,13 @@ export async function readHostedWorkerSecretChoices(
 export async function readSavedSecretCatalog(
     scope: ServerAccountScope,
     signal?: AbortSignal,
+    /** Envelope repair only: opens this Account's own envelope sealed for a recovery key it has replaced. */
+    predecessor?: 'read',
 ): Promise<SavedSecretCatalogReadResult> {
     const result = await requestHomeDomain({
         scope,
         path: SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
+        ...(predecessor ? { preference: savedSecretMaterialsPredecessorReadV1 } : {}),
         effect: 'read',
         method: 'GET',
         input: undefined,

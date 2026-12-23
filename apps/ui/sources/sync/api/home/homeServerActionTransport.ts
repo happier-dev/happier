@@ -245,6 +245,8 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     errorSchema?: StrictDomainSchema<TCode>;
     /** The row/domain's side-effect class; required so response loss is never guessed. */
     effect: 'read' | 'write';
+    /** Optional request preference named by the called domain's own contract. */
+    preference?: Readonly<{ headerName: string; headerValue: string }>;
     /** The operator's TLS connection supplies the evidence for this read. */
     certificateEvidence?: true;
     /** An admitted UI teams.get read eligible for a negotiated physical batch. */
@@ -278,11 +280,14 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     return parsed.success ? { ok: true as const, value: parsed.data } : failure('invalid', false);
                 }
             }
-            const ceilingHeader = params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : null;
+            const optionalHeaders = params.authorityCeiling || params.preference ? {
+                ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}),
+                ...(params.preference ? { [params.preference.headerName]: params.preference.headerValue } : {}),
+            } : null;
             const init: RequestInit = {
                 method: params.method ?? 'POST',
-                ...(params.input === undefined ? (ceilingHeader ? { headers: ceilingHeader } : {}) : {
-                    headers: { 'content-type': 'application/json', ...ceilingHeader },
+                ...(params.input === undefined ? (optionalHeaders ? { headers: optionalHeaders } : {}) : {
+                    headers: { 'content-type': 'application/json', ...optionalHeaders },
                     body: JSON.stringify(params.input),
                 }),
                 ...(params.signal ? { signal: params.signal } : {}),

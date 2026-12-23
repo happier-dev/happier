@@ -968,6 +968,159 @@ it('reopens a shared Saved Secret after the custodian sweep repairs a rotated re
     });
 });
 
+it('reopens the owner\'s own Saved Secret after each recovery-key replacement', async () => {
+    const materialsPath = '/v1/account/saved-secrets/resources/materials';
+    // The wire value is written out, so this also runs against a Home and App without the preference.
+    const headerName = 'x-happier-saved-secret-predecessor';
+    let owner: Parameters<typeof rotate>[0] = await newAccount();
+    const viewer = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const value = 'disposable retained owner value';
+    const created = await withMountedAccount(owner.credentials, () => createSavedSecretResource({ scope, name: 'Retained fixture',
+        kind: 'token', value, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] }));
+    if (!created.ok) throw new Error(created.reason);
+    const readMaterials = async (credentials: AuthCredentials, headers?: Record<string, string>) => {
+        const response = await requestFor(credentials)(materialsPath, { method: 'GET', headers });
+        expect(response.status).toBe(200);
+        return await response.json();
+    };
+    const withheld = { resources: [{ recipientEnvelope: null, entry: { materialStatus: 'preparing_encrypted_access' } }] };
+    const open = () => withProfileAccount(scope, undefined, context => readSavedSecretReferenceInContext(context, created.resourceRef));
+    const repair = async (credentials: AuthCredentials) => {
+        const encryption = getSyncSingleton().encryption;
+        if (!encryption) throw new Error('Expected mounted owner encryption');
+        await repairTeamResourceEnvelopes({
+            scope, credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+            candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
+        });
+    };
+
+    for (const replacement of ['first', 'second']) {
+        owner = { accountId: owner.accountId, credentials: await rotate(owner) };
+        expect(await readMaterials(owner.credentials), `${replacement}: ordinary read withholds the retained envelope`).toMatchObject(withheld);
+
+        // A Home that predates the preference answers current-only: the sweep skips the Secret and stops.
+        let materialReads = 0;
+        const earlierHome = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, credentials: owner.credentials,
+            configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+            async request(input, init) {
+                if (new URL(String(input)).pathname !== materialsPath) return requestRealHome(input, init);
+                const headers = new Headers(init?.headers);
+                if (headers.has(headerName)) materialReads++;
+                headers.delete(headerName);
+                return requestRealHome(input, { ...init, headers });
+            } });
+        try {
+            await repair(owner.credentials);
+            expect.soft(materialReads, `${replacement}: one retained read on an earlier Home`).toBe(1);
+        } finally {
+            await earlierHome.dispose();
+            setRuntimeFetch(requestRealHome);
+        }
+        expect(await readMaterials(owner.credentials), `${replacement}: an earlier Home leaves it unchanged`).toMatchObject(withheld);
+
+        await withMountedAccount(owner.credentials, async () => {
+            await repair(owner.credentials);
+            expect(await open(), `${replacement}: owner opens the repaired envelope`).toMatchObject({ ok: true, value, revision: created.revision });
+        });
+        // A cold App needs no repair: the ordinary read now carries the current envelope.
+        await withMountedAccount(owner.credentials, async () => {
+            expect(await open(), `${replacement}: cold reopen`).toMatchObject({ ok: true, value, revision: created.revision });
+        });
+        expect(await readMaterials(owner.credentials)).toMatchObject({ resources: [{ entry: { materialStatus: 'ready' },
+            recipientEnvelope: { encryptedDataKey: expect.any(String) } }] });
+        const owed = await requestFor(owner.credentials)('/v1/account/saved-secrets/resources/envelope-census/owed', { method: 'GET' });
+        expect(SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse(await owed.json())).toEqual({ resources: [] });
+    }
+
+    // The preference never hands a recipient their retained envelope.
+    const rotatedViewer = await rotate(viewer);
+    expect(await readMaterials(rotatedViewer, { [headerName]: 'read' })).toMatchObject(withheld);
+});
+
+it('never seals another Secret\'s key that the Home put in a Saved Secret\'s envelope', async () => {
+    const owner = await newAccount();
+    const viewer = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const create = async (name: string) => {
+        const created = await createSavedSecretResource({ scope, name, kind: 'token',
+            value: `disposable ${name}`, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] });
+        const ref = created.ok ? parseSavedSecretCatalogReferenceV1(created.resourceRef) : null;
+        if (ref?.kind !== 'shared_resource') throw new Error('Expected a created Saved Secret');
+        return ref.id;
+    };
+    const [swapped, intact] = await withMountedAccount(owner.credentials, async () => [await create('swapped'), await create('intact')] as const);
+    const row = (resourceId: string, recipientAccountId: string) => ({ resourceId_recipientAccountId: { resourceId, recipientAccountId } });
+    const stored = async (resourceId: string, recipientAccountId: string) =>
+        Buffer.from((await db.savedSecretResourceKeyEnvelope.findUniqueOrThrow({ where: row(resourceId, recipientAccountId) })).encryptedDataKey).toString('base64');
+    await db.savedSecretResourceKeyEnvelope.update({ where: row(swapped, owner.accountId),
+        data: { encryptedDataKey: Buffer.from(await stored(intact, owner.accountId), 'base64') } });
+    const expectOnlyIntactRepaired = async (credentials: AuthCredentials, recipientAccountId: string) => {
+        const before = [await stored(swapped, recipientAccountId), await stored(intact, recipientAccountId)];
+        await withMountedAccount(credentials, async () => {
+            const encryption = getSyncSingleton().encryption;
+            if (!encryption) throw new Error('Expected mounted owner encryption');
+            await repairTeamResourceEnvelopes({ scope, credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+                candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false } });
+        });
+        expect.soft(await stored(swapped, recipientAccountId), 'the swapped key is not sealed on').toBe(before[0]);
+        expect(await stored(intact, recipientAccountId), 'the other Secret is repaired').not.toBe(before[1]);
+    };
+    await rotate(viewer);
+    await expectOnlyIntactRepaired(owner.credentials, viewer.accountId);
+    await expectOnlyIntactRepaired(await rotate(owner), owner.accountId);
+});
+
+it('still repairs a shared Saved Secret after a browser refuses the owner\'s retained read', async () => {
+    const materialsPath = '/v1/account/saved-secrets/resources/materials';
+    const owner = await newAccount();
+    const viewer = await newAccount();
+    await makeShareEligibleForTest(owner.accountId, viewer.accountId);
+    const scope = { accountId: owner.accountId, serverId: homeId };
+    const create = async (name: string) => {
+        const created = await createSavedSecretResource({ scope, name, kind: 'token',
+            value: `disposable ${name}`, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] });
+        if (!created.ok) throw new Error(created.reason);
+        return created.resourceRef;
+    };
+    const retained = await withMountedAccount(owner.credentials, () => create('retained'));
+    const credentials = await rotate(owner);
+    // This browser refuses the header for as long as the App is open, so no earlier pass can repair the owner's copy.
+    let refused = 0;
+    const mounted = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, credentials,
+        configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+        async request(input, init) {
+            if (new URL(String(input)).pathname === materialsPath && new Headers(init?.headers).has('x-happier-saved-secret-predecessor')) {
+                refused++;
+                throw new TypeError('Failed to fetch');
+            }
+            return requestRealHome(input, init);
+        } });
+    try {
+        const current = await create('current');
+        const rotatedViewer = await rotate(viewer);
+        const openAsViewer = (ref: string) => readSavedSecretReferenceInContext({ accountId: viewer.accountId, serverId: homeId,
+            credentials: rotatedViewer, request: requestFor(rotatedViewer), assertCurrent: () => {} }, ref);
+        expect(await openAsViewer(current)).toMatchObject({ ok: false });
+        const encryption = getSyncSingleton().encryption;
+        if (!encryption) throw new Error('Expected mounted owner encryption');
+        refused = 0;
+        await repairTeamResourceEnvelopes({
+            scope, credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+            candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
+        });
+        expect.soft(refused, 'the refused preference is sent once').toBe(1);
+        expect(await openAsViewer(current), 'the other person is repaired').toMatchObject({ ok: true, value: 'disposable current' });
+        expect(await withProfileAccount(scope, undefined, context => readSavedSecretReferenceInContext(context, retained)),
+            'the owner\'s own Secret waits').toMatchObject({ ok: false });
+    } finally {
+        await mounted.dispose();
+        setRuntimeFetch(requestRealHome);
+    }
+});
+
 it('reopens retained Session owner metadata and display after Account rotation', async () => {
     const account = await newAccount();
     const material = resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true);

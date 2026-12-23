@@ -176,6 +176,14 @@ waiting has no proof, gets nothing and is replaced by the computer on its next c
 delivery it left unopened can't be used, and that computer has to be paired again. Released
 0.2 clients never send or read this request, and their stored credentials don't change.
 
+## Saved Secrets after a recovery-key replacement (unreleased 0.3)
+
+The app's envelope repair can send `x-happier-saved-secret-predecessor: read` to the Saved Secret
+materials read. The header is optional. A Home from before it ignores it and withholds the owner's
+earlier envelope; a browser at another origin has the request refused by CORS, and the app reads
+again without it. Those Saved Secrets keep showing "Preparing encrypted access" until the Home is
+updated. No stored format changes.
+
 ## New Sessions after Account PQ enrollment (unreleased 0.3)
 
 Once an encrypted Account enrolls for its current recipient key, Home refuses

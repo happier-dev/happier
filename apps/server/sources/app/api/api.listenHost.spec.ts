@@ -5,6 +5,7 @@ import { CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes'
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { savedSecretMaterialsPredecessorReadV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import {
   ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
@@ -64,6 +65,7 @@ describe('API_CORS_ALLOWED_HEADERS', () => {
       'if-none-match',
       'x-happier-session-list-timing',
       SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
+      savedSecretMaterialsPredecessorReadV1.headerName,
     ]));
   });
 });

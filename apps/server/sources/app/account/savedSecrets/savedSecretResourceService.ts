@@ -10,6 +10,7 @@ import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/prot
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { captureSavedSecretRecipientCurrentnessInTx, type EncryptedSavedSecretMaterialStatus } from './savedSecretCurrentness';
+import type { ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { SavedSecretCatalogEntryV1Schema, type SavedSecretCatalogEntryV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogResultV1, type SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { describeSavedSecretResourceContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, SavedSecretResourceStoredContentV1Schema, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { HostedTermsAcceptance, HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -1831,6 +1832,8 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     authentication?: TeamOperationAuthenticationContext,
     resourceIds?: readonly string[],
     includeReferenceCensus = false,
+    /** `ordinary_read` also returns the envelope of a replaced key, only on Saved Secrets this Account owns. */
+    ownedEnvelopeUse: ResourceRecipientEnvelopeUse = 'current_only',
 ): Promise<readonly SavedSecretResourceMaterialProjection[]> {
     const [rows, account] = await Promise.all([tx.savedSecretResource.findMany({
         where: resourceIds ? { id: { in: [...resourceIds] } } : authorizedSavedSecretRowWhere(accountId),
@@ -1853,7 +1856,7 @@ export async function listSavedSecretResourceMaterialsForAccountInTx(
     const projectedRows: SavedSecretResourceMaterialProjection[] = [];
     for (const row of authorized.rows) {
         const envelope = row.keyEnvelopes?.[0] ?? null;
-        const { status, encryptedDataKey } = projectEnvelope(envelope);
+        const { status, encryptedDataKey } = projectEnvelope(envelope, row.ownerAccountId === accountId ? ownedEnvelopeUse : 'current_only');
         const entry = projectRow(
             row,
             accountId,

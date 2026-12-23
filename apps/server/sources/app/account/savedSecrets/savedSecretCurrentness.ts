@@ -2,7 +2,7 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from 
 
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
-import { projectResourceRecipientEnvelope, type ResourceStoredRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectResourceRecipientEnvelope, type ResourceRecipientEnvelopeUse, type ResourceStoredRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
@@ -59,6 +59,7 @@ export async function captureSavedSecretRecipientCurrentnessInTx(
 
     return function projectRecipientEnvelope(
         envelope: ResourceStoredRecipientEnvelope | null,
+        use: ResourceRecipientEnvelopeUse = 'current_only',
     ): Readonly<{ status: EncryptedSavedSecretMaterialStatus; encryptedDataKey: Uint8Array<ArrayBuffer> | null }> {
         if (!reader || !readiness) return { status: 'update_required', encryptedDataKey: null };
         if (readiness.status === 'unavailable' && !recipient) {
@@ -70,7 +71,7 @@ export async function captureSavedSecretRecipientCurrentnessInTx(
         if (readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === null) {
             return { status: 'update_required', encryptedDataKey: null };
         }
-        const encryptedDataKey = projectResourceRecipientEnvelope(reader, envelope, readiness, recipient);
+        const encryptedDataKey = projectResourceRecipientEnvelope(reader, envelope, readiness, recipient, use);
         return { status: encryptedDataKey ? 'ready' : 'preparing_encrypted_access', encryptedDataKey };
     };
 }
