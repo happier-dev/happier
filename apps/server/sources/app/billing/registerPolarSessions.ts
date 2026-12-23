@@ -235,6 +235,7 @@ export function registerPolarSessions(
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
         const { offerId, interval = "month" } = request.body;
+        if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
         try {
             if (offerId.startsWith("backup_vault:")) {
                 if (interval !== "month") return unavailable();
@@ -383,6 +384,10 @@ export function registerPolarSessions(
         }
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
             return reply.code(400).send({ error: "invalid_amount" });
+        }
+        // An open page can still show offers from before an operator turned them off.
+        if (!isVoicePack && !isServerFeatureEnabledForRequest(product.startsWith("supporter") ? "supporter" : "plans", requestEnv)) {
+            return reply.code(404).send({ error: "checkout_unavailable" });
         }
         if (isVoicePack) {
             const entitlement = await inReadSnapshot(tx => readHostedAccountLimitsInTx(tx, request.userId, requestEnv));

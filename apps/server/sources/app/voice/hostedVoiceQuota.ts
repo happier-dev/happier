@@ -1,5 +1,6 @@
 import type { HostedVoiceBalance } from "@happier-dev/protocol/voice/hostedVoice";
 import { readHostedAccountLimitsInTx, type HostedAccountLimitsResult } from "@/app/plans/accountPlanEntitlement";
+import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -81,7 +82,7 @@ export function resolveHostedVoicePackOffers(env: NodeJS.ProcessEnv, entitlement
     const config = readVoicePacksConfig(env);
     const packs = config.ok ? config.config?.packs ?? [] : [];
     const packCheckoutReady = packs.length > 0 && isVoicePackCheckoutReady(env);
-    const packOffers = entitlement.ok && !isDefaultSelfHostedVoice(env, entitlement)
+    const packOffers = entitlement.ok && readPlansFeatureEnv(env).plansEnabled && !isDefaultSelfHostedVoice(env, entitlement)
         && !entitlement.voiceBillingBlocked && packCheckoutReady
         ? packs.map(({ minutes, amountMinor, currency }) => ({ minutes, amountMinor, currency: currency.toUpperCase() }))
         : [];

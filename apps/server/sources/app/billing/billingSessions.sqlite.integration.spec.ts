@@ -123,6 +123,40 @@ describe("authenticated billing sessions", () => {
         }
     });
 
+    it("starts no purchase from an offer that was loaded before its feature was turned off", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/checkouts/" && init?.method === "POST") return Response.json({ url: checkoutUrl });
+            if (path === "/v1/customer-sessions/") return Response.json({ customer_portal_url: portalUrl });
+            return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+        });
+        const post = async (url: string, payload: object = {}) => {
+            let reply = { statusCode: 0, body: "", json: (): unknown => undefined };
+            await withAuthenticatedTestApp(app => billingRoutes(app, { fetchImpl }), async app => {
+                reply = await app.inject({ method: "POST", url, headers, payload });
+            });
+            return reply;
+        };
+        const checkout = (product: string) => post("/v1/billing/checkout", {
+            product, returnUrl: "https://app.happier.dev/settings/plan", ...(product.startsWith("supporter") && { amountCents: 500 }),
+        });
+
+        harness.resetEnv({ ...env, HAPPIER_FEATURE_PLANS__ENABLED: "false" });
+        const refused = await checkout("plan:plus:month");
+        expect.soft(refused.statusCode, refused.body).toBe(404);
+        expect.soft(refused.json()).toEqual({ error: "checkout_unavailable" });
+        const change = await post(BILLING_PLAN_CHANGE_PATH_V1, { offerId: "plus" });
+        expect.soft(change.json()).toEqual({ error: "plan_change_unavailable" });
+        expect(fetchImpl).not.toHaveBeenCalled();
+        // Supporter has its own switch, and a paying person can still open the portal.
+        expect((await checkout("supporter:once")).statusCode).toBe(200);
+        expect((await post("/v1/billing/portal")).json()).toEqual({ url: portalUrl });
+
+        harness.resetEnv({ ...env, HAPPIER_FEATURE_SUPPORTER__ENABLED: "false" });
+        expect((await checkout("supporter:once")).json()).toEqual({ error: "checkout_unavailable" });
+        expect((await checkout("plan:plus:month")).statusCode).toBe(200);
+    });
+
     it("opens Voice Pack checkout without reading Voice usage or credits", async () => {
         const voicePackProduct = "897b5f06-d925-45a8-8de7-af2815372d03";
         const plans = readPlansConfig(env);
@@ -173,6 +207,10 @@ describe("authenticated billing sessions", () => {
             const blocked = await openPack();
             expect(blocked.statusCode, blocked.body).toBe(404);
             expect(blocked.json()).toEqual({ error: "checkout_unavailable" });
+            await db.account.update({ where: { id: account.id }, data: { planVoiceBillingBlocked: false } });
+            process.env.HAPPIER_FEATURE_PLANS__ENABLED = "false";
+            const turnedOff = await openPack();
+            expect(turnedOff.statusCode, turnedOff.body).toBe(404);
             expect(fetchImpl).toHaveBeenCalledOnce();
             expect(meteringReads).toEqual([]);
         });

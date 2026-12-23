@@ -1,4 +1,4 @@
-import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
+import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
@@ -121,6 +121,8 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
             await writeTeamPlanStateInTx(tx, input.teamId, {
                 paidSeats: confirmedUnits, planEndsAt, planVoiceBillingBlocked: false,
             });
+            // Filling a seat the Team already paid for changes this person's plan, not the Team's.
+            await markAccountChangedForPlanInTx(tx, request.accountId);
             const next = await tx.teamSeatRequest.findFirst({
                 where: { teamId: input.teamId, status: "pending_confirmation" },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],

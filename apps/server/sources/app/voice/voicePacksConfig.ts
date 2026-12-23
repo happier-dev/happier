@@ -94,8 +94,8 @@ export async function readPolarVoicePackOrders(
         const previous = paidAtByOrder.get(event.metadata.order_id);
         if (!previous || timestamp < previous) paidAtByOrder.set(event.metadata.order_id, timestamp);
     }
-    // Polar revokes benefits on all terminal dispute outcomes, including won disputes.
-    const reversed = new Set(disputes.filter(dispute => dispute.status === "prevented" || dispute.status === "won" || dispute.status === "lost")
+    // A won dispute leaves the payment with us, so the buyer keeps the pack.
+    const reversed = new Set(disputes.filter(dispute => dispute.status === "prevented" || dispute.status === "lost")
         .map(dispute => dispute.order_id));
     return relevant.map(order => {
         const pack = packs.get(order.product_id ?? "");

@@ -19,6 +19,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient } from "./polarClient";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
 import { countActiveTeamSeats } from "./teamSeats";
@@ -456,6 +457,32 @@ describe("Team seats and checkout (SQLite integration)", () => {
         expect(providerUnits).toBe(2);
         await expect(confirm()).resolves.toEqual({ ok: true, outcome: "already_confirmed" });
         expect(polar.changeTeamSubscriptionUnits).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells a new member that their plan changed when the Team already paid for the seat", async () => {
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000);
+        const team = await db.team.create({ data: { name: "Spare paid seat", paidSeats: 2, planEndsAt: periodEnd } });
+        const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({
+            data: { publicKey: randomUUID(), encryptionMode: "plain" },
+        })));
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const request = await db.teamSeatRequest.create({ data: {
+            teamId: team.id, accountId: member.id, requestedRole: "member",
+            historyAccess: "from_membership", status: "pending_confirmation",
+        } });
+        const env = { POLAR_ACCESS_TOKEN: "polar_oat_team_fixture", HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
+            teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+        }) };
+        await expect(confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
+            listSubscriptionsForTeam: async () => [{
+                id: "spare-seat-subscription", product_id: productId, status: "active", units: 2,
+                recurring_interval: "month", current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                product: { metadata: { happier_kind: "team" } },
+            }],
+            changeTeamSubscriptionUnits: async (_id, units) => ({ units }),
+        } })).resolves.toEqual({ ok: true, outcome: "confirmed" });
+        expect(await db.accountChange.count({ where: { accountId: member.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } })).toBe(1);
     });
 
     it("keeps Team billing closed when Plans is off or signed activation is unavailable", async () => {

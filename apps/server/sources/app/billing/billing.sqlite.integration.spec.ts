@@ -1677,6 +1677,11 @@ describe("Polar billing end to end on a real database", () => {
             expect(result.json()).toEqual({ ok: true, kind: "checkout", url: "https://buy.polar.sh/always-on" });
             expect(JSON.parse(String(checkout.mock.calls[0]?.[0]))).toMatchObject({ products: [managedSku] });
             expect(JSON.parse(String(checkout.mock.calls[0]?.[0])).metadata).toEqual({ reference_id: accountId });
+            process.env.HAPPIER_FEATURE_PLANS__ENABLED = "false";
+            const turnedOff = await app.inject({ method: "POST", url: "/v1/billing/always-on/add-ons/set",
+                headers: { "x-test-user-id": accountId }, payload: { addOn: "managedServers", units: 1 } });
+            expect(turnedOff.json()).toEqual({ ok: false, error: "always_on_unavailable" });
+            expect(checkout).toHaveBeenCalledOnce();
         } finally {
             await app.close();
         }

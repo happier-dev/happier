@@ -95,6 +95,9 @@ describe("Voice Pack verified Polar ingestion", () => {
                     balance: 10800, hasPackCreditHistory: true, nextExpiry: { at: originalExpiry, amount: 10800 },
                 });
             }
+            disputeStatus = "won";
+            expect((await deliver("dispute.updated", {})).statusCode).toBe(200);
+            expect(await balance()).toBe(10800);
             delete env.HAPPIER_VOICE_PACKS__CONFIG;
             disputeStatus = "lost";
             expect((await deliver("dispute.updated", {})).statusCode).toBe(200);

@@ -70,6 +70,8 @@ export async function admitPolarAddOnChange(input: Readonly<{
     accountId: string;
     table: LimitTable;
     subscription: AddOnSubscription;
+    /** False once the operator turned Plans off: a person can still lower or end what they have. */
+    increasesOffered: boolean;
     acceptIncreaseInTx: (tx: Tx) => Promise<void>;
 }>) {
     return await underCapacityLock(input.accountId, async tx => {
@@ -90,7 +92,10 @@ export async function admitPolarAddOnChange(input: Readonly<{
             }
         }
         const subscription = input.subscription;
-        if (units > (subscription?.units ?? 0)) await input.acceptIncreaseInTx(tx);
+        if (units > (subscription?.units ?? 0)) {
+            if (!input.increasesOffered) return { kind: 'unavailable' as const };
+            await input.acceptIncreaseInTx(tx);
+        }
         if (!subscription && units > 0) return { kind: 'checkout' as const, productId };
         const effect: PolarAddOnEffect = {
             primaryId: units > 0 ? subscription?.id ?? null : null,

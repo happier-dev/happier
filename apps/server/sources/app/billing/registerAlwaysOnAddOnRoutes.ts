@@ -6,7 +6,7 @@ import {
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import type { Fastify } from '@/app/api/types';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
-import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import type { PendingAlwaysOnAddOnChange } from '@/app/plans/alwaysOnAddOnChange';
@@ -61,6 +61,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
                 if (subscription === null) return reply.code(409).send(unavailable);
                 const decision = await admitPolarAddOnChange({
                     id: begun.id, accountId, table, subscription,
+                    increasesOffered: isServerFeatureEnabledForRequest('plans', env),
                     acceptIncreaseInTx: tx => acceptHostedTermsOptInInTx(tx, {
                         accountId, context: 'always_on', acceptance: termsAcceptance, env,
                     }),
