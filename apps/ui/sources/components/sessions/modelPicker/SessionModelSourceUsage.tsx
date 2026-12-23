@@ -28,6 +28,7 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
     usage: Pick<SourceUsage, 'supported' | 'presentation' | 'refreshing' | 'failed' | 'pendingApproval'>;
     onOpenApproval: (() => void) | null;
     onOpenConnection: () => void;
+    comparisonLabel?: string;
 }>) {
     const { theme } = useUnistyles();
     const { usage } = props;
@@ -37,8 +38,10 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
     const failure = presentation.connectionError ?? presentation.sourceErrors[0]?.error
         ?? (usage.failed ? { code: 'usage_refresh_failed' } : null);
     const testID = 'model-picker-source-usage';
+    const detailsLabel = t('common.details');
     return (
         <View testID={testID} style={styles.root}>
+            {props.comparisonLabel ? <Text style={styles.sourceName}>{props.comparisonLabel}</Text> : null}
             <View testID={`${testID}:line`} style={styles.line}>
                 {!meter && failure ? (
                     // Nothing else to say about the source: the failure leads the line, and Details stays beside it.
@@ -65,11 +68,11 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
                 <HappierPressable
                     testID={`${testID}:details`}
                     accessibilityRole="link"
-                    accessibilityLabel={t('common.details')}
+                    accessibilityLabel={props.comparisonLabel ? `${detailsLabel}, ${props.comparisonLabel}` : detailsLabel}
                     onPress={props.onOpenConnection}
                     style={styles.details}
                 >
-                    <Text style={styles.detailsText}>{t('common.details')}</Text>
+                    <Text style={styles.detailsText}>{detailsLabel}</Text>
                     <Icon name="caret-right" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
             </View>
@@ -103,6 +106,10 @@ export const SessionModelSourceUsage = React.memo(function SessionModelSourceUsa
 const styles = StyleSheet.create((theme) => ({
     root: {
         gap: theme.space.s4,
+    },
+    sourceName: {
+        ...Typography.variant('meta', 'medium'),
+        color: theme.colors.text.primary,
     },
     line: {
         flexDirection: 'row',

@@ -54,7 +54,7 @@ export function readConnectedAccountProviderUsageSources(input: Readonly<{
     });
 }
 
-/** Mounted only for one expanded source; the full picker never fans out billing reads. */
+/** Reads usage for one visible source without loading usage for the rest of the picker. */
 export function useProviderConnectionUsageForSource(input: Readonly<{
     serverId: string | null;
     machineId: string | null;

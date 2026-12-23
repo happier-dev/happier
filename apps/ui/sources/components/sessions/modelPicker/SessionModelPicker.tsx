@@ -1159,10 +1159,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     }, [bandListsProviderSources, props.agentTargetKey, props.hiddenSources, props.providerGroups,
         sourceConnectionViews, sourceConnections.declarationContext]);
     const sourceBrowse = props.sourceBrowse;
-    const renderSourceUsage = React.useCallback((source: SessionModelPickerSource) => (
+    const renderSourceUsage = React.useCallback((source: SessionModelPickerSource, comparisonLabel?: string) => (
         source.providerConnectionId !== null && sourceBrowse ? (
             <SessionModelBandSourceUsage connectionId={source.providerConnectionId} sourceBrowse={sourceBrowse}
-                declarationContext={declarationContext} />
+                declarationContext={declarationContext} comparisonLabel={comparisonLabel} />
         ) : null
     ), [declarationContext, sourceBrowse]);
     const selectedTeamQuotaResource = selectedRef && isTeamCredentialProviderModelPickerValue(selectedRef)
@@ -1385,11 +1385,12 @@ function SelectedTeamQuota({ serverId, resourceId }: Readonly<{ serverId: string
     return account.kind === 'bound' ? <TeamCredentialRecipientQuotaRows scope={account.scope} resourceId={resourceId} /> : null;
 }
 
-/** The chosen Provider source's usage line in the band: the existing per-source read, mounted only while shown. */
+/** A visible Provider source's usage line in the band, backed by the existing per-source read. */
 function SessionModelBandSourceUsage(props: Readonly<{
     connectionId: string;
     sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
     declarationContext?: ProviderDeclarationContext;
+    comparisonLabel?: string;
 }>) {
     const router = useRouter();
     const usage = useProviderConnectionUsageForSource({ ...props.sourceBrowse, connectionId: props.connectionId,
@@ -1399,7 +1400,8 @@ function SessionModelBandSourceUsage(props: Readonly<{
         ? () => router.pushRetainingCurrent(approvalHref as never) : null, [approvalHref, router]);
     const openConnection = React.useCallback(() => router.pushRetainingCurrent(
         providerConnectionDetailRoute(props.connectionId) as never), [props.connectionId, router]);
-    return <SessionModelSourceUsage usage={usage} onOpenApproval={openApproval} onOpenConnection={openConnection} />;
+    return <SessionModelSourceUsage usage={usage} onOpenApproval={openApproval} onOpenConnection={openConnection}
+        comparisonLabel={props.comparisonLabel} />;
 }
 
 const styles = StyleSheet.create(() => ({

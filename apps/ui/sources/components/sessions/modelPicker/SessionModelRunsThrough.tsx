@@ -29,8 +29,8 @@ const ROW = 'model-picker-runs-through';
  * The selected model's "Runs through" row (lab round 4 B; owner decisions 2026-11-18 and 2026-11-19). How many
  * sources serve the model is decided once by `selectSessionModelPickerSourceGroups`; this row only presents its
  * answer. One serving source is a plain value with its usage (owner 2026-11-18, decision 4). Two serving sources
- * are a two-part switch. Three or more name the chosen source and its usage and end in one icon button that opens
- * the source menu (no "Change" word, no boxed select); the menu also lists
+ * are a two-part switch with both sources' usage. Three or more name the chosen source and its usage and end
+ * in one icon button that opens the source menu (no "Change" word, no boxed select); the menu also lists
  * hidden, signed-out and needs-key sources. A Provider source reads its name and its one state from the
  * Runs-through content model (`buildSessionRouteSourceRows`, the composer popover's rows), so the two surfaces
  * never word a source differently. Picking a source is the picker's decision (`onPick`): it commits that source's
@@ -43,7 +43,7 @@ export function SessionModelRunsThrough(
     /** The name of a source the content model does not list (the Agent's own sign-in). */
     sourceLabel: (source: SessionModelPickerSource) => string;
     routeRows?: readonly SessionRouteSourceRow[];
-    renderUsage?: (source: SessionModelPickerSource) => React.ReactNode;
+    renderUsage?: (source: SessionModelPickerSource, comparisonLabel?: string) => React.ReactNode;
     onPick: (source: SessionModelPickerSource) => void;
   }>,
 ) {
@@ -60,7 +60,6 @@ export function SessionModelRunsThrough(
   );
   const label = t('connectedServices.authChip.popoverTitle');
   if (!current) return null;
-  const usage = props.renderUsage?.(current) ?? null;
   // One accessible name for the source button and the source line: what it runs through now, and that it changes.
   const buttonLabel = t('agentInput.model.runsThroughChange', { source: sourceLabel(current) });
   const pick = (key: string) => {
@@ -76,20 +75,19 @@ export function SessionModelRunsThrough(
         <Text testID={`${ROW}:value`} numberOfLines={1} style={styles.value}>
           {sourceLabel(current)}
         </Text>
-        {usage}
+        {props.renderUsage?.(current)}
       </OptionPickerBandRow>
     );
   }
   if (group.sourceCount === 2) {
-    const tabs = group.sources
-      .filter((source) => source.state === 'ready')
-      .map((source) => ({ id: source.key, label: sourceLabel(source) }));
+    const sources = group.sources.filter((source) => source.state === 'ready')
+      .map((source) => ({ source, tab: { id: source.key, label: sourceLabel(source) } }));
     return (
       <OptionPickerBandRow testID={ROW} label={label}>
         <View testID={`${ROW}:switch`} style={styles.control}>
           <SegmentedTabBar
             role="radiogroup"
-            tabs={tabs}
+            tabs={sources.map(({ tab }) => tab)}
             activeTabId={current.key}
             onSelectTab={pick}
             segmentSizing="equal"
@@ -99,7 +97,11 @@ export function SessionModelRunsThrough(
             activeLabelStyle={Typography.default('semiBold')}
           />
         </View>
-        {usage}
+        {sources.map(({ source, tab }) => (
+          <React.Fragment key={source.key}>
+            {props.renderUsage?.(source, tab.label)}
+          </React.Fragment>
+        ))}
       </OptionPickerBandRow>
     );
   }
@@ -139,7 +141,7 @@ export function SessionModelRunsThrough(
               {sourceLabel(current)}
             </Text>
           </HappierPressable>
-          {usage}
+          {props.renderUsage?.(current)}
         </>
       }
     >

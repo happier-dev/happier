@@ -175,6 +175,29 @@ describe('SessionModelRunsThrough', () => {
     }
   });
 
+  it('shows both ready sources’ distinct usage on the two-source switch', async () => {
+    const paid = { ...group.sources[1]!, key: 'paid', providerConnectionId: 'pc_paid', options: [option('pc_paid')] };
+    const primary = group.sources[1]!;
+    const screen = await renderScreen(
+      <SessionModelRunsThrough
+        group={{ ...group, sourceCount: 2, sources: [primary, paid] }}
+        selectedKey={JSON.stringify([AGENT, 'pc_key', 'sonnet'])}
+        sourceLabel={(source) => source.key === 'paid' ? 'Paid gateway' : 'Personal gateway'}
+        renderUsage={(source, comparisonLabel) => <Text testID={`usage:${source.key}`}>
+          {`${comparisonLabel}: ${source.key === 'paid' ? '$20 at 17:00' : '$2 at 12:00'}`}
+        </Text>}
+        onPick={() => {}}
+      />,
+    );
+    try {
+      expect(screen.findByTestId('model-picker-runs-through:switch')).not.toBeNull();
+      expect(screen.findByTestId('usage:paid')?.props.children).toBe('Paid gateway: $20 at 17:00');
+      expect(screen.findByTestId('usage:key')?.props.children).toBe('Personal gateway: $2 at 12:00');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('names its source button with the value, says it opens a menu, and lets the source line open it too', async () => {
     const { IconButton } = await import('@/components/ui/buttons/IconButton');
     const screen = await renderScreen(
