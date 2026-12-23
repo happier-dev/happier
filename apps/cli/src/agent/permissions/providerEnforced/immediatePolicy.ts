@@ -204,7 +204,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       const command = extractShellCommand(toolInput);
       if (!command || isOutwardOrDestructiveShellCommand(command)) return null;
     }
-    return native({ decision: context?.nativeChoices ? 'approved_for_session' : 'approved' }, 'execution_run');
+    return native({ decision: 'approved' }, 'execution_run');
   }
   return null;
 }
