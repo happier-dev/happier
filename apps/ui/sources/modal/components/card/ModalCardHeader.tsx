@@ -17,6 +17,8 @@ import { SheetHeadBand } from './SheetHeadBand';
 
 type ModalCardHeaderProps = Readonly<{
     /** `question`: a flow sheet's head (brand band, top slot, the step's question centred). Absent, the title band. */
+    /** The card is as narrow as a phone's (`ModalCardFrame` `compact`); a phone always is. */
+    compact?: boolean;
     presentation?: 'band' | 'question';
     /** `question` only: the flow's step dots, or a result's done dots and fact line (`HappierFlowResultLine`). */
     top?: React.ReactNode;
@@ -86,7 +88,8 @@ const QUESTION_CLOSE_GLYPH_PX = 18;
 export function ModalCardHeader(props: ModalCardHeaderProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const compact = useDeviceType() === 'phone';
+    const phone = useDeviceType() === 'phone';
+    const compact = phone || props.compact === true;
     const subtitleLines = props.subtitleLines;
     const renderText = React.useCallback<HappierModalHeaderTextRender>((input) => (
         <Text

@@ -211,11 +211,14 @@ export const ConnectFamilyHead = React.memo(function ConnectFamilyHead(
     phase: ConnectFamilyPhase;
     /** How it works: what each end does, read under the picture (the picture itself stays decorative). */
     captions?: readonly [ConnectFamilyCaption, ConnectFamilyCaption, ConnectFamilyCaption];
+    /** The host is as narrow as a phone's sheet: the picture takes the phone's span. */
+    compact?: boolean;
     testID?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const compact = useDeviceType() === 'phone';
+  const phone = useDeviceType() === 'phone';
+  const compact = phone || props.compact === true;
   const pixelRatio = PixelRatio.get();
   const layout = React.useMemo(
     () =>

@@ -78,12 +78,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
         flexShrink: 1,
     },
+    // Side by side while both keep a readable width; in a narrow card the second stands under the first.
     factColumns: {
         flexDirection: 'row',
-        gap: theme.space.s24,
+        flexWrap: 'wrap',
+        columnGap: theme.space.s24,
+        rowGap: theme.space.s8,
     },
     factColumn: {
-        flex: 1,
+        flexGrow: 1,
+        flexShrink: 1,
+        flexBasis: 200,
         minWidth: 0,
     },
     footer: {
