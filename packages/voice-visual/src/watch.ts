@@ -35,11 +35,12 @@ export function createRegionWatchSource(
                     return;
                 }
                 const { pixels } = sample;
-                if (!baseline) {
+                const current = baseline;
+                if (!current) {
                     baseline = pixels;
-                } else if (pixels.length !== baseline.length) {
+                } else if (pixels.length !== current.length) {
                     receive({ status: 'unavailable', code: 'region_geometry_changed' });
-                } else if (pixels.some((value, index) => value !== baseline[index])) {
+                } else if (pixels.some((value, index) => value !== current[index])) {
                     receive({ status: 'changed' });
                 }
             }, operation);

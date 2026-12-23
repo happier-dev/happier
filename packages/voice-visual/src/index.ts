@@ -285,7 +285,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             }
             const merged = host.mergeSignals([selection.signal, call.signal]);
             try {
-                const result = await execute(action.id, request, {
+                const result = await execute(action.id as Parameters<VoiceVisualBrowserActionDispatch<unknown>>[0], request, {
                     surface: 'voice', authority: 'account_automation', voiceActionTransport: 'mounted_client',
                     serverId: selection.accountScope.serverId, expectedAccountId: selection.accountScope.accountId,
                     externalActionTarget: { kind: 'machine', machineId: selection.machineId },
