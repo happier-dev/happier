@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 const mocks = vi.hoisted(() => ({
   readCredentials: vi.fn(),
@@ -72,10 +74,16 @@ describe('plain-account stored credential boundaries', () => {
       origin: { kind: 'manualImport' },
     }, {
       serverUrl: 'https://happier.example.test',
-      fetcher: async (_url, init) => {
+      fetcher: async (url, init) => {
         expect(init.headers).toMatchObject({
           Authorization: 'Bearer token-only',
         });
+        if (new URL(url).pathname === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+          expect(init.method).toBe('GET');
+          return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+        }
+        expect(new URL(url).pathname).toBe('/v1/account/pets');
+        expect(init.method).toBe('POST');
         return new Response(JSON.stringify({
           ok: false,
           errorCode: 'custom_pet_sync_requires_plaintext',

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
@@ -24,6 +26,10 @@ describe('default Account HTTP endpoints', () => {
     const server = createServer((request, response) => {
       paths.push(request.url ?? '');
       response.setHeader('content-type', 'application/json');
+      if (request.url?.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) {
+        response.end(JSON.stringify(createAccountEncryptionCurrentnessFixture({ mode: 'plain' })));
+        return;
+      }
       response.end(JSON.stringify(request.url?.startsWith('/v3/automations/worker/assignments')
         ? { assignments: [], settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } }
         : request.url?.startsWith('/v3/automations/worker/run-lifecycle') ? { sources: [] }
@@ -53,12 +59,11 @@ describe('default Account HTTP endpoints', () => {
       const input = { manifest: { id: 'blink', displayName: 'Blink', description: 'Companion', spritesheetPath: 'spritesheet.png' },
         spritesheet: { mediaType: 'image/png' as const, encoding: 'base64' as const, data: 'iVBORw0KGgo=', sizeBytes: 8, digest: 'sha256:asset' },
         origin: { kind: 'manualImport' as const } };
-      await expect(createAccountPetViaActiveServer(input, { readCredentials: async () => ({ token: 'test-token' }) }))
+      const readCredentials = async () => ({ token: 'test-token', encryption: null });
+      await expect(createAccountPetViaActiveServer(input, { readCredentials }))
         .resolves.toMatchObject({ errorCode: 'custom_pet_sync_requires_plaintext' });
-      await runWithServerHttpBaseUrl(`${origin}/invocation`, () => createAccountPetViaActiveServer(input,
-        { readCredentials: async () => ({ token: 'test-token' }) }));
-      await createAccountPetViaActiveServer(input, { serverUrl: `${origin}/explicit`,
-        readCredentials: async () => ({ token: 'test-token' }) });
+      await runWithServerHttpBaseUrl(`${origin}/invocation`, () => createAccountPetViaActiveServer(input, { readCredentials }));
+      await createAccountPetViaActiveServer(input, { serverUrl: `${origin}/explicit`, readCredentials });
       expect(paths).toContain('/v1/account/pets');
       expect(paths).toContain('/invocation/v1/account/pets');
       expect(paths).toContain('/explicit/v1/account/pets');
