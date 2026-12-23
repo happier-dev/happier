@@ -6381,7 +6381,9 @@ describe('native Agent session host adapter', () => {
         expect(created.runtimeCapabilities?.rollbackModes).toEqual(['workspace_only', 'conversation_only']);
         await expect(controls.rollbackConversation({
             v: 1, target: { type: 'latest_turn' }, mode: 'conversation_and_workspace',
-        })).resolves.toMatchObject({ ok: false, errorCode: 'native_conversation_rollback_mode_unsupported' });
+        })).resolves.toMatchObject({ ok: false, errorCode: 'native_conversation_rollback_mode_unsupported',
+            // The caller can pick an offered mode from the refusal alone.
+            errorMessage: expect.stringContaining('workspace_only, conversation_only') });
         expect(hostSession.getMetadataSnapshot().sessionRollbackRangesV1).toBeUndefined();
 
         await expect(controls.rollbackConversation({ v: 1, target: { type: 'latest_turn' } })).resolves.toEqual({

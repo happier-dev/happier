@@ -10,13 +10,14 @@ class AdmittedRollbackControl implements RollbackControl {
     ) {}
 
     rollback: RollbackControl['rollback'] = async (request, options) => {
-        if (!this.supportedModes.includes(request.mode ?? 'conversation_only')) {
+        const mode = request.mode ?? 'conversation_only';
+        if (!this.supportedModes.includes(mode)) {
             return {
                 status: 'rejected', retryable: false,
                 diagnostic: {
                     code: 'native_conversation_rollback_mode_unsupported',
                     severity: 'error',
-                    message: 'This Agent does not support the requested rewind mode.',
+                    message: `This Agent cannot rewind with mode ${mode}. It offers: ${this.supportedModes.join(', ')}.`,
                 },
             };
         }

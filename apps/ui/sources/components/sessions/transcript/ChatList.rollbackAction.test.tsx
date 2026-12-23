@@ -140,7 +140,7 @@ describe('ChatList rollback action', () => {
         chatListHarnessState.settingValues.toolViewTimelineChromeMode = 'cards';
     });
 
-    it('places rollback-to-point on active user messages and marks rolled-back messages historical', async () => {
+    it('places rollback-to-point on active user messages and hides rolled-back messages', async () => {
         chatListHarnessState.settingValues.transcriptGroupingMode = 'linear';
         chatListHarnessState.sessionState = {
             ...chatListHarnessState.sessionState,
@@ -198,8 +198,7 @@ describe('ChatList rollback action', () => {
         });
         expect(byId.get('a1')?.historical).toBe(false);
         expect(byId.get('a1')?.rollbackAction ?? null).toBeNull();
-        expect(byId.get('a2')?.rollbackAction ?? null).toBeNull();
-        expect(byId.get('a2')?.historical).toBe(true);
+        expect([...byId.keys()]).toEqual(['u1', 'a1']);
 
         await screen.unmount();
     });
@@ -701,7 +700,7 @@ describe('ChatList rollback action', () => {
         await screen.unmount();
     });
 
-    it('passes historical rollback state through to nested message views when turn grouping is enabled', async () => {
+    it('hides rolled-back messages when turn grouping is enabled', async () => {
         chatListHarnessState.settingValues.transcriptGroupingMode = 'turns';
         chatListHarnessState.sessionState = {
             ...chatListHarnessState.sessionState,
@@ -739,8 +738,7 @@ describe('ChatList rollback action', () => {
         const byId = new Map(capturedMessageViewProps.map((props) => [props.message.id, props]));
         expect(byId.get('u1')?.historical).toBe(false);
         expect(byId.get('a1')?.historical).toBe(false);
-        expect(byId.get('u2')?.historical).toBe(true);
-        expect(byId.get('a2')?.historical).toBe(true);
+        expect([...byId.keys()]).toEqual(['u1', 'a1']);
 
         await screen.unmount();
     });
