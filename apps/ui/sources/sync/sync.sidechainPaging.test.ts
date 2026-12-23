@@ -489,4 +489,34 @@ describe('sync live-Agent sidechain demand', () => {
             .filter((path) => path.includes('scope=sidechain'))).toEqual([]);
         expect(readSidechainRowCount('s-live', 'tool_task_1')).toBeGreaterThan(0);
     });
+
+    it.each([
+        { conversation: 'whole', pages: [false], offersOlder: false },
+        { conversation: 'longer', pages: [true, false], offersOlder: true },
+    ])('offers older messages in a Session forked from a $conversation Agent transcript only while the Agent has some', async ({ pages, offersOlder }) => {
+        const remaining = [...pages];
+        machineExternalSessionTranscriptPageMock.mockImplementation(async () => {
+            const hasMore = remaining.shift() === true;
+            return { ok: true, items: [agentToolCallItem(`page-${remaining.length}`, `call-${remaining.length}`)],
+                hasMore, nextCursor: hasMore ? 'older-1' : null, tailCursor: 'tail-1', truncated: false };
+        });
+        requestMock.mockImplementation(async () => Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
+        const { sync } = await import('./sync');
+        const access = sync as unknown as SyncTranscriptFetchTestAccess & { activeServerSessionIds: Set<string>; hasFetchedSessionsSnapshotForActiveServer: boolean };
+        const serverId = accountConnection!.serverId;
+        storage.getState().applySessions([
+            { ...createLiveAgentSession('s-live'), serverId },
+            { ...createSession({ sessionId: 'child' }), serverId, metadata: { path: '', host: '',
+                forkV1: { v: 1, parentSessionId: 's-live', parentCutoffSeqInclusive: 1, createdAtMs: 1, strategy: 'replay' } } },
+        ]);
+        access.activeServerSessionIds = new Set(['s-live', 'child']);
+        access.hasFetchedSessionsSnapshotForActiveServer = true;
+        await access.fetchMessages('s-live');
+        await access.fetchMessages('child');
+
+        expect(sync.getSessionOlderMessagesAvailability('child')).toBe(offersOlder);
+        expect(await sync.loadOlderMessagesForkAware('child')).toEqual({ loaded: pages.length - 1, hasMore: false, status: 'no_more' });
+        expect(sync.getSessionOlderMessagesAvailability('child')).toBe(false);
+        expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(pages.length);
+    });
 });

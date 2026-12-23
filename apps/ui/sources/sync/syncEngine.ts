@@ -14414,10 +14414,7 @@ class Sync {
 
             const request = resolveNextForkedTranscriptLoadOlderRequest({
                 fork,
-                getHasMoreOlder: (id) => {
-                    const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
-                    return this.sessionMessagesHasMoreOlderByKey.get(key);
-                },
+                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
                 getBeforeSeqCursor: (id) => {
                     const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
                     return this.sessionMessagesBeforeSeqByKey.get(key);
@@ -14441,10 +14438,7 @@ class Sync {
 
             const overallHasMore = computeForkedTranscriptHasMoreOlder({
                 fork,
-                getHasMoreOlder: (id) => {
-                    const key = this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' });
-                    return this.sessionMessagesHasMoreOlderByKey.get(key);
-                },
+                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
             });
 
             if (overallHasMore === false) {
@@ -14483,8 +14477,7 @@ class Sync {
                 for (let i = index + 1; i < fork.segments.length; i += 1) {
                     const closerSegment = fork.segments[i];
                     if (!closerSegment) continue;
-                    const key = this.buildSessionMessagesPaginationKey({ sessionId: closerSegment.sessionId, scope: 'main' });
-                    if (this.sessionMessagesHasMoreOlderByKey.get(key) !== false) {
+                    if (this.readSessionOwnOlderMessagesAvailability(closerSegment.sessionId) !== false) {
                         return false;
                     }
                 }
@@ -16848,11 +16841,17 @@ class Sync {
         if (segments) {
             return computeForkedTranscriptHasMoreOlder({
                 fork: { segments },
-                getHasMoreOlder: (id) => this.sessionMessagesHasMoreOlderByKey.get(
-                    this.buildSessionMessagesPaginationKey({ sessionId: id, scope: 'main' }),
-                ),
+                getHasMoreOlder: (id) => this.readSessionOwnOlderMessagesAvailability(id) ?? undefined,
             });
         }
+        return this.readSessionOwnOlderMessagesAvailability(sessionId);
+    }
+
+    /**
+     * One Session's own older availability, whoever serves its transcript. A forked transcript asks this per
+     * segment: an external Session read from its Agent keeps its cursor outside the Home's page state.
+     */
+    private readSessionOwnOlderMessagesAvailability(sessionId: string): boolean | null {
         const gap = this.sessionMessagesTailDiscontinuityBySessionId.get(sessionId);
         if (gap?.kind === 'opaque') return gap.walkCursor !== null;
         if (this.isLiveAgentTranscriptSession(sessionId)) {
