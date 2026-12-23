@@ -304,6 +304,12 @@ function HomeLoadingGlyph(props: Readonly<{
   </View>;
 }
 
+/** How large the Loading mark is drawn here, or the given size outside a Loading host. */
+export function useLoadingMarkSize(fallbackSize: number): number {
+  const slot = React.useContext(MomentSlotContext);
+  return slot ? Math.round(slot.radius * 2) : fallbackSize;
+}
+
 /**
  * The setup surface's mark: the room for the Loading mark, sized to it. Outside a Loading host
  * it keeps a fixed room so the copy below it does not move.
@@ -311,7 +317,7 @@ function HomeLoadingGlyph(props: Readonly<{
 export function LoadingMarkSlot(props: Readonly<{ fallbackSize: number; style?: StyleProp<ViewStyle>; testID?: string }>) {
   const slot = React.useContext(MomentSlotContext);
   const ref = React.useRef<View>(null);
-  const size = slot ? Math.round(slot.radius * 2) : props.fallbackSize;
+  const size = useLoadingMarkSize(props.fallbackSize);
   const place = slot?.place;
   const onLayout = React.useCallback(() => place?.(ref.current), [place]);
   return (

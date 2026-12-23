@@ -11,7 +11,7 @@ import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { useGlassBlurSetting } from '@/components/ui/glass/useGlassBlurSetting';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
-import { LoadingMarkSlot } from '@/components/atmosphere/moments/homeLoadingMoment';
+import { LoadingMarkSlot, useLoadingMarkSize } from '@/components/atmosphere/moments/homeLoadingMoment';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { t } from '@/text';
 
@@ -28,6 +28,8 @@ import { presentPersonalHomeSetup } from './personalHomeSetupPresentation';
 const CONTENT_MAX_WIDTH = 520;
 /** The mark's room when no Loading host places the planet in it (the former setup mark's size). */
 const MARK_FALLBACK_SIZE = 76;
+/** The progress ring passes outside the drawn mark's corners and its halo. */
+const RING_TO_MARK = 1.4;
 const RECOVERY_MAX_WIDTH = 420;
 
 const styles = StyleSheet.create((theme) => ({
@@ -96,6 +98,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
     backdrop?: boolean;
 }>) {
     const { theme } = useUnistyles();
+    const markSize = useLoadingMarkSize(MARK_FALLBACK_SIZE);
     const recoveryActionRef = React.useRef<FocusableAction | null>(null);
     const focusedRecoveryStateRef = React.useRef<string | null>(null);
     const progress = derivePersonalHomeSetupProgress(props.snapshot);
@@ -154,7 +157,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                                 accessibilityValue: { min: 0, max: progress.totalMilestones, now: progress.completedMilestones },
                             } as const : {})}
                         >
-                            <CapacityRing ratio={progress.fraction} color={theme.colors.text.secondary} size={MARK_FALLBACK_SIZE}>
+                            <CapacityRing ratio={progress.fraction} color={theme.colors.text.secondary} size={Math.round(markSize * RING_TO_MARK)}>
                                 <LoadingMarkSlot fallbackSize={MARK_FALLBACK_SIZE} testID="personal-home-bootstrap-mark" />
                             </CapacityRing>
                         </View>
