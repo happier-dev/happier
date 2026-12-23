@@ -889,6 +889,23 @@ describe('target Session input authoring through HTTP', () => {
     );
   });
 
+  it.each([
+    { status: 'succeeded', taken: false, result: { status: 'rejected', code: 'session_input_target_unavailable' } },
+    { status: 'succeeded', taken: true, result: { status: 'accepted', localId: 'input-a' } },
+    { status: 'running', taken: false, result: { status: 'accepted', localId: 'input-a' } },
+  ] as const)('tells the sender whether a $status Run still takes the message (already taken: $taken)', async ({ status, taken, result }) => {
+    rpc.callSessionRpc.mockImplementation(async () => ({ ok: true, data: { run: {
+      runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read-only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming', status, startedAtMs: 1,
+      ...(taken ? { inputTurns: { occurrenceId: 'occurrence-a', last: { turnId: 'turn-a', inputIds: ['input-a'], state: 'completed' } } } : {}),
+    } } }));
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null });
+    expect(await deps.sessionSendMessage({ context: cliActionContext, sessionId, localId: 'input-a',
+      message: 'One more thing', recipient, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none', timeoutSeconds: 1,
+    })).toMatchObject(result);
+  });
+
   it('does not perform an uncached feature round trip before the authoritative strict target route', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       features: {}, capabilities: { session: { pendingInput: { protocolVersion: 2 } } },

@@ -31,6 +31,7 @@ import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -1195,6 +1196,23 @@ async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
   }
 }
 
+/** The target Run's own public state, or null while it cannot be read. */
+async function readTargetExecutionRun(params: Readonly<{
+  credentials: StoredCredentials;
+  crypto: SessionStoredContentCryptoContext;
+  sessionId: string;
+  runId: string;
+  readExecutionRun?: SendSessionMessageParams['readExecutionRun'];
+  signal?: AbortSignal;
+}>) {
+  const request = { sessionId: params.sessionId, ...(params.signal ? { signal: params.signal } : {}) };
+  const result = params.readExecutionRun
+    ? { ok: true as const, data: await params.readExecutionRun({ ...request, runId: params.runId, crypto: params.crypto }) }
+    : await getExecutionRun({ ...params.crypto, ...request, token: params.credentials.token, request: { runId: params.runId } });
+  const parsed = result.ok ? ExecutionRunGetResponseSchema.safeParse(result.data) : null;
+  return parsed?.success ? parsed.data.run : null;
+}
+
 /**
  * Observes one admitted Execution Run input's exact retained-runtime turn by
  * its durable `(sessionId, runId, localId)` identity through the existing run
@@ -1266,44 +1284,25 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
               })
             : null;
         } else {
-          const readResult = params.readExecutionRun
-            ? {
-                ok: true,
-                data: await params.readExecutionRun({
-                  sessionId: params.sessionId,
-                  runId: params.runId,
-                  crypto: params.crypto,
-                  ...(params.signal ? { signal: params.signal } : {}),
-                }),
-              }
-            : await getExecutionRun({
-                ...params.crypto,
+          const run = await readTargetExecutionRun(params);
+          if (run) {
+            turnState = readExecutionRunInputTurnOutcome({ run, localId: params.localId });
+            if (
+              turnState === null
+              && materialized.sidechainId === run.sidechainId
+            ) {
+              turnState = await readExecutionRunInputTranscriptOutcome({
                 token: params.credentials.token,
                 sessionId: params.sessionId,
-                request: { runId: params.runId },
+                localId: params.localId,
+                sidechainId: run.sidechainId,
+                acceptedTurnId: null,
+                materializedSeq: materialized.seq,
+                ctx: params.crypto.ctx,
+                deadlineMs,
                 ...(params.signal ? { signal: params.signal } : {}),
+                ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
               });
-          if (readResult.ok) {
-            const parsed = ExecutionRunGetResponseSchema.safeParse(readResult.data);
-            if (parsed.success) {
-              turnState = readExecutionRunInputTurnOutcome({ run: parsed.data.run, localId: params.localId });
-              if (
-                turnState === null
-                && materialized.sidechainId === parsed.data.run.sidechainId
-              ) {
-                turnState = await readExecutionRunInputTranscriptOutcome({
-                  token: params.credentials.token,
-                  sessionId: params.sessionId,
-                  localId: params.localId,
-                  sidechainId: parsed.data.run.sidechainId,
-                  acceptedTurnId: null,
-                  materializedSeq: materialized.seq,
-                  ctx: params.crypto.ctx,
-                  deadlineMs,
-                  ...(params.signal ? { signal: params.signal } : {}),
-                  ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-                });
-              }
             }
           }
         }
@@ -2401,7 +2400,21 @@ export async function sendSessionMessage(
     }
   }
 
+  // Run reads share the Session's already-resolved encryption context.
+  const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
+    ? { mode: 'plain', ctx: null }
+    : { mode: 'e2ee', ctx: sessionTarget.ctx };
+
   if (!params.wait) {
+    // The host of a finished Run returns the message, so a sender who watches for no answer hears it here.
+    if (executionRunRecipient && !params.replyIntent && requestedAction.kind !== 'recover_execution_run'
+      && (params.readExecutionRun || !params.resolveAuthorizationHeaders)) {
+      const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
+      // It may also have taken this message first and finished with it.
+      if (run && isExecutionRunTerminalStatus(run.status) && readExecutionRunInputTurnOutcome({ run, localId }) === null) {
+        return projectBlockedPromptDelivery({ kind: 'blocked', reason: 'session_input_target_unavailable' }, localId).sendResult;
+      }
+    }
     return {
       ok: true,
       sessionId,
@@ -2413,14 +2426,10 @@ export async function sendSessionMessage(
   }
 
   if (executionRunRecipient) {
-    // The exact-turn observation shares the Session's already-resolved
-    // encryption context; it never re-resolves transport or falls back to
+    // The exact-turn observation never re-resolves transport or falls back to
     // main-Session reads. The target Run owns turn settlement through its
     // public input-turn projection, so a parent Session's idle state cannot
     // settle a nested turn.
-    const crypto: SessionStoredContentCryptoContext = sessionTarget.mode === 'plain'
-      ? { mode: 'plain', ctx: null }
-      : { mode: 'e2ee', ctx: sessionTarget.ctx };
     const turnOutcome = await waitForExecutionRunInputTurnOutcome({
       credentials: params.credentials,
       crypto,
