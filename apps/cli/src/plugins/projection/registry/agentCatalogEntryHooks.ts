@@ -695,8 +695,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
         }
     }
     const admittedSystemTools = params.systemTools.filter((tool) => admittedSystemToolIds.has(tool.id));
-    return Object.freeze({
-        getCliAuthSpec: async (): Promise<CliAuthSpec> => ({
+    const authSpec = Object.freeze<CliAuthSpec>({
             binaryNames: [
                 params.cli.executable.binaryName,
                 ...(params.cli.executable.alternativeBinaryNames ?? []),
@@ -767,8 +766,8 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                     return { state: 'unknown', reason: 'probe_failed' };
                 }
             },
-        }),
     });
+    return Object.freeze({ getCliAuthSpec: async () => authSpec });
 }
 
 const PREFLIGHT_COMMAND_OUTPUT_MAX_BYTES = 256 * 1024;

@@ -73,24 +73,25 @@ export async function listResolvedCustomHappierTools(params: Readonly<{
   tools: ReadonlyArray<ResolvedCustomHappierTool>;
   warnings: ReadonlyArray<ResolvedCustomHappierToolWarning>;
 }>> {
+  params.signal?.throwIfAborted();
+  const entries = Object.entries(params.mcpServers).filter(([serverName]) => serverName !== 'happier');
+  const results = await Promise.allSettled(entries.map(async ([serverName, config]) => {
+    const settings = params.settingsByName?.[serverName];
+    const listed = settings?.toolsSnapshot?.tools ?? await listServerTools(serverName, config,
+      params.processEnv ?? sessionProcessEnvironment(), params.signal, params.prepareTransport);
+    return projectDiscoveredCustomMcpTools(serverName, listed, settings?.tools);
+  }));
+  params.signal?.throwIfAborted();
   const tools: ResolvedCustomHappierTool[] = [];
   const warnings: ResolvedCustomHappierToolWarning[] = [];
-  for (const [serverName, config] of Object.entries(params.mcpServers)) {
-    if (serverName === 'happier') continue;
-    params.signal?.throwIfAborted();
-    try {
-      const settings = params.settingsByName?.[serverName];
-      const listed = settings?.toolsSnapshot?.tools ?? await listServerTools(serverName, config,
-        params.processEnv ?? sessionProcessEnvironment(), params.signal, params.prepareTransport);
-      tools.push(...projectDiscoveredCustomMcpTools(serverName, listed, settings?.tools));
-    } catch (error) {
-      params.signal?.throwIfAborted();
-      if (error instanceof PluginError) throw error;
-      warnings.push({
-        source: serverName,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      tools.push(...result.value);
+      continue;
     }
+    const error: unknown = result.reason;
+    if (error instanceof PluginError) throw error;
+    warnings.push({ source: entries[index]![0], error: error instanceof Error ? error.message : String(error) });
   }
   return { tools, warnings };
 }

@@ -1,10 +1,14 @@
 import { stat } from 'node:fs/promises';
 import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
+import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveConfiguredNativeHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 import { detectNativeAgentCliAuthStatus } from './detectNativeAgentCliAuthStatus';
 import { resolveNativeAgentCliAuthPaths } from './resolveNativeAgentCliAuthPaths';
 import type { CliAuthStatus } from './types';
+
+type Probe = Parameters<typeof detectNativeAgentCliAuthStatus>[0];
+type HeldStatus = Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport' | 'cloudPayerScope' | 'checkedAt'>;
 
 /**
  * The daemon's held "Agent signed in" fact (P03 S4).
@@ -29,11 +33,35 @@ import type { CliAuthStatus } from './types';
 const heldAuthBySlot = new Map<string, Readonly<{
   binary: string;
   signInState: string | null;
-  status: Readonly<Pick<CliAuthStatus, 'state' | 'reason' | 'cloudSupport' | 'cloudPayerScope'>>;
-  checkedAt: number;
+  status: HeldStatus;
 }>>();
 
-export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof detectNativeAgentCliAuthStatus>[0] & Readonly<{
+const activeAuthBySlot = new Map<string, Set<Readonly<{
+  binary: string | null;
+  signInState: string | null;
+  probe: Probe;
+  status: Promise<HeldStatus | null>;
+}>>>();
+
+function projectHeldStatus(status: CliAuthStatus): HeldStatus {
+  return { state: status.state, checkedAt: status.checkedAt,
+    ...(status.reason ? { reason: status.reason } : {}),
+    ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}),
+    ...(status.cloudPayerScope ? { cloudPayerScope: status.cloudPayerScope } : {}) };
+}
+
+function sameProbe(left: Probe, right: Probe): boolean {
+  if (!left.authSpec || left.authSpec !== right.authSpec || left.cwd !== right.cwd || left.timeoutMs !== right.timeoutMs) return false;
+  const leftEnv = left.processEnv;
+  const rightEnv = right.processEnv;
+  if (!leftEnv || !rightEnv) return false;
+  if (leftEnv === rightEnv) return true;
+  const names = Object.keys(leftEnv);
+  return names.length === Object.keys(rightEnv).length
+    && names.every(name => Object.hasOwn(rightEnv, name) && leftEnv[name] === rightEnv[name]);
+}
+
+export async function readHeldNativeAgentCliAuthStatus(params: Probe & Readonly<{
   /** The Agent's declared native home; the credential-bearing config dir defaults to HOME. */
   nativeHome?: Parameters<typeof resolveConfiguredNativeHomePath>[0];
   /** Declared auth environment variable names; only their presence joins the key. */
@@ -51,6 +79,7 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   if (params.authSpec?.observesLocalCredentials) {
     return params.forLaunch ? null : await detectNativeAgentCliAuthStatus(params);
   }
+  if (params.nativeExecution) return await detectNativeAgentCliAuthStatus(params);
   const env = params.processEnv ?? {};
   const presentAuthVariables = params.authEnvironmentVariables.filter((name) => Boolean(env[name]?.trim())).sort();
   const slot = JSON.stringify([params.agentId, params.resolvedPath, readConfigDir(params.nativeHome, env), presentAuthVariables, ...(params.sessionSource ? [params.sessionSource] : [])]);
@@ -61,21 +90,35 @@ export async function readHeldNativeAgentCliAuthStatus(params: Parameters<typeof
   const signInState = await readState();
   const held = heldAuthBySlot.get(slot);
   if (!params.fresh && binary !== null && held?.binary === binary && held.signInState === signInState) {
-    return { ...held.status, checkedAt: held.checkedAt };
+    return { ...held.status };
   }
   const { nativeHome: _nativeHome, authEnvironmentVariables: _authEnvironmentVariables, fresh: _fresh,
-    forLaunch: _forLaunch, ...probe } = params;
-  const status = await detectNativeAgentCliAuthStatus(probe);
-  // Hold only an answer bracketed by the same sign-in state, and signed-out/unknown only when that state is knowable.
-  const holdable = status?.state === 'logged_in'
-    || ((status?.state === 'logged_out' || status?.state === 'unknown') && signInState !== null);
-  if (binary !== null && holdable && await readState() === signInState) {
-    heldAuthBySlot.set(slot, { binary, signInState, checkedAt: status.checkedAt,
-      status: { state: status.state, ...(status.reason ? { reason: status.reason } : {}),
-        ...(status.cloudSupport ? { cloudSupport: status.cloudSupport } : {}),
-          ...(status.cloudPayerScope ? { cloudPayerScope: status.cloudPayerScope } : {}) } });
-  } else heldAuthBySlot.delete(slot);
-  return status;
+    forLaunch: _forLaunch, ...probeInput } = params;
+  const probe = { ...probeInput, cwd: probeInput.cwd ?? sessionWorkingDirectory() };
+  const active = activeAuthBySlot.get(slot) ?? new Set();
+  for (const pending of active) {
+    if (pending.binary === binary && pending.signInState === signInState && sameProbe(pending.probe, probe)) {
+      const status = await pending.status;
+      return status ? { ...status } : null;
+    }
+  }
+  const result = detectNativeAgentCliAuthStatus(probe);
+  const pending = { binary, signInState, probe, status: result.then(status => status && projectHeldStatus(status)) };
+  active.add(pending);
+  activeAuthBySlot.set(slot, active);
+  try {
+    const status = await result;
+    // Hold only an answer bracketed by the same sign-in state, and signed-out/unknown only when that state is knowable.
+    const holdable = status?.state === 'logged_in'
+      || ((status?.state === 'logged_out' || status?.state === 'unknown') && signInState !== null);
+    if (binary !== null && holdable && await readState() === signInState) {
+      heldAuthBySlot.set(slot, { binary, signInState, status: projectHeldStatus(status) });
+    } else heldAuthBySlot.delete(slot);
+    return status;
+  } finally {
+    active.delete(pending);
+    if (active.size === 0) activeAuthBySlot.delete(slot);
+  }
 }
 
 function statMetadata(info: Readonly<{ ino: number; size: number; mtimeMs: number }> | null): unknown {
