@@ -328,7 +328,8 @@ it.each([
   { dispatcherState: 'unavailable', eventType: 'goal-changed', policy: { preset: 'everything' }, delivery: 'wake' },
   { dispatcherState: 'available', eventType: 'goal-changed', policy: { preset: 'everything' }, delivery: 'wake' },
   { dispatcherState: 'available', eventType: 'goal-and-finish', policy: { preset: 'everything' }, delivery: 'wake' },
-  { dispatcherState: 'available', eventType: 'ready', policy: { preset: 'important' }, delivery: 'next_turn' },
+  // A finished worker wakes its lead; its other updates wait for the lead's next turn.
+  { dispatcherState: 'available', eventType: 'ready', policy: { preset: 'important' }, delivery: 'wake' },
   { dispatcherState: 'available', eventType: 'goal-changed', policy: { preset: 'important' }, delivery: 'next_turn' },
   { dispatcherState: 'available', eventType: 'ready', policy: { preset: 'quiet' }, delivery: 'next_turn' },
   { dispatcherState: 'available', eventType: 'goal-changed', policy: { preset: 'quiet' }, delivery: 'next_turn' },
@@ -487,12 +488,12 @@ it.each([
       } else await receiverChanged();
       expect(pending).toHaveLength(eventType === 'cont28' ? 4 : eventType === 'goal-and-finish' ? 2
         : delivery === null ? 0 : 1);
-      for (const request of pending) expect(request).toMatchObject({ followDeliveryV1: { delivery } });
+      if (eventType !== 'cont28') for (const request of pending) expect(request).toMatchObject({ followDeliveryV1: { delivery } });
       if (eventType === 'cont28') {
         expect(pending).toMatchObject([
-          ...[11, 11].map(seq => ({ followDeliveryV1: { event: { kind: 'goal_changed' },
+          ...[11, 11].map(seq => ({ followDeliveryV1: { delivery, event: { kind: 'goal_changed' },
             original: { sourceSessionId, sourceMessage: { localId: `original-${seq}`, seq } } } })),
-          ...['old-source-turn', 'source-turn'].map(id => ({ followDeliveryV1: { event: { kind: 'finished' },
+          ...['old-source-turn', 'source-turn'].map(id => ({ followDeliveryV1: { delivery: 'wake', event: { kind: 'finished' },
             original: { sourceSessionId, sourceTurn: { id, status: 'completed' } } } })),
         ]);
         const retryLocalId = deriveSessionFollowInputLocalIdV1({ destinationSessionId,

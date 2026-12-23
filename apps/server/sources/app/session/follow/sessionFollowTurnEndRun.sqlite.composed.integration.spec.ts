@@ -5,6 +5,7 @@ import { Server } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveSessionCreationTagV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
 import { ApiClient } from '../../../../../cli/src/api/api';
@@ -53,7 +54,14 @@ describe('Crew lead notice after a member turn-end Run', () => {
     afterAll(async () => { await harness?.close(); });
 
     // A Stop before the Run starts cancels it; a Stop while it runs leaves its outcome unknown. Both end it.
-    it.each(['succeeded', 'failed', 'cancelled', 'outcome_uncertain'] as const)('tells the lead "finished" once when the Run ends %s, and nothing while it is open', async ending => {
+    it.each([
+        ['succeeded', 'while the daemon is connected'],
+        ['failed', 'while the daemon is connected'],
+        ['cancelled', 'while the daemon is connected'],
+        ['outcome_uncertain', 'while the daemon is connected'],
+        // Turn and Run both end while the daemon's own connect reads run, before it reads what changed.
+        ['cancelled', 'just as the daemon connects'],
+    ] as const)('tells the lead "finished" once when the Run ends %s %s, and nothing while it is open', async (ending, moment) => {
         await withConfiguredDaemonTestHome({ prefix: 'follow-turn-end-run-', env: { HAPPIER_SOCKET_TRANSPORTS: 'websocket' } }, async ({ homeDir }) => {
             const serverId = configuration.activeServerId;
             const homeId = await getOrCreateServerIdentityId();
@@ -99,6 +107,17 @@ describe('Crew lead notice after a member turn-end Run', () => {
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             let leadReads = 0;
             app.addHook('onResponse', async request => { if (request.url === `/v2/sessions/${lead.id}/follows/inactive-observations`) leadReads++; });
+            const connectReads = Promise.withResolvers<void>();
+            const endedOnConnect = Promise.withResolvers<void>();
+            let endOnConnect = moment === 'just as the daemon connects';
+            let catchingUp = false;
+            app.addHook('onResponse', async request => { if (request.url.startsWith(SESSION_MANAGER_NOTICE_HTTP_PATH_V1)) connectReads.resolve(); });
+            app.addHook('preHandler', async request => {
+                if (!endOnConnect || !catchingUp || !request.url.startsWith('/v2/changes')) return;
+                endOnConnect = false;
+                await connectReads.promise;
+                await completeTurn().then(run => cancelRun(run.id)).then(endedOnConnect.resolve, endedOnConnect.reject);
+            });
             registerAuthPingRoute(app);
             accountRoutes(app);
             changesRoutes(app);
@@ -114,6 +133,12 @@ describe('Crew lead notice after a member turn-end Run', () => {
             const opened = await runWithServerHttpBaseUrl(origin, () => api.getMachine(machine.id));
             if (!opened) throw new Error('Machine snapshot fixture was not readable');
             const client = await runWithServerHttpBaseUrl(origin, () => api.machineSyncClient(opened));
+            // Connecting also pushes changes of its own, so only the daemon knows which read is its catch-up.
+            const feed = client as unknown as { syncChangesOnConnect(demand: { reason: string }, signal?: AbortSignal): Promise<void> };
+            const syncChanges = feed.syncChangesOnConnect.bind(client);
+            feed.syncChangesOnConnect = (demand, signal) => { catchingUp = demand.reason !== 'live'; return syncChanges(demand, signal); };
+            const caughtUpLeads: string[] = [];
+            client.onSessionFollowRulesChanged(async change => { if (change?.continuityReset) caughtUpLeads.push(...change.receiverSessionIds ?? []); });
             const connectCatchUp = new Promise<void>(resolve => { client.onSessionFollowRulesChanged(async change => { if (change?.continuityReset) resolve(); }); });
             const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId: machine.id });
             const host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: homeDir, activeServerDir: configuration.activeServerDir,
@@ -129,6 +154,28 @@ describe('Crew lead notice after a member turn-end Run', () => {
                     { entityId: buildSessionFollowReceiverChangeEntityIdV1(lead.id) }] }, orderBy: { cursor: 'desc' } });
                 expect(client.readAccountChangesCheckpoint()?.after).toBeGreaterThanOrEqual(latest.cursor);
             }, { timeout: 15_000 });
+            const turn = { v: 1, sessionId: member.id, turnId: 'member-turn' };
+            const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
+            const startedAt = Date.now();
+            expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+                mutation: { ...turn, action: 'begin', mutationId: 'begin', observedAt: startedAt, initiator: 'user' } })).toMatchObject({ ok: true, didApply: true });
+            const completeTurn = async () => {
+                // What the member's own runner writes before its turn settles.
+                const answer = { type: 'codex', data: { type: 'message', message: 'The member is done.' } };
+                const ready = { type: 'event', id: randomUUID(), data: { type: 'ready', completedTurnId: turn.turnId } };
+                for (const [index, content] of [answer, ready].entries()) await db.sessionMessage.create({ data: { sessionId: member.id, seq: index + 1,
+                    localId: 'id' in content ? content.id : randomUUID(), messageRole: 'id' in content ? 'event' : 'agent',
+                    content: { t: 'plain', v: { role: 'agent', content } },
+                    transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
+                await db.session.update({ where: { id: member.id }, data: { seq: 2, latestReadyEventSeq: 2, runtimeActivityState: 'idle',
+                    runtimeActivityActiveCount: 0, runtimeActivityRevision: 1n, runtimeActivityObservedAt: BigInt(startedAt) } });
+                expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+                    mutation: { ...turn, action: 'complete', mutationId: 'complete', observedAt: startedAt + 1 } })).toMatchObject({ ok: true, didApply: true });
+                const run = await db.automationRun.findFirstOrThrow({ where: { causeSourceSessionId: member.id } });
+                expect(run.state).toBe('queued');
+                return run;
+            };
+            const cancelRun = async (runId: string) => expect(await cancelAutomationRun({ accountId: account.id, runId })).toMatchObject({ state: ending });
             const runtime = await runWithServerHttpBaseUrl(origin, () => bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId: machine.id,
                 credentials, machine: opened, requesterServerId: serverId, preferredHost: 'crew', happyHomeDir: homeDir, happyLibDir: homeDir,
                 filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
@@ -146,44 +193,33 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true), { timeout: 15_000 });
                 await connectCatchUp;
                 await vi.waitFor(() => expect(client.hasCurrentAccountChangesFeed()).toBe(true), { timeout: 15_000 });
-                const turn = { v: 1, sessionId: member.id, turnId: 'member-turn' };
-                const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
-                const startedAt = Date.now();
-                expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
-                    mutation: { ...turn, action: 'begin', mutationId: 'begin', observedAt: startedAt, initiator: 'user' } })).toMatchObject({ ok: true, didApply: true });
-                // What the member's own runner writes before its turn settles.
-                const answer = { type: 'codex', data: { type: 'message', message: 'The member is done.' } };
-                const ready = { type: 'event', id: randomUUID(), data: { type: 'ready', completedTurnId: turn.turnId } };
-                for (const [index, content] of [answer, ready].entries()) await db.sessionMessage.create({ data: { sessionId: member.id, seq: index + 1,
-                    localId: 'id' in content ? content.id : randomUUID(), messageRole: 'id' in content ? 'event' : 'agent',
-                    content: { t: 'plain', v: { role: 'agent', content } },
-                    transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
-                await db.session.update({ where: { id: member.id }, data: { seq: 2, latestReadyEventSeq: 2, runtimeActivityState: 'idle',
-                    runtimeActivityActiveCount: 0, runtimeActivityRevision: 1n, runtimeActivityObservedAt: BigInt(startedAt) } });
-                expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
-                    mutation: { ...turn, action: 'complete', mutationId: 'complete', observedAt: startedAt + 1 } })).toMatchObject({ ok: true, didApply: true });
-                const run = await db.automationRun.findFirstOrThrow({ where: { causeSourceSessionId: member.id } });
-                expect(run.state).toBe('queued');
-                await daemonCaughtUp();
-                expect(leadReads).toBeGreaterThan(0);
-                expect(await notices()).toEqual([]);
-
-                if (ending === 'cancelled') {
-                    expect(await cancelAutomationRun({ accountId: account.id, runId: run.id })).toMatchObject({ state: ending });
-                } else {
-                    const claimed = await claimAutomationRun({ accountId: account.id, machineId: machine.id, leaseDurationMs: 60_000 });
-                    if (claimed.run?.id !== run.id || !claimed.accountCurrentness) throw new Error('The turn-end Run was not claimed');
-                    const attempt = { accountId: account.id, runId: run.id, machineId: machine.id, attempt: claimed.run.attempt };
-                    const started = await startAutomationRun({ ...attempt, accountCurrentness: claimed.accountCurrentness });
-                    if (!started) throw new Error('The turn-end Run did not start');
-                    const produced = await db.session.create({ data: { accountId: account.id, encryptionMode: 'plain', metadata: '{}',
-                        tag: deriveSessionCreationTagV1({ callerCreationNamespace: `automation:${automation.id}`, creationKey: `automation-run:${run.id}` }) } });
+                if (moment === 'just as the daemon connects') {
+                    await endedOnConnect.promise;
                     await daemonCaughtUp();
+                    expect(caughtUpLeads, 'the catch-up is what named the lead').toContain(lead.id);
+                    await vi.waitFor(async () => expect(await notices()).not.toEqual([]), { timeout: 15_000 });
+                } else {
+                    const run = await completeTurn();
+                    await daemonCaughtUp();
+                    expect(leadReads).toBeGreaterThan(0);
                     expect(await notices()).toEqual([]);
-                    const report = { ...attempt, accountCurrentness: started.accountCurrentness };
-                    expect(ending === 'succeeded' ? await succeedAutomationRun({ ...report, producedSessionId: produced.id })
-                        : ending === 'failed' ? await failAutomationRun({ ...report, errorCode: 'review_failed' })
-                            : await cancelAutomationRun({ accountId: account.id, runId: run.id })).toMatchObject({ state: ending });
+
+                    if (ending === 'cancelled') await cancelRun(run.id);
+                    else {
+                        const claimed = await claimAutomationRun({ accountId: account.id, machineId: machine.id, leaseDurationMs: 60_000 });
+                        if (claimed.run?.id !== run.id || !claimed.accountCurrentness) throw new Error('The turn-end Run was not claimed');
+                        const attempt = { accountId: account.id, runId: run.id, machineId: machine.id, attempt: claimed.run.attempt };
+                        const started = await startAutomationRun({ ...attempt, accountCurrentness: claimed.accountCurrentness });
+                        if (!started) throw new Error('The turn-end Run did not start');
+                        const produced = await db.session.create({ data: { accountId: account.id, encryptionMode: 'plain', metadata: '{}',
+                            tag: deriveSessionCreationTagV1({ callerCreationNamespace: `automation:${automation.id}`, creationKey: `automation-run:${run.id}` }) } });
+                        await daemonCaughtUp();
+                        expect(await notices()).toEqual([]);
+                        const report = { ...attempt, accountCurrentness: started.accountCurrentness };
+                        expect(ending === 'succeeded' ? await succeedAutomationRun({ ...report, producedSessionId: produced.id })
+                            : ending === 'failed' ? await failAutomationRun({ ...report, errorCode: 'review_failed' })
+                                : await cancelAutomationRun({ accountId: account.id, runId: run.id })).toMatchObject({ state: ending });
+                    }
                 }
                 await daemonCaughtUp();
                 const delivered = await notices();

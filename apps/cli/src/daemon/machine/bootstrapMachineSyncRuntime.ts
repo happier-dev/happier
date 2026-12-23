@@ -2182,6 +2182,10 @@ export async function bootstrapMachineSyncRuntime(
         if (change.receiverContinuityLost) {
           await Promise.all([recoverManagerNotices(), recoverFollowReceivers(), recoverUsageLimitWaits(), recoverPendingResetStarts()]);
         }
+        // Starting a waiting receiver takes a while; other Account changes do not wait for it.
+        if (change.receiversCaughtUp) void recoverFollowReceivers().catch(error => {
+          if (!followLifetime.signal.aborted) logger.warn('[DAEMON RUN] Follow receiver recovery unavailable', serializeAxiosErrorForLog(error));
+        });
         for (const sessionId of new Set(change.receiverSessionIds ?? [])) {
           try {
             await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
@@ -2774,7 +2778,6 @@ export async function bootstrapMachineSyncRuntime(
         // Automation and Machine publications must not hold requester recovery.
         refreshMachineConnectionPublications(),
         pendingRecovery,
-        recoverFollowReceiversAfterConnect(),
         recoverManagerNoticesAfterConnect(),
         recoverUsageLimitWaitsAfterConnect(),
         recoverPendingResetStartsAfterConnect(),

@@ -737,6 +737,9 @@ the Run's own original through the Follow occurrence-route owner.
 The Account daemon retains only active Run/Discussion Follow interests in its
 existing Account list projection. Reconnect and Follow configuration changes
 refresh that projection; a recreated Account lifetime loads it on first demand.
+After a connect the daemon first reads what changed on the Home and then asks once
+which Sessions wait for a Follow original, so an outcome that landed while it was
+connecting is offered as well.
 Session arrivals select only that Session's Run interests from the projection,
 without another Follow-list request or an inventory scan. Exact Run/output,
 Workflow and Discussion changes retain their source-scoped reads. These interests

@@ -1617,6 +1617,10 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         expect(acceptedOriginals, 'generic Session projection is not a Follow wake').toHaveLength(0);
         if (!machineConnected) throw new Error('Missing real Machine reconnect callback');
         await machineConnected();
+        // The client then reports that it has read what changed; each Account's waiting receivers are read once.
+        await followChanged({ full: false, workflowRunIds: [], receiversCaughtUp: true });
+        await vi.waitFor(() => expect(acceptedOriginals).toHaveLength(1));
+        await vi.waitFor(() => expect(ambientRequests).toContain('/v2/follows/pending-receivers'));
         expect(requests.filter(path => path === '/v2/follows/pending-receivers')).toHaveLength(1);
         expect(ambientRequests.filter(path => path === '/v2/follows/pending-receivers')).toHaveLength(1);
         expect(requests.filter(path => path.includes('/follows/inactive-observations')))

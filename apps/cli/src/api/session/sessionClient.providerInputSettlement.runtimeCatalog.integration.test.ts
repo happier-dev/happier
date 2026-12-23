@@ -412,9 +412,12 @@ describe('ApiSessionClient provider-input settlement', () => {
         expect(sendTurnPrompt).not.toHaveBeenCalled();
         expect(activePending()).toEqual([localId, 'next-human-input']);
         expect(session.hasPendingProviderInput(localId)).toBe(true);
-        expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          settlement: expect.objectContaining({ code: 'session_follow_context_unavailable', retryable: true }),
-        }));
+        // The Home's own answer is kept; without one the missing Follow context is the reason.
+        expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
+          resolvedAt === 'while admission is unavailable'
+            ? { code: 'session_input_admission_unavailable', retryable: true }
+            : { settlement: expect.objectContaining({ code: 'session_follow_context_unavailable', retryable: true }) }),
+        { preparingPrompt: true, startupPhase: 'turn_start' });
         expect(requests.some(request => request.event === SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1)).toBe(false);
         return;
       }

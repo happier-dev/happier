@@ -35,6 +35,8 @@ describe('Run original Follow input at Pending admission and provider acceptance
             installationId: machine.installationId! } } });
         const publisherAuthority = { accountId: account.id, sessionId: destination.id,
             machineId: machine.id, committedFence: new Date(1) };
+        await db.sessionTurn.create({ data: { sessionId: destination.id, turnId: 'receiver-turn',
+            status: 'in_progress', startedAt: 1n, updatedAt: 1n } });
         const accept = async (localId: string) => {
             expect(await materializeNextPendingMessage({ actorUserId: account.id, sessionId: destination.id,
                 publisherAuthority, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',

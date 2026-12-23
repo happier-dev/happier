@@ -419,7 +419,8 @@ describe('consumed ACP input → host turn → Pending', () => {
         const edge = await db.sessionFollowEdge.create({ data: { destinationSessionId: session.id, sourceSessionId: source.id,
             sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
             relation: 'manager', managerSourceSessionId: source.id,
-            policyJson: JSON.stringify({ preset: scenario === 'busy-wake' ? 'everything' : 'important' }) } });
+            // A worker's finish wakes its lead from "important" up; only "quiet" leaves it for the next turn.
+            policyJson: JSON.stringify({ preset: scenario === 'busy-wake' ? 'everything' : finishedSourceTurn ? 'quiet' : 'important' }) } });
         const delivery = SessionFollowInputV1Schema.parse(finishedSourceTurn
             ? { v: 1, delivery: 'next_turn', event: { kind: 'finished' },
                 original: { sourceSessionId: source.id, sourceTurn: finishedSourceTurn } }
@@ -727,12 +728,9 @@ describe('consumed ACP input → host turn → Pending', () => {
         expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force',
             deliveryTiming: 'after_foreground_ready' })).toMatchObject({ type: 'materialized', localId });
         if (scenario === 'blocked' || scenario === 'historical') {
-            // Existing rows retain original input custody; later exact acceptance must
-            // upgrade the same row, without copying input or changing its schema.
-            const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
-            await db.session.update({ where: { id: session.id }, data: { seq: 1 } });
-            await db.sessionMessage.create({ data: { sessionId: session.id, localId, seq: 1, messageRole: 'user',
-                content: pending.content, inputAdmissionReceipt: pending.inputAdmissionReceipt ?? undefined } });
+            // Handing the input over already wrote its transcript row; later exact acceptance
+            // must upgrade that row, without copying input or changing its schema.
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
             expect(await blockPendingDelivery({ ...request, reason: 'delivery_outcome_uncertain' })).toMatchObject({ ok: true });
         }
         expect(await deletePendingMessage({ ...request, withdraw: true })).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
@@ -790,7 +788,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                     }
                     if (${JSON.stringify(scenario)} !== 'rejected') send({ method: 'session/update', params: { sessionId: request.params.sessionId,
                         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial provider reply' } } } });
-                    send({ id: request.id, error: { code: -32603, message: 'Cannot connect to API after output' } });
+                    send({ id: request.id, error: { code: ${scenario === 'rejected' ? -32602 : -32603}, message: 'Cannot connect to API after output' } });
                 }
             }
         ` });
@@ -904,7 +902,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             } else {
                 expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'partial provider reply' }));
                 expect(stored).toMatchObject({ latestTurnStatus: 'failed', pendingCount: 0, pendingBlockedCount: 0 });
-                expect(JSON.parse(stored.lastRuntimeIssue!)).toMatchObject({ code: 'acp_turn_failed', sanitizedPreview: expect.stringContaining('Cannot connect to API after output') });
+                expect(JSON.parse(stored.lastRuntimeIssue!)).toMatchObject({ code: 'acp_turn_failed', sanitizedPreview: 'Provider session failed' });
                 expect(await deletePendingMessage({ ...request, withdraw: true })).toMatchObject({ outcome: 'already_delivered', pendingCount: 0 });
                 expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);

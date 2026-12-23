@@ -196,7 +196,7 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
   } });
   mockIo.mockImplementation((url, options) => {
     if (options?.auth?.clientType !== 'user-scoped') return socket;
-    expect(url).toBe(origin);
+    expect(new URL(url).origin).toBe(origin);
     return createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
       if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object'
         || !('method' in payload) || !('params' in payload)) throw new Error('Unexpected publication RPC');

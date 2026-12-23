@@ -195,6 +195,7 @@ vi.mock('axios', async importOriginal => ({
     default: {
         defaults: {}, // The credential-safe HTTP decorator reads Axios defaults before dispatch.
         interceptors: (await importOriginal<typeof import('axios')>()).default.interceptors,
+        getUri: (await importOriginal<typeof import('axios')>()).default.getUri,
         get: axiosGet,
         request: vi.fn(() => { throw new Error('Unexpected generic Account HTTP request'); }),
         post: axiosPost,
@@ -4840,7 +4841,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
             socket.trigger('connect');
             await connected.promise;
-            expect(followChanges).toEqual([{ full: true, workflowRunIds: [], discussionIds: [], continuityReset: true }]);
+            expect(followChanges).toEqual([{ full: true, workflowRunIds: [], discussionIds: [], continuityReset: true },
+                { full: false, workflowRunIds: [], receiversCaughtUp: true }]);
             followChanges.length = 0;
             changes = [{ cursor: 1, kind: 'account', entityId: 'follow-config', changedAt: 1, hint: { sessionFollows: true } }];
             cursor = 1;
@@ -4853,6 +4855,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             socket.trigger('connect');
             await vi.waitFor(() => expect(followChanges).toEqual([
                 { full: true, workflowRunIds: [], discussionIds: [], continuityReset: true },
+                { full: false, workflowRunIds: [], receiversCaughtUp: true },
             ]));
         } finally { await client.shutdown(); }
     });

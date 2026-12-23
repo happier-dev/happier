@@ -17,7 +17,7 @@ import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/con
 const { mockIo, axiosGet } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn() }));
 // Network transports and on-disk credentials are system boundaries; catalog owners remain real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
-vi.mock('axios', () => ({ default: { get: axiosGet, post: vi.fn(), defaults: {}, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
+vi.mock('axios', async importOriginal => ({ default: { get: axiosGet, post: vi.fn(), defaults: {}, getUri: (await importOriginal<typeof import('axios')>()).default.getUri, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
     readAccountChangesCursor: vi.fn(async () => 0),

@@ -434,9 +434,11 @@ describe('bootstrapMachineSyncRuntime', () => {
                 return state === 'denied' ? { status: 'rejected', code: 'session_input_target_unavailable' }
                     : { status: 'accepted', localId: request.localId };
             });
+            const followListeners: Parameters<ConnectedApiMachineForBootstrap['onSessionFollowRulesChanged']>[0][] = [];
             const transport = { ...createApiMachineTransportFixture(),
                 setRPCHandlers: vi.fn(emptyMachineRpcLifecycleRegistration), registerLiveStreamRelayRoutes: vi.fn(),
                 connect: vi.fn((options: { onConnect?: () => Promise<void> | void }) => { connectOptions = options; }),
+                onSessionFollowRulesChanged: vi.fn((listener: typeof followListeners[number]) => { followListeners.push(listener); return () => {}; }),
                 updateDaemonState: vi.fn(async () => 'published' as const), updateMachineMetadata: vi.fn(async () => 'published' as const),
                 emitExternalSessionTranscriptUpdate: vi.fn(), sendMachineTransferEnvelope: vi.fn(),
                 sendMachineLiveStreamRelayEnvelope: vi.fn(), enqueueSessionPendingByMachine: enqueue,
@@ -463,11 +465,16 @@ describe('bootstrapMachineSyncRuntime', () => {
             });
             try {
                 if (!connectOptions?.onConnect) throw new Error('Machine connect callback missing');
-                await connectOptions.onConnect();
-                expect(effects, JSON.stringify(homeRequests)).toEqual(state === 'accepted' ? ['pending', 'spawn'] : ['pending']);
+                // The client connects, then reports that it has read what changed on the Home.
+                const connectAndCatchUp = async () => {
+                    await connectOptions!.onConnect!();
+                    for (const listener of followListeners) await listener({ full: false, workflowRunIds: [], receiversCaughtUp: true });
+                };
+                await connectAndCatchUp();
+                await vi.waitFor(() => expect(effects, JSON.stringify(homeRequests)).toEqual(state === 'accepted' ? ['pending', 'spawn'] : ['pending']));
                 if (retryStorage) {
-                    await connectOptions.onConnect();
-                    expect(effects, JSON.stringify(homeRequests)).toEqual(['pending', 'pending', 'spawn']);
+                    await connectAndCatchUp();
+                    await vi.waitFor(() => expect(effects, JSON.stringify(homeRequests)).toEqual(['pending', 'pending', 'spawn']));
                     expect(enqueue.mock.calls[1]?.[0].localId).toBe(enqueue.mock.calls[0]?.[0].localId);
                 }
             } finally { await retireMachineSyncRuntimeAttempt(runtime); restoreHttp(); await app.close(); }
@@ -798,6 +805,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                             await (feed as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> })
                                 .syncChangesOnConnect({ reason: 'reconnect' });
                             await connectOptions!.onConnect!();
+                            await vi.waitFor(() => expect(recoveryRequests.slice(before)).toHaveLength(pendingReceiverIds.length));
                             expect(recoveryRequests.slice(before), 'N inactive Sessions and K pending receivers require K observations')
                                 .toEqual(pendingReceiverIds);
                             expect(pendingReceiverReads - beforeList, 'one Account-scoped pending receiver read per reconnect').toBe(1);

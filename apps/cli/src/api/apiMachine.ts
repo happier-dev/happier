@@ -729,7 +729,7 @@ function readSocketConnectErrorDiagnostic(error: unknown): Readonly<{
 }
 
 type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[];
-    receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiverContinuityLost?: true }>;
+    receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiversCaughtUp?: true; receiverContinuityLost?: true }>;
 type SessionFollowRulesChangedListener = (change?: SessionFollowSourceInvalidation,
     discussionAudience?: HostEventAccountAudience) => void | Promise<void>;
 
@@ -7992,10 +7992,8 @@ export class ApiMachineClient {
             if (this.isActiveTransportGeneration(transportGeneration)) {
                 this.accountChangesObserverTransportGeneration = null;
             }
-            if (opts.reason === 'reconnect') {
-                await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
-            }
             if (opts.reason !== 'live') {
+                await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
                 await this.notifyAccountProjectRowsChanged({ source: opts.reason, signal });
                 await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                 await this.notifyPluginWebhookInvalidated(signal);
@@ -8682,7 +8680,12 @@ export class ApiMachineClient {
                     });
                 }
                 if (!pageFull
-                    && !hasUsablePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)) return;
+                    && !hasUsablePushedChangesPage(opts.pushedPages ?? [], after, transportGeneration)) {
+                    // Receivers named above were not checked one by one. Their one read has to follow
+                    // the changes: before them it misses work that arrives in between.
+                    if (opts.reason !== 'live') await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiversCaughtUp: true });
+                    return;
+                }
                 // Classify subsequent pages without repeating reconnect recovery.
                 reason = 'live';
             }

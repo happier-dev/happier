@@ -9,6 +9,7 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
 } from "@happier-dev/protocol";
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from "@happier-dev/protocol/runtime/permissionIntentV1";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { buildSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
@@ -26,6 +27,12 @@ vi.mock("@/utils/logging/log", async (importOriginal) => ({
     ...await importOriginal<typeof import("@/utils/logging/log")>(),
     warn: loggingHarness.warn,
 }));
+
+// No database opens here, so the persistence sentinels come from the generated client.
+vi.mock("@/storage/prisma", async (importOriginal) => {
+    const original = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...original, getActivePrismaRuntime: () => original.prismaRuntime };
+});
 
 // Keep access projection real; only the persistent database boundary is stubbed.
 vi.mock("@/storage/db", async (importOriginal) => {
@@ -124,6 +131,16 @@ function createPendingSessionFixture(
     };
 }
 
+/** The Session as PostgreSQL's one-query access read returns it. */
+function pendingSessionAccessRow(id: string) {
+    const { currentStorageState, primaryTeamId, accountId, account, grants } = createPendingSessionFixture();
+    return {
+        id, currentStorageState, primaryTeamId, accountId, accountStatus: account.status, grants,
+        seq: 0, acceptedThroughServerSeq: null, materializationPublicationId: null, materializedThroughSourceAt: null,
+        publishedThroughServerSeq: null, metadataLayoutVersion: 0, latestTurnId: null, updatedAt: new Date(0),
+    };
+}
+
 describe("pendingMessageService", () => {
     const storagePolicyEnv = createEnvPatcher([
         "HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY",
@@ -152,9 +169,10 @@ describe("pendingMessageService", () => {
                 }
                 return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
             },
-            // Database boundary: Account and Session locks return their bound row ids.
-            $queryRawUnsafe: vi.fn(async (_query: string, ...parameters: unknown[]) => {
+            // Database boundary: locks return their bound row ids; the access read returns the Session's row.
+            $queryRawUnsafe: vi.fn(async (query: string, ...parameters: unknown[]) => {
                 const ids: unknown[] = Array.isArray(parameters[0]) ? parameters[0] : parameters;
+                if (query.includes('AS "accountStatus"')) return ids.map(id => pendingSessionAccessRow(String(id)));
                 return ids.filter((id): id is string => typeof id === 'string').map(id => ({ id }));
             }),
             session: {
@@ -437,6 +455,8 @@ describe("pendingMessageService", () => {
                         issuer: "authenticatedAccount",
                         actorAccountId: "u1",
                         sessionRelationship: "sharedAdmin",
+                        // This share may not approve permissions, so it cannot send a bypassing mode.
+                        callerInputConstraints: { models: null, permissionModes: NON_BYPASSING_SESSION_PERMISSION_MODES },
                     },
                 }),
             }),
