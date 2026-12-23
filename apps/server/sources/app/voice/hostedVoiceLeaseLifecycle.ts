@@ -1,6 +1,26 @@
 import { emptyHostedVoiceProviderUsage, hostedVoiceProviderModalityUsageSchema, hostedVoiceProviderUsageReportSchema,
     hostedVoiceProviderUsageSchema, voiceHeartbeatIntervalMs, voiceHeartbeatGraceMs,
     type HostedVoiceProviderUsage } from "@happier-dev/protocol/voice/hostedVoice";
+import type { Tx } from "@/storage/inTx";
+
+/** Ends an Account's leases that no call has claimed. A claimed lease belongs to settlement. */
+export async function endUnclaimedHostedVoiceLeases(
+    tx: Tx, owner: Readonly<{ accountId: string; leaseId?: string }>, now: Date,
+): Promise<number> {
+    // Claiming also requires an unexpired lease, so a claim and this write exclude each other.
+    const { count } = await tx.voiceSessionLease.updateMany({
+        where: {
+            ...(owner.leaseId === undefined ? {} : { id: owner.leaseId }),
+            accountId: owner.accountId,
+            claimedAt: null,
+            providerConversationId: null,
+            expiresAt: { gt: now },
+            conversation: null,
+        },
+        data: { expiresAt: now },
+    });
+    return count;
+}
 
 /** Two heartbeat intervals give a disconnected socket a short opportunity to reconnect. */
 export const voiceReconnectWindowMs = 2 * voiceHeartbeatIntervalMs;

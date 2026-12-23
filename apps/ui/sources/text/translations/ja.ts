@@ -17156,6 +17156,7 @@ settingsSession: {
         mic_unavailable: 'マイクが見つかりません。接続してからもう一度お試しください。',
         speech_recognition_unavailable: 'ここでは音声認識を利用できません。別の音声認識エンジンを選んでください。',
         previous_session_stop_failed: '前の音声セッションを停止できませんでした。',
+        voice_in_use: 'Voice は別のデバイスまたはタブですでに使用中です。そちらで終了してから、もう一度お試しください。',
         agent_selection_unavailable: '選択したエージェントを利用できません。音声設定でエージェントを選択してください。',
         provider_agent_unavailable: ({ service }: { service: string }) => `${service} のエージェントを利用できません。音声設定を確認してください。`,
         session_config_rejected: "音声プロバイダーがこの通話の設定を拒否しました。音声の指示またはプロンプト Docs が長すぎる可能性があります。短くしてからもう一度開始してください。",

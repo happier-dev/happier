@@ -130,7 +130,7 @@ describe.skipIf(suiteDbProvider === 'pglite')('core e2e: voice lease mint (accou
       expectedAccountId,
     });
     expect(rows.lease).toEqual({ accountId: expectedAccountId, sessionId: null });
-    expect(rows.accountLeaseCount).toBe(1);
+    expect(rows.usableLeaseCount).toBe(1);
   }, 240_000);
 
   it.skipIf(suiteDbProvider !== 'postgres')(
@@ -170,21 +170,16 @@ describe.skipIf(suiteDbProvider === 'pglite')('core e2e: voice lease mint (accou
         await accountALock.release();
       }
       const sameAccountResults = await Promise.all([firstMint, secondMint]);
-      expect(sameAccountResults.map(({ response }) => response.status).sort()).toEqual([200, 429]);
-      const admitted = sameAccountResults.find(({ response }) => response.status === 200);
-      const rejected = sameAccountResults.find(({ response }) => response.status === 429);
-      if (!admitted || !rejected) throw new Error('Expected one admitted and one rejected same-account mint.');
-      expect(getBoolean(admitted.body, 'allowed')).toBe(true);
-      expect(getBoolean(rejected.body, 'allowed')).toBe(false);
-      expect(getString(rejected.body, 'reason')).toBe('too_many_sessions');
+      // The later start replaces the earlier one, which no call had claimed.
+      expect(sameAccountResults.map(({ response }) => response.status)).toEqual([200, 200]);
 
       const accountARows = await readServerLightVoiceLeaseRows({
         ...database,
-        leaseId: getString(admitted.body, 'leaseId'),
+        leaseId: getString(sameAccountResults[0]!.body, 'leaseId'),
         expectedAccountId: accountAId,
       });
       expect(accountARows.lease).toMatchObject({ accountId: accountAId });
-      expect(accountARows.accountLeaseCount).toBe(1);
+      expect(accountARows.usableLeaseCount).toBe(1);
 
       const [accountB, accountC] = await Promise.all([
         createTestAuth(server.baseUrl),
@@ -211,7 +206,7 @@ describe.skipIf(suiteDbProvider === 'pglite')('core e2e: voice lease mint (accou
           expectedAccountId: accountCId,
         });
         expect(accountCRows.lease).toMatchObject({ accountId: accountCId });
-        expect(accountCRows.accountLeaseCount).toBe(1);
+        expect(accountCRows.usableLeaseCount).toBe(1);
       } finally {
         await accountBLock.release();
       }

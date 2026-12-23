@@ -16929,6 +16929,7 @@ settingsSession: {
                 mic_unavailable: 'Kein Mikrofon gefunden. Schließe eines an und versuche es erneut.',
                 speech_recognition_unavailable: 'Spracherkennung ist hier nicht verfügbar. Wähle eine andere Spracherkennung.',
                 previous_session_stop_failed: 'Die vorherige Voice-Sitzung konnte nicht beendet werden.',
+                voice_in_use: 'Voice wird bereits auf einem anderen Gerät oder in einem anderen Tab verwendet. Beende es dort und versuche es erneut.',
                 agent_selection_unavailable: 'Der ausgewählte Agent ist nicht verfügbar. Wähle einen Agenten in den Voice-Einstellungen.',
                 provider_agent_unavailable: ({ service }: { service: string }) => `Der ${service}-Agent ist nicht verfügbar. Prüfe seine Voice-Einstellungen.`,
                 session_config_rejected: "Der Voice-Anbieter hat die Einrichtung dieses Gesprächs abgelehnt. Deine Voice-Anweisungen oder Prompt-Docs sind möglicherweise zu lang. Kürze sie und starte erneut.",

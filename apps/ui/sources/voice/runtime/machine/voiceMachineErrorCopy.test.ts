@@ -69,6 +69,11 @@ describe('voiceMachineErrorCopy', () => {
         }
     });
 
+    it('says that Voice is in use elsewhere when the Home refuses a second conversation', () => {
+        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'too_many_sessions'))
+            .toBe('settingsVoice.local.machineErrors.voice_in_use');
+    });
+
     it('gives the previous-session Stop failure its own sentence and keeps other reasons on the kind copy', () => {
         expect(resolveVoiceMachineErrorTranslationKey(
             'service_temporarily_unavailable',

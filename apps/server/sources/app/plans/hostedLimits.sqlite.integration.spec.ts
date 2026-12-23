@@ -892,6 +892,7 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
 
             const second = await mint();
             expect(second.statusCode, second.body).toBe(200);
+            await db.voiceSessionLease.updateMany({ where: { accountId: account.id }, data: { claimedAt: new Date() } });
             const third = await mint();
             expect(third.statusCode).toBe(429);
             expect(third.json()).toEqual({ allowed: false, reason: "too_many_sessions" });

@@ -107,7 +107,7 @@ export async function readServerLightVoiceLeaseRows(params: Readonly<{
   expectedAccountId: string;
 }>): Promise<Readonly<{
   lease: unknown;
-  accountLeaseCount: number;
+  usableLeaseCount: number;
 }>> {
   const database = await createServerLightDatabaseClient(params.provider, params.databaseUrl);
 
@@ -116,11 +116,11 @@ export async function readServerLightVoiceLeaseRows(params: Readonly<{
       where: { id: params.leaseId },
       select: { accountId: true, sessionId: true },
     });
-    const accountLeaseCount = await database.voiceSessionLease.count({
-      where: { accountId: params.expectedAccountId },
+    const usableLeaseCount = await database.voiceSessionLease.count({
+      where: { accountId: params.expectedAccountId, expiresAt: { gt: new Date() } },
     });
 
-    return { lease, accountLeaseCount };
+    return { lease, usableLeaseCount };
   } finally {
     await database.$disconnect();
   }

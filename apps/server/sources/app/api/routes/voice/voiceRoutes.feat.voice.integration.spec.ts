@@ -169,7 +169,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(lease).toEqual({ accountId: user.id, sessionId: null });
     });
 
-    it("enforces max concurrent sessions without persisting a losing lease", async () => {
+    it("keeps one usable lease when two devices start at the same moment", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-u2" }, select: { id: true } });
 
         const app = createTestApp();
@@ -182,13 +182,14 @@ describe("voiceRoutes (integration, sqlite)", () => {
         ]);
 
         const codes = [r1.statusCode, r2.statusCode].sort();
-        expect(codes).toEqual([200, 429]);
+        expect(codes).toEqual([200, 200]);
 
-        const leases = await db.voiceSessionLease.count();
-        expect(leases).toBe(1);
+        // The later start wins; the earlier lease was never claimed.
+        const usable = await db.voiceSessionLease.count({ where: { expiresAt: { gt: new Date() } } });
+        expect(usable).toBe(1);
     });
 
-    it("admits at most VOICE_MAX_CONCURRENT_SESSIONS under a concurrent mint burst (TOCTOU-safe)", async () => {
+    it("leaves at most VOICE_MAX_CONCURRENT_SESSIONS usable leases after a concurrent mint burst", async () => {
         const user = await db.account.create({ data: { publicKey: "pk-voice-toctou" }, select: { id: true } });
         const maxConcurrent = 3;
         const burst = 8;
@@ -215,17 +216,11 @@ describe("voiceRoutes (integration, sqlite)", () => {
             ),
         );
 
-        const succeeded = results.filter((r) => r.statusCode === 200).length;
-        const throttled = results.filter((r) => r.statusCode === 429).length;
-        // No over-admission: even under a concurrent burst the winners check must
-        // never grant more than the configured concurrency.
-        expect(succeeded).toBeLessThanOrEqual(maxConcurrent);
-        expect(succeeded + throttled).toBe(burst);
-
-        // Persisted leases must match the granted sessions exactly (losers are
-        // rolled back inside the transaction).
-        const leases = await db.voiceSessionLease.count({ where: { accountId: user.id } });
-        expect(leases).toBe(succeeded);
+        expect(results.every((r) => r.statusCode === 200)).toBe(true);
+        // A later start replaces unclaimed leases, never adds one beyond the configured concurrency.
+        const usable = await db.voiceSessionLease.count({ where: { accountId: user.id, expiresAt: { gt: new Date() } } });
+        expect(usable).toBeGreaterThanOrEqual(1);
+        expect(usable).toBeLessThanOrEqual(maxConcurrent);
     });
 
     it("does not over-grant the daily minute cap under a concurrent mint burst (FIND-019)", async () => {
@@ -259,19 +254,29 @@ describe("voiceRoutes (integration, sqlite)", () => {
             ),
         );
 
-        const succeeded = results.filter((r) => r.statusCode === 200).length;
-        const denied = results.filter((r) => r.statusCode === 403).length;
-        // At most maxMinutesPerDay sessions (each charged at maxSessionSeconds) fit in the daily cap.
-        expect(succeeded).toBeLessThanOrEqual(maxMinutesPerDay);
-        expect(succeeded).toBeGreaterThanOrEqual(1);
-        expect(succeeded + denied).toBe(burst);
-        // The operator's daily cap can be reached while there is still credit.
-        for (const r of results.filter((res) => res.statusCode === 403)) {
-            expect((r.json() as any).reason).toBe("voice_daily_cap_reached");
+        expect(results.every((r) => r.statusCode === 200)).toBe(true);
+        // The leases a call can still claim together fit in the daily cap.
+        const usable = await db.voiceSessionLease.findMany({
+            where: { accountId: user.id, expiresAt: { gt: new Date() } }, select: { id: true, reservedSeconds: true },
+        });
+        expect(usable.length).toBeGreaterThanOrEqual(1);
+        expect(usable.reduce((sum, lease) => sum + lease.reservedSeconds, 0)).toBeLessThanOrEqual(maxMinutesPerDay * 60);
+
+        // Once calls hold those minutes, the daily cap refuses the next start.
+        await db.voiceSessionLease.updateMany({
+            where: { id: { in: usable.map((lease) => lease.id) } }, data: { claimedAt: new Date() },
+        });
+        const mintOnce = () => app.inject({
+            method: "POST", url: "/v1/voice/token",
+            headers: { "content-type": "application/json", "x-test-user-id": user.id }, payload: {},
+        });
+        for (let index = usable.length; index < maxMinutesPerDay; index++) {
+            const { leaseId } = (await mintOnce()).json() as { leaseId: string };
+            await db.voiceSessionLease.update({ where: { id: leaseId }, data: { claimedAt: new Date() } });
         }
-        // Persisted leases must match the granted sessions exactly (over-budget losers rolled back).
-        const leases = await db.voiceSessionLease.count({ where: { accountId: user.id } });
-        expect(leases).toBe(succeeded);
+        const denied = await mintOnce();
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ allowed: false, reason: "voice_daily_cap_reached" });
     });
 
     it("completes a voice session and persists VoiceConversation linked to the lease", async () => {

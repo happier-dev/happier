@@ -15959,6 +15959,7 @@ settingsSession: {
                 mic_unavailable: 'No s’ha trobat cap micròfon. Connecta’n un i torna-ho a provar.',
                 speech_recognition_unavailable: 'El reconeixement de veu no està disponible aquí. Tria un altre motor de veu.',
                 previous_session_stop_failed: 'No s’ha pogut aturar la sessió de veu anterior.',
+                voice_in_use: 'Voice ja s’està utilitzant en un altre dispositiu o pestanya. Acaba-ho allà i torna-ho a provar.',
                 agent_selection_unavailable: 'L’agent seleccionat no està disponible. Tria un agent a la configuració de veu.',
                 provider_agent_unavailable: ({ service }: { service: string }) => `L’agent de ${service} no està disponible. Revisa’n la configuració de veu.`,
                 session_config_rejected: "El proveïdor de veu ha rebutjat la configuració d’aquesta trucada. Pot ser que les instruccions de veu o els Docs de prompt siguin massa llargs. Escurça’ls i torna a començar.",

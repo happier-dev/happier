@@ -68,6 +68,7 @@ it("admits a Voice session against a monthly grant on Cloud Free", async () => {
         expect(admitted.json()).toMatchObject({ reservedSeconds: 120, deadlineCause: "voice_session_cap_reached" });
         expect(jwt.verify(admitted.json().token, "test-signing", { algorithms: ["HS256"] }))
             .toMatchObject({ deadlineCause: "voice_session_cap_reached" });
+        await db.voiceSessionLease.update({ where: { id: admitted.json().leaseId }, data: { claimedAt: new Date() } });
         const concurrent = await mint();
         expect(concurrent.statusCode).toBe(429);
         expect(concurrent.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
@@ -132,7 +133,6 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         const tiedClaim = jwt.verify(tied.json().token, "test-signing", { algorithms: ["HS256"] });
         expect(tiedClaim).toMatchObject({ deadlineCause: "voice_balance_depleted" });
         expect(tied.json()).toMatchObject({ deadlineCause: "voice_balance_depleted" });
-        expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
         await settle(tied.json(), 1200);
         expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
         expect(await plan()).toMatchObject({ quota: { meters: expect.arrayContaining([
@@ -144,7 +144,6 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         const short = await mint();
         expect(short.statusCode).toBe(200);
         expect(short.json()).toMatchObject({ reservedSeconds: 60, deadlineCause: "voice_session_cap_reached" });
-        expect((await mint()).json()).toEqual({ allowed: false, reason: "too_many_sessions" });
         await settle(short.json(), 60);
 
         process.env.VOICE_MAX_SESSION_SECONDS = "1800";
@@ -171,6 +170,57 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
         ]) } });
     } finally {
         vi.useRealTimers();
+        await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("lets a person start again after the answer to their first start was lost", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-lost-start-", env: {
+        HAPPIER_FEATURE_VOICE__ENABLED: "true",
+        VOICE_FREE_MINUTES_PER_MONTH: "4",
+        VOICE_MAX_CONCURRENT_SESSIONS: "1",
+        VOICE_MAX_SESSION_SECONDS: "60",
+        VOICE_MAX_MINUTES_PER_DAY: "0",
+        VOICE_BRIDGE_WS_URL: "ws://localhost/v1/realtime",
+        VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+        VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+    } });
+    const app = createAuthenticatedTestApp();
+    app.register(fastifyRateLimit, { global: false });
+    voiceRoutes(app, () => true);
+    const internalApp = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(internalApp);
+    try {
+        const [person, other] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
+        const mint = (account: { id: string }) => app.inject({ method: "POST", url: "/v1/voice/token",
+            headers: { "x-test-user-id": account.id }, payload: {} });
+        const claim = (leaseId: string) => internalApp.inject({
+            method: "POST", url: `/internal/voice/leases/${leaseId}/claim`,
+            headers: { authorization: "Bearer test-internal" }, payload: { sessionId: randomUUID() },
+        });
+        const others = (await mint(other)).json();
+        const lost = (await mint(person)).json();
+        expect(lost).toMatchObject({ allowed: true });
+
+        const again = await mint(person);
+        expect(again.statusCode, again.body).toBe(200);
+        expect((await claim(lost.leaseId)).statusCode).not.toBe(200);
+
+        // One minute a day: the unused lease alone holds all of it.
+        harness.resetEnv({ VOICE_MAX_MINUTES_PER_DAY: "1" });
+        const withinDay = await mint(person);
+        expect(withinDay.statusCode, withinDay.body).toBe(200);
+        expect(withinDay.json()).toMatchObject({ reservedSeconds: 60 });
+
+        harness.resetEnv({ VOICE_MAX_MINUTES_PER_DAY: "0" });
+        expect((await claim(withinDay.json().leaseId)).statusCode).toBe(200);
+        const duringCall = await mint(person);
+        expect(duringCall.statusCode).toBe(429);
+        expect(duringCall.json()).toEqual({ allowed: false, reason: "too_many_sessions" });
+        expect((await claim(others.leaseId)).statusCode).toBe(200);
+    } finally {
         await internalApp.close();
         await app.close();
         await harness.close();
@@ -872,14 +922,10 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
             body: JSON.stringify(payload),
         });
         const mint = () => post("/v1/voice/token", {});
-        const results = await Promise.all([mint(), mint()]);
-        const bodies = await Promise.all(results.map(response => response.json()));
-        expect(results.map(response => response.status).sort()).toEqual([200, 429]);
         const admission = z.object({
             allowed: z.literal(true), token: z.string(), leaseId: z.string(), bindingNonce: z.string(),
             expiresAtMs: z.number(), endpointUrl: z.literal(endpointUrl), reservedSeconds: z.literal(30),
-        }).parse(bodies[results.findIndex(response => response.status === 200)]);
-        expect(bodies[results.findIndex(response => response.status === 429)]).toEqual({ allowed: false, reason: "too_many_sessions" });
+        }).parse(await (await mint()).json());
         expect(jwt.verify(admission.token, signingSecret, { algorithms: ["HS256"] })).toMatchObject({
             leaseId: admission.leaseId, exp: admission.expiresAtMs / 1000,
             personaId: "clara", purpose: "conversation",

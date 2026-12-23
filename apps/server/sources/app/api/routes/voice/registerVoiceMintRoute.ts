@@ -19,7 +19,7 @@ import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { readDailyHostedVoiceUsage, readDailyHostedVoiceUsagePair, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
-import { hostedVoiceImageInputBindingRef } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { endUnclaimedHostedVoiceLeases, hostedVoiceImageInputBindingRef } from "@/app/voice/hostedVoiceLeaseLifecycle";
 
 type VoiceDenyReason =
     | "voice_disabled"
@@ -154,58 +154,70 @@ export function registerVoiceMintRoute(
             const result = await inHostedVoiceWrite(async (tx) => {
                 if (isPostgres) await lockAccountForMint(tx, userId);
                 const now = new Date();
-                const quota = await readHostedVoiceQuota(tx, userId, env, now);
-                if (!quota.ok) {
-                    if (quota.error === "plan_config_unavailable") {
+                const readAdmission = async () => {
+                    const quota = await readHostedVoiceQuota(tx, userId, env, now);
+                    if (!quota.ok) {
+                        if (quota.error === "plan_config_unavailable") {
+                            return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
+                        }
+                        return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
+                    }
+                    if (!quota.selfHosted && providerDollarCapSeconds === null) {
                         return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
                     }
-                    return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
-                }
-                if (!quota.selfHosted && providerDollarCapSeconds === null) {
-                    return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
-                }
 
-                const { periodKey, maxSessionSeconds, maxConcurrentSessions, admissionSeconds } = quota;
-                const atConcurrencyLimit = quota.activeSessions >= maxConcurrentSessions;
-                const occupied = quota.activeSessions > 0 && atConcurrencyLimit;
-                if (admissionSeconds <= 0 && !occupied) {
-                    const reason = quota.monthlySessionLimitReached ? "quota_exceeded"
-                        : quota.balance.status === "no_minutes_on_plan" ? "voice_no_allowance" : "voice_balance_depleted";
-                    return { ok: false as const, statusCode: 403 as const, reason: reason satisfies VoiceDenyReason };
-                }
+                    const { periodKey, maxSessionSeconds, maxConcurrentSessions, admissionSeconds } = quota;
+                    const atConcurrencyLimit = quota.activeSessions >= maxConcurrentSessions;
+                    const occupied = quota.activeSessions > 0 && atConcurrencyLimit;
+                    if (admissionSeconds <= 0 && !occupied) {
+                        const reason = quota.monthlySessionLimitReached ? "quota_exceeded"
+                            : quota.balance.status === "no_minutes_on_plan" ? "voice_no_allowance" : "voice_balance_depleted";
+                        return { ok: false as const, statusCode: 403 as const, reason: reason satisfies VoiceDenyReason };
+                    }
 
-                const checkAccountDaily = admissionSeconds > 0 && maxMinutesPerDay > 0;
-                const checkGlobalDaily = Number.isFinite(globalCapSeconds);
-                const dailyPair = checkAccountDaily && checkGlobalDaily && !atConcurrencyLimit
-                    ? await readDailyHostedVoiceUsagePair(tx, now, userId)
-                    : null;
-                const dailyRemainingSeconds = checkAccountDaily
-                    ? maxMinutesPerDay * 60 - (dailyPair ? dailyPair.accountUsed : await readDailyHostedVoiceUsage(tx, now, userId))
-                    : Infinity;
-                if (dailyRemainingSeconds <= 0) {
-                    return { ok: false as const, statusCode: 403 as const, reason: "voice_daily_cap_reached" satisfies VoiceDenyReason };
-                }
+                    const checkAccountDaily = admissionSeconds > 0 && maxMinutesPerDay > 0;
+                    const checkGlobalDaily = Number.isFinite(globalCapSeconds);
+                    const dailyPair = checkAccountDaily && checkGlobalDaily && !atConcurrencyLimit
+                        ? await readDailyHostedVoiceUsagePair(tx, now, userId)
+                        : null;
+                    const dailyRemainingSeconds = checkAccountDaily
+                        ? maxMinutesPerDay * 60 - (dailyPair ? dailyPair.accountUsed : await readDailyHostedVoiceUsage(tx, now, userId))
+                        : Infinity;
+                    if (dailyRemainingSeconds <= 0) {
+                        return { ok: false as const, statusCode: 403 as const, reason: "voice_daily_cap_reached" satisfies VoiceDenyReason };
+                    }
 
-                if (atConcurrencyLimit) {
-                    return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
-                }
+                    if (atConcurrencyLimit) {
+                        return { ok: false as const, statusCode: 429 as const, reason: "too_many_sessions" satisfies VoiceDenyReason };
+                    }
 
-                // Serializable admission makes this census and its new reservation one
-                // operation across accounts. Settlement transfers usage under the same isolation.
-                const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
-                const globalRemainingSeconds = checkGlobalDaily
-                    ? globalCapSeconds - (dailyPair ? dailyPair.globalUsed : await readDailyHostedVoiceUsage(tx, now))
-                    : Infinity;
-                const reservedSeconds = Math.min(maxSessionSeconds, creditDurationSeconds, dailyRemainingSeconds, globalRemainingSeconds);
-                if (reservedSeconds <= 0) {
-                    return { ok: false as const, statusCode: 503 as const, reason: "voice_global_cap_reached" satisfies VoiceDenyReason };
+                    // Serializable admission makes this census and its new reservation one
+                    // operation across accounts. Settlement transfers usage under the same isolation.
+                    const creditDurationSeconds = hostedVoiceMaxDurationSeconds(admissionSeconds, purpose);
+                    const globalRemainingSeconds = checkGlobalDaily
+                        ? globalCapSeconds - (dailyPair ? dailyPair.globalUsed : await readDailyHostedVoiceUsage(tx, now))
+                        : Infinity;
+                    const reservedSeconds = Math.min(maxSessionSeconds, creditDurationSeconds, dailyRemainingSeconds, globalRemainingSeconds);
+                    if (reservedSeconds <= 0) {
+                        return { ok: false as const, statusCode: 503 as const, reason: "voice_global_cap_reached" satisfies VoiceDenyReason };
+                    }
+                    const deadlineCause: HostedVoiceDeadlineCause =
+                        reservedSeconds === dailyRemainingSeconds ? "voice_daily_cap_reached"
+                        : reservedSeconds === globalRemainingSeconds ? "voice_global_cap_reached"
+                        : quota.balance.sessionLimitSeconds === undefined && reservedSeconds === creditDurationSeconds ? "voice_balance_depleted"
+                        : reservedSeconds === maxSessionSeconds ? "voice_session_cap_reached"
+                        : "voice_lease_expired";
+                    return { ok: true as const, quota, periodKey, reservedSeconds, deadlineCause };
+                };
+                let admission = await readAdmission();
+                // The answer to an earlier start may never have reached the person. Its lease
+                // counts as a call and holds minutes, so it must not refuse the next start.
+                if (!admission.ok && admission.reason !== "misconfigured"
+                    && await endUnclaimedHostedVoiceLeases(tx, { accountId: userId }, now) > 0) {
+                    admission = await readAdmission();
                 }
-                const deadlineCause: HostedVoiceDeadlineCause =
-                    reservedSeconds === dailyRemainingSeconds ? "voice_daily_cap_reached"
-                    : reservedSeconds === globalRemainingSeconds ? "voice_global_cap_reached"
-                    : quota.balance.sessionLimitSeconds === undefined && reservedSeconds === creditDurationSeconds ? "voice_balance_depleted"
-                    : reservedSeconds === maxSessionSeconds ? "voice_session_cap_reached"
-                    : "voice_lease_expired";
+                if (!admission.ok) return admission;
+                const { quota, periodKey, reservedSeconds, deadlineCause } = admission;
 
                 const bindingNonce = createVoiceProviderBindingNonce();
                 const billedSeconds = hostedVoiceBilledSeconds(reservedSeconds, purpose);

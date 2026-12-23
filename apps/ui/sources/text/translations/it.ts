@@ -17092,6 +17092,7 @@ settingsSession: {
         mic_unavailable: 'Nessun microfono trovato. Collegane uno e riprova.',
         speech_recognition_unavailable: 'Il riconoscimento vocale non è disponibile qui. Scegli un altro motore vocale.',
         previous_session_stop_failed: 'Impossibile interrompere la sessione vocale precedente.',
+        voice_in_use: 'Voice è già in uso su un altro dispositivo o in un’altra scheda. Terminalo lì, poi riprova.',
         agent_selection_unavailable: 'L’agente selezionato non è disponibile. Scegli un agente nelle impostazioni vocali.',
         provider_agent_unavailable: ({ service }: { service: string }) => `L’agente ${service} non è disponibile. Controlla le sue impostazioni vocali.`,
         session_config_rejected: "Il fornitore vocale ha rifiutato la configurazione di questa chiamata. Le istruzioni vocali o i Docs di prompt potrebbero essere troppo lunghi. Accorciali e ricomincia.",
