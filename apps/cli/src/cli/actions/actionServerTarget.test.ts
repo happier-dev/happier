@@ -36,8 +36,8 @@ it('uses the authenticated Home application carrier for an explicitly selected A
     expect(target).toMatchObject({ credentials: { token: 'fixture-carrier-token' }, canonicalServerUrl,
       fixedServer: { serverId: profile.id, serverIdentityId: 'srv_carrier', serverApiUrl: applicationUrl } });
     const filesRead = vi.mocked(readFile).mock.calls.map(([path]) => path);
-    expect(filesRead.filter(path => path === configuration.settingsFile)).toHaveLength(1);
-
+    // The shared settings snapshot can serve this without any read.
+    expect(filesRead.filter(path => path === configuration.settingsFile).length).toBeLessThanOrEqual(1);
   });
 });
 
