@@ -830,6 +830,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             machineEnabledById: (await (await import('@/plugins/store/registry/currentState'))
                 .readCurrentPluginRegistryEnablement(pluginStorePaths))?.bundledPluginEnabledById,
             resolveBundledActivationSource,
+            ...(scopedCandidatePluginIds ? { pluginIds: [...scopedCandidatePluginIds] } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
         }) : null;
     if (accountActivationSources) contributes = accountActivationSources.contributes;
@@ -5956,7 +5957,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     // fenced component cannot serve a successor, so retaining its cleanup and
     // runtime-disposable custody until whole-registry shutdown has no owner.
     async function fenceTerminalActivationFailure(pluginId: string): Promise<void> {
-        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics());
+        refreshPluginDiagnostics(pluginId, readCurrentScmBackendDiagnostics([pluginId]));
         const activationComponentLeases = retainedActivationRegistryLeases.filter((lease) => (
             lease.pluginIds.size === 1 && lease.pluginIds.has(pluginId)
         ));
@@ -6139,7 +6140,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         // `plugin_agent_cli_system_tool_unavailable`, which would fail the whole
         // current-global service closed for every caller.
         await refreshCurrentGlobalExternalSessionsAuthor();
-        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(results.map((result) => result.pluginId));
         for (const result of results) {
             refreshPluginDiagnostics(result.pluginId, scmDiagnosticsByPluginId);
         }
@@ -6201,7 +6202,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         // `plugin_agent_cli_system_tool_unavailable`, which would fail the whole
         // current-global service closed for every caller.
         await refreshCurrentGlobalExternalSessionsAuthor();
-        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics();
+        const scmDiagnosticsByPluginId = readCurrentScmBackendDiagnostics(results.map((result) => result.pluginId));
         for (const result of results) {
             refreshPluginDiagnostics(result.pluginId, scmDiagnosticsByPluginId);
         }

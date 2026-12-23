@@ -1631,9 +1631,20 @@ async function withProjectionBuild<T>(
             // Hash the complete full output once, alongside its existing
             // immutable build. Generation alone omits live authority/context
             // changes, and the projection omits the response's catalog siblings.
+            const frozenProjection = Object.freeze({
+                ...content.projection,
+                installedPackagesById: Object.freeze(content.projection.installedPackagesById),
+                agentsById: Object.freeze(content.projection.agentsById),
+                actionsById: Object.freeze(content.projection.actionsById),
+                resourcesById: Object.freeze(content.projection.resourcesById),
+                settingsById: Object.freeze(content.projection.settingsById),
+                familiesById: Object.freeze(content.projection.familiesById),
+                diagnostics: Object.freeze(content.projection.diagnostics),
+            });
+            const frozenContent = { ...content, projection: frozenProjection };
             const response = full ? Object.freeze({ ...content,
                 projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
-            }) : content;
+            }) : Object.freeze(frozenContent);
             if (trace) {
                 try {
                     logger.debugLocalFile('[web-latency]', {

@@ -151,6 +151,7 @@ export type AccountPluginActivationSourcesInput = Readonly<{
     isCurrent: () => boolean;
     isCredentialCurrent?: () => boolean | Promise<boolean>;
     resolveBundledActivationSource: ReturnType<typeof createBundledActivationSourceResolver>;
+    pluginIds?: readonly string[];
     signal?: AbortSignal;
 }>;
 
@@ -166,9 +167,13 @@ export type AccountPluginActivationSources = Readonly<{
 
 /** Supplies Account custody to the existing registry and module evaluator. */
 export async function resolveAccountPluginActivationSources(input: AccountPluginActivationSourcesInput): Promise<AccountPluginActivationSources> {
-    const bundledDeclarations = (input.contributes.pluginDeclarations ?? []).filter(plugin => plugin.sourceSpec.kind === 'bundled');
+    const scopedPluginIds = input.pluginIds === undefined ? null : new Set(input.pluginIds);
+    const bundledDeclarations = (input.contributes.pluginDeclarations ?? []).filter(plugin =>
+        plugin.sourceSpec.kind === 'bundled' && (scopedPluginIds === null || scopedPluginIds.has(plugin.pluginId)));
     const bundledPluginIds = bundledDeclarations.map(plugin => plugin.pluginId).sort();
-    const reads = await readCurrentAccountPluginIntentCensus({ ...input, pluginIds: bundledPluginIds });
+    const reads = scopedPluginIds !== null
+        ? await readNamedAccountPluginIntentReads({ ...input, pluginIds: [...scopedPluginIds].sort(), includeDeclarationIdentities: false })
+        : await readCurrentAccountPluginIntentCensus({ ...input, pluginIds: bundledPluginIds });
     const accountScopeKey = runWithServerHttpBaseUrl(input.serverUrl, () => resolveAccountSettingsScopeKey(input.credentials));
     const enablement = resolveBundledPluginEnablement({ pluginIds: [...reads.keys()],
         accountEnabledById: new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent?.enabled ?? true])),
@@ -251,7 +256,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             // grant. Execution is admitted solely by current Account custody.
             sourceSpec: { kind: 'archive', locator: `account-release:${pluginId}@${manifest.version}`, resolvedPath: root,
                 resolvedVersion: manifest.version, trustPolicy: 'prompt', installPolicy: 'copy' },
-            generatedUiArtifactsManifest: { version: 2, entries: [...graphs.values()] } } : { ...hostDeclaration!, manifest };
+            generatedUiArtifactsManifest: { version: 2, entries: [...graphs.values()] } } : hostDeclaration!;
         declarations.push({ declaration, custodyId: selection.custodyId });
         const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: selection.sourceCustody, resolvedRoot: root });
         sourcesByPluginId.set(pluginId, { kind: 'bundled', moduleId: selection.custodyId, sourceAuthority,

@@ -11,11 +11,19 @@ type SelectedDeclaration = Readonly<{ declaration: LoadedPlugin; custodyId: stri
 type AccountContributionRegistry = ResolvedContributionRegistry & Readonly<{
     activationTargets: readonly ActivationTarget[];
 }>;
-type Projection = Readonly<{ generation: string; contributes: AccountContributionRegistry }>;
-
-// Keep the current declaration projection alongside its host declaration generation.
+const MAX_PROJECTIONS_PER_HOST = 32;
+// Keep the current declaration projections alongside their host declaration generation.
 // Request-owned custody, credentials and activation are resolved by the caller.
-const currentProjectionByHost = new WeakMap<ResolvedContributionRegistry, Projection>();
+const currentProjectionByHost = new WeakMap<ResolvedContributionRegistry, Map<string, AccountContributionRegistry>>();
+const manifestDigestByManifest = new WeakMap<object, string>();
+
+function readCachedManifestDigest(manifest: LoadedPlugin['manifest']): string {
+    const cached = manifestDigestByManifest.get(manifest);
+    if (cached !== undefined) return cached;
+    const computed = computePluginManifestDigestV2(manifest);
+    manifestDigestByManifest.set(manifest, computed);
+    return computed;
+}
 
 export function projectAccountContributionRegistry(input: Readonly<{
     host: ResolvedContributionRegistry;
@@ -26,23 +34,41 @@ export function projectAccountContributionRegistry(input: Readonly<{
         declaration.pluginId, custodyId, declaration.pluginRootPath,
         // Release custody already pins archive bytes. A bundled coordinate can
         // keep its version while its publisher-admitted declaration changes.
-        declaration.sourceSpec.kind === 'bundled' ? computePluginManifestDigestV2(declaration.manifest) : null,
+        declaration.sourceSpec.kind === 'bundled' ? readCachedManifestDigest(declaration.manifest) : null,
         // Portable releases can gain a compiler graph for an existing slot.
         declaration.generatedUiArtifactsManifest?.entries.map(entry => [entry.artifactId, entry.tier, entry.entry, entry.digest]),
     ])]);
-    const current = currentProjectionByHost.get(input.host);
-    if (current?.generation === generation) return current.contributes;
+    let projections = currentProjectionByHost.get(input.host);
+    const cached = projections?.get(generation);
+    if (cached) return cached;
 
     const bundled: LoadedPlugin[] = [];
     const portable: LoadedPlugin[] = [];
     for (const { declaration } of input.selected) {
         (declaration.sourceSpec.kind === 'bundled' ? bundled : portable).push(declaration);
     }
-    const bundledGraph = admitPluginContributionGraph({ loadedPlugins: bundled });
-    const portableGraph = admitPluginContributionGraph({
-        loadedPlugins: portable,
-        referenceGraph: loadCurrentBundledPluginLocatorResult().admittedGraph,
-    });
+    const bundledLocator = loadCurrentBundledPluginLocatorResult();
+    const hostAdmittedSet = new Set(bundledLocator.loadedPlugins);
+    const allBundledMatchHostAdmitted = bundled.length === bundledLocator.loadedPlugins.length
+        && bundled.every(declaration => hostAdmittedSet.has(declaration));
+    const hostBundledCount = (input.host.pluginDeclarations ?? []).filter(plugin => plugin.sourceSpec.kind === 'bundled').length;
+    const bundledReferenceGraph = bundled.length > 0 && bundled.length < hostBundledCount
+        ? bundledLocator.admittedGraph
+        : undefined;
+    const bundledGraph = allBundledMatchHostAdmitted
+        ? bundledLocator.admittedGraph
+        : bundled.length > 0
+            ? admitPluginContributionGraph({
+                loadedPlugins: bundled,
+                ...(bundledReferenceGraph ? { referenceGraph: bundledReferenceGraph } : {}),
+            })
+            : { loadedPlugins: [], diagnosticsByPluginId: {}, unavailablePlugins: [] };
+    const portableGraph = portable.length > 0
+        ? admitPluginContributionGraph({
+            loadedPlugins: portable,
+            referenceGraph: bundledLocator.admittedGraph,
+        })
+        : { loadedPlugins: [], diagnosticsByPluginId: {}, unavailablePlugins: [] };
     // Bundled declarations stand on their own, while a portable declaration
     // can still reference the host's admitted bundled universe.
     const loadedPlugins = [...bundledGraph.loadedPlugins, ...portableGraph.loadedPlugins];
@@ -62,6 +88,13 @@ export function projectAccountContributionRegistry(input: Readonly<{
             && resource.definition.execution?.target === 'account')),
         activationTargets: collectAccountActivationTargets(registry),
     });
-    currentProjectionByHost.set(input.host, { generation, contributes });
+    if (!projections) {
+        projections = new Map();
+        currentProjectionByHost.set(input.host, projections);
+    } else if (projections.size >= MAX_PROJECTIONS_PER_HOST) {
+        const oldestKey = projections.keys().next().value;
+        if (oldestKey !== undefined) projections.delete(oldestKey);
+    }
+    projections.set(generation, contributes);
     return contributes;
 }

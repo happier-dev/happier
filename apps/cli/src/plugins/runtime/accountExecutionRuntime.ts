@@ -19,6 +19,7 @@ export type AccountExecutionRuntimeInput = Readonly<{
     /** A containing host's own purpose-binding owner (the Team broker custodian's daemon owner), used instead of a requester one. */
     purposeBindings?: NonNullable<RegistryInput['actionFormConnectedAccounts']> & Readonly<{ owner: NonNullable<RegistryInput['connectedAccounts']> }>;
     happyHomeDir?: string;
+    pluginIds?: readonly string[];
     signal?: AbortSignal;
     /** A containing Machine operation holds this registry until Account execution ends. */
     credentialRuntimeRegistry?: PluginRuntimeRegistryLease['registry'];
@@ -95,6 +96,7 @@ export async function resolveAccountExecutionRuntime(input: AccountExecutionRunt
         registry = await resolveExecutablePluginRuntimeRegistry({
             ...(input.externalActionHomeBinding ? { externalActionHomeBinding: input.externalActionHomeBinding } : {}),
             ...(input.happyHomeDir ? { happyHomeDir: input.happyHomeDir } : {}),
+            ...(input.pluginIds ? { pluginIds: input.pluginIds } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
             ...(purposes ? { connectedAccounts: purposes.owner, actionFormConnectedAccounts: purposes } : {}),
             accountExecution: { ...authority, readHomeFeatures },
