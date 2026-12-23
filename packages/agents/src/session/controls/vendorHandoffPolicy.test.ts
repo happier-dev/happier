@@ -83,7 +83,7 @@ describe('vendorHandoffPolicy', () => {
           opencodeBackendMode: 'acp',
         },
       }),
-    ).toEqual({ eligible: false, reasonCode: 'handoff_unsupported' });
+    ).toEqual({ eligible: false, reasonCode: 'storage_mode_unsupported' });
   });
 
   it('uses the declared Codex runtime default when session metadata has no runtime identity', () => {
