@@ -7754,10 +7754,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "Utiliser l’Agent SDK (distant)",
-                        subtitle: "Utilise le runtime Claude Agent SDK de Happier pour le mode distant."
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "Mode debug",
                         subtitle: "Active les logs de debug de Claude Code (équivalent à --debug)."

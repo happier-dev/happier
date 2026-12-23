@@ -134,18 +134,6 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     presentation: { control: 'switch' },
   },
   {
-    id: 'claudeRemoteAgentSdkEnabled',
-    title: fieldTitle('claudeRemoteAgentSdkEnabled', 'Use Agent SDK (remote)'),
-    description: fieldDescription(
-      'claudeRemoteAgentSdkEnabled',
-      'Use the Claude Agent SDK runtime for remote mode.',
-    ),
-    schema: { type: 'boolean', description: 'Use Claude Agent SDK in remote mode' },
-    default: true,
-    analytics: BOOLEAN_ANALYTICS,
-    presentation: { control: 'switch' },
-  },
-  {
     id: 'claudeUnifiedTerminalEnabled',
     title: fieldTitle('claudeUnifiedTerminalEnabled', 'Use unified terminal mode'),
     description: fieldDescription(
@@ -567,7 +555,6 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
         },
         fields: [
           'claudeDynamicModelProbeEnabled',
-          'claudeRemoteAgentSdkEnabled',
           'claudeRemoteDebugEnabled',
           'claudeRemoteVerboseEnabled',
           'claudeRemoteDebugCategories',
@@ -607,7 +594,6 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
 
 type ClaudeSettingsDefaults = Record<typeof CLAUDE_SESSION_RETENTION_SETTING_ID, ClaudeSessionRetentionPolicyV1 | null> & {
   claudeDynamicModelProbeEnabled: boolean;
-  claudeRemoteAgentSdkEnabled: boolean;
   claudeCodeExperimentalAgentTeamsEnabled: boolean;
   claudeCodeIncludeInNativeHistory: boolean;
   claudeUnifiedTerminalEnabled: boolean;

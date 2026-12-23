@@ -7935,10 +7935,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "Agent SDK nutzen (remote)",
-                        subtitle: "Happiers Claude Agent SDK Runtime für den Remote-Modus nutzen."
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "Debug-Modus",
                         subtitle: "Aktiviert die Debug-Logs von Claude Code (wie --debug)."

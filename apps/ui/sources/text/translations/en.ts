@@ -8407,10 +8407,6 @@ const enSettingsAgents = {
             },
           },
         },
-        claudeRemoteAgentSdkEnabled: {
-          title: 'Use Agent SDK (remote)',
-          subtitle: "Use Happier's Claude Agent SDK runtime for remote mode.",
-        },
         claudeRemoteDebugEnabled: {
           title: 'Debug mode',
           subtitle: 'Enables Claude Code debug logs (same as passing --debug).',

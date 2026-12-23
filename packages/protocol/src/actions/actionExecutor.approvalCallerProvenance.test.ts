@@ -292,7 +292,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
 
   it.each(['ui', 'cli'] as const)('retains an unsigned %s Settings invocation target independently of Account storage', surface => {
     const actionId = 'plugins.settings.set' as const;
-    const input = { pluginId: 'happier.agent.claude', localId: 'claudeRemoteAgentSdkEnabled',
+    const input = { pluginId: 'happier.agent.claude', localId: 'claudeRemoteDebugEnabled',
       scope: { kind: 'account' }, target: { kind: 'account' }, value: false, expectedRevision: '45' };
     const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null,
       context: { surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',

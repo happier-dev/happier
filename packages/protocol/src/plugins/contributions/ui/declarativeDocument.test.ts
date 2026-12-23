@@ -33,8 +33,8 @@ describe('declarative document normalizer v1', () => {
     const normalized = normalizePluginDeclarativeDocumentV1({
       pluginId: 'com.acme.dashboard', actions: [],
       settings: [{
-        pluginId: 'com.acme.dashboard', id: 'claudeRemoteAgentSdkEnabled',
-        qualifiedId: 'com.acme.dashboard/settings/account/agent/fields/claudeRemoteAgentSdkEnabled',
+        pluginId: 'com.acme.dashboard', id: 'enabled',
+        qualifiedId: 'com.acme.dashboard/settings/account/agent/fields/enabled',
         schema: { type: 'boolean' }, secret: false,
       }],
       document: { version: 1, root: { kind: 'text', text: 'Subagents' } },

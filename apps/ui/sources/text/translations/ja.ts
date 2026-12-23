@@ -8271,10 +8271,6 @@ localTailscale: {
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "Agent SDK を使用（リモート）",
-                        subtitle: "リモートモードで Happier の Claude Agent SDK ランタイムを使用します。"
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "デバッグモード",
                         subtitle: "Claude Code のデバッグログを有効にします（--debug と同等）。"

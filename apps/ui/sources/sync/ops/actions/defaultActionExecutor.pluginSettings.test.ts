@@ -194,7 +194,7 @@ describe('Plugin Settings through the default Account Action host', () => {
             actionsSettingsV1: { v: 1, actions: { 'plugins.settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         } } } });
         const proposed = await executor.execute('plugins.settings.set', {
-            ...input, localId: 'claudeRemoteAgentSdkEnabled', value: false, expectedRevision: '8',
+            ...input, localId: 'claudeRemoteDebugEnabled', value: true, expectedRevision: '8',
         }, { ...context, externalActionTarget: { kind: 'machine', machineId: 'origin-machine' } });
         expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposed.ok ? proposed.result : null);
@@ -203,7 +203,7 @@ describe('Plugin Settings through the default Account Action host', () => {
             machineId: 'origin-machine', target: { kind: 'machine', machineId: 'origin-machine' } } });
         expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context))
             .toMatchObject({ ok: true, result: { status: 'executed' } });
-        expect(values.claudeRemoteAgentSdkEnabled).toBe(false);
+        expect(values.claudeRemoteDebugEnabled).toBe(true);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2,
             intentReads: [{ pluginId, response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
                 availabilityCursor: 2, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },

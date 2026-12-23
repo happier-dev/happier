@@ -7669,10 +7669,6 @@ export const zhHans: TranslationStructure = {
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "使用 Agent SDK（远程）",
-                        subtitle: "在远程模式下使用 Happier 的 Claude Agent SDK 运行时。"
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "调试模式",
                         subtitle: "启用 Claude Code 调试日志（等同于 --debug）。"

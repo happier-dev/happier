@@ -6795,10 +6795,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "使用 Agent SDK（遠端）",
-                        subtitle: "在遠端模式下使用 Happier 的 Claude Agent SDK 執行階段。"
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "除錯模式",
                         subtitle: "啟用 Claude Code 除錯日誌（等同於 --debug）。"

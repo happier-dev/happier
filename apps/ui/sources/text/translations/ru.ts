@@ -7672,10 +7672,6 @@ export const ru: TranslationStructure = {
                             }
                         }
                     },
-                    claudeRemoteAgentSdkEnabled: {
-                        title: "Использовать Agent SDK (удаленно)",
-                        subtitle: "Использовать среду Claude Agent SDK от Happier для удаленного режима."
-                    },
                     claudeRemoteDebugEnabled: {
                         title: "Режим debug",
                         subtitle: "Включает debug-логи Claude Code (эквивалент --debug)."
