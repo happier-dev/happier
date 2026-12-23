@@ -2605,7 +2605,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             try {
                 const { session, request } = await openNativeSessionWithForkFallback({
                     request: initialRequest, fork,
-                    open: sessionRequest => sessions.open(sessionRequest, context),
+                    open: async sessionRequest => await sessions.open(sessionRequest, context),
                     assertCurrent() { signal.throwIfAborted(); assertUsable(); },
                 });
                 opened = session;

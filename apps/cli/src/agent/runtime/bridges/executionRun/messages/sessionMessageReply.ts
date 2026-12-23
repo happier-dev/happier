@@ -53,8 +53,8 @@ export async function observeExecutionRunCommittedReply(args: Readonly<{
         return;
     }
     if (body.type !== 'task_complete' && body.type !== 'turn_failed' && body.type !== 'turn_cancelled') return;
-    const outcome: SessionMessageReplyOutcomeV1 = { kind: body.type === 'turn_failed' ? 'failed'
-        : body.type === 'turn_cancelled' ? 'cancelled' : 'terminal_no_result' };
+    const outcome: SessionMessageReplyOutcomeV1 = body.type === 'turn_failed' ? { kind: 'failed' }
+        : { kind: body.type === 'turn_cancelled' ? 'cancelled' : 'terminal_no_result' };
     const localId = body.type === 'task_complete' ? turn.committedResultLocalId
         : body.type === 'turn_cancelled' ? turn.committedPartialResultLocalId : undefined;
     return fulfillExecutionRunInputReply({ session, turnId, inputIds: turn.inputIds, outcome,

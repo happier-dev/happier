@@ -14,6 +14,7 @@ import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/respo
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import {
@@ -162,7 +163,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         const costConsent = readReviewProfileCostConsent(profile);
         if (costConsent) paidSelection = {
           engineId: run.backendId, value: buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)),
-          label: profile?.title ?? run.backendId, enabled: true,
+          label: profile ? resolvePluginLocalizedStringV2Text(profile.title) : run.backendId, enabled: true,
           capabilities: { structuredNarration: false }, costConsent, ...(selected ? { profileId: selected.profileId } : {}),
         };
       } catch (error) {

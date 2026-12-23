@@ -19,8 +19,8 @@ import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/p
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { QualifiedConnectedAccountPurposeV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
@@ -361,10 +361,13 @@ const TurnContributionsResolveOperationSchema = z.strictObject({
     AgentRuntimeDaemonTurnContributionRequestV1Schema,
 });
 
+const SessionInputAdmitRequestSchema: z.ZodMiniType<
+  SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
+> = z.union([asHostProtocolZod(SessionPendingEnqueueByMachineRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
 const SessionInputAdmitOperationSchema = z.strictObject({
   kind: z.literal('session.input.admit'),
   requestId: OpaqueIdSchema,
-  request: z.union([asHostProtocolZod(SessionPendingEnqueueByMachineRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]),
+  request: SessionInputAdmitRequestSchema,
 });
 
 const ModelTransitionAuthorizeOperationSchema = z.strictObject({

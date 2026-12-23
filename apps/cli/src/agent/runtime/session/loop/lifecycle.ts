@@ -1416,6 +1416,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.turn.cancel' };
     }
     await handleAbort();
+    return undefined;
   });
   params.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_COMPACT, async (request: unknown) => {
     const { instructions } = SessionCompactRequestV1Schema.parse(request);

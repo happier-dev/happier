@@ -8,6 +8,7 @@ function readAdmittedContributions(): ResolvedContributionRegistry | undefined {
   if (activeRegistry && pluginReloadController.isRuntimeRegistryCurrent(activeRegistry)) {
     return activeRegistry.contributes;
   }
+  return undefined;
 }
 
 /**

@@ -47,7 +47,7 @@ export async function continueNativeRuntimeAfterFailure(params: Readonly<{
  */
 export function createRecoveringAgentSessionRuntime(params: Readonly<{
     session: AgentSessionRuntime;
-    request: Extract<AgentSessionOpenRequest, { kind: 'create' | 'resume' }>;
+    request: AgentSessionOpenRequest;
     openSession(request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>): Promise<AgentSessionRuntime>;
     recover: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
     onTurnCompleted?: () => Promise<void>;

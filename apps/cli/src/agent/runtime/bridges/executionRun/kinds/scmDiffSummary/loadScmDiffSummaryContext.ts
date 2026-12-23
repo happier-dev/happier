@@ -7,13 +7,13 @@ import { resolve } from 'node:path';
 import { captureScmComparison, readCapturedScmComparison, type CapturedScmComparison, type CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
 import { resolveCwd } from '@/scm/runtime';
 import { resolveFilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import type { ReadRepositoryCheckpointTranscriptPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
+import type { ReadRepositoryCheckpointTranscriptMessagesPage } from '@/scm/checkpoints/readRepositoryCheckpointTranscriptPage';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 
 /** Uses the same admitted transcript and command projections as the Session, without prose test claims. */
-async function readTestingContext(input: Readonly<{ sessionId?: string; readTranscriptPage?: ReadRepositoryCheckpointTranscriptPage;
+async function readTestingContext(input: Readonly<{ sessionId?: string; readTranscriptPage?: ReadRepositoryCheckpointTranscriptMessagesPage;
   signal?: AbortSignal }>) {
-  const rows: Awaited<ReturnType<ReadRepositoryCheckpointTranscriptPage>>['messages'][number][] = [];
+  const rows: Awaited<ReturnType<ReadRepositoryCheckpointTranscriptMessagesPage>>['messages'][number][] = [];
   let state: 'complete' | 'incomplete' | 'unavailable' = input.sessionId && input.readTranscriptPage ? 'complete' : 'unavailable';
   if (input.sessionId && input.readTranscriptPage) {
     let afterSeq = 0;
@@ -54,7 +54,7 @@ async function readTestingContext(input: Readonly<{ sessionId?: string; readTran
 /** PR drafting enriches the canonical summary's evidence; it never invokes a publishing operation. */
 export async function loadScmPullRequestDraftEvidence(input: Readonly<{
   cwd: string; comparison: ScmComparison; sessionId?: string; providerId?: string;
-  readTranscriptPage?: ReadRepositoryCheckpointTranscriptPage; signal?: AbortSignal;
+  readTranscriptPage?: ReadRepositoryCheckpointTranscriptMessagesPage; signal?: AbortSignal;
   executeCanonicalAction: (actionId: 'scm.pullRequest.openCompose', input: unknown) => Promise<ActionExecuteResult>;
 }>): Promise<string> {
   const base = input.comparison.pullRequest?.baseOid ?? input.comparison.endpoints.before;

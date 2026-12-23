@@ -81,10 +81,10 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   workState: z.optional(z.strictObject({
     sourceKey: z.string().check(z.minLength(1)),
     sourceFamily: z.string().check(z.minLength(1)),
-    itemKinds: z.array(asHostProtocolZod(SessionWorkStateItemKindV1Schema)).check(z.minLength(1)),
+    itemKinds: z.readonly(z.array(asHostProtocolZod(SessionWorkStateItemKindV1Schema)).check(z.minLength(1))),
     agentId: z.string().check(z.minLength(1)),
     observedAtMs: z.number().check(z.int(), z.nonnegative()),
-    items: z.array(asHostProtocolZod(SessionWorkStateItemV1Schema)),
+    items: z.readonly(z.array(asHostProtocolZod(SessionWorkStateItemV1Schema))),
     primaryItemId: z.nullable(z.string().check(z.minLength(1))),
     truncation: z.optional(asHostProtocolZod(SessionWorkStateTruncationV1Schema)),
     transcriptSeq: z.optional(z.number().check(z.int(), z.nonnegative())),

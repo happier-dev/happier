@@ -283,6 +283,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     sanitizeProviderDiagnosticText?: (value: string) => string;
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
+    nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
     /** Host-only active-turn authority; never a public backend request field. */
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;

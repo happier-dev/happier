@@ -5,6 +5,7 @@ import type {
   ActionExecuteFailure,
   AgentSessionConfigurationSnapshotV1,
   BackendTargetRefV1,
+  BackendTargetRefV2Input,
   ConnectedServiceBindingsV2,
   ExecutionRunDisplay,
   ExecutionRunIntent,
@@ -37,7 +38,7 @@ import type { AgentProbeModel } from '@happier-dev/protocol/capabilities';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
-  backendTarget: BackendTargetRefV1;
+  backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input;
   modelId: string;
   cwd: string;
   runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
@@ -107,7 +108,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
   runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
   /** Host-prepared model fact reused by invocation shaping; never retained Run input. */
-  nativeOfferedModel?: import('@happier-dev/protocol/models/descriptor').AgentModelDescriptor;
+  nativeOfferedModel?: AgentProbeModel;
   backendTarget: BackendTargetRefV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   childSelection?: 'agentDefault';

@@ -99,7 +99,8 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       if (!question?.content || !question.addressingV1?.participantSessionIds.includes(addressing.participantSessionId)) return false;
       // Workflow attribution names an execution, not a causal Session original.
       // It cannot become a person-authored request or fabricate Session authority.
-      if (question.producerV1?.kind === 'workflow') return false;
+      // A public link guest has no Session original either.
+      if (question.producerV1 && question.producerV1.kind !== 'agent') return false;
       const producer = question.producerV1;
       const reply = { mode: 'return' as const, discussion: addressing };
       // One C1 resolver distinguishes an actual addressed C2 ask from level-
@@ -169,7 +170,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           discussionContext.push({ author: {
             kind: author ? 'agent_session' : 'person',
             ...(root.authorAccountId ? { accountId: root.authorAccountId } : {}),
-            ...(author ? { sessionId: author.sessionId } : {}),
+            ...(author?.kind === 'agent' ? { sessionId: author.sessionId } : {}),
             ...(displayName ? { displayName } : {}),
           }, text });
         }

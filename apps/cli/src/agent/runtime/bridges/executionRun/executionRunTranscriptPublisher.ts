@@ -4,7 +4,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import type { CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
-import type { ExecutionRunState } from './executionRunTypes';
+import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol';
 import { SIDE_QUESTION_TRANSCRIPT_META_KEY, type SideQuestionTranscriptRefV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -82,7 +82,9 @@ export function projectExecutionRunTranscriptIntentInput(intentInput: unknown): 
   return intentInput;
 }
 
-export function buildExecutionRunTranscriptCall(run: ExecutionRunState): ACPMessageData {
+export function buildExecutionRunTranscriptCall(
+  run: ExecutionRunState & Pick<ExecutionRunStartResult, 'requestedConfiguration' | 'resolvedSelection'>,
+): ACPMessageData {
   const intentInput = projectExecutionRunTranscriptIntentInput(run.intentInput);
   return {
     type: 'tool-call',

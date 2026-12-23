@@ -309,7 +309,7 @@ export function readRuntimeExecutionRunProfileContributions(
 ): ExecutionRunProfileContributionCatalogInput[] {
   return (registry.contributes.executionRunProfiles ?? []).flatMap<ExecutionRunProfileContributionCatalogInput>((profile) => {
     if (!profile.pluginId) return [profile.definition];
-    const sourceCustody = registry.readPluginSourceCustody(profile.pluginId);
+    const sourceCustody = registry.readPluginSourceCustody?.(profile.pluginId);
     return sourceCustody ? [{ pluginId: profile.pluginId, sourceCustody, definition: profile.definition }] : [];
   });
 }

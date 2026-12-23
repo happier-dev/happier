@@ -58,13 +58,14 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   /** null waits for the opening Agent's first identity. A supplied identity must match exactly. */
   waitForProviderSessionIdPublication(providerSessionId: string | null, signal: AbortSignal): Promise<void>;
 }> {
-  let lastPublishedNativeIdentity: Readonly<{
+  type PublishedNativeIdentity = Readonly<{
     providerSessionId: string;
     nativeSessionLogPath: string | null;
     nativeExternalTranscriptSource: ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>>;
-  }> | null = null;
+  }>;
+  let lastPublishedNativeIdentity: PublishedNativeIdentity | null = null;
   // A failed write rolls back to the last acknowledged value, never to an unacknowledged earlier attempt.
-  let acknowledgedNativeIdentity: typeof lastPublishedNativeIdentity = null;
+  let acknowledgedNativeIdentity: PublishedNativeIdentity | null = null;
   let nativeIdentityPublication: NativeSessionIdentityPublication | null = null;
   let initialProviderIdentity: Promise<string> | undefined;
   let resolveInitialProviderIdentity: ((providerSessionId: string) => void) | undefined;

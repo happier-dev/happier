@@ -96,8 +96,10 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { isWorkspaceWriteDeniedByRole } from './workspaceWritePolicy';
 import type { CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+
+/** A present-user answer comes from a person or from automation acting for one. */
+type PresentUserDecisionActor = Extract<PermissionResponseClaim, { origin: 'presentUser' }>['actor'];
 
 type AgentStateRequestStoreBindableSession = Readonly<{
     bindAgentStateRequestStore?: (store: AgentStateRequestStore) => void;
@@ -769,12 +771,6 @@ export abstract class BasePermissionHandler {
      * Returns the log prefix for this handler.
      */
     protected abstract getLogPrefix(): string;
-
-    /** Re-evaluated for pending responses as well as fresh calls, before YOLO or grants. */
-    protected resolveWorkspaceWriteDecision(toolName: string, input: unknown, mcpEffectClass?: 'read' | 'write' | 'unknown'): PermissionResult | null {
-        return isWorkspaceWriteDeniedByRole({ workspaceWrites: this.readWorkspaceWrites(), toolName, toolInput, mcpEffectClass })
-            ? { decision: 'denied' } : null;
-    }
 
     protected readWorkspaceWrites(): 'allow' | 'deny' | undefined {
         if (this.getWorkspaceWrites) return this.getWorkspaceWrites();
@@ -1941,7 +1937,7 @@ export abstract class BasePermissionHandler {
                     } as const;
                 }
             }
-            const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 =
+            const effectiveDecisionActor: PresentUserDecisionActor =
                 isNonPerson
                     ? {
                         kind: 'automation',
@@ -2090,7 +2086,7 @@ export abstract class BasePermissionHandler {
             }
             permissionDecisionActorV1 ??= !nonPerson
                 ? this.resolvePresentUserPermissionActor(rpcContext) ?? undefined : undefined;
-            const effectiveDecisionActor: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1 | undefined =
+            const effectiveDecisionActor: PresentUserDecisionActor | undefined =
                 workflowQuestionEligible && verifiedAutomation && verifiedAutomationActor
                     ? {
                         kind: 'automation',
@@ -3822,7 +3818,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse,
         options?: Readonly<{
             expectedRequestKind?: 'permission' | 'user_action';
-            permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
+            permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
@@ -3840,7 +3836,8 @@ export abstract class BasePermissionHandler {
                 sourceLocalId: null, correlation: 'agent_state' as const, status: 'agent_state_only' as const,
             } : null);
             if (nativeContext) {
-                const canonical = this.resolveIncomingPermissionResponse(response, nativeContext, actor?.relationship, Boolean(options?.admittedRemoteRecord));
+                const canonical = this.resolveIncomingPermissionResponse(response, nativeContext,
+                    actor?.kind === 'accountUser' ? actor.relationship : undefined, Boolean(options?.admittedRemoteRecord));
                 if (typeof canonical === 'string') return { status: 'invalid', cause: canonical };
                 if (!canonical) return { status: 'invalid' };
                 response = canonical;
@@ -3940,7 +3937,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse,
         options?: Readonly<{
             expectedRequestKind?: 'permission' | 'user_action';
-            permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
+            permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;

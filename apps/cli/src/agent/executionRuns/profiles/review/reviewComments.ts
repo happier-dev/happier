@@ -48,7 +48,7 @@ export type ReviewRunCommentService = ReturnType<typeof createReviewRunCommentSe
 
 export type RequesterReviewRunPorts = Readonly<{
   execute: ReviewCommentActionExecutor;
-  reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
+  reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle' | 'linkExecutionRun'>;
 }>;
 
 function createRequesterReviewRunPorts(requester: Readonly<{
@@ -74,13 +74,14 @@ function createRequesterReviewRunPorts(requester: Readonly<{
       read: (...args) => invoke(() => records.read(...args)),
       start: input => invoke(() => records.start(input)),
       settle: input => invoke(() => records.settle(input)),
+      linkExecutionRun: input => invoke(() => records.linkExecutionRun(input)),
     },
   };
 }
 
 export function bindRequesterReviewRunPorts(input: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
-  bootstrap?: AdmittedRequesterSessionBootstrap;
+  bootstrap?: Pick<AdmittedRequesterSessionBootstrap, 'credentials' | 'serverHttpBaseUrl' | 'attribution'>;
 }>): RequesterReviewRunPorts | undefined {
   const requester = readRequesterAccountActionTransportContext(input.authorization);
   const binding = requester?.authorization.binding;
@@ -133,7 +134,7 @@ export function createReviewRunCommentService(deps: Readonly<{
   cwd: string;
   scope: ReviewCommentScopeV1;
   execute: ReviewCommentActionExecutor;
-  reviewRecords?: Pick<ReviewRecordPortV1, 'start' | 'settle'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
+  reviewRecords?: Pick<ReviewRecordPortV1, 'start' | 'settle' | 'linkExecutionRun'> & Partial<Pick<ReviewRecordPortV1, 'read'>>;
   /** Host-bound live Session Agent; absence never falls back to Account user authority. */
   resolveTriageActor?: () => Extract<ReviewCommentPrincipalHeaderV1['actor'], { kind: 'agent' }> | null;
 }>) {

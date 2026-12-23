@@ -124,7 +124,10 @@ export interface ExecutionRunHostBridgeContract {
   ): Promise<{ ok: boolean; errorCode?: string; error?: string; failureCause?: ActionFailureCauseV1 }>;
   ensure(
     runId: string,
-    params: Readonly<{ actionInvocation?: ExecutionRunState['actionInvocation']; resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }>,
+    params: Readonly<{ actionInvocation?: ExecutionRunState['actionInvocation']; resume?: boolean; signal?: AbortSignal; causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+      /** State admitted for this call by the request scope reader. */
+      admittedRun?: ExecutionRunState;
+      projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext; }>,
   ): Promise<{ ok: boolean; actionInvocation?: ExecutionRunState['actionInvocation']; errorCode?: string; error?: string; details?: AgentStartupFailureDetails }>;
   ensureOrStart(params: Readonly<{
     runId?: string | null;

@@ -1,4 +1,4 @@
-import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { equalFollowRuleReceiverV1, type SessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
@@ -14,7 +14,7 @@ export type SessionFollowRuleCacheSnapshot = Readonly<{ status: 'available'; rul
 export type SessionFollowRuleInvalidation = Readonly<{ full: boolean; receiverSessionIds?: readonly string[]; continuityReset?: true }>;
 export type SessionFollowRuleReadSource<TValidators = unknown> = Readonly<{
   mode: 'plain' | 'e2ee';
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
   rules: readonly SessionFollowRuleV1[] | 'not-modified';
   defaultPreferences?: SessionAutoFollowPreferencesV1 | 'not-modified';
   validators?: TValidators;

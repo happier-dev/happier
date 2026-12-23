@@ -1,4 +1,4 @@
-export type QuestionHandler = Readonly<{ kind: 'person' }> | Readonly<{ kind: 'session'; sessionId: string }>;
+import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 /** Facts opened by the bound Session's authenticated transport, not an agent payload. */
 export type QuestionSessionSnapshot = Readonly<{
@@ -15,7 +15,7 @@ export type QuestionSessionReader = (sessionId: string) => Promise<QuestionSessi
 export async function resolveOfflineQuestionHandler(input: Readonly<{
     managerSessionId: string;
     readSession: QuestionSessionReader;
-}>): Promise<QuestionHandler | null> {
+}>): Promise<SessionQuestionHandlerV1 | null> {
     const manager = await input.readSession(input.managerSessionId);
     return manager?.sessionId === input.managerSessionId && manager.active === false ? { kind: 'person' } : null;
 }
@@ -24,7 +24,7 @@ export async function resolveInitialQuestionHandler(input: Readonly<{
     sessionId: string;
     lasting: boolean;
     readSession: QuestionSessionReader;
-}>): Promise<QuestionHandler> {
+}>): Promise<SessionQuestionHandlerV1> {
     if (input.lasting) return { kind: 'person' };
     const worker = await input.readSession(input.sessionId);
     if (!worker?.managerSessionId || worker.managerSessionId === worker.sessionId) return { kind: 'person' };
@@ -38,7 +38,7 @@ export async function admitManagerQuestionAnswer(input: Readonly<{
     sessionId: string;
     callerSessionId: string;
     accountId: string;
-    handler: QuestionHandler;
+    handler: SessionQuestionHandlerV1;
     question: boolean;
     lasting: boolean;
     readSession: QuestionSessionReader;

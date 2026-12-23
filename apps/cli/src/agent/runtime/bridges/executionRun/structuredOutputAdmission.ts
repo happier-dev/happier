@@ -1,26 +1,27 @@
 import { getAgentStaticModels } from '@happier-dev/agents/models';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
-import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import { AgentModelsProbeObservationSchema, type AgentProbeModel } from '@happier-dev/protocol/capabilities';
 import type { CliProbeDependencies } from '@/capabilities/probes/agentPreflight';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
-import type { ExecutionRunManagerStartParams } from './executionRunTypes';
+import type { ExecutionRunManagerStartParams, ExecutionRunNativeOfferedModelReader } from './executionRunTypes';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 import { readExecutionRunErrorCode } from './errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { resolveModelStructuredOutputSupport, type AgentModelDescriptor } from '@happier-dev/protocol/models/descriptor';
+import { resolveModelStructuredOutputSupport } from '@happier-dev/protocol/models/descriptor';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectObservedNativeModelCatalog } from '@/providers/modelManagement/nativeModelObservation';
 
 type ModelAdmissionParams = Pick<ExecutionRunManagerStartParams,
-  'backendTarget' | 'modelId' | 'modelSelection' | 'teamCredentialModel' | 'cwd'
+  'modelId' | 'modelSelection' | 'teamCredentialModel' | 'cwd'
   | 'accountSettings' | 'promptCredentials' | 'runtimeDescriptorV1' | 'readNativeOfferedModel' | 'nativeOfferedModel'
   | 'connectedServices' | 'secretReferenceOverlay' | 'signal'> & Readonly<{
+    backendTarget: Parameters<ExecutionRunNativeOfferedModelReader>[0]['backendTarget'];
     /** Already prepared for this exact Provider/Team runtime; never a new acquisition. */
     prepared?: Readonly<{ providerBinding?: Readonly<{
       model: AgentSessionProviderBinding['model'];
@@ -47,7 +48,7 @@ export function modelCatalogUnavailable(modelId: string, reason: string, causeCo
   });
 }
 
-export function findNativeExecutionRunOfferedModel(models: readonly AgentModelDescriptor[], modelId: string): AgentModelDescriptor | undefined {
+export function findNativeExecutionRunOfferedModel(models: readonly AgentProbeModel[], modelId: string): AgentProbeModel | undefined {
   const model = models.find(model => model.id === modelId);
   if (model) return model;
   const variant = models.find(model => model.extendedContextModelId === modelId);

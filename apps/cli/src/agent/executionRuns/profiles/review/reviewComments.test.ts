@@ -44,7 +44,7 @@ import { projectExecutionRunPublicState, projectExecutionRunSessionUpdateState }
 import { applyExecutionRunAction } from '@/agent/runtime/bridges/executionRun/executionRunApplyAction';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunManagerStartParams, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import { createReviewRunCommentService, projectReviewRunTriage } from './reviewComments';
+import { bindRequesterReviewRunPorts, createReviewRunCommentService, projectReviewRunTriage } from './reviewComments';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
@@ -628,6 +628,32 @@ describe('canonical review Run comments', () => {
         ordinal: 2, reviewedHead: b, comparisonId: next.id,
       });
     })));
+
+  it('links a new round to its Run in the requester\'s own review record', async () => runWithScmAccountScope('requester', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-requester-round-' });
+    repositories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'first round();\n');
+    const first = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' } });
+    const { credentials } = createPlainAccountArtifactHttpBoundary('requester');
+    const attribution = { serverId: 'home', accountId: 'requester', machineId: 'machine-1', installationId: 'installation-1' };
+    const ports = bindRequesterReviewRunPorts({ bootstrap: { credentials, attribution, serverHttpBaseUrl: 'http://requester-home.test' } })!;
+    const { reviewRound } = await ports.reviewRecords.start({ reviewId: 'requester-review', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'direct', reviewerIds: ['claude'], comparisonId: first.comparison.id, startedAt: 1 });
+    await ports.reviewRecords.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [] });
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
+    // The installed Account's own records differ from the requester's.
+    const installedRecords = createInMemoryReviewRecordPortV1();
+    const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
+      scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: installedRecords });
+    const prepared = await comments.prepareNewRound({ ...run(), status: 'succeeded', requesterWorkAttributionV1: attribution,
+      requesterReviewPorts: ports, launch: { cwd: fixture.rootPath, connectedServicesSelection: null, reviewOutputSelection: null },
+      intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }], reviewRound,
+        reviewReviewerId: 'claude', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id } });
+    await prepared.linkRun?.('next-run');
+    expect((await ports.reviewRecords.read(reviewRound.reviewId))?.rounds[1]).toMatchObject({ ordinal: 2, state: 'running',
+      runs: [{ kind: 'execution', runId: 'next-run', machineId: 'machine-1', sessionId: 'session-1' }] });
+    expect(await installedRecords.read(reviewRound.reviewId)).toBeNull();
+  }));
 
   it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });

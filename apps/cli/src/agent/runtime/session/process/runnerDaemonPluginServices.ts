@@ -918,6 +918,8 @@ export async function prepareRunnerDaemonPluginServices(
         }, signal ? { signal } : undefined);
     };
     const providers: PluginServices['providers'] = Object.freeze({
+        // The daemon bridge carries no Batch operation.
+        batch: PLUGIN_SERVICE_DESCRIPTORS.providers.createUnavailable().batch,
         usage: Object.freeze({
             async refresh(request: ProviderUsageRefreshRequest, options?: PluginCancellationOptions) {
                 return await invokeProvider<Awaited<ReturnType<
@@ -2007,7 +2009,11 @@ export async function prepareRunnerDaemonPluginServices(
             }, options?.signal ? { signal: options.signal } : undefined);
         },
     } satisfies PluginServices['fs']);
+    // A Resource demand is bound to an Action admitted in the daemon's own invocation.
+    const { invokeDemand, notifyDemands } = PLUGIN_SERVICE_DESCRIPTORS.resources.createUnavailable();
     const resources: PluginServices['resources'] = Object.freeze({
+        invokeDemand,
+        notifyDemands,
         describe(id) {
             assertAvailable('resources');
             const descriptor =
@@ -3639,6 +3645,7 @@ export async function prepareRunnerDaemonPluginServices(
         deploymentSource: input.local.deploymentSource,
         // Deployment exec environments are daemon-admitted; runner invocations refuse them.
         deploymentExecEnv: PLUGIN_SERVICE_DESCRIPTORS.deploymentExecEnv.createUnavailable(),
+        deploymentTelemetry: PLUGIN_SERVICE_DESCRIPTORS.deploymentTelemetry.createUnavailable(),
         sessions,
         resources,
         mcp,

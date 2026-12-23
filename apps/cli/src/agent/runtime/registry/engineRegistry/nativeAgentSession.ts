@@ -1384,7 +1384,7 @@ export type NativeAgentSessionUsagePublisher = Readonly<{
 export function createNativeAgentSessionUsageObserver(
     usagePublisher: NativeAgentSessionUsagePublisher,
     isCurrent: () => boolean,
-    runtimeIncarnationId = randomUUID(),
+    runtimeIncarnationId: string = randomUUID(),
 ) {
     const accountingPolicy = getAgentCatalogDefinition(normalizeBundledAgentRoutingId(usagePublisher.provider))?.nativeUsageAccounting;
     let fallbackUsagePublicationKey: string | undefined;
@@ -1509,7 +1509,8 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
     };
     return async nativeSessionId => {
         const serverId = input.readServerId();
-        if (!accountId || !serverId || !input.agent || input.signal.aborted || !input.isCurrent()) return undefined;
+        const agent = input.agent;
+        if (!accountId || !serverId || !agent || input.signal.aborted || !input.isCurrent()) return undefined;
         const existing = witnesses.get(nativeSessionId);
         if (existing) return existing;
         let resolvedSourceKey: string | undefined;
@@ -1519,7 +1520,7 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
             const storage = await readStorage();
             if (input.signal.aborted || !input.isCurrent()) return undefined;
             return { authority: { serverId, accountId, machineId: input.machineId },
-                storage, agent: input.agent, nativeSessionId, ...(resolvedSourceKey ? { sourceKey: resolvedSourceKey } : {}) };
+                storage, agent, nativeSessionId, ...(resolvedSourceKey ? { sourceKey: resolvedSourceKey } : {}) };
         })();
         witnesses.set(nativeSessionId, witness);
         void witness.then(
@@ -1788,7 +1789,7 @@ export function createNativeAgentSessionOperations(
                     const updateMetadata = interactionLifecycle.updateMetadata!;
                     await writeSessionOwnerRuntimeFacts({
                         session: { canWriteOwnerMetadata, hasOwnerMetadataAuthority },
-                        facts: { catalog: { sessionConfigOptionsV1: projection.sessionConfigOptionsState } },
+                        facts: { catalog: { sessionConfigOptionsV1: projection.sessionConfigOptionsState ?? undefined } },
                         writeLocally: () => publishSessionControlsMetadataBestEffort({ ...projection, session: { updateMetadata } }),
                         publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
                     });

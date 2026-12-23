@@ -1976,6 +1976,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           throw Object.assign(new Error('provider_authorization_changed'), { code: 'provider_authorization_changed' });
         }
         const signal = controller.kind === 'backend' ? controller.backend.getRuntimeLifetimeSignal() : input.signal;
+        if (!signal) throw Object.assign(new Error('provider_authorization_changed'), { code: 'provider_authorization_changed' });
         const isCurrent = () => !signal.aborted && this.runs.get(runId)?.status === 'running'
           && isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers });
         if (!isCurrent()) throw Object.assign(new Error('provider_authorization_changed'), { code: 'provider_authorization_changed' });
@@ -2018,7 +2019,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
    */
   private createResumeExecutionRunRuntime(opts: Readonly<{
     functionTools?: ExecutionRunRuntimeCreateOptions['functionTools'];
-    backgroundTaskDirect?: true;
+    backgroundTaskDirect?: ExecutionRunRuntimeCreateOptions['backgroundTaskDirect'];
     start?: ExecutionRunBackendStartContext;
     providerLaunch?: ExecutionRunProviderLaunchServices;
     projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
@@ -2077,7 +2078,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       workspaceWrites: resumeOptions.workspaceWrites,
       nativeSandbox: resumeOptions.nativeSandbox,
       modelSelectionSource: opts.modelSelectionSource ?? resumeOptions.modelSelectionSource,
-      ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: true } : {}),
+      ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),
       ...(opts.causalPermissionAuthority
         ? { causalPermissionAuthority: opts.causalPermissionAuthority }
@@ -3217,6 +3218,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined,
             ...callbacks,
           };
+          return undefined;
         },
         resolveSideQuestionReplaySeed: async (current, authorization) => {
           const replay = current.replay;
@@ -3234,7 +3236,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ? buildSessionTranscriptRetrievalInvocation({
                 agentId,
                 agentCatalogEntry: resolution.engineRegistry?.contributions.agentDefinitionsById.get(agentId)?.catalogEntry ?? null,
-                sessionId: current.sessionId,
+                sessionId,
                 directory: cwd,
               })
             : null;
@@ -3243,7 +3245,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             credentials: requester.credentials,
             resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${requester.credentials.token}` }),
             cwd,
-            source: { kind: 'side_question', sessionId: current.sessionId },
+            source: { kind: 'side_question', sessionId },
             strategy: replay.strategy,
             maxSeedChars: replay.maxSeedChars,
             recentMessagesCount: null,
@@ -3280,7 +3282,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 },
               },
             } : {}),
-            ...(renderInvocation ? { retrieval: { sessionId: current.sessionId, renderInvocation } } : {}),
+            ...(renderInvocation ? { retrieval: { sessionId, renderInvocation } } : {}),
           }));
           if (seeded.status === 'seeded') return seeded.seedDraft;
           if (seeded.status === 'no_source_dialog') return;
@@ -3927,7 +3929,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   ): Promise<ExecutionRunEnsureResult> {
     if (!params.admittedRun) await this.recoverRetainedRun(runId);
     if (params.admittedRun && this.runs.get(runId) !== params.admittedRun) {
-      return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+      return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found', resumeFailureKind: 'indeterminate' };
     }
     const retainedRun = this.runs.get(runId);
     if (retainedRun && isSideQuestionForAnotherAccount(retainedRun, this.runtimeAccountId)) {

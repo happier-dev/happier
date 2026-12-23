@@ -254,7 +254,7 @@ async function presentBoundPermissionRequest(
                     runtimeId: request.requester.invocationId,
                 },
                 signal: params.signal,
-                ...(acknowledgeDecisionApplication ? { acknowledgeDecisionApplication } : {}),
+                acknowledgeDecisionApplication,
             },
         );
     } catch (error) {

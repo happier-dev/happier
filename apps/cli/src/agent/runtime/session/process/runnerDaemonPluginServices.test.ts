@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { logger } from '@/ui/logger';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { AgentSessionGoalControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { authorizePluginExecLaunchForHost, authorizeResolvedAgentNativeExecLaunchForHost, createStablePluginExecService, issueAgentNativeLaunchQualifierForHost, type HostPreparedPluginExecLaunchAuthorizer } from '@/plugins/runtime/invocation/services/exec';
@@ -2205,6 +2206,10 @@ describe('runner daemon PluginServices proxy', () => {
             {},
             { signal: providerCaller.signal },
         )).resolves.toMatchObject({ status: 'success' });
+        expect(() => services.providers.batch.run({
+            connectionId: ProviderConnectionIdSchema.parse('pc_batch'),
+            batch: { operation: 'status', batchId: 'batch-1' },
+        })).toThrow(expect.objectContaining({ code: 'plugin_service_unavailable' }));
         const subagentCaller = new AbortController();
         await expect(services.sessions.subagents.list({
             parentSessionId: 'session-1',

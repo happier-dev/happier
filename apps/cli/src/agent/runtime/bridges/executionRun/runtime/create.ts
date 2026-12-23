@@ -727,6 +727,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(runnerAccount.materialization ? { runnerConnectedAccountMaterialization: runnerAccount.materialization } : {}) } : {}),
                 permissionMode: opts.permissionMode,
                 workspaceWrites: opts.workspaceWrites,
+                nativeSandbox: opts.nativeSandbox,
                 accountSettings: opts.accountSettings ?? null,
                 ...(opts.resolveAccountSettingsSnapshot ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot } : {}),
                 ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),

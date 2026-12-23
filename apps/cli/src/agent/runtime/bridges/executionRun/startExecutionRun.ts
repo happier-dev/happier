@@ -1322,7 +1322,7 @@ async function startAdmittedExecutionRunInWorkspace(
       }
 
       const resumeHandle = args.voiceAgentManager.getResumeHandle(startedVoice.voiceAgentId);
-      const readyRun = {
+      const readyRun: ExecutionRunState = {
         ...existing,
         resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
         voiceAgentConfig: {

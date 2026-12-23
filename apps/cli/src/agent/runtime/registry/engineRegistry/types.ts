@@ -134,7 +134,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         expectedResourceRevision: number;
         agentTargetKey: string;
         modelId: string;
-        consumer?: import('@happier-dev/protocol').ProviderBrokerConsumerV1;
+        consumer?: import('@happier-dev/protocol').ProviderBrokerRuntimeConsumerV1;
         /** An Execution Run's own accepted Team and route; absent when it inherits the Session binding. */
         executionRunSelection?: Readonly<{
             teamId: string;
