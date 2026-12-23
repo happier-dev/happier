@@ -4,7 +4,7 @@ import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/erro
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/plugin-sdk/contributions';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { ReviewFindingSeverityProtocolSchema } from '@happier-dev/plugin-sdk/reviews';
-import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { SessionInputForgeEvidenceV1Schema, SessionMessageSendResultV1ProtocolSchema, ActionSessionAddressV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/plugin-sdk/agents';
 import {
@@ -100,13 +100,6 @@ export type TriageVerifyExistingReviewWorkspaceResultV1 = ReturnType<typeof Tria
 const triageText = defineProtocolString({
     minLength: 1,
     maxLength: MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
-    pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
-});
-
-/** The host-stamped `SessionId`, bounded by the durable link row's own field. */
-const triageSessionId = defineProtocolString({
-    minLength: 1,
-    maxLength: MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
     pattern: TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
 });
 
@@ -279,7 +272,7 @@ const TriageStartEntrySessionMaterializationV1Schema = defineProtocolUnion([
 const startEntrySessionDestination = defineProtocolUnion([
     defineProtocolObject({
         kind: defineProtocolLiteral('existing'),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('new'),
@@ -439,7 +432,7 @@ export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
             defineProtocolLiteral('linkPending'),
             defineProtocolLiteral('openPending'),
         ]),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         disposition: TriageEntrySessionDispositionV1Schema,
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
@@ -515,7 +508,7 @@ const TriagePrepareSelectedPullRequestReviewInputV1Schema = defineProtocolObject
     request: TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
     prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema,
     expectedHeadSha: triageIdentifier,
-    sessionId: triageSessionId,
+    sessionId: SessionIdSchema,
     reviewTarget: TriagePullRequestReviewTargetV1Schema,
     ruleOccurrence: PullRequestReviewRuleOccurrenceV1Schema.optional(),
     reviewRules: PullRequestReviewStepRulesV1Schema.optional(),
@@ -525,7 +518,7 @@ export const TriagePreparePullRequestReviewInputV1Schema = defineProtocolUnion([
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         kind: defineProtocolLiteral('resolvedPullRequestForSession'),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         instance: TriageConfiguredSourceInstanceV1Schema,
         entryRef: TriageEntryRefV1Schema,
         observation: TriageProjectedObservationV1Schema,
@@ -571,7 +564,7 @@ export type TriagePullRequestReviewChoiceV1 = ReturnType<typeof TriagePullReques
 
 const TriageSelectedPullRequestReviewInputMembersV1 = {
     v: defineProtocolLiteral(1),
-    sessionId: triageSessionId,
+    sessionId: SessionIdSchema,
     review: TriageStartEntrySessionReviewContextV1Schema,
 } as const;
 
@@ -638,7 +631,7 @@ const startEntrySessionResult = defineProtocolUnion([
         linkTag: triageIdentifier.optional(),
         sessionAddress: ActionSessionAddressV1Schema.optional(),
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         review: TriageStartEntrySessionReviewContextV1Schema.optional(),
@@ -651,7 +644,7 @@ const startEntrySessionResult = defineProtocolUnion([
         linkTag: triageIdentifier.optional(),
         sessionAddress: ActionSessionAddressV1Schema.optional(),
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         finalOpen: TriageStartEntrySessionFinalOpenV1Schema,
@@ -665,7 +658,7 @@ const startEntrySessionResult = defineProtocolUnion([
         failure: TriageNewSessionFailureV1Schema.optional(),
         sessionAddress: ActionSessionAddressV1Schema.optional(),
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
@@ -678,7 +671,7 @@ const startEntrySessionResult = defineProtocolUnion([
         failure: TriageNewSessionFailureV1Schema.optional(),
         sessionAddress: ActionSessionAddressV1Schema.optional(),
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
-        sessionId: triageSessionId,
+        sessionId: SessionIdSchema,
         disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
