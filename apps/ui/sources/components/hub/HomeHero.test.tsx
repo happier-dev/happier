@@ -43,6 +43,29 @@ it('reports an excluded visible unfocused Home without a headline, and withdraws
     } finally { await screen.unmount(); }
 });
 
+it('ends a phone Rise hero so its lead stands whole at the fold, measured from the hero column’s own end', async () => {
+    const boxes: Record<string, { y: number; height: number }> = {
+        pane: { y: 0, height: 844 }, 'home-hero.column': { y: 200, height: 300 }, lead: { y: 700, height: 120 },
+    };
+    function Home() {
+        const frame = useHomeHeroFrame({ active: true, focused: true, phone: true });
+        return <View testID="pane" ref={frame.paneRef} onLayout={frame.measure}>
+            <HomeHero title="Good evening" phone paneHeight={frame.pane.height} rise suggestions="none" showComposer={false} frame={frame} />
+            <View testID="lead" ref={frame.foldLeadRef} />
+        </View>;
+    }
+    // Native measurement is the boundary. The column goes on below its last measured line (the composer's own padding).
+    const screen = await renderScreen(<Home />, { createNodeMock: element => {
+        const box = boxes[(element.props as { testID?: string }).testID ?? ''] ?? { y: 200, height: 40 };
+        return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, box.y, 390, box.height) };
+    } });
+    try {
+        await act(async () => { screen.findHostByTestId('pane')!.props.onLayout(); });
+        // Column end 500 + foot + lead 120 leaves the hero's 20 px above the pane's foot (no bar covers it here).
+        expect(screen.findHostByTestId('home-hero')?.props.style).toMatchObject({ paddingBottom: 844 - 500 - 120 - 20 });
+    } finally { await screen.unmount(); }
+});
+
 describe('Home atmosphere geometry while the composer is focused', () => {
     it('holds a prefilled draft through shrink and growth, updates on resize, then catches up on blur', async () => {
         const hook = await renderHook(() => useHomeHeroFrame({ active: true, focused: true, phone: true }));

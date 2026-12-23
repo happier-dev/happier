@@ -49,6 +49,8 @@ type Frame = Readonly<{
   next: Measured | null;
   /** What must stand above a phone's floating bar under the hero: the status row and Set up Voice. */
   foldLead: Measured | null;
+  /** The hero's whole column: it ends below the composer's card, whose own padding follows it. */
+  column: Measured | null;
 }>;
 
 const bottomOf = (box: Measured) => box.y + box.height;
@@ -92,6 +94,7 @@ export function useHomeHeroFrame(
   const suggestionsRef = React.useRef<View>(null);
   const nextRef = React.useRef<View>(null);
   const foldLeadRef = React.useRef<View>(null);
+  const columnRef = React.useRef<View>(null);
   const scrollY = React.useRef(0);
   const fallbackHeight = useWindowDimensions().height;
   const [pane, setPane] = React.useState<HomePane>({
@@ -104,10 +107,10 @@ export function useHomeHeroFrame(
   const measure = React.useCallback(() => {
     const current = ++generation.current;
     void Promise.all(
-      [paneRef, headlineRef, composerRef, suggestionsRef, nextRef, foldLeadRef].map((ref) =>
+      [paneRef, headlineRef, composerRef, suggestionsRef, nextRef, foldLeadRef, columnRef].map((ref) =>
         measureInWindow(ref.current),
       ),
-    ).then(([paneBox, headline, composer, suggestions, next, foldLead]) => {
+    ).then(([paneBox, headline, composer, suggestions, next, foldLead, column]) => {
       if (current !== generation.current || !paneBox) return;
       // Page coordinates: where each thing sits in the scrolled content, independent of the scroll.
       const page = (
@@ -128,6 +131,7 @@ export function useHomeHeroFrame(
         suggestions: page(suggestions),
         next: page(next),
         foldLead: page(foldLead),
+        column: page(column),
       };
       // Composer-derived atmosphere geometry stays still for the entire focus interval, including
       // shrinking a prefilled draft. Content lays out normally; blur or a resized pane takes a new frame.
@@ -141,7 +145,8 @@ export function useHomeHeroFrame(
           && sameMeasurement(previous.composer, next_.composer)
           && sameMeasurement(previous.suggestions, next_.suggestions)
           && sameMeasurement(previous.next, next_.next)
-          && sameMeasurement(previous.foldLead, next_.foldLead)) return previous;
+          && sameMeasurement(previous.foldLead, next_.foldLead)
+          && sameMeasurement(previous.column, next_.column)) return previous;
         return next_;
       });
     });
@@ -219,6 +224,9 @@ export function useHomeHeroFrame(
     suggestionsRef,
     nextRef,
     foldLeadRef,
+    columnRef,
+    /** Where the hero's column ends on the page, or null before it is measured. */
+    columnBottom: frame?.column ? bottomOf(frame.column) : null,
     /** The measured height of what leads the page under the hero, or null before it is measured. */
     foldLeadHeight: frame?.foldLead?.height ?? null,
     pane,
@@ -262,7 +270,7 @@ export function HomeHero(
   const coveredBelow = useFloatingChromeClearance();
   const fold = props.phone && frame.foldLeadHeight !== null ? { coveredBelow, leadHeight: frame.foldLeadHeight } : undefined;
   const foot = props.rise
-    ? homeRiseFoot({ paneHeight: props.paneHeight, aboveBottom: aboveBottom ?? 0, fold })
+    ? homeRiseFoot({ paneHeight: props.paneHeight, aboveBottom: (fold ? frame.columnBottom : null) ?? aboveBottom ?? 0, fold })
     : props.phone ? HOME_PHONE_HERO_FOOT_PX : props.showComposer ? HERO_COMPOSER_FOOT_PX : HOME_HERO_FOOT_PX;
   React.useLayoutEffect(() => { frame.measure(); }, [frame.measure, props.rise, top, foot]);
   const atmosphereBoundary = React.useMemo(() => ({
@@ -284,7 +292,7 @@ export function HomeHero(
       pointerEvents="box-none"
       style={{ paddingTop: top, paddingBottom: foot }}
     >
-      <View pointerEvents="box-none" style={[styles.column, props.phone && styles.phoneColumn]}>
+      <View testID="home-hero.column" ref={frame.columnRef} pointerEvents="box-none" style={[styles.column, props.phone && styles.phoneColumn]}>
         <View ref={frame.headlineRef} onLayout={frame.measure} style={props.titleAccessory ? styles.headlineRow : null}>
           <Text accessibilityRole="header" aria-level={1} style={styles.headline}>
             {props.title}
