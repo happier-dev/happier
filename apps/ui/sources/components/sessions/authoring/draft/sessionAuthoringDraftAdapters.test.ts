@@ -35,6 +35,8 @@ import {
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { PluginUiJsonObjectV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
@@ -652,6 +654,33 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(input.connectedServices && Object.keys(input.connectedServices.bindingsByServiceId)).toEqual(sent);
         expect(input.teamCredentialBindings?.map(({ resourceId }) => resourceId)).toEqual(team);
         if (picked) expect(input.connectedServices?.bindingsByServiceId).toEqual(picked);
+    });
+
+    it('leaves the model of a Preset to the start owner when the person only has an Agent option', () => {
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+        const presetModel = modelSelection(buildBackendTargetKeyV2(agentTarget), 'studio-model', 7, 'pc_studio');
+        const draft = buildNewSessionAuthoringDraftFromResolvedInputs({
+            directory: '/workspace/project', prompt: 'Start here', agentTarget, profileId: 'preset-1', modelSelection: presetModel,
+            sessionConfigOptionOverrides: buildAcpConfigOptionOverridesV1({
+                updatedAt: 23, overrides: { backendMode: { value: 'server', updatedAt: 23 } },
+            }),
+            connectedServices: null,
+        });
+        const params = { draft, permissionMode: 'default', configurationUpdatedAtMs: 23, creationKey: 'preset-model', initialMessage: 'Start here' };
+        const start = (picked: SessionModelSelection | null | undefined) => buildSessionSpawnNewInputV2FromAuthoringDraft({
+            ...params,
+            draft: { ...draft, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } },
+            authoredFields: { directory: true, permission: false, transcriptStorage: false, modelSelection: picked },
+        });
+        const chosen = (input: Parameters<typeof readSessionSpawnModelChoice>[0]) => readSessionSpawnModelChoice(input, agentTarget);
+
+        const inherited = start(undefined);
+        expect(inherited.configuration?.options).toEqual({ backendMode: { value: 'server', updatedAtMs: 23 } });
+        expect(chosen(inherited)).toBeUndefined();
+        expect(chosen(start(null))).toBeNull();
+        expect(chosen(start(presetModel))).toEqual(presetModel);
+        // A start on a new computer sends the settled selection itself, so its connection stays.
+        expect(chosen(buildManagedAcquireAgentStartV1FromAuthoringDraft(params))).toEqual(presetModel);
     });
 
     it('hydrates every representable strict server-start field through an exact catalog Agent target', () => {

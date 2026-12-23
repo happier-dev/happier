@@ -1526,7 +1526,9 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
             modelSelection: model ?? undefined,
             configuration: hasConfiguration || model === null ? {
                 ...configuration,
-                ...(model === null ? { model: { ...configuration.model, value: null, selectionSource: 'explicit' as const } } : {}),
+                // The model's name without its connection would read as the person's own native choice.
+                ...(model ? {} : { model: { ...configuration.model, value: null,
+                    selectionSource: model === null ? 'explicit' as const : 'inherited' as const } }),
             } : undefined,
         } : {}),
         ...(params.authoredConnectedServices !== undefined ? selectAuthoredCredentialOperands(params.draft, params.authoredConnectedServices) : {}),
