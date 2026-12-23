@@ -10958,8 +10958,15 @@ Erasing the Account that owns a settled Receipt’s Artifact also clears
 `contentArtifactId`. The read endpoint returns the header and clients show the
 recorded outcome, with details unavailable. Reload the Protocol, SDK, CLI and UI
 Receipt readers with the server. The actor filter still takes an Account ID.
-A typed database failure in the final deletion transaction preserves that partial
-result after the retirement transaction committed. Revocation is immediate.
+After retirement the Home deletes in committed steps. The first ends every other
+person's access to what the Account owns and purges its deployment graph. The next
+ones delete Sessions, Machines, Artifacts, usage and history in rounds of at most
+100 rows, and the last deletes the Account. The rows that are left are the only
+progress record, so an interrupted deletion continues where it stopped. A request
+stops waiting after one database transaction limit (15 seconds by default) and
+answers `disabled_pending_completion`; the retention worker finishes the rest. A
+failed step keeps the earlier ones and is logged with the Account ID and the step.
+Revocation is immediate.
 Self-erasure records its admitted intent and reviewed managed-resource dispositions
 in the retirement transaction. The existing retention worker retries the same
 erasure owner at startup and on its regular sweep. It needs no signed-in device

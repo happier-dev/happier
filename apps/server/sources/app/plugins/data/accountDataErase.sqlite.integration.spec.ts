@@ -652,7 +652,8 @@ describe("plugin Account data erasure", () => {
         await db.accessKey.createMany({ data: [...machineIds, retained].map(machineId => ({
             machineId, accountId: requester, sessionId: session.id, data: 'fixture',
         })) });
-        const discussionIds = Array.from({ length: 8 }, () => crypto.randomUUID());
+        // More Discussions than the erasure has steps: each step reads the audience as one set.
+        const discussionIds = Array.from({ length: 24 }, () => crypto.randomUUID());
         await db.discussion.createMany({ data: discussionIds.map(id => ({
             id, ownerAccountId: target, createdByAccountId: target, creationLocalId: id,
             encryptionMode: 'plain', dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),

@@ -244,7 +244,7 @@ describe("plugin webhook Account-deletion cleanup", () => {
         })).rejects.toThrow();
     });
 
-    it("rolls back all cleanup on terminal Account failure, then deletes Machine custody on retry", async () => {
+    it("rolls back the webhook cleanup when the last erasure step fails, then completes it on retry", async () => {
         const suffix = randomUUID();
         const accountId = `webhook-delete-rollback-${suffix}`;
         const sharedEndpointId = randomEndpointId();
@@ -300,7 +300,8 @@ describe("plugin webhook Account-deletion cleanup", () => {
             status: "disabled_pending_completion",
         });
         await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toMatchObject({ status: "disabled" });
-        await expect(db.machine.findUnique({ where: { id: `machine-rollback-${suffix}` } })).resolves.not.toBeNull();
+        // Machines go in an earlier committed step.
+        await expect(db.machine.findUnique({ where: { id: `machine-rollback-${suffix}` } })).resolves.toBeNull();
         await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: sharedEndpointId } }))
             .resolves.toMatchObject({
                 accountId,

@@ -695,7 +695,9 @@ the transaction outcome, check whether the credential can still read the
 profile before deciding how to recover.
 
 HTTP 200 with `status: "disabled_pending_completion"` means retirement
-committed and physical deletion from the Home is pending. A profile read
+committed and the Home is still deleting. It continues by itself at Server
+start and on each retention sweep (hourly by default), and nobody else can open
+the Account's content meanwhile. A profile read
 with the old credential returns HTTP 401 after revocation. When present,
 `unconfirmedMachines` names cloud Machines that may still run and incur
 charges. The Home retries deletion for Machines it can access during the

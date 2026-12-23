@@ -311,7 +311,8 @@ describe("Account erasure ordering against Home ownership", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
                 .toEqual({ status: "disabled", tokenEpoch: 1 });
             expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
-            expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(environments);
+            // The failed last step keeps what the earlier committed steps deleted.
+            expect(await db.deploymentEnvironment.count({ where: environmentScope })).toBe(0);
             expect({ status: response.statusCode, body: response.json() }).toEqual({ status: 200, body: { status: "disabled_pending_completion" } });
             db.$transaction = transaction;
             duringBlobDeletion = null;
