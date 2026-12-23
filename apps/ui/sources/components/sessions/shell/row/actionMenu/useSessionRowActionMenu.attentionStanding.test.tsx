@@ -135,7 +135,14 @@ describe('session row action menu attention standing', () => {
         const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
         const { SESSION_ATTENTION_CHANGED } = await import('@happier-dev/protocol/sessions/organization/standings');
         home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: false, error: SESSION_ATTENTION_CHANGED }] } });
-        const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true, agentStateVersion: 7 });
+        // The list draws its row without the document versions; the stored row keeps them.
+        const { useSessionListRowRenderablesForItems } = await import('@/sync/domains/state/storage');
+        storage.setState({ sessionListRowsByServerId: { [serverId]: { [SESSION_ID]: createSessionListRenderableSessionFixture({
+            id: SESSION_ID, active: false, owner: 'user_1', metadata: null, agentStateVersion: 7 }) } } });
+        const items = [{ type: 'session' as const, serverId, sessionId: SESSION_ID }];
+        const drawn = await renderHook(() => useSessionListRowRenderablesForItems(items));
+        const menu = await renderRowMenu({ attentionStandingEnabled: true, attentionStanding: true,
+            agentStateVersion: [...drawn.getCurrent().values()][0]!.agentStateVersion });
         const show = vi.spyOn(Modal, 'show').mockReturnValue('custom-snooze');
         try {
             const pending = menu.getCurrent().handleMoreMenuSelect('attention-reminder:custom');

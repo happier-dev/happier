@@ -3,6 +3,8 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_ATTENTION_SET_ACTION_ID } from '@happier-dev/protocol/sessions/organization/attentionActionIdsV1';
 import type { SessionActionTarget } from './sessionActionTypes';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { projectSingleSessionActionResult } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
@@ -18,6 +20,15 @@ export type SessionTriageIntent =
     | Readonly<{ verb: 'snooze'; remindAt: number | null }>;
 export type SessionTriageResult = Readonly<{ target: SessionTriageTarget; result: ActionExecuteResult }>;
 type Execute = (actionId: ActionId, input: unknown, target: SessionTriageTarget) => Promise<ActionExecuteResult>;
+
+/** The Agent state a reminder is set against. A list draws its rows without document versions; the stored row keeps them. */
+export function readSessionTriageAgentStateVersion(target: SessionActionTarget): number | undefined {
+    const stored = target.serverId ? findSessionListLookupSession(getStorage().getState(), {
+        serverId: target.serverId, sessionId: target.sessionId,
+    }) : null;
+    const session = stored?.session ?? target.session;
+    return 'agentStateVersion' in session ? session.agentStateVersion : undefined;
+}
 
 /** Every selected row uses the ordinary executor; one row's refusal never prevents the others. */
 export async function executeSessionTriage(params: SessionTriageIntent & Readonly<{
@@ -55,11 +66,9 @@ export async function executeSessionTriage(params: SessionTriageIntent & Readonl
 /** Archive keeps the existing reports choice, pending state and active-Session stop flow. */
 async function archiveSessionTriage(target: SessionTriageTarget): Promise<ActionExecuteResult> {
     const [{ executeSessionAction }, { confirmSessionArchive },
-        { SESSION_ACTION_ARCHIVE_ID }, { createSessionActionTarget }, { getStorage },
-        { findSessionListLookupSession }] = await Promise.all([
+        { SESSION_ACTION_ARCHIVE_ID }, { createSessionActionTarget }] = await Promise.all([
         import('./sessionActionExecution'), import('./confirmSessionArchive'), import('./sessionActionIds'),
-        import('./sessionActionContext'), import('@/sync/domains/state/storageStore'),
-        import('@/sync/domains/session/listing/sessionListLookupState'),
+        import('./sessionActionContext'),
     ]);
     const stored = target.serverId ? findSessionListLookupSession(getStorage().getState(), {
         serverId: target.serverId, sessionId: target.sessionId,

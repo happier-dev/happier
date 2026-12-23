@@ -3,7 +3,7 @@ import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/stora
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { registerFocusedSessionActionTargets } from '@/components/sessions/actions/focusedSessionActionTargets';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
-import { executeSessionTriage, requestSessionSnooze, type SessionTriageIntent, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
+import { executeSessionTriage, readSessionTriageAgentStateVersion, requestSessionSnooze, type SessionTriageIntent, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -61,7 +61,7 @@ export function useSessionListActionCommands(params: Readonly<{
         const targets = activeTargets.map(target => ({
             sessionId: target.sessionId, serverId: target.serverId,
             actionTarget: target,
-            agentStateVersion: 'agentStateVersion' in target.session ? target.session.agentStateVersion : undefined,
+            agentStateVersion: readSessionTriageAgentStateVersion(target),
         }));
         let intent: SessionTriageIntent;
         if (verb === 'snooze') {

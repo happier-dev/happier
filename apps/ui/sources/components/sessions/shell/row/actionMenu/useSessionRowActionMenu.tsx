@@ -61,7 +61,7 @@ import { SESSION_ACTION_SET_APPEARANCE_COLOR_ID } from '@/components/sessions/ac
 import { readSessionSectionMoveMenuChoice } from '@/components/sessions/organization/sessionSectionMoveMenu';
 import type { SessionRowSectionMove, SessionRowSpaceMembership } from '../../useSessionListRowMoveActionHandlers';
 import { Icon } from '@/components/ui/icons/Icon';
-import { executeSessionTriage, type SessionTriageIntent, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
+import { executeSessionTriage, readSessionTriageAgentStateVersion, type SessionTriageIntent, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
@@ -336,11 +336,12 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
     }, [performDeleteMutation, target]);
 
-    const runTriage = React.useCallback(async (intent: SessionTriageIntent, selectedTarget = target, signal?: AbortSignal) => {
+    const runTriage = React.useCallback(async (intent: SessionTriageIntent, selectedTarget = target, signal?: AbortSignal,
+        agentStateVersion = readSessionTriageAgentStateVersion(selectedTarget)) => {
         const [outcome] = await executeSessionTriage({
             ...intent,
             targets: [{ sessionId: selectedTarget.sessionId, serverId: selectedTarget.serverId,
-                agentStateVersion: selectedTarget.session.agentStateVersion, actionTarget: selectedTarget }],
+                agentStateVersion, actionTarget: selectedTarget }],
             execute: (actionId, input, triageTarget) => executeRowTriage(actionId, input, triageTarget, signal),
         });
         return outcome!.result;
@@ -348,8 +349,8 @@ export function useSessionRowActionMenu(params: Readonly<{
     const settle = React.useCallback(async () => {
         presentActionExecutionResult(await runTriage({ verb: 'settle' }));
     }, [runTriage]);
-    const submitReminder = React.useCallback(async (remindAt: number | null, selectedTarget: SessionActionTarget, signal?: AbortSignal) => {
-        const result = await runTriage({ verb: 'snooze', remindAt }, selectedTarget, signal);
+    const submitReminder = React.useCallback(async (remindAt: number | null, selectedTarget: SessionActionTarget, signal?: AbortSignal, agentStateVersion?: number) => {
+        const result = await runTriage({ verb: 'snooze', remindAt }, selectedTarget, signal, agentStateVersion);
         if (result.ok && !signal?.aborted) presentActionExecutionResult(result);
         return result;
     }, [runTriage]);
@@ -459,13 +460,15 @@ export function useSessionRowActionMenu(params: Readonly<{
             return;
         }
         if (isSessionReminderMenuItemId(itemId)) {
+            // Read before the date form opens: Agent work that arrives while it is open refuses the reminder.
+            const agentStateVersion = readSessionTriageAgentStateVersion(reminderTarget);
             await handleSessionReminderMenuSelection({
                 itemId,
                 canSchedule: target.reminderAction.canSchedule,
                 canClear: target.reminderAction.canClear,
                 presets: reminderPresets ?? [],
                 applyPresetIntent: applyReminderPresetIntent,
-                schedule: (remindAt, signal) => submitReminder(remindAt, reminderTarget, signal),
+                schedule: (remindAt, signal) => submitReminder(remindAt, reminderTarget, signal, agentStateVersion),
                 clear: () => submitReminder(null, reminderTarget),
             });
             return;
