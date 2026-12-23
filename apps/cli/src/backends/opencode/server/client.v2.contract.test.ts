@@ -68,6 +68,25 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     }
   });
 
+  it('distinguishes a V2 prompt refusal before admission from a conflict with durable input', async () => {
+    let response: Response;
+    stubReleasedV2Server((call) => call.path.endsWith('/prompt') ? response : undefined);
+    const client = await makeReleasedV2Client();
+    try {
+      const input = { sessionId: 'ses_1', messageId: 'msg_1', parts: [{ type: 'text', text: 'Follow up' }], delivery: 'steer' as const };
+      // OpenCode 2.6.4 validates attachments before writing to the inbox.
+      response = Response.json({ _tag: 'InvalidRequestError', field: 'files', message: 'untrusted response text' }, { status: 400 });
+      const refusal: unknown = await client.sessionPromptAsync(input).catch((error: unknown) => error);
+      expect(refusal).toMatchObject({ name: 'ProviderPromptSubmissionRejectedBeforeEffectError', reason: 'provider_rejected_before_acceptance' });
+      expect(String(refusal)).not.toContain('untrusted response text');
+
+      response = Response.json({ _tag: 'ConflictError', resource: 'msg_1', message: 'input already exists' }, { status: 409 });
+      await expect(client.sessionPromptAsync(input)).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('409') });
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it.each([
     ['/api/provider', {}], ['/api/model', {}],
     ['/api/provider', { data: [{}] }], ['/api/model', { data: [{}] }],

@@ -259,6 +259,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             return;
           }
         }
+        let dispatchStarted = false;
         try {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
           await steerReplaySeedRetirement.drain();
@@ -329,6 +330,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             && Object.keys(providerMetadata).length > 0
             ? { ...deliveryIdentity.steerOptions, metadata: providerMetadata }
             : deliveryIdentity.steerOptions;
+          dispatchStarted = true;
           if (steerOptions === undefined) {
             if (onProviderPromptAccepted) {
               await steer.steerText(providerText, undefined, { onProviderPromptAccepted });
@@ -355,18 +357,18 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           return;
         } catch (error) {
           if (!isCurrentBinding(session, messageBindingGeneration)) return;
+          if (!dispatchStarted || error instanceof ProviderPromptSubmissionRejectedBeforeEffectError) {
+            logger.infoFile('[permissionMode] In-flight provider input was rejected before dispatch', {
+              error, localId: deliveryIdentity.localId,
+            });
+            await queueUnavailableSteer();
+            return;
+          }
           if (error instanceof ProviderPromptSubmissionUnconfirmedError) {
             logger.infoFile('[permissionMode] In-flight provider input delivery outcome is uncertain', {
               error, localId: deliveryIdentity.localId,
             });
             await blockPendingDelivery('delivery_outcome_uncertain');
-            return;
-          }
-          if (error instanceof ProviderPromptSubmissionRejectedBeforeEffectError) {
-            logger.infoFile('[permissionMode] In-flight provider input was rejected before dispatch', {
-              error, localId: deliveryIdentity.localId,
-            });
-            await queueUnavailableSteer();
             return;
           }
           if (isClaimedSteer) {

@@ -447,11 +447,23 @@ export function createOpenCodeServerRuntime(params: {
   let retryBackoffUntilMs: number | null = null;
   let firstGenericRetryAtMs: number | null = null;
   let genericRetryNoticeSentForTurn = false;
-  let handledPermissionIds: Set<string> | null = null;
-  let handledQuestionIds: Set<string> | null = null;
-  let inFlightPermissionIds: Map<string, 'processing' | 'reply_unconfirmed'> | null = null;
-  let inFlightQuestionIds: Map<string, 'processing' | 'reply_unconfirmed'> | null = null;
-  let pendingFailClosedQuestionRejectionKeys: Set<string> | null = null;
+  type ProviderRequestReply = (client: OpenCodeServerRuntimeClient) => Promise<unknown>;
+  type SubmitProviderRequestReply = (send: ProviderRequestReply, onAccepted?: () => void) => Promise<void>;
+  type ProviderRequest = {
+    sessionId: string;
+    state: 'processing' | 'reply_unconfirmed' | 'settled';
+    reply?: () => Promise<void>;
+  };
+  const permissionRequests = new Map<string, ProviderRequest>();
+  const questionRequests = new Map<string, ProviderRequest>();
+  const providerRequestInventories = [permissionRequests, questionRequests];
+  const retireProviderRequests = (remoteSessionId: string | null): void => {
+    for (const requests of providerRequestInventories) {
+      for (const [id, request] of requests) {
+        if (request.sessionId === remoteSessionId) requests.delete(id);
+      }
+    }
+  };
   let userMessageIdLastTimestampMs = 0;
   let userMessageIdCounter = 0;
   const observedRemoteTextMessageIds = new Set<string>();
@@ -1265,9 +1277,16 @@ export function createOpenCodeServerRuntime(params: {
   let lastSteerAvailability = false;
   const supportsInFlightSteer = (): boolean => client?.supportsInFlightSteer() === true;
   const isTurnInFlight = (): boolean => turnInFlight || providerObservedBusy;
+  const hasForegroundProviderRequest = (): boolean => providerRequestInventories.some((requests) => {
+    for (const request of requests.values()) {
+      if (request.sessionId === sessionId && (request.state === 'processing'
+        || (request.state === 'reply_unconfirmed' && supportsInFlightSteer()))) return true;
+    }
+    return false;
+  });
   const isSteerBlocked = (): boolean => Boolean(
     resetInFlight || interruptInFlight || compactionInProgress
-    || inFlightPermissionIds?.size || inFlightQuestionIds?.size,
+    || hasForegroundProviderRequest(),
   );
   const canSteerPrompt = (): boolean => Boolean(
     sessionId && supportsInFlightSteer() && !isSteerBlocked()
@@ -1451,11 +1470,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     }
     turnControlAbort = null;
-    handledPermissionIds = null;
-    handledQuestionIds = null;
-    inFlightPermissionIds = null;
-    inFlightQuestionIds = null;
-    pendingFailClosedQuestionRejectionKeys = null;
+    retireProviderRequests(sessionId);
     activeLifecycleMarkerId = null;
   };
 
@@ -2019,7 +2034,7 @@ export function createOpenCodeServerRuntime(params: {
         return;
       }
       if (turnAwaitingUserResponseCount > 0) return;
-      if ((inFlightPermissionIds?.size ?? 0) > 0 || (inFlightQuestionIds?.size ?? 0) > 0) return;
+      if (hasForegroundProviderRequest()) return;
       if (!turnDeferred) return;
 
       if (pendingTurnToolForwardingWork.size > 0) {
@@ -2128,6 +2143,7 @@ export function createOpenCodeServerRuntime(params: {
   const backgroundTaskByRemoteSessionId = new Map<string, NonNullable<ReturnType<typeof parseOpenCodeToolPart>>>();
 
   const retireNativeChildAttention = (remoteSessionId: string): void => {
+    retireProviderRequests(remoteSessionId);
     // The permission owner already persists the exact native session linkage in request input.
     const requests = params.session.getAgentStateSnapshot?.()?.requests ?? {};
     for (const [requestId, request] of Object.entries(requests)) {
@@ -3283,20 +3299,10 @@ export function createOpenCodeServerRuntime(params: {
     return work;
   };
 
-  const handleQuestionAsked = async (req: OpenCodeQuestionRequest) => {
+  const handleQuestionAsked = async (req: OpenCodeQuestionRequest, reply: SubmitProviderRequestReply) => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
     const questionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
-
-    const rejectionKey = `${req.sessionID}\u0000${req.id}`;
-    const rejectionKeysForOwningTurn = pendingFailClosedQuestionRejectionKeys ?? new Set<string>();
-    pendingFailClosedQuestionRejectionKeys = rejectionKeysForOwningTurn;
-    if (rejectionKeysForOwningTurn.has(rejectionKey)) {
-      const c = await ensureClient();
-      await c.questionReject({ requestId: req.id });
-      rejectionKeysForOwningTurn.delete(rejectionKey);
-      return;
-    }
 
     const isParentRequest = req.sessionID === sessionId;
     if (isParentRequest) {
@@ -3311,8 +3317,7 @@ export function createOpenCodeServerRuntime(params: {
       .filter(Boolean) as Array<Record<string, unknown>>;
 
     if (questions.length > 0 && questions.every(openCodeQuestionRecordLooksLikeInternalTitleUpdate)) {
-      const c = await ensureClient();
-      await c.questionReply({ requestId: req.id, answers: questions.map(() => ['OK']) });
+      await reply((c) => c.questionReply({ requestId: req.id, answers: questions.map(() => ['OK']) }));
       return;
     }
 
@@ -3407,18 +3412,7 @@ export function createOpenCodeServerRuntime(params: {
         type: 'message',
         message: 'Question request handling failed. For safety, the request was rejected.',
       });
-      rejectionKeysForOwningTurn.add(rejectionKey);
-      try {
-        const c = await ensureClient();
-        await c.questionReject({ requestId: req.id });
-        rejectionKeysForOwningTurn.delete(rejectionKey);
-      } catch (replyError) {
-        logger.debug('[OpenCodeServer] failed to reject question request after handler error', {
-          requestId: req.id,
-          sessionId: req.sessionID,
-        }, replyError);
-        throw replyError;
-      }
+      await reply((c) => c.questionReject({ requestId: req.id }));
       return;
     } finally {
       if (isParentRequest) turnAwaitingUserResponseCount = Math.max(0, turnAwaitingUserResponseCount - 1);
@@ -3428,22 +3422,19 @@ export function createOpenCodeServerRuntime(params: {
       const answersByKey = decision.answers;
       const answers = answersByKey && typeof answersByKey === 'object' && !Array.isArray(answersByKey) ? answersByKey : {};
       const answerArray = buildQuestionAnswersArray({ questions, answersByQuestionKey: answers });
-      const c = await ensureClient();
-      await c.questionReply({ requestId: req.id, answers: answerArray });
-      params.session.sendAgentMessage(provider, {
+      await reply((c) => c.questionReply({ requestId: req.id, answers: answerArray }), () => params.session.sendAgentMessage(provider, {
         type: 'tool-result',
         callId: req.id,
         output: { answers },
         id: randomUUID(),
-      });
+      }));
       return;
     }
 
-    const c = await ensureClient();
-    await c.questionReject({ requestId: req.id });
+    await reply((c) => c.questionReject({ requestId: req.id }));
   };
 
-  const handlePermissionAsked = async (req: OpenCodePermissionRequest) => {
+  const handlePermissionAsked = async (req: OpenCodePermissionRequest, reply: SubmitProviderRequestReply) => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
     const child = sidechainIdByRemoteSessionId.get(req.sessionID);
     const permissionIsStillCurrent = () => !child || sidechainIdByRemoteSessionId.get(req.sessionID) === child;
@@ -3456,14 +3447,13 @@ export function createOpenCodeServerRuntime(params: {
     }
 
     const mode = params.getPermissionMode?.() ?? 'default';
-    const c = await ensureClient();
     // Mirror Happier permission mode semantics for provider-native permission prompts.
     if (mode === 'read-only' || mode === 'plan') {
-      await c.permissionReply({ requestId: req.id, reply: 'reject' });
+      await reply((c) => c.permissionReply({ requestId: req.id, reply: 'reject' }));
       return;
     }
     if (mode === 'yolo' || mode === 'acceptEdits' || mode === 'bypassPermissions') {
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
+      await reply((c) => c.permissionReply({ requestId: req.id, reply: 'once' }));
       return;
     }
 
@@ -3492,93 +3482,109 @@ export function createOpenCodeServerRuntime(params: {
         type: 'message',
         message: 'Permission request handling failed. For safety, the request was rejected.',
       });
-      try {
-        await c.permissionReply({ requestId: req.id, reply: 'reject' });
-      } catch (replyError) {
-        logger.debug('[OpenCodeServer] failed to reject permission request after handler error (non-fatal)', {
-          requestId: req.id,
-          sessionId: req.sessionID,
-        }, replyError);
-        throw replyError;
-      }
+      await reply((c) => c.permissionReply({ requestId: req.id, reply: 'reject' }));
       return;
     }
 
     if (!permissionIsStillCurrent()) return;
 
-    if (decision.decision === 'approved_for_session') {
-      // Happier owns "always allow" persistence and scope. Always reply "once" to OpenCode so
-      // vendor-side approvals never leak across sessions via a shared server process.
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
-      return;
-    }
-    if (decision.decision === 'approved' || decision.decision === 'approved_execpolicy_amendment') {
-      await c.permissionReply({ requestId: req.id, reply: 'once' });
-      return;
-    }
-    await c.permissionReply({ requestId: req.id, reply: 'reject' });
+    // Happier owns always-allow scope. Never store that approval on a shared OpenCode server.
+    const approved = decision.decision === 'approved' || decision.decision === 'approved_for_session'
+      || decision.decision === 'approved_execpolicy_amendment';
+    await reply((c) => c.permissionReply({ requestId: req.id, reply: approved ? 'once' : 'reject' }));
   };
 
-  const ensureHandledPermissionIds = (): Set<string> => {
-    if (!handledPermissionIds) handledPermissionIds = new Set<string>();
-    return handledPermissionIds;
+  const settleProviderRequest = (request: ProviderRequest): void => {
+    request.state = 'settled';
+    delete request.reply;
   };
 
-  const ensureHandledQuestionIds = (): Set<string> => {
-    if (!handledQuestionIds) handledQuestionIds = new Set<string>();
-    return handledQuestionIds;
+  const runProviderRequest = (
+    requests: Map<string, ProviderRequest>, id: string, request: ProviderRequest,
+    work: () => Promise<void>, refreshOnFailure: boolean,
+  ): void => {
+    const isCurrent = () => !resetInFlight && requests.get(id) === request;
+    if (!isCurrent()) return;
+    request.state = 'processing';
+    syncPendingSteering();
+    void work().then(() => {
+      if (isCurrent()) settleProviderRequest(request);
+    }, (error) => {
+      if (!isCurrent()) return;
+      if (request.reply) {
+        request.state = 'reply_unconfirmed';
+        if (refreshOnFailure && supportsInFlightSteer()) scheduleAuthoritativeRequestInventoryRefresh();
+      } else {
+        requests.delete(id);
+      }
+      logger.warnFile('[OpenCodeServer] Failed to handle provider request', { requestId: id, error });
+    }).finally(() => {
+      syncPendingSteering();
+      void maybeResolveTurnOnIdleSignal();
+    });
   };
 
   const handleProviderRequestBestEffort = (
     req: OpenCodePermissionRequest | OpenCodeQuestionRequest,
-    handled: Set<string>,
-    inFlight: Map<string, 'processing' | 'reply_unconfirmed'>,
-    handle: () => Promise<void>,
+    requests: Map<string, ProviderRequest>,
+    handle: (reply: SubmitProviderRequestReply) => Promise<void>,
   ): void => {
     if (req.sessionID !== sessionId && !sidechainIdByRemoteSessionId.has(req.sessionID)) return;
-    if (handled.has(req.id) || inFlight.get(req.id) === 'processing') return;
-    inFlight.set(req.id, 'processing');
-    syncPendingSteering();
-    void handle().then(() => {
-      handled.add(req.id);
-      inFlight.delete(req.id);
-    }, (error) => {
-      if (supportsInFlightSteer() && (inFlight === inFlightPermissionIds || inFlight === inFlightQuestionIds)) {
-        inFlight.set(req.id, 'reply_unconfirmed');
-        scheduleAuthoritativeRequestInventoryRefresh();
-      } else {
-        inFlight.delete(req.id);
+    const existing = requests.get(req.id);
+    if (existing) {
+      if (existing.sessionId === req.sessionID && existing.state === 'reply_unconfirmed' && existing.reply) {
+        if (supportsInFlightSteer()) scheduleAuthoritativeRequestInventoryRefresh();
+        else runProviderRequest(requests, req.id, existing, existing.reply, false);
       }
-      logger.warnFile('[OpenCodeServer] Failed to handle provider request', { requestId: req.id, error });
-    }).finally(syncPendingSteering);
+      return;
+    }
+    const request: ProviderRequest = { sessionId: req.sessionID, state: 'processing' };
+    requests.set(req.id, request);
+    const isCurrent = () => !resetInFlight && requests.get(req.id) === request;
+    runProviderRequest(requests, req.id, request, () => handle(async (send, onAccepted) => {
+      // Retain only the resolved provider reply. Recovery must not reopen an answered user prompt
+      // or resolve its decision again under a changed permission mode.
+      request.reply = async () => {
+        const c = await ensureClient();
+        if (!isCurrent()) return;
+        await send(c);
+        if (isCurrent()) {
+          delete request.reply;
+          onAccepted?.();
+        }
+      };
+      await request.reply();
+    }), true);
   };
 
   const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest): void => {
-    handleProviderRequestBestEffort(
-      req, ensureHandledQuestionIds(), inFlightQuestionIds ??= new Map(), () => handleQuestionAsked(req),
-    );
+    handleProviderRequestBestEffort(req, questionRequests, (reply) => handleQuestionAsked(req, reply));
   };
 
   const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest): void => {
-    handleProviderRequestBestEffort(
-      req, ensureHandledPermissionIds(), inFlightPermissionIds ??= new Map(), () => handlePermissionAsked(req),
-    );
+    handleProviderRequestBestEffort(req, permissionRequests, (reply) => handlePermissionAsked(req, reply));
   };
 
   const refreshUnconfirmedRequests = async (
-    readRequests: () => typeof inFlightPermissionIds,
+    requests: Map<string, ProviderRequest>,
     readProviderRequests: (c: OpenCodeServerRuntimeClient) => Promise<unknown[]>,
   ): Promise<void> => {
-    const requests = readRequests();
-    const unconfirmedIds = [...(requests ?? [])]
-      .filter(([, state]) => state === 'reply_unconfirmed').map(([id]) => id);
-    if (!requests || unconfirmedIds.length === 0) return;
+    const unconfirmed = [...requests].filter(([, request]) => request.state === 'reply_unconfirmed');
+    if (unconfirmed.length === 0) return;
     try {
       const c = await ensureClient();
-      const currentIds = new Set((await readProviderRequests(c)).map((raw) => asRecord(raw)?.id));
-      if (c !== client || resetInFlight || requests !== readRequests()) return;
-      for (const id of unconfirmedIds) {
-        if (!currentIds.has(id) && requests.get(id) === 'reply_unconfirmed') requests.delete(id);
+      const current = new Map((await readProviderRequests(c)).map((raw) => {
+        const request = asRecord(raw);
+        return [request?.id, request?.sessionID] as const;
+      }));
+      if (c !== client || resetInFlight) return;
+      for (const [id, request] of unconfirmed) {
+        if (requests.get(id) !== request || request.state !== 'reply_unconfirmed' || !request.reply) continue;
+        if (current.get(id) === request.sessionId) {
+          runProviderRequest(requests, id, request, request.reply, false);
+        } else {
+          settleProviderRequest(request);
+        }
       }
       syncPendingSteering();
       void maybeResolveTurnOnIdleSignal();
@@ -3587,17 +3593,25 @@ export function createOpenCodeServerRuntime(params: {
     }
   };
 
-  let authoritativeRequestInventoryRefreshInFlight: Promise<unknown> | null = null;
+  let authoritativeRequestInventoryRefreshInFlight = false;
+  let authoritativeRequestInventoryRefreshRequested = false;
   scheduleAuthoritativeRequestInventoryRefresh = () => {
+    authoritativeRequestInventoryRefreshRequested = true;
     if (authoritativeRequestInventoryRefreshInFlight) return;
-    const work = Promise.all([
-      refreshUnconfirmedRequests(() => inFlightPermissionIds, (c) => c.permissionList()),
-      refreshUnconfirmedRequests(() => inFlightQuestionIds, (c) => c.questionList()),
-    ]);
-    authoritativeRequestInventoryRefreshInFlight = work;
-    void work.finally(() => {
-      if (authoritativeRequestInventoryRefreshInFlight === work) authoritativeRequestInventoryRefreshInFlight = null;
-    });
+    authoritativeRequestInventoryRefreshInFlight = true;
+    void (async () => {
+      try {
+        while (authoritativeRequestInventoryRefreshRequested) {
+          authoritativeRequestInventoryRefreshRequested = false;
+          await Promise.all([
+            refreshUnconfirmedRequests(permissionRequests, (c) => c.permissionList()),
+            refreshUnconfirmedRequests(questionRequests, (c) => c.questionList()),
+          ]);
+        }
+      } finally {
+        authoritativeRequestInventoryRefreshInFlight = false;
+      }
+    })();
   };
 
   const publishUsageTelemetry = (info: unknown, remoteSessionId: string): void => {
@@ -3783,7 +3797,7 @@ export function createOpenCodeServerRuntime(params: {
 
     if (type === 'server.connected') {
       markServerConnected();
-      if (inFlightPermissionIds?.size || inFlightQuestionIds?.size) scheduleAuthoritativeRequestInventoryRefresh();
+      if (supportsInFlightSteer()) scheduleAuthoritativeRequestInventoryRefresh();
       if (options.reconcileTranscriptOnConnect !== false) {
         // Origin-agnostic catch-up after reconnect: mirror external (e.g. TUI-authored) turns that
         // landed while disconnected. The initial owned-session attach is already anchored at the
@@ -4374,10 +4388,11 @@ export function createOpenCodeServerRuntime(params: {
   };
 
   const cancelOpenCodeSession = async (requireConfirmation: boolean): Promise<void> => {
-    if (!sessionId || (requireConfirmation && !isTurnInFlight())) {
-      if (requireConfirmation) throw new Error('OpenCode active turn is unavailable for interruption');
+    if (!sessionId) {
+      if (requireConfirmation) throw new Error('OpenCode session is unavailable for interruption');
       return;
     }
+    if (requireConfirmation && !isTurnInFlight()) return;
     const cancelledSessionId = sessionId;
     const cancelledProviderTurnId =
       turnInFlight || turnDeferred || turnPromptActive || activeLifecycleMarkerId
@@ -4391,6 +4406,7 @@ export function createOpenCodeServerRuntime(params: {
       if (requireConfirmation) throw new Error('OpenCode turn changed before interruption');
       return;
     }
+    if (requireConfirmation && !isTurnInFlight()) return;
     interruptInFlight = true;
     syncPendingSteering();
     try {
@@ -4607,32 +4623,32 @@ export function createOpenCodeServerRuntime(params: {
           'provider_unavailable_before_acceptance', 'OpenCode is unavailable for steering',
         );
       }
-      const c = await ensureClient();
-      const nativeCommand = await resolveNativeCommand(prompt);
-      const localIds = [...new Set([
-        ...(identity?.localId === undefined ? [] : [identity.localId]),
-        ...(identity?.localIds ?? []),
-      ].map(readNonBlankOpaqueIdentifier).filter((value): value is string => value !== null))];
-      const messageId = !nativeCommand && localIds.length === 1
-        ? (await resolveOrCreateUserMessageId(localIds[0])) ?? undefined
-        : undefined;
-      const parts = await buildOpenCodePromptParts({
-        cwd: params.directory,
-        text: nativeCommand ? '' : prompt,
-        metadata: identity?.metadata,
-      });
       let postStarted = false;
-      const beforePost = (): void => {
-        // OpenCode owns the turn boundary. Delivery can become a normal follow-up if it is now idle.
-        if (c !== client || sessionId !== promptSessionId || isSteerBlocked()) {
-          throw new ProviderPromptSubmissionRejectedBeforeEffectError(
-            'provider_unavailable_before_acceptance', 'OpenCode session changed or cannot accept steering',
-          );
-        }
-        if (messageId) observedRemoteTextMessageIds.add(messageId);
-        postStarted = true;
-      };
       try {
+        const c = await ensureClient();
+        const nativeCommand = await resolveNativeCommand(prompt);
+        const localIds = [...new Set([
+          ...(identity?.localId === undefined ? [] : [identity.localId]),
+          ...(identity?.localIds ?? []),
+        ].map(readNonBlankOpaqueIdentifier).filter((value): value is string => value !== null))];
+        const messageId = !nativeCommand && localIds.length === 1
+          ? (await resolveOrCreateUserMessageId(localIds[0])) ?? undefined
+          : undefined;
+        const parts = await buildOpenCodePromptParts({
+          cwd: params.directory,
+          text: nativeCommand ? '' : prompt,
+          metadata: identity?.metadata,
+        });
+        const beforePost = (): void => {
+          // OpenCode owns the turn boundary. Delivery can become a normal follow-up if it is now idle.
+          if (c !== client || sessionId !== promptSessionId || isSteerBlocked()) {
+            throw new ProviderPromptSubmissionRejectedBeforeEffectError(
+              'provider_unavailable_before_acceptance', 'OpenCode session changed or cannot accept steering',
+            );
+          }
+          if (messageId) observedRemoteTextMessageIds.add(messageId);
+          postStarted = true;
+        };
         if (nativeCommand) {
           await c.sessionCommand({ sessionId: promptSessionId, ...nativeCommand, parts: [...parts], delivery: 'steer', beforePost });
         } else {
@@ -4686,10 +4702,6 @@ export function createOpenCodeServerRuntime(params: {
       turnPromptEffectiveTextForBackfill = effectiveText;
       turnPrePromptMessageIdsAll = null;
       turnPreexistingMessageIds = null;
-      handledPermissionIds = new Set<string>();
-      handledQuestionIds = new Set<string>();
-      inFlightPermissionIds = new Map();
-      inFlightQuestionIds = new Map();
 
       const serverReadyForPrompt = await waitForServerConnectedBeforePrompt(thisTurnDeferred, promptSessionId);
       if (!serverReadyForPrompt) {

@@ -278,6 +278,34 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
+  it('releases a conditional steer claim when prompt preparation fails before dispatch', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        isProviderNativeCommand: async () => { throw new Error('catalog unavailable'); },
+        steerText: async () => { throw new Error('must not dispatch without preparation'); },
+      },
+    });
+
+    await emitUserMessage(
+      { content: { text: '/project' }, localId: 'pending-unprepared', meta: {} },
+      { seq: 12, providerAcceptancePending: true, pendingProviderAction: 'steer',
+        pendingRequestedAction: { v: 1, kind: 'steer_if_active' } },
+    );
+
+    expect(queue.size()).toBe(0);
+    expect(session.blockPendingMessageDelivery).toHaveBeenCalledWith({
+      localIds: ['pending-unprepared'], reason: 'steering_unavailable', providerEffect: 'none',
+    });
+  });
+
   it.each(['idle', 'unsupported', 'ended_before_dispatch', 'conditional_ended_before_dispatch'] as const)('queues a non-interrupting steer when live steering is unavailable (%s)', async (state) => {
     let active = state !== 'idle';
     const { session, emitUserMessage } = createSessionHarness();

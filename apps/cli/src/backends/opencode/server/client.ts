@@ -1,6 +1,7 @@
 import { logger } from '@/ui/logger';
 import { normalizeOpenCodeCliGeneration } from '@happier-dev/agents';
 import { normalizeOpenCodeAppSkills } from '@happier-dev/protocol';
+import { ProviderPromptSubmissionRejectedBeforeEffectError } from '@/agent/runtime/providerPromptSubmission';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   OPEN_CODE_BROKER_LOAD_NONCE_ENV,
@@ -119,6 +120,7 @@ async function fetchOpenCodeJson<T>(params: {
   body?: unknown;
   timeoutMs?: number | null;
   signal?: AbortSignal;
+  v2Input?: { operation: 'prompt' | 'command'; sessionId: string };
 }): Promise<T> {
   const timeoutMs = typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) ? params.timeoutMs : null;
   const ctrl = timeoutMs ? new AbortController() : null;
@@ -144,12 +146,20 @@ async function fetchOpenCodeJson<T>(params: {
         : {}),
     });
     if (!response.ok) {
-      // Provider error bodies can echo prompt content or credentials. Keep request diagnostics to
-      // method, redacted URL, and HTTP status; do not deserialize or log the response body.
-      void response.body?.cancel().catch(() => {});
-      throw new Error(
+      const error = new Error(
         `OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} failed: ${response.status} ${response.statusText}`
       );
+      // The released V2 input routes publish structured refusals. Read only the fields needed
+      // to prove pre-admission failure. Their bodies may contain prompt text or credentials.
+      if (params.v2Input && [400, 404, 409].includes(response.status)) {
+        const body: unknown = await response.json().catch(() => undefined);
+        if (isOpenCodeV2InputRefusedBeforeEffect(params.v2Input, response.status, body)) {
+          throw new ProviderPromptSubmissionRejectedBeforeEffectError('provider_rejected_before_acceptance', error);
+        }
+      } else {
+        void response.body?.cancel().catch(() => {});
+      }
+      throw error;
     }
     if (response.status === 204) return undefined as unknown as T;
     return (await response.json()) as T;
@@ -161,6 +171,19 @@ async function fetchOpenCodeJson<T>(params: {
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+function isOpenCodeV2InputRefusedBeforeEffect(
+  input: { operation: 'prompt' | 'command'; sessionId: string }, status: number, body: unknown,
+): boolean {
+  if (!body || typeof body !== 'object') return false;
+  // OpenCode 2.6.4 handlers/session.ts maps these errors from lookup and prompt preparation.
+  // A conflict on the message ID can refer to an existing admission, so it remains uncertain.
+  const { _tag, sessionID, field, resource } = body as Record<string, unknown>;
+  if (status === 404 && _tag === 'SessionNotFoundError') return sessionID === input.sessionId;
+  if (input.operation !== 'prompt') return false;
+  return (status === 400 && _tag === 'InvalidRequestError' && (field === 'files' || field === 'skills'))
+    || (status === 409 && _tag === 'ConflictError' && resource === input.sessionId);
 }
 
 type ManagedServerTransportFailureKind =
@@ -1448,6 +1471,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/${api.kind === 'v2' ? 'prompt' : 'prompt_async'}`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
         method: 'POST',
         headers,
+        ...(api.kind === 'v2' ? { v2Input: { operation: 'prompt', sessionId } } : {}),
         body: api.kind === 'v2' ? {
           ...(messageId ? { id: messageId } : {}),
           ...prompt,
@@ -1503,6 +1527,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/command`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
         // V1 waits for inference and V2 waits for its callback; neither is a control read.
         method: 'POST', headers, body, signal: commandAbort.signal,
+        ...(api.kind === 'v2' ? { v2Input: { operation: 'command', sessionId } } : {}),
       });
     },
     sessionSummarize: async ({ sessionId, model, auto }) => {
