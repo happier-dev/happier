@@ -857,26 +857,6 @@ describe("pendingMessageService (shared sessions)", () => {
         await expect(db.machine.count({ where: { accountId: { in: [owner.id, editor.id] } } })).resolves.toBe(0);
     });
 
-    it("refuses Home Pending input when the retained Session owner's Account now requires E2EE", async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
-        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-        const session = await createSession(owner.id);
-        const homeId = await getOrCreateServerIdentityId();
-        await db.session.update({ where: { id: session.id }, data: {
-            encryptionMode: "plain", active: false,
-            runtimeMachineTarget: { kind: "home", homeId, accountId: owner.id, sessionId: session.id },
-        } });
-        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
-        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
-
-        await expect(enqueuePendingMessage({
-            actorUserId: editor.id, sessionId: session.id, localId: "after-owner-mode-change",
-            content: { t: "plain", v: { role: "user", content: { type: "text", text: "follow-up" } } },
-        })).resolves.toMatchObject({ ok: false, code: "encryption_material_unavailable" });
-        await expect(db.sessionPendingMessage.count({ where: { sessionId: session.id } })).resolves.toBe(0);
-    });
-
     it("limits Pending permission modes for editors without permission-approval delegation", async () => {
         const owner = await createAccount("permission-ceiling-owner");
         const delegated = await createAccount("permission-ceiling-delegated");

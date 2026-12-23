@@ -30,7 +30,7 @@ import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/prot
 import {
     SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretPromoteOutputV1Schema,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { prepareSavedSecretResourceUpdateContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -49,6 +49,7 @@ import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usa
 import { Server, type Socket } from 'socket.io';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
+import { migrateSavedSecretResourcesForAccountModeInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
@@ -65,6 +66,7 @@ import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCom
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { eventRouter } from '@/app/events/eventRouter';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
@@ -82,6 +84,7 @@ import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
@@ -598,6 +601,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
+        { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
@@ -608,10 +612,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor with owner Default', branch: 'default' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
-        const rotated = branch === 'encrypted' || branch === 'renewed' ? await createRotatedE2eeAccount() : null;
+        const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
+        const rotated = turnsEncryptionOn?.rotated
+            ?? (branch === 'encrypted' || branch === 'renewed' ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
-        if (rotated) await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: stamp } });
+        if (rotated) await db.account.update({ where: { id: owner.id }, data: {
+            accountScopedWriteV2At: stamp, ...(turnsEncryptionOn ? { encryptionMode: 'plain' } : {}),
+        } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const credential = async (id: string) => ({
@@ -702,7 +710,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
-                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed') sessionPendingRoutes(targetApp);
+                if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn) sessionPendingRoutes(targetApp);
                 if (branch === 'embed') {
                     registerAccountApiTokenManagementRoutes(targetApp);
                     registerSessionListingRoutes(targetApp);
@@ -714,7 +722,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey } }) },
                 metadata: { scopes: [] },
             })).resolves.toMatchObject({ status: 'written' });
-            const encryptedSource = rotated ? sealQualifiedConnectedAccountContentEnvelope({
+            const encryptedSource = rotated && !turnsEncryptionOn ? sealQualifiedConnectedAccountContentEnvelope({
                 kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
                 randomBytes: tweetnacl.randomBytes, payload: { v: 1, values: { apiKey: syntheticVendorCanary } },
@@ -870,6 +878,53 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (turnsEncryptionOn && rotated) {
+                const ownerEnvelope = await turnsEncryptionOn.seal();
+                await inTx(async tx => {
+                    await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+                    const target = (await readCurrentAccountResourceRecipientsInTx(tx, [owner.id])).get(owner.id);
+                    expect(await migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                        accountId: owner.id, fromMode: 'plain', toMode: 'e2ee',
+                        ownerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+                        targetRecipient: target?.recipient,
+                        directive: { items: [{
+                            resourceId, expectedRevision: 1,
+                            storedContent: sealSavedSecretResourceStoredContentV1({
+                                resourceId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
+                                content: { ...storedContent.v, hostedWorkerConsents: [...storedContent.v.hostedWorkerConsents] },
+                                randomBytes: tweetnacl.randomBytes,
+                            }),
+                            ownerKeyEnvelope: { ...ownerEnvelope, encryptedDataKey: encodeBase64(ownerEnvelope.encryptedDataKey) },
+                        }] },
+                    })).toEqual({ status: 'applied' });
+                });
+                const readSecretUses = () => db.homeAdministrationEvent.count({
+                    where: { action: 'hosted_worker.secret_used', targetId: owner.id },
+                });
+                const vendorCalls = vendorRequests.length;
+                const secretUses = await readSecretUses();
+                expect(secretUses).toBeGreaterThan(0);
+                // A person the Session is shared with writes to it. The Session is still plain, so Home accepts the message.
+                const send = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders, targetApp);
+                expect(send.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const { localId } = send.json().execution.result;
+                await vi.waitFor(async () => {
+                    const pending = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                    expect(pending.json()).toMatchObject({ pending: [{ localId, deliveryStatus: {
+                        status: 'blocked', reason: 'provider_rejected_before_acceptance',
+                        runtimeIssueV1: { code: 'cloud_credential_missing' },
+                    } }] });
+                }, { timeout: 10_000 });
+                // Reopening the Session gives its owner the same reason.
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                const opened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                expect(opened.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+                expect(vendorRequests).toHaveLength(vendorCalls);
+                expect(await readSecretUses()).toBe(secretUses);
+                return;
+            }
 
             if (branch === 'renewed' && encrypted && rotated) {
                 const replacement = await mutateQualifiedConnectedServiceCredential({
