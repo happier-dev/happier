@@ -73,6 +73,11 @@ import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deplo
 import { prepareTeamMemberApprovalPresentation } from '../specs/teamMemberApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
+import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
+import { CrewActionInputSchemasV1, CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
+import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
+import { readCrewRowChangesV1 } from '../../sessions/crews/prepareCrewUpdateV1.js';
+import type { CrewArtifactV1 } from '../../sessions/crews/crewArtifactV1.js';
 
 export function mapApprovalCreatedBySurface(surface: ActionExecutorContext['surface']): ApprovalRequestV1['createdBy']['surface'] {
   if (surface === 'voice') return 'voice';
@@ -113,6 +118,37 @@ export function buildApprovalPreviewSummary(spec: ActionSpec, input: unknown, co
   }
   const fallback = String(spec.title ?? spec.id).trim();
   return appendTeamCredentialSourceSummary(sentenceTerminated(domainSummary ?? (fallback || String(spec.id))), context?.teamCredentialSources ?? []);
+}
+
+async function prepareCrewUpdateApprovalSummary(
+  input: unknown,
+  context: ActionExecutorContext,
+  artifactAction: ActionExecutorDeps['artifactAction'],
+): Promise<string | undefined> {
+  const update = CrewActionInputSchemasV1[CREW_UPDATE_ACTION_ID_V1].safeParse(input);
+  if (!update.success || !artifactAction) return;
+  const { crewId, crew, expectedRevision } = update.data;
+  try {
+    const opened = await executeCrewActionV1({ actionId: CREW_GET_ACTION_ID_V1, input: { crewId } }, context, artifactAction);
+    if (!opened.ok) return;
+    const current = CrewActionOutputSchemasV1[CREW_GET_ACTION_ID_V1].safeParse(opened.result);
+    if (!current.success || current.data.revision.headerVersion !== expectedRevision.headerVersion
+      || current.data.revision.bodyVersion !== expectedRevision.bodyVersion) return;
+    const rows = ({ lead, members }: CrewArtifactV1) => new Map(
+      [...(lead ? [lead] : []), ...members].map(row => [row.rowId, row]),
+    );
+    const changes = readCrewRowChangesV1(rows(current.data.crew), rows(crew)).map(change => {
+      const row = change.kind === 'removed' ? change.previous : change.row;
+      const name = row.label ?? (row.setup?.kind === 'preset' ? row.setup.presetName
+        : row.setup?.kind === 'crew' ? row.setup.crewName : row.job.trim() || `a ${row.as}`);
+      const verb = change.kind === 'new' ? 'Add' : change.kind === 'changed' ? 'Change' : 'Remove';
+      return sentenceTerminated(`${verb} ${name}`);
+    });
+    return [`Update “${current.data.crew.name}”.`, ...changes].join(' ');
+  } catch {
+    // The preview is optional. The Artifact writer owns permission and revision checks.
+    context.signal?.throwIfAborted();
+  }
 }
 
 /** Project from the same normalized operand that admission and dispatch consume. */
@@ -686,13 +722,15 @@ export async function prepareApprovalRequest(params: Readonly<{
   }
   const teamMemberPresentation = params.actionId === 'teams.members.add'
     ? await prepareTeamMemberApprovalPresentation(params) : null;
+  const crewUpdateSummary = params.actionId === CREW_UPDATE_ACTION_ID_V1
+    ? await prepareCrewUpdateApprovalSummary(params.input, params.context, params.deps.artifactAction) : undefined;
   // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.
   const defaultPreview = {
     actionId: params.actionId,
     ...(contributed ? { contributedAction: contributed.presentation } : {}),
     ...hostReviewed,
     actionArgs: observedInput,
-    summary: buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
+    summary: crewUpdateSummary ?? buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
       ...(teamMemberPresentation ? { teamMemberPresentation } : {}), teamCredentialSources }),
     ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),

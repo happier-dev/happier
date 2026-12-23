@@ -3,6 +3,8 @@ import { createActionExecutor } from './actionExecutor.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { getActionSpec } from './actionSpecs.js';
+import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
+import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '../sessions/crews/crewArtifactV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead, resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
@@ -21,6 +23,50 @@ import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 
 import tweetnacl from 'tweetnacl';
 
 describe('approval captured canonical context', () => {
+  it.each([true, false])('summarizes the proposed Crew rows against the requested revision: %s', async revisionMatches => {
+    const crewId = 'c0d044df-63f7-453d-9337-a2899949eddb';
+    const revision = { headerVersion: 4, bodyVersion: 4 };
+    const previous: CrewArtifactV1 = { name: 'Release crew', members: [
+      { rowId: 'old', as: 'session', label: 'Scout', job: 'Read logs' },
+      { rowId: 'chosen', as: 'subagent', label: 'Reviewer', job: 'Review docs' },
+    ] };
+    const crew: CrewArtifactV1 = { ...previous, members: [
+      { ...previous.members[1]!, job: 'Review changes' },
+      { rowId: 'added', as: 'session', label: 'Verifier', job: 'Run checks' },
+    ] };
+    let stored: ApprovalRequestV2 | undefined;
+    const executor = createActionExecutor({
+      artifactAction: async ({ actionId, input }) => {
+        expect({ actionId, input }).toEqual({ actionId: 'artifact.get', input: { artifactId: crewId } });
+        return { artifact: { artifactId: crewId, ownerAccountId: 'account', access: 'admin', publicAudience: 'none',
+          header: buildCrewArtifactHeaderV1(previous), body: JSON.stringify(previous),
+          revision: revisionMatches ? revision : { headerVersion: 5, bodyVersion: 5 }, seq: 4, createdAt: 1, updatedAt: 4 } };
+      },
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'crew-approval' };
+      },
+    });
+    const actionId = CREW_UPDATE_ACTION_ID_V1;
+    const input = { crewId, crew, expectedRevision: revision };
+    const result = await executor.execute(actionId, input, {
+      surface: 'mcp', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'account', actionCaller: { kind: 'host' }, actionRequestId: 'crew-update-request',
+    });
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(stored?.actionArgs).toEqual(input);
+    const summary = stored?.preview?.summary;
+    if (revisionMatches) {
+      expect(summary).toEqual(expect.stringContaining('Release crew'));
+      expect(summary).toEqual(expect.stringMatching(/Add.*Verifier/));
+      expect(summary).toEqual(expect.stringMatching(/Change.*Reviewer/));
+      expect(summary).toEqual(expect.stringMatching(/Remove.*Scout/));
+      expect(summary).not.toContain(crewId);
+    } else {
+      expect(summary).not.toMatch(/Verifier|Reviewer|Scout/);
+    }
+  });
+
   it.each([
     { title: 'settles a retryable no-effect Account Provider refusal as a terminal typed failure',
       ref: 'happier:shared-secret:v1:requester-key', code: 'provider_secret_unavailable', reason: 'reference_unavailable' },
