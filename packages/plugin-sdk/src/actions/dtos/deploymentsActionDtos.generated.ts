@@ -2482,6 +2482,7 @@ export type DeploymentsActionResultById = {
             nativeCompose?: ActionDtoShape_279432ced546a7be;
             nativeActivation?: ActionDtoShape_180cdbf58afc15cc;
             statefulService?: string | undefined;
+            secretRecipient?: string | undefined;
         })[];
         nextCursor: null | string;
         liveReferencedDeploymentIds?: string[] | undefined;
