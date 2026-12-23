@@ -3,7 +3,8 @@ import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
-import { hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { collectConditionalStepIds, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -102,6 +103,7 @@ export async function readWorkflowTriggerActorConsentSteps(input: Omit<WorkflowT
 export async function materializeWorkflowTriggerActionDefinition(input: Readonly<{
   definition: WorkflowDefinitionV1; inputs: WorkflowResolvedInputsV1; project: WorkflowProjectTargetV1;
   executionTarget?: WorkflowRunExecutionTargetV1;
+  roleOverrides?: WorkflowTriggerContextV1['roleOverrides'];
   workflowRef?: string;
   resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
   materializer?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>;
@@ -112,6 +114,7 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
   const effects = input.materializer?.effects;
   const materialized = await materializeWorkflowDefinitionAuthorityV1({ definition: input.definition,
     ...(input.materializer?.roleSelection ? { roleSelection: input.materializer.roleSelection } : {}),
+    ...(input.roleOverrides ? { roleOverrides: input.roleOverrides } : {}),
     context: { source: { kind: 'inline' }, inputs: input.inputs, machineId: input.project.machineId,
       ...(input.workflowRef === undefined ? {} : { triggerWorkflowRef: input.workflowRef }),
       executionTarget: input.executionTarget ?? { kind: 'detached_run' },
@@ -134,6 +137,32 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
     },
   });
   return { materialized, program: { definition: input.definition, children } };
+}
+
+/**
+ * The Role step that no unattended Run could start: neither the Role nor anything it falls back to names an Agent.
+ * A step only an If reaches stays with the Run, which refuses it when it gets there.
+ */
+export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
+  definition: WorkflowDefinitionV1; context: WorkflowTriggerContextV1; project: WorkflowProjectTargetV1;
+  resolveWorkflow(ref: string): Promise<WorkflowDefinitionV1>;
+  readMaterializer(): Promise<Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>>;
+}>) {
+  const { defaults, blocks } = input.definition;
+  if (!walkWorkflowBlocks(blocks).some(block => {
+    if (block.kind === 'workflow') return true;
+    if (block.kind !== 'step') return false;
+    const engine = readWorkflowEngineChoiceV1(defaults, block.execution);
+    return engine !== undefined && 'roleId' in engine;
+  })) return undefined;
+  const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
+    inputs: input.context.inputs ?? {}, project: input.project, executionTarget: input.context.executionTarget,
+    roleOverrides: input.context.roleOverrides, resolveWorkflow: input.resolveWorkflow,
+    materializer: await input.readMaterializer(), deferTargetAvailability: true });
+  if (materialized.ok || !('reason' in materialized.error) || materialized.error.reason !== 'engine_unavailable') return undefined;
+  const { blockId } = materialized.error;
+  return blockId !== undefined && [program.definition, ...Object.values(program.children)]
+    .some(definition => collectConditionalStepIds(definition).has(blockId)) ? undefined : materialized.error;
 }
 
 /** Save and selected-trigger reads derive the same exact authored effects. */

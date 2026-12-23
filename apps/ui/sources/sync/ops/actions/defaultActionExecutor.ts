@@ -1585,6 +1585,10 @@ function deferActionPort<T>(create: () => T): () => T {
       serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, acpCatalogSnapshot: catalog,
       backendEnabledByTargetKey: preferences.backendEnabledByTargetKey ?? null, defaultTargetPolicy });
   };
+  const resolveDefaultSessionAgentTarget = async (machineId: string | undefined) => {
+    const inventory = await readAgentCatalogInventory({ machineId, sessionCreateOnly: true }, 'account-preference');
+    return inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
+  };
   const resolveNativeInventoryProbeTarget = async (args: Readonly<{
     agentId?: string; machineId?: string; serverId?: string; backendTargetKey?: string; signal?: AbortSignal;
   }>): Promise<AgentInventoryProbeTarget | null> => {
@@ -1793,6 +1797,7 @@ function deferActionPort<T>(create: () => T): () => T {
     readAdmittedSettings: readAccountSettingsSnapshot,
     workflowTriggerArmingPreset: opts?.workflowTriggerArmingPreset,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
+    resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
   })) : undefined;
   const readWorkflowAction = () => opts?.workflowAction ?? readOwnedWorkflowAction?.();
   const readProjectSourceTeamMove = deferActionPort(() => {
@@ -4157,8 +4162,7 @@ function deferActionPort<T>(create: () => T): () => T {
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
       resolveDefaultAgentTarget: async executionTarget => {
-        const inventory = await readAgentCatalogInventory({ machineId: executionTarget?.machineId, sessionCreateOnly: true }, 'account-preference');
-        const selected = inventory.items.find(item => item.targetKey === inventory.defaultTargetKey)?.agentTarget;
+        const selected = await resolveDefaultSessionAgentTarget(executionTarget?.machineId);
         if (!selected) throw createActionExecuteFailureError({ ok: false,
           errorCode: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, error: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE,
           details: { reason: VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, recoveryAction: 'open_settings' }, effectAttempted: false });

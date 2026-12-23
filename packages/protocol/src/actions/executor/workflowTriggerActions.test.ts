@@ -154,6 +154,38 @@ it('arms a Project schedule on definition creation, preserving Home refusal and 
   }]);
 });
 
+it('schedules a Role step only when the Role or this Machine names an Agent for it', async () => {
+  const { deps, rows } = fixture();
+  const scout = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { roleId: 'scout' } });
+  const conditional = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [definition.blocks[0], { kind: 'if', id: 'gate',
+    when: { kind: 'exists', value: { kind: 'literal', value: true } },
+    then: [{ ...definition.blocks[0], id: 'maybe', execution: { roleId: 'scout' } }], otherwise: [] }] });
+  const caller = { surface: 'ui' as const, authority: 'present_user' as const };
+  let defaultAgent: typeof definition.defaults.agentTarget;
+  let reads = 0;
+  const actions = createWorkflowTriggerActions({ ...deps, resolveMaterializer: async () => {
+    reads += 1;
+    return { effects: { resolveTargetAvailability: async () => true, readDefaultSessionAgentTarget: async () => defaultAgent } };
+  } });
+  const add = (source: typeof scout, extra: object = {}) => actions.add({ target: { kind: 'inline', definition: source }, project, trigger, ...extra }, caller);
+  await expect(add(scout)).rejects.toMatchObject({ code: 'target_unavailable',
+    details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'prompt' } });
+  await expect(actions.saveWorkflowSchedule({ definitionId: 'c0cc39e1-a511-4168-a533-ff1f4f28a473', definition: scout,
+    metadata: { title: 'Digest' }, project, triggers: [{ triggerId: '7dc5735c-2924-4a63-ae9a-bd025ab40fdd', trigger }] }, caller))
+    .rejects.toMatchObject({ code: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+  expect(rows.size).toBe(0);
+  // A person can keep it switched off, and a step an If may skip is the Run's to refuse.
+  await add(scout, { trigger: { ...trigger, enabled: false } });
+  await add(conditional);
+  await add(scout, { roleOverrides: [{ roleId: 'scout', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }] });
+  defaultAgent = definition.defaults.agentTarget;
+  await add(scout);
+  expect(rows.size).toBe(4);
+  reads = 0;
+  await add(definition);
+  expect(reads).toBe(0);
+});
+
 it('retains the saved trigger identity when the Home refuses a webhook subscription', async () => {
   const { deps } = fixture();
   const pluginId = 'happier.mcp.events';

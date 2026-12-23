@@ -1,3 +1,6 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
@@ -395,7 +398,8 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
         setSessionProjection: (next: typeof sessionProjection) => { sessionProjection = next; } };
 }
 
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string }> = {}) {
+const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
     const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
@@ -487,6 +491,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
         if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: accountId });
         if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
+        if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
+            rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         if (target.pathname === '/v2/changes') return json({ changes: [], nextCursor: 0 });
         if (target.pathname === '/v2/sessions' || target.pathname === '/v2/sessions/active') {
             return json({ sessions: [], nextCursor: null, hasNext: false });
@@ -617,7 +623,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
     const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
     // The mounted family's captured lifetime is real; the default factory still
     // owns settings policy, approval and every other Action dependency.
-    let execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport }) }));
+    let execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport,
+        resolveDefaultAgentTarget: async () => (options.readDefaultAgent ?? (() => claudeAgent))() }) }));
     const executeDefault = createFrontDoorActionExecute(createDefaultActionExecutor());
     const context = { surface: 'ui' as const, serverId: account.serverId, runtimeAccountId: accountId,
         authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
@@ -629,7 +636,8 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         const connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId, credentials, request });
         runtimeFetch.mockImplementation(request);
         account = await captureLazyActionAccountContext(home.id);
-        execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport }) }));
+        execute = createFrontDoorActionExecute(createDefaultActionExecutor({ workflowAction: createUiWorkflowAction({ account, transport,
+        resolveDefaultAgentTarget: async () => (options.readDefaultAgent ?? (() => claudeAgent))() }) }));
         return connection;
     };
     return { get account() { return account; }, get execute() { return execute; }, restoreAccount,
@@ -1384,7 +1392,8 @@ describe('UI Workflow Action front door', () => {
         const previous = storage.getState();
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
-        const h = await createHarness();
+        let defaultAgent: AgentExecutionTargetV1 | undefined;
+        const h = await createHarness('plain', { readDefaultAgent: () => defaultAgent });
         let controller: ReturnType<typeof createUsageCoachController> | null = null;
         let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -1423,6 +1432,11 @@ describe('UI Workflow Action front door', () => {
             expect(screen.findByTestId('digest.digest.editor-submit')?.props.disabled).toBe(true);
             expect(h.automationWrites).toEqual([]);
             const suggestion = slice.coach!.digestSuggestion!;
+            // Its Scout has no Agent and this Machine has no default: say so now, not at every scheduled Run.
+            expect(await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger))
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable', roleId: 'scout' } });
+            expect(h.automationWrites).toEqual([]);
+            defaultAgent = claudeAgent;
             const created = await controller.createDigest(suggestion, { machineId: 'machine-a', directory: '/repo' }, scheduleTrigger);
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             const receipt = controller.getSnapshot().digest;

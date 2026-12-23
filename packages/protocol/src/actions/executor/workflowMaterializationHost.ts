@@ -30,6 +30,8 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   readAcpCatalog?: (signal?: AbortSignal) => Promise<AcpCatalogSnapshotV1>;
   readLaunchProfile: (profileId: string, signal?: AbortSignal) => Promise<AiLaunchProfile | null>;
+  /** The Agent an ordinary new Session on this Machine starts with when neither its Preset nor its Role names one. */
+  readDefaultSessionAgentTarget?: (target: MachineTarget) => ReturnType<NonNullable<Materialization['effects']['readDefaultSessionAgentTarget']>>;
   readSetupConnectedServiceFacts?: (...args: [...Parameters<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>,
     target: MachineTarget]) => ReturnType<NonNullable<Materialization['effects']['readSetupConnectedServiceFacts']>>;
   readWorkflowDefinition: (ref: Parameters<NonNullable<Materialization['effects']['readWorkflowDefinition']>>[0], signal?: AbortSignal)
@@ -258,6 +260,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         },
         readWorkflowDefinition: (ref) => deps.readWorkflowDefinition(ref, target.signal),
         readLaunchProfile: (profileId) => deps.readLaunchProfile(profileId, target.signal),
+        ...(deps.readDefaultSessionAgentTarget ? { readDefaultSessionAgentTarget: () => deps.readDefaultSessionAgentTarget!(target) } : {}),
         ...(deps.readSetupConnectedServiceFacts ? { readSetupConnectedServiceFacts: (choices, agentTarget, overrides) =>
           deps.readSetupConnectedServiceFacts!(choices, agentTarget, overrides, target) } : {}),
         readActionContract,

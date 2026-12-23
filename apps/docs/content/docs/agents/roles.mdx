@@ -111,6 +111,9 @@ a saved workflow with a different model; the rehearsal executes real work.
 Each role field resolves in this order: run override, workflow pin, session
 copy or override, then your Account's role and personal override. An unset
 field falls through; choosing only an engine does not erase instructions.
+When none of them names an Agent, the step starts with the Agent a new session
+would use on that machine. If there is none either, scheduling the workflow is
+refused with `target_unavailable`, and its details name the role and the step.
 The accepted run freezes its choices. Repeating it shows those accepted role
 facts; a new invocation can seed choices from the workflow's prior accepted
 run. These choices do not create another role library. See

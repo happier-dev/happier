@@ -144,7 +144,10 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
   return { ok: false, error: { code: 'invalid_input', ...(blockId === undefined ? {} : { blockId }), ...(issues === undefined ? {} : { issues }) } };
 }
 
-function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySet<string> {
+type RoleStepSelection = NonNullable<ResolveWorkflowStepSelectionV1Input['roleSelection']>;
+
+/** Steps an If may skip. A Run keeps such a step when its Role has no Agent, and refuses it only when reached. */
+export function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySet<string> {
   const conditional = new Set<string>();
   const pending = [...workflowDefinitionInvocationBlocksV1(definition)];
   while (pending.length > 0) {
@@ -766,6 +769,14 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   const readDefaultSessionAgent = () => defaultSessionAgent ??=
     Promise.resolve(input.effects.readDefaultSessionAgentTarget?.()).then(target =>
       target && { target, key: buildBackendTargetKeyV2(target) });
+  /** A Role nobody gave an Agent starts like any other start: with the parent's Agent, else this Machine's default. */
+  const readRoleStepSelection = async (roleId: string, step: Pick<RoleStepSelection, 'workflowRoles' | 'runOverrides'> = {}): Promise<RoleStepSelection> => {
+    const roleSelection = { ...await readRoleSelection(roleId), ...step };
+    if (roleSelection.defaultEngine) return roleSelection;
+    const role = resolveRoleSelectionV1({ ...roleSelection, roleId });
+    const fallback = role.ok && !role.selection.engine ? await readDefaultSessionAgent() : undefined;
+    return fallback ? { ...roleSelection, defaultEngine: { agentTargetKey: fallback.key } } : roleSelection;
+  };
   const resolveProfileSelection = async (profileId: string | undefined, selection: WorkflowResolvedStepSelectionV1,
     target: WorkflowRunExecutionTargetV1, blockId: string, workflowRoles: WorkflowDefinitionV1['roles'],
     existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; suppressInheritedAutomations?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
@@ -1185,8 +1196,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           };
           const engine = resolveWorkflowEngineSelectionV1(selectionInput);
           return resolveWorkflowStepSelectionV1({ ...selectionInput,
-            ...(engine && 'role' in engine ? { roleSelection: { ...await readRoleSelection(engine.role),
-              workflowRoles: definition.roles, runOverrides: overrides.data } } : {}),
+            ...(engine && 'role' in engine ? { roleSelection: await readRoleStepSelection(engine.role,
+              { workflowRoles: definition.roles, runOverrides: overrides.data }) } : {}),
           });
         };
         if (frozen?.engineBindings && !agentOverride) boundEngines = structuredClone(frozen.engineBindings);
@@ -1209,7 +1220,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         resolved = boundParticipants ? { selection: boundParticipants.selections[0]?.selection ?? {},
           executionTarget: { kind: 'session' }, role: boundParticipants.selections[0]?.role } : frozen ? { selection: agentOverride
           ? resolveWorkflowStepSelectionV1({ defaults: frozen.selection, step: (({ sourceKey: _sourceKey, blockId: _blockId, ...choice }) => choice)(agentOverride),
-            roleSelection: agentOverride.roleId !== undefined ? await readRoleSelection(agentOverride.roleId) : roleSelection,
+            roleSelection: agentOverride.roleId !== undefined ? await readRoleStepSelection(agentOverride.roleId) : roleSelection,
             ...(frozen.selection.conversation?.kind === 'from_step'
               ? { producerExecutionTarget: frozen.executionTarget } : {}) }).selection
           : structuredClone(frozen.selection), executionTarget: frozen.executionTarget, role: frozen.role }

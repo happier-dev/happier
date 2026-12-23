@@ -94,7 +94,7 @@ import { readWorkflowOnceScheduleConsent } from './deploymentRoleChild.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionGoalRolePolicyDecisionV1Schema, type SessionExecutionRunRolePolicyRequestV1, type SessionGoalGetRequestV1, type SessionGoalRolePolicyDecisionV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { projectWorkflowActorConsentWorkspace, readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps,
+import { projectWorkflowActorConsentWorkspace, readWorkflowTriggerActionConsent, readWorkflowTriggerActorConsentSteps, readWorkflowTriggerRoleRefusal,
   type WorkflowActorConsentPlacement } from './workflowTriggerConsent.js';
 import { readActionAutomationExecutionMachineV1 } from './actionSettlement.js';
 import type { WorkflowApprovedOperationNativeAccountV1 } from './workflowRunActions.js';
@@ -886,6 +886,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           leaves: materialized.agentStartLeaves.filter((leaf) => (leaf.sourceKey ?? '$root') === sourceKey) }, { ...authority, roles });
         if (!admitted.ok) refuse(admitted.refusal.code, admitted.refusal);
       }
+    } else if (caller && targetProject && deps.resolveMaterializer && triggerWrites?.some(({ trigger }) => 'enabled' in trigger && trigger.enabled)) {
+      const { resolveMaterializer } = deps;
+      const resolveWorkflow = resolveSelectedWorkflow(targetProject, caller);
+      const refusal = await readWorkflowTriggerRoleRefusal({ definition: source.definition, context, project: targetProject,
+        resolveWorkflow: async ref => (await resolveWorkflow(ref)).definition,
+        readMaterializer: () => resolveMaterializer(targetProject, caller) });
+      if (refusal) refuse(refusal.code, refusal);
     }
     return source;
   };

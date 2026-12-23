@@ -1,3 +1,4 @@
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { Platform } from 'react-native';
 import { createUiSessionRead } from './sessionReadAction';
@@ -233,6 +234,8 @@ type UiWorkflowActionInput = Readonly<{
     readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
+    /** The ordinary Session start's own default Agent on this Machine. */
+    resolveDefaultAgentTarget?: (machineId: string) => Promise<AgentExecutionTargetV1 | undefined>;
 }>;
 
 export function deferUiWorkflowActionAutomationChecks(
@@ -716,6 +719,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }),
                 readRoleSelection: (roleId, signal) => readUiWorkflowRoleSelection(account, roleId, signal, readRoleSources),
                 readLaunchProfile: (profileId, signal) => readSelectedProfileCatalogProfileInContext(account, profileId, { signal }),
+                ...(params.resolveDefaultAgentTarget ? { readDefaultSessionAgentTarget: machine => params.resolveDefaultAgentTarget!(machine.machineId) } : {}),
                 readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
                     const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
                     return readSessionStartConnectedServiceFactsInContext(account, choices, target, machine,

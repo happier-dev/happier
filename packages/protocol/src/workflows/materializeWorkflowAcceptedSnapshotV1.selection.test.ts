@@ -6,6 +6,8 @@ import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
+import { getWorkflowStarterExamplesV1 } from './builtins/examples.js';
+import { walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { admitAgentStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
@@ -55,6 +57,27 @@ describe('accepted Workflow selection bindings', () => {
       },
     });
     expect(result).toMatchObject({ ok: true, agentStartLeaves: [] });
+  });
+
+  it.each(getWorkflowStarterExamplesV1().flatMap(({ definition: starter }) => walkWorkflowBlocks(starter.blocks).flatMap(block =>
+    block.kind === 'step' && block.execution?.roleId ? [block.execution.roleId] : [])).filter((id, index, ids) => ids.indexOf(id) === index),
+  )('starts a built-in %s step nobody gave an Agent with the default Agent', async roleId => {
+    const authored = { ...definition, defaults: { roleId } };
+    const effects = { resolveTargetAvailability: available, readRoleSelection: async () => ({}),
+      readDefaultSessionAgentTarget: async () => agentTarget };
+    const accepted = await materialize({ definition: authored, context: { ...context, executionTarget: { kind: 'detached_run' } }, effects });
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId }, selection: { agentTarget } }] } });
+    expect(await materialize({ definition: authored, context: { ...context, executionTarget: { kind: 'detached_run' } },
+      effects: { ...effects, readDefaultSessionAgentTarget: async () => undefined },
+    })).toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'engine_unavailable', roleId, blockId: 'work' } });
+  });
+
+  it('keeps the Agent a Role names and never asks for the default', async () => {
+    const chosen = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    expect(await materialize({ definition: { ...definition, defaults: { roleId: 'scout' } }, effects: { resolveTargetAvailability: available,
+      readRoleSelection: async () => ({ settingsOverrides: { scout: { roleId: 'scout', engine: { agentTargetKey: buildBackendTargetKeyV2(chosen) } } } }),
+      readDefaultSessionAgentTarget: async () => { throw new Error('The Role already names its Agent'); },
+    } })).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { agentTarget: chosen } }] } });
   });
 
   it.each(['Preset', 'Role', 'default Preset'] as const)('keeps the authored Review %s and freezes a read-only reviewer launch', async kind => {
