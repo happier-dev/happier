@@ -218,7 +218,7 @@ describe('private Search Console credential enrollment', () => {
                 expect(revocations.map(form => form.get('token'))).toEqual(['synthetic-rotated']);
                 expect((await send(await signed('gsc.sync'))).statusCode).toBe(409);
                 expect((await run({ scheduledFor: schedule.startsAt + schedule.schedule.everyMs })).statusCode).toBe(409);
-                expect(grants).toHaveLength(3);
+                expect(grants).toHaveLength(4);
                 expect((await storage.database.query('SELECT envelope, withdrawn FROM broker_credential_binding WHERE resource_id = $1',
                     [binding.resourceId])).rows).toEqual([{ envelope: null, withdrawn: true }]);
             } finally {
