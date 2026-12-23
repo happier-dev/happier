@@ -413,6 +413,7 @@ export type PlansActionResultById = {
                 storageBytes: number;
                 amountMinor: number;
                 currency: string;
+                region?: string | undefined;
             }[];
             billingReference?: 'account' | 'supporter_code' | undefined;
         };
