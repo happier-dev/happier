@@ -342,9 +342,9 @@ describe('scoped Account workflow Artifact operations', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('opens Review associated content from admitted %s headers without reading its body', async mode => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://review-associated-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome(`https://review-associated-${mode}.test`, mode, secret);
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
             : { token, secret: encodeBase64(secret, 'base64url') });
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
@@ -355,12 +355,11 @@ describe('scoped Account workflow Artifact operations', () => {
             const path = new URL(String(input)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
-            if (path === '/v1/account/encryption/currentness') return json(answeringMode === 'plain'
-                ? createPlainAccountEncryptionCurrentnessFixture()
-                : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (path === '/v1/account/encryption/currentness') return json(answeringMode === mode ? currentness
+                : createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return json({ mode: answeringMode, updatedAt: 0 });
             if (path === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
                     encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
@@ -418,9 +417,9 @@ describe('scoped Account workflow Artifact operations', () => {
         } finally { account.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('resolves Review comment list context from admitted %s headers without a full body read', async mode => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://review-comment-header-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         const secret = new Uint8Array(32).fill(25);
+        const { home, currentness } = await prepareArtifactActionHome(`https://review-comment-header-${mode}.test`, mode, secret);
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
             : { token, secret: encodeBase64(secret, 'base64url') });
         storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
@@ -430,12 +429,10 @@ describe('scoped Account workflow Artifact operations', () => {
             const path = new URL(String(input)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: {} });
-            if (path === '/v1/account/encryption/currentness') return json(mode === 'plain'
-                ? createPlainAccountEncryptionCurrentnessFixture()
-                : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (path === '/v1/account/encryption/currentness') return json(currentness);
             if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (path === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
                     encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
@@ -450,6 +447,7 @@ describe('scoped Account workflow Artifact operations', () => {
                         provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
                         callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey, recipients: [] } : null }));
             }
+            if (path === '/v2/account/settings') return json({ content: null, version: 0 });
             if (path === '/v1/reviews/comments') return json({ items: [], cursor: null });
             throw new Error(`Unexpected route ${path}`);
         });
@@ -1845,11 +1843,12 @@ describe('scoped Account workflow Artifact operations', () => {
         } finally { account.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('runs ordinary %s Artifact CRUD through the front door on the captured Home', async mode => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://ordinary-artifacts-${mode}.test`, scope: 'tab' });
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome(`https://ordinary-artifacts-${mode}.test`, mode, secret);
         await upsertAndActivateServer({ serverUrl: `https://ordinary-focused-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
-            : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+            : { token, secret: encodeBase64(secret, 'base64url') });
         const artifactId = '11111111-1111-4111-8111-111111111111';
         let stored: Artifact | undefined;
         const recipientCensus = () => {
@@ -1867,6 +1866,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             expect(target.origin).toBe(home.serverUrl);
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (target.pathname === '/v2/account/settings') return json({ content: null, version: 0 });
             if (target.pathname === ARTIFACT_UPLOAD_PATH_V1 && init?.method === 'POST') {
@@ -1884,7 +1884,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 return json(stored);
             }
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const write = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const write = readArtifactFixtureCreate(init);
                 stored = { ...write, ...projectArtifactStoredKind(write.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none',
                     seq: 1, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1 };
                 return json(stored);
@@ -1926,14 +1926,13 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (mode === 'plain') return decodePlainArtifactStoredContent(row.body!);
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!);
-                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined });
-                return new ArtifactEncryption(key!).decryptBody(row.body!);
+                return (await openArtifactFixtureCipher(row, encryption)).decryptBody(row.body!);
             };
             const openedProvenance = async () => {
                 const row = stored!;
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = mode === 'e2ee' ? await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!) : null;
-                const dataKey = row.provenanceDataEncryptionKey ? await encryption!.decryptEncryptionKey(row.provenanceDataEncryptionKey, { dataKeyPurpose: undefined }) : null;
+                const dataKey = row.provenanceDataEncryptionKey ? await encryption!.decryptEncryptionKey(row.provenanceDataEncryptionKey, { dataKeyPurpose: 'artifact-provenance' }) : null;
                 return openArtifactPrivateRevisionMetadata({ mode, artifactId: row.id, bodyVersion: row.bodyVersion!, provenance: row.provenance, dataKey });
             };
             const openedPublicHeader = async () => {
@@ -1941,8 +1940,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 if (mode === 'plain') return decodePlainArtifactStoredContent(row.header);
                 const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
                 const encryption = await createEncryptionFromAuthCredentials((await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!);
-                const key = await encryption!.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined });
-                return new ArtifactEncryption(key!).decryptHeaderRaw(row.header);
+                return (await openArtifactFixtureCipher(row, encryption)).decryptHeaderRaw(row.header);
             };
             expect(await openedEnvelope()).toEqual({ body: 'initial' });
             expect(await openedProvenance()).toEqual({ savedBy: { kind: 'person', accountId: 'artifact-account' } });
@@ -2001,7 +1999,7 @@ describe('scoped Account workflow Artifact operations', () => {
             } });
             expect(await openedPublicHeader()).not.toHaveProperty('source');
             expect(await openedEnvelope()).toEqual({ body: '<h1>Published</h1>' });
-            expect(download).toHaveBeenCalledWith(expect.objectContaining({ serverId: home.id, machineId: 'publication-machine', rootPath: '/workspace', confinedToWorkingDirectory: true }));
+            expect(download).toHaveBeenCalledWith(expect.objectContaining({ serverId: home.serverIdentityId ?? home.id, machineId: 'publication-machine', rootPath: '/workspace', confinedToWorkingDirectory: true }));
             const published = stored;
             const publishedRead = await publication('artifact.get', { artifactId: published!.id }, caller);
             expect(publishedRead).toMatchObject({ ok: true, result: { artifact: { body: '<h1>Published</h1>', header: { kind: 'html' }, provenance: {
@@ -2287,11 +2285,12 @@ describe('scoped Account workflow Artifact operations', () => {
         } finally { context.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('reads, pages, creates, CAS-updates and deletes %s content on the captured Home', async (mode) => {
-        const home = await upsertAndActivateServer({ serverUrl: `https://workflow-artifacts-${mode}.test`, scope: 'tab' });
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome(`https://workflow-artifacts-${mode}.test`, mode, secret);
         await upsertAndActivateServer({ serverUrl: `https://focused-artifacts-${mode}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain'
-            ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+            ? { token } : { token, secret: encodeBase64(secret, 'base64url') });
         let stored: Artifact | undefined;
         const recipientCensus = () => {
             if (!stored) throw new Error('Expected stored Artifact');
@@ -2312,9 +2311,10 @@ describe('scoped Account workflow Artifact operations', () => {
             requests.push(target);
             expect(target.origin).toBe(home.serverUrl);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 9 };
                 return json(stored);
             }
@@ -2354,9 +2354,8 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(stored?.id).toBe(artifactId);
             expect(stored?.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER).toBe(mode === 'plain');
             const encryption = (await context.resolveAccountEncryption()).encryption;
-            const key = encryption ? await encryption.decryptEncryptionKey(stored!.dataEncryptionKey, { dataKeyPurpose: undefined }) : null;
             const storedHeader = mode === 'plain' ? decodePlainArtifactStoredContent(stored!.header)
-                : await new ArtifactEncryption(key!).decryptHeaderRaw(stored!.header);
+                : await (await openArtifactFixtureCipher(stored!, encryption)).decryptHeaderRaw(stored!.header);
             const expectedHeader = withArtifactExcerptV1({ ...header, previewSteps: ['Review'],
                 previewAgents: [{ pluginId: 'happier.agent.claude', localId: 'claude' }], previewReviewScopes: [],
             }, body);
@@ -2390,9 +2389,10 @@ describe('scoped Account workflow Artifact operations', () => {
     });
 
     it('opens every listed legacy Workflow body of a page in one batch read, not one read per row', async () => {
-        const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-bodies.test', scope: 'tab' });
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome('https://workflow-legacy-bodies.test', 'e2ee', secret);
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
-        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
         const rows = new Map<string, Artifact>();
         const requests: string[] = [];
         runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
@@ -2403,10 +2403,11 @@ describe('scoped Account workflow Artifact operations', () => {
                 currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
             requests.push(`${init?.method ?? 'GET'} ${target.pathname}`);
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
                     publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
                 rows.set(row.id, row);
@@ -2438,7 +2439,7 @@ describe('scoped Account workflow Artifact operations', () => {
             // Headers written before `previewSteps` (0.2-era data) carry no step labels, so listing opens their bodies.
             const encryption = (await context.resolveAccountEncryption()).encryption!;
             for (const row of rows.values()) {
-                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined }))!);
+                const cipher = await openArtifactFixtureCipher(row, encryption);
                 const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
                 rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
             }
@@ -2454,9 +2455,9 @@ describe('scoped Account workflow Artifact operations', () => {
     });
 
     it('batches loadAiLaunchProfileArtifacts reads through workflowArtifacts.readMany into one POST /v1/artifacts/read', async () => {
-        const home = await upsertAndActivateServer({ serverUrl: 'https://profile-catalog-batch-read.test', scope: 'tab' });
-        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         const secret = new Uint8Array(32).fill(26);
+        const { home, currentness } = await prepareArtifactActionHome('https://profile-catalog-batch-read.test', 'e2ee', secret);
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
         const rows = new Map<string, Artifact>();
         const readBatchBodies: Array<{ artifactIds?: string[] }> = [];
@@ -2470,9 +2471,9 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
-            if (target.pathname === '/v1/account/encryption/currentness') return json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
                     publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
                 rows.set(row.id, row);
@@ -2533,9 +2534,9 @@ describe('scoped Account workflow Artifact operations', () => {
     });
 
     it('preserves per-row 403 typed rejection from workflowArtifacts.readMany in definitions.list instead of collapsing to not_found', async () => {
-        const home = await upsertAndActivateServer({ serverUrl: 'https://workflow-legacy-403.test', scope: 'tab' });
-        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         const secret = new Uint8Array(32).fill(27);
+        const { home, currentness } = await prepareArtifactActionHome('https://workflow-legacy-403.test', 'e2ee', secret);
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
         const rows = new Map<string, Artifact>();
         const deniedId = '33333332-3333-4333-8333-333333333333';
@@ -2548,9 +2549,9 @@ describe('scoped Account workflow Artifact operations', () => {
                 declarationTransport: 'http-header-and-socket-auth-v1',
             } } });
             if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
-            if (target.pathname === '/v1/account/encryption/currentness') return json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (target.pathname === '/v1/account/encryption/currentness') return json(currentness);
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
-                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const body = readArtifactFixtureCreate(init);
                 const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
                     publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
                 rows.set(row.id, row);
@@ -2583,7 +2584,7 @@ describe('scoped Account workflow Artifact operations', () => {
             }
             const encryption = (await context.resolveAccountEncryption()).encryption!;
             for (const row of rows.values()) {
-                const cipher = new ArtifactEncryption((await encryption.decryptEncryptionKey(row.dataEncryptionKey, { dataKeyPurpose: undefined }))!);
+                const cipher = await openArtifactFixtureCipher(row, encryption);
                 const { previewSteps: _previewSteps, ...legacyHeader } = (await cipher.decryptHeaderRaw(row.header))!;
                 rows.set(row.id, { ...row, header: await cipher.encryptHeader(legacyHeader) });
             }
