@@ -152,6 +152,7 @@ function listResult(listsTheEntry: boolean): TriageListEntriesResultV1 {
  * a payload the wire would reject cannot reach the window store.
  */
 let listsTheEntry = true;
+let evicted = false;
 let sourceAvailable = true;
 let exactTitle = ENTRY_TITLE;
 let exactReads = 0;
@@ -159,6 +160,8 @@ let lastExactRoutingToken: string | undefined;
 let lastExactSourceInstanceId: string | undefined;
 let exactNeedsReview = true;
 let exactFailure: PluginError | null = null;
+/** What the entry's own read answers once the list has dropped it. */
+let exactAfterEviction: 'pending' | 'absent' = 'pending';
 let publishedContext: unknown;
 let listProducerOverride: ((input: JsonValue | undefined) => Promise<JsonValue>) | null = null;
 
@@ -169,6 +172,12 @@ async function executeAction(action: string, input?: JsonValue): Promise<JsonVal
         lastExactRoutingToken = (input as { lastKnownLocator?: { routingToken?: string } } | undefined)
             ?.lastKnownLocator?.routingToken;
         if (exactFailure !== null) throw exactFailure;
+        if (!listsTheEntry && evicted) {
+            if (exactAfterEviction === 'pending') return await new Promise<JsonValue>(() => undefined);
+            return { kind: 'observed', entryRef: ENTRY_REF, observation: {
+                sourceInstanceId: INSTANCE, observedAtMs: 1_760_000_200_000, outcome: { kind: 'absent' },
+            } } as unknown as JsonValue;
+        }
         // Reject an unexpected recursive transport sequence rather than leaving the test running forever.
         if (exactReads > 6) throw new Error('Unexpected recursive exact reread');
         if (listProducerOverride !== null
@@ -208,6 +217,8 @@ const mounted: PluginUiTestkit[] = [];
 
 async function mountShell(hosted = false, options: Readonly<{ pinned?: boolean; listsEntry?: boolean }> = {}) {
     listsTheEntry = options.listsEntry ?? true;
+    evicted = false;
+    exactAfterEviction = 'pending';
     sourceAvailable = true;
     exactTitle = ENTRY_TITLE;
     exactReads = 0;
@@ -276,6 +287,7 @@ async function evictTheRow(
     ephemeralSharedScope: ReturnType<typeof createTriageEphemeralSharedScopeFixture>,
 ): Promise<void> {
     listsTheEntry = false;
+    evicted = true;
     await act(async () => {
         await refreshTriageListWindow('manual', shell.context.hostApi, ephemeralSharedScope);
     });
@@ -763,6 +775,19 @@ describe('the selected entry once the window stops holding it', () => {
         await expect(shell.getByText(
             'These are the last facts this page held for this entry, and they may be out of date.',
         )).resolves.toBeDefined();
+    });
+
+    it('says at once that the open entry is gone when its own read finds nothing', async () => {
+        const { shell, ephemeralSharedScope } = await mountShell();
+        await openTheRow(shell);
+        const readsWhileListed = exactReads;
+        exactAfterEviction = 'absent';
+
+        await evictTheRow(shell, ephemeralSharedScope);
+
+        await expect(shell.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
+        await expect(shell.queryByText('These details are not loaded')).resolves.toBeUndefined();
+        expect(exactReads).toBe(readsWhileListed + 1);
     });
 
     it('drops the retained facts once the reader leaves the entry', async () => {
