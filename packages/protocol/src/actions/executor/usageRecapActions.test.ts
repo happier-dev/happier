@@ -15,6 +15,7 @@ import { UsageRecapDeliveryResultSchema, UsageRecapExportResultSchema } from '..
 import { USAGE_PRIVATE_RECAP_ACTION_IDS } from '../../usage/usageActionIdsV1.js';
 import { projectUsageAnalyticsSummary } from '../../usage/usageSummary.js';
 import { normalizeActionsSettingsV1 } from '../actionSettings.js';
+import { UNKNOWN_ACTION_FAILURE_CAUSE_V1 } from '../actionExecutionResult.js';
 
 const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 900 } });
 const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
@@ -87,6 +88,23 @@ describe('usage recap Action composition', () => {
       .toMatchObject({ ok: true, result: { kind: 'exported', compose: preview } });
     expect(await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.deliver, { ...withQuota, intent: 'save' }, ports, {}))
       .toMatchObject({ ok: true, result: { kind: 'delivered', compose: preview } });
+  });
+  it('carries the accounting refusal through private recap preview and file actions', async () => {
+    const refusal = { errorCode: 'permission_denied', details: { httpStatus: 403 },
+      failureCause: UNKNOWN_ACTION_FAILURE_CAUSE_V1 };
+    const ports: NonNullable<ActionExecutorDeps['usageActions']> = {
+      query: async ({ queries }) => resolveUsagePageAggregation({ queries,
+        accounting: queries.map(query => ({ query, status: 'error', ...refusal })),
+      }, bundledUsageModelPriceCatalog),
+    };
+    const input = { query, selectedFields: ['tokens'] };
+    for (const [actionId, request] of [
+      [USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input],
+      [USAGE_PRIVATE_RECAP_ACTION_IDS.export, input],
+      [USAGE_PRIVATE_RECAP_ACTION_IDS.deliver, { ...input, intent: 'save' }],
+    ] as const) {
+      expect(await executeUsageAction(actionId, request, ports, {})).toMatchObject({ ok: false, ...refusal });
+    }
   });
   it.each(['tokens', 'parallel', 'night'] as const)('does not acquire unselected Coach evidence for a %s recap', async field => {
     const privateDetail = field !== 'tokens';

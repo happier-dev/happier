@@ -31,6 +31,31 @@ function animates(element: Element): boolean {
 }
 
 describe('neutral series dataset', () => {
+  it('keeps an interior excursion visible in a dense asymmetric numeric run', () => {
+    const sampleCount = 150_000;
+    const excursion = 38_000;
+    const ink = '#7251b5';
+    const points = Array.from({ length: sampleCount }, (_, index) => ({
+      id: `asymmetric-${index}`,
+      x: index === excursion ? 2.001 : 2,
+      y: index === excursion ? 17 : 3,
+    }));
+    let mount!: ReturnType<typeof mountThroughReactNativeWeb>;
+    expect(() => {
+      mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Observations"
+        testID="dense-asymmetric" width={320} viewportHeight={100} variant="line" size="inline" reducedMotion
+        series={[
+          { id: 'bounds', label: 'Bounds', points: [{ id: 'start', x: 0, y: 0 }, { id: 'end', x: 8, y: 20 }] },
+          { id: 'observed', label: 'Observed', color: ink, points },
+        ]} />);
+    }).not.toThrow();
+
+    try {
+      expect(mount.container.querySelector(`path[stroke="${ink}"]`)?.getAttribute('d')?.startsWith('M')).toBe(true);
+      expect(mount.container.querySelector('[data-testid="dense-asymmetric-lone-1-0"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
   it.each([
     {
       label: 'Daily usage · Cost by agent · Nov 23, 2026 – Nov 29, 2026',
