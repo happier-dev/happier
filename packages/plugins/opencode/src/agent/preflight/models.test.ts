@@ -38,7 +38,7 @@ describe('OpenCode native model normalization', () => {
     } }], Date.now()).models).toEqual([{
       id: 'openai/gpt-5.4', name: 'GPT-5.4', description: 'gpt-5.4', contextWindowTokens: 400000,
       modelOptions: [{
-        id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'high',
+        id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: null,
         options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
       }],
     }, { id: 'openai/no-tools', name: 'No Tools', description: 'openai', contextWindowTokens: 100000 }]);

@@ -6,7 +6,7 @@ export type OpenCodeModelOption = Readonly<{
   id: typeof openCodeThinkingOptionId;
   name: 'Thinking';
   type: 'select';
-  currentValue: string;
+  currentValue: string | null;
   options: ReadonlyArray<Readonly<{ value: string; name: string }>>;
 }>;
 
@@ -67,14 +67,9 @@ export function buildOpenCodeThinkingModelOptionsFromVariants(
   if (variantIds.length === 0) return null;
 
   const sorted = sortVariantIds(variantIds);
-  const currentValue =
-    currentValueCandidate && sorted.includes(currentValueCandidate)
-      ? currentValueCandidate
-      : sorted.includes('medium')
-        ? 'medium'
-        : sorted.includes('high')
-          ? 'high'
-          : sorted[0] ?? 'medium';
+  const currentValue = currentValueCandidate && variantIds.includes(currentValueCandidate)
+    ? currentValueCandidate
+    : null;
 
   return [{
     id: openCodeThinkingOptionId,

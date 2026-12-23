@@ -36,7 +36,6 @@ const OPEN_FAULTS: Readonly<Record<string, string>> = {
   'Pi, background Run: adds a message': 'A11: the message waits although Pi can take it now',
   'OpenCode, background Run: asks only once': 'A5: the lasting answer reaches OpenCode as a refusal',
   'OpenCode, background Run: adds a message': 'A11: the message waits although OpenCode can take it now',
-  'OpenCode, Session: shows the model and effort': 'B1c: the App names "Medium" for a turn that ran with the chosen "high"',
   'OpenCode, Session: says why the vendor refused': 'A6: the person reads "Authentication failed"',
   'OpenCode, background Run: says why the vendor refused': 'A6: the person reads "Authentication failed"',
   'OpenCode, Session: runs a tool': 'refusing one tool ends as a failed turn ("Permission blocked"), not as a stopped one',

@@ -29,7 +29,7 @@ describe('buildOpenCodeThinkingModelOptionsFromVariants', () => {
       id: 'reasoning_effort',
       name: 'Thinking',
       type: 'select',
-      currentValue: 'max',
+      currentValue: null,
       options: [{ value: 'max', name: 'Max' }],
     }]);
   });
@@ -43,7 +43,7 @@ describe('buildOpenCodeThinkingModelOptionsFromVariants', () => {
       id: 'reasoning_effort',
       name: 'Thinking',
       type: 'select',
-      currentValue: 'high',
+      currentValue: null,
       options: [
         { value: 'low', name: 'Low' },
         { value: 'high', name: 'High' },

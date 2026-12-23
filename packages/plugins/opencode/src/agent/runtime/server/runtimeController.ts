@@ -209,6 +209,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   let modelCatalog: OpenCodeModelCatalogSnapshot = { observedAt: 0, models: null, currentModelId: null };
   let modeCatalog: OpenCodeModeCatalogSnapshot = { observedAt: 0, modes: null, currentModeId: null };
   let selectedNativeVariant: string | null | undefined;
+  let appliedPromptVariant: Readonly<{ modelId: string; variant: string }> | null = null;
   const followsNativeSelection = params.dialect === 'v2' && params.scope.kind === 'session' && !params.providerModelId;
   let commandCatalog: Array<Readonly<{ name: string; description?: string }>> | null = null;
   const dialect = params.dialect ?? 'v1';
@@ -401,9 +402,11 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     return providerId && modelId ? `${providerId}/${modelId}` : null;
   };
   const observeAppliedProviderVariant = (model: OpenCodePromptModel | null, variant: string | null): void => {
-    if (!params.providerModelId || (model && readNativeModelId(model) !== params.providerModelId)
-      || modelCatalog.appliedProviderVariant === variant) return;
-    modelCatalog = { ...modelCatalog, appliedProviderVariant: variant };
+    if (followsNativeSelection) return;
+    const modelId = model ? readNativeModelId(model) : params.providerModelId;
+    const next = modelId && variant ? { modelId, variant } : null;
+    if (appliedPromptVariant?.modelId === next?.modelId && appliedPromptVariant?.variant === next?.variant) return;
+    appliedPromptVariant = next;
     publishRuntimeEvent({ kind: 'model-catalog-observed', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs: Date.now() });
   };
   const observeNativeSelection = (model: NonNullable<ReturnType<typeof readOpenCodeV2ModelRef>>, committed: boolean): void => {
@@ -3194,13 +3197,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return { sessionId: state.providerSessionId };
     },
     readModelCatalog() {
-      const variant = selectedNativeVariant;
-      if (variant === undefined || !modelCatalog.models) return modelCatalog;
-      return { ...modelCatalog, models: modelCatalog.models.map(model =>
+      const appliedProviderVariant = selectedNativeVariant !== undefined
+        ? selectedNativeVariant ?? 'default'
+        : appliedPromptVariant && appliedPromptVariant.modelId === modelCatalog.currentModelId
+          ? appliedPromptVariant.variant
+          : null;
+      if (appliedProviderVariant === null) return modelCatalog;
+      return { ...modelCatalog, appliedProviderVariant, models: modelCatalog.models?.map(model =>
         model.id !== modelCatalog.currentModelId || !model.modelOptions ? model : {
           ...model, modelOptions: model.modelOptions.map(option => option.id === openCodeThinkingOptionId
-            ? { ...option, currentValue: variant ?? 'default' } : option),
-        }) };
+            ? { ...option, currentValue: appliedProviderVariant } : option),
+        }) ?? null };
     },
     readModeCatalog() {
       return modeCatalog;
