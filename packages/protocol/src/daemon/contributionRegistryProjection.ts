@@ -3475,7 +3475,7 @@ function admitPluginProjectionV2(raw: unknown): ReturnType<typeof PluginProjecti
   );
   let projection = record(raw);
   const immutable = isImmutableProjectionEnvelope(projection);
-  if (immutable) {
+  if (projection && immutable) {
     const cached = admittedFrozenPluginProjectionV2Cache.get(projection);
     if (cached) return cached;
   }

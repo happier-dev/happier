@@ -6831,7 +6831,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // It needs no recipient key repair, so it stays one exact detail read.
           const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
             readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
-            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: update => { updateOpenedArtifact = update; } } : {}) });
+            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: (update: NonNullable<typeof updateOpenedArtifact>) => { updateOpenedArtifact = update; } } : {}) });
           const refusal = readActionFailureEnvelope(opened);
           if (refusal) return refusal;
           const admitted = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);

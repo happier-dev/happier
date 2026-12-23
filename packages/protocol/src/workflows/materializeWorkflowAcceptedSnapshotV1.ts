@@ -1476,7 +1476,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   // approval replay use what was accepted. A replayed snapshot already carries its own.
   if (!replay) for (const start of agentStartLeaves) {
     const owner = start.kind === 'action' ? materializedLeafByKey.get(`${start.sourceKey}\u0000${start.blockId}`) : undefined;
-    if (!owner || start.roleId === undefined || owner.role?.roleId === start.roleId || owner.inputRoles?.[start.roleId]) continue;
+    if (!owner || start.sourceKey === undefined || start.roleId === undefined || owner.role?.roleId === start.roleId || owner.inputRoles?.[start.roleId]) continue;
     // The Action names its own Agent, so the Role's engine need not be available.
     const resolved = resolveRoleSelectionV1({ ...await readRoleSelection(start.roleId), roleId: start.roleId,
       workflowRoles: concrete.get(start.sourceKey)?.roles,
