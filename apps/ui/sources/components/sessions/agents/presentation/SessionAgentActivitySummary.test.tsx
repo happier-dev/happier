@@ -5,6 +5,7 @@ import { HappierWorkSummary } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
@@ -83,16 +84,17 @@ describe('SessionAgentActivitySummary', () => {
         const screen = await renderScreen(<><SessionAgentActivitySummary presentation={finished} showTime testID="finished" />
             <SessionAgentActivitySummary presentation={live} testID="live" /></>);
         try {
-            expect(screen.getTextContent()).toContain('59m');
+            expect(screen.getTextContent()).toContain(t('time.compactAge.minutes', { count: 59 }));
             const elapsed = screen.findByTestId('live:elapsed')?.props.children;
             expect(elapsed).toBeDefined();
+            // The hour passes 30 s in; ages change together on the next shared minute.
             await act(async () => { vi.advanceTimersByTime(1_000); });
             expect(screen.findByTestId('live:elapsed')?.props.children).not.toBe(elapsed);
-            expect(screen.getTextContent()).toContain('59m');
-            await act(async () => { vi.advanceTimersByTime(28_999); });
-            expect(screen.getTextContent()).toContain('59m');
+            expect(screen.getTextContent()).toContain(t('time.compactAge.minutes', { count: 59 }));
+            await act(async () => { vi.advanceTimersByTime(58_999); });
+            expect(screen.getTextContent()).toContain(t('time.compactAge.minutes', { count: 59 }));
             await act(async () => { vi.advanceTimersByTime(1); });
-            expect(screen.getTextContent()).toContain('1h');
+            expect(screen.getTextContent()).toContain(t('time.compactAge.hours', { count: 1 }));
         } finally {
             await act(async () => screen.tree.unmount());
             expect(vi.getTimerCount()).toBe(0);
