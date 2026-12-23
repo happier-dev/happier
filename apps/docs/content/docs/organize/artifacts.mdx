@@ -89,6 +89,9 @@ asks before discarding them.
 In a Session, ask an Agent with access to `artifact.create` to save a plan or
 report as a document. For a file in its workspace, it can use
 `artifact.publish_from_file`. Review any approval before the save proceeds.
+Agents and MCP clients save Workflows, Roles, Presets and Crews through their
+own Actions, such as `workflow.definition.update`, and always ask you before
+they restore an earlier version of one.
 If you want others to see the result, grant access from the saved Artifact's
 **Share** controls or review a separate sharing request.
 

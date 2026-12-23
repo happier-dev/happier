@@ -6304,6 +6304,21 @@ revision list and storage usage are reads. CLI commands and MCP tools project
 from these same catalog rows; the canonical schemas and generated SDK types
 come from [`artifactActionsV1.ts`](../packages/protocol/src/artifacts/artifactActionsV1.ts).
 
+A Workflow, Role, Preset or Crew can start work with its own permission,
+approval profile and automations. An Agent or external MCP client therefore
+saves one only through its own Actions, which check those fields. For these
+callers `artifact.create`, `artifact.update` and `artifact.publish_from_file`
+refuse with `artifact_typed_action_required` before anybody is asked, also after
+the person waived the Ask, and `details.actionId` names the Action to use. An
+update is decided by the stored document as well as by the kind it names.
+Restoring an earlier version of such a document always asks a person, also when
+the Agent files the approval request itself. A Workflow step counts as an Agent
+here, whoever wrote the Workflow; the documents' own Actions work as steps.
+Voice and API tokens aren't covered. The kind policy (`typedWrite` in
+[`artifactSharingV1.ts`](../packages/protocol/src/artifacts/artifactSharingV1.ts))
+says which kinds these are. A person's own saves and restores, plugins and the
+Store copy are unchanged.
+
 Host UI/Voice and the Account's own CLI, Agent and MCP callers share notice
 admission for `artifact.get` and `artifact.update`. Their captured Account may
 read its own private notice and dismiss it through the same revision-checked

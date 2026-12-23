@@ -8,6 +8,7 @@ import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BU
   isDesignArtifactKindV1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
+import type { ActionId } from '../actions/actionIds.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
   DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
@@ -165,6 +166,11 @@ export type ArtifactKindPolicyV1 = Readonly<{
   grantInspection: 'all' | 'owner_only';
   registryKind?: RegistryKindV1;
   storePublishAllowed: boolean;
+  /**
+   * This content can start work, so its own Actions check what it may allow. An Agent or external MCP
+   * client writes it only through them; the generic document Actions refuse and name the one to use.
+   */
+  typedWrite?: Readonly<{ create: ActionId; update: ActionId }>;
 }> & ArtifactContentDeliveryPolicyV1;
 
 export const workflowDefinitionArtifactSharingAdapterV1 = {
@@ -288,11 +294,14 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
 }>[] = [
   ...[
     { adapter: workflowDefinitionArtifactSharingAdapterV1, useKind: 'workflow' as const,
-      registryKind: 'workflow' as const, storePublishAllowed: true },
+      registryKind: 'workflow' as const, storePublishAllowed: true,
+      typedWrite: { create: 'workflow.definition.create', update: 'workflow.definition.update' } as const },
     { adapter: roleArtifactSharingAdapterV1, useKind: 'role' as const,
-      registryKind: 'role' as const, storePublishAllowed: true },
+      registryKind: 'role' as const, storePublishAllowed: true,
+      typedWrite: { create: 'roles.create', update: 'roles.update' } as const },
     { adapter: launchProfileArtifactSharingAdapterV1, useKind: 'launch_profile' as const,
-      registryKind: 'launchProfile' as const, storePublishAllowed: true },
+      registryKind: 'launchProfile' as const, storePublishAllowed: true,
+      typedWrite: { create: 'launch_profiles.create', update: 'launch_profiles.save' } as const },
     { adapter: promptDocArtifactSharingAdapterV1, useKind: 'prompt_doc' as const,
       registryKind: 'prompt' as const, storePublishAllowed: true },
     { adapter: memoryDocArtifactSharingAdapterV1, useKind: 'memory' as const },
@@ -304,7 +313,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
       registryKind: 'widget' as const, storePublishAllowed: true },
   ].map(policy => ({ ...documentPolicy, ...policy, kind: policy.adapter.kind, requiresTextBody: true })),
   { ...documentPolicy, kind: crewArtifactSharingAdapterV1.kind, adapter: crewArtifactSharingAdapterV1,
-    useKind: 'open', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true },
+    useKind: 'open', requiresTextBody: true, publicLinkAllowed: false, registryKind: 'crew', storePublishAllowed: true,
+    typedWrite: { create: 'crews.create', update: 'crews.update' } },
   ...Object.values(APPROVAL_ARTIFACT_KINDS_V1).map(kind => ({ ...privatePolicy, kind, useKind: 'approval' as const, requiresTextBody: true })),
   // A Session's own approval rows: no share, recipient or public link (F-3).
   { ...privatePolicy, kind: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },

@@ -51,6 +51,7 @@ import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1,
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
+import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './executor/hostRootInputCredentialAction.js';
@@ -5218,7 +5219,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const inputRequired = isNativeSecretFillAction(actionId)
       || spec.approvalPolicy?.computerConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
+    const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId, input: admittedInput, context: ctx,
+      artifactAction: deps.artifactAction, reviewAdmitted: reviewAdmitted || existingAdmission !== undefined });
+    if ('ok' in typedArtifactWrite) return typedArtifactWrite;
     const preparedReviewRequired = discussionDraftReviewRequired || requiredHandoffTargetApproval !== null
+      || typedArtifactWrite.personReviewRequired
       || ctx.requesterReviewRequired === true
       || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && options?.approvalReplay !== true
         && readRecord(readRecord(deploymentReview).removal).volumeRemoval !== undefined;
@@ -5247,7 +5252,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         context,
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
-        ...(childrenPreparation.deciderRequirement === 'person' ? { requiresPreparedPersonDecision: true } : {}),
+        ...(childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired ? { requiresPreparedPersonDecision: true } : {}),
         settings: approvalSettings ?? readInvocationSettings(context),
         ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
         ...(admittedRequesterPolicy ? { externalRequesterPolicy: admittedRequesterPolicy } : {}),
@@ -6828,6 +6833,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!admitted.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
           const current = admitted.data.artifact;
           const policy = getArtifactKindPolicyV1(current.header.kind);
+          // The write can name another kind than the stored document has.
+          const typedRefusal = artifactActionId === 'artifact.update'
+            ? refuseGenericTypedArtifactWriteV1(artifactActionId, current.header.kind, ctx) : null;
+          if (typedRefusal) return typedRefusal;
+          if (!reviewAdmitted && restoresTypedArtifactV1(artifactActionId, current.header.kind, ctx))
+            return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
           if (artifactActionId === 'artifact.delete') admittedDeleteKind = typeof current.header.kind === 'string' ? current.header.kind : null;
           const ownerDelete = artifactActionId === 'artifact.delete' && current.access === 'owner' && policy.ownerDeleteAllowed;
           if (isViewDefinitionWrite && current.header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1) return internalKindRefusal;
@@ -9458,6 +9469,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           preparedTargetArgs = prepared.input;
         }
         const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, preparedTargetArgs, ctx);
+        const typedArtifactWrite = await prepareTypedArtifactWriteV1({ actionId: targetActionId, input: initialApprovalActionArgs,
+          context: ctx, artifactAction: deps.artifactAction, reviewAdmitted: false });
+        if ('ok' in typedArtifactWrite) return typedArtifactWrite;
         // Explicit requests retain the same native preparation and demanded
         // effects as ordinary admission, so approval replays the reviewed plan.
         const targetScope = await readActionApprovalScopeAdmissionV1({ actionId: targetActionId, spec: targetSpec,
@@ -9527,6 +9541,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           requiredByPolicy: true,
           explicitApprovalRequest: true,
           deciderRequirement: creatorDeciderRequirement,
+          ...(typedArtifactWrite.personReviewRequired ? { requiresPreparedPersonDecision: true } : {}),
         });
         const requestInputDigest = computeActionInputApprovalDigestV1(targetActionId, targetArgs);
         const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(targetScope);
