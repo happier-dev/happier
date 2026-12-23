@@ -25,6 +25,11 @@ type ProperLockfileApi = Readonly<{
 
 const PAYLOAD_MUTATION_LOCK_STALE_MS = 10 * 60_000;
 const PAYLOAD_MUTATION_LOCK_UPDATE_MS = 30_000;
+/**
+ * Four missed refreshes mean the holder is gone. Below the retry window, so repeating an install or
+ * update that was killed takes over instead of failing.
+ */
+const REFRESHED_MUTATION_LOCK_STALE_MS = 4 * PAYLOAD_MUTATION_LOCK_UPDATE_MS;
 
 export class FirstPartyPayloadMutationLockError extends Error {
   readonly code: 'FIRST_PARTY_PAYLOAD_MUTATION_LOCK_COMPROMISED' | 'FIRST_PARTY_PAYLOAD_MUTATION_LOCK_RELEASE_FAILED';
@@ -46,7 +51,10 @@ export async function withFirstPartyPayloadMutationLock<T>(params: Readonly<{
   onReleaseFailure?: (error: unknown) => void;
 }> & (
   | Readonly<{ layout: FirstPartyInstallLayout }>
-  | Readonly<{ installRoot: string; lockParentDir: string }>
+  | Readonly<{ installRoot: string; lockParentDir: string;
+    /** The shell installers never take this root's lock, and they are the only holders that don't refresh it. */
+    everyHolderRefreshes?: true;
+  }>
 )): Promise<T> {
   // `proper-lockfile` is CommonJS and ships no declarations. Load it only for the
   // mutation path so unrelated consumers of the first-party-runtime barrel stay side-effect-free.
@@ -56,6 +64,7 @@ export async function withFirstPartyPayloadMutationLock<T>(params: Readonly<{
     target: installRoot,
     lockfilePath: `${installRoot}${FIRST_PARTY_MUTATION_LOCK_SUFFIX}`,
     lockParentDir,
+    staleMs: 'everyHolderRefreshes' in params ? REFRESHED_MUTATION_LOCK_STALE_MS : PAYLOAD_MUTATION_LOCK_STALE_MS,
     operation: params.operation,
     onReleaseFailure: params.onReleaseFailure,
   });
@@ -79,6 +88,7 @@ export async function withFirstPartyActivationLock<T>(params: Readonly<{
     target: params.activationLockTarget,
     lockfilePath: `${params.activationLockTarget}.lock`,
     lockParentDir: params.happyHomeDir,
+    staleMs: PAYLOAD_MUTATION_LOCK_STALE_MS,
     operation: params.operation,
     onReleaseFailure: params.onReleaseFailure,
   });
@@ -98,6 +108,7 @@ async function withProperLockfile<T>(params: Readonly<{
   target: string;
   lockfilePath: string;
   lockParentDir: string;
+  staleMs: number;
   operation: () => Promise<T>;
   onReleaseFailure?: (error: unknown) => void;
 }>): Promise<T> {
@@ -118,7 +129,7 @@ async function withProperLockfile<T>(params: Readonly<{
   const release = await properLockfile.lock(installRoot, {
     lockfilePath,
     realpath: false,
-    stale: PAYLOAD_MUTATION_LOCK_STALE_MS,
+    stale: params.staleMs,
     update: PAYLOAD_MUTATION_LOCK_UPDATE_MS,
     retries: {
       retries: 600,
@@ -129,6 +140,12 @@ async function withProperLockfile<T>(params: Readonly<{
     onCompromised: (error) => {
       compromisedError = error;
     },
+  }).catch((error: unknown) => {
+    if (!isFirstPartyLockHeldError(error)) throw error;
+    throw Object.assign(new Error(
+      'Another install or update on this machine is still running, or was interrupted a few minutes ago; nothing was changed. Try again in a few minutes.',
+      { cause: error },
+    ), { code: 'ELOCKED' });
   });
 
   let outcome:

@@ -23,6 +23,14 @@ describe('withFirstPartyPayloadMutationLock module loading', () => {
       join(__dirname, '../../dist/firstPartyRuntime/withFirstPartyPayloadMutationLock.js.map'),
       join(tempDir, 'withFirstPartyPayloadMutationLock.js.map'),
     );
+    await copyFile(
+      join(__dirname, '../../dist/firstPartyRuntime/installLayoutContract.js'),
+      join(tempDir, 'installLayoutContract.js'),
+    );
+    await copyFile(
+      join(__dirname, '../../dist/firstPartyRuntime/installLayoutContract.js.map'),
+      join(tempDir, 'installLayoutContract.js.map'),
+    );
 
     await expect(import(pathToFileURL(isolatedModulePath).href)).resolves.toMatchObject({
       withFirstPartyPayloadMutationLock: expect.any(Function),

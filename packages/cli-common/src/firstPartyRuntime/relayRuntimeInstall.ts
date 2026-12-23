@@ -2362,6 +2362,7 @@ export async function installOrUpdateRelayRuntimeLocal(
     return withFirstPartyPayloadMutationLock({
         installRoot: defaults.installRoot,
         lockParentDir: dirname(defaults.installRoot),
+        everyHolderRefreshes: true,
         operation: async () => {
             const rootMigrationSource = await resolveRelayRuntimeInstallRootMigrationSource({
                 platform,

@@ -2133,6 +2133,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     await withFirstPartyPayloadMutationLock({
       installRoot: defaults.installRoot,
       lockParentDir: dirname(defaults.installRoot),
+      everyHolderRefreshes: true,
       operation: async () => {
         if (personalHomeLayout) {
           await withPersonalHomeOperationAdmission({

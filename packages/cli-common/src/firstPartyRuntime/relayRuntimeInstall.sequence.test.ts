@@ -1,4 +1,4 @@
-import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -272,6 +272,37 @@ describe('installOrUpdateRelayRuntimeLocal sequencing', () => {
         generated: 'old-generated',
         prismaClient: 'old-client',
       }]);
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('takes over the install lock of an update that was killed, instead of refusing to repeat it', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-killed-update-'));
+    try {
+      const payloadRoot = join(homeDir, 'payload');
+      const migrationsSourceDir = join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
+      await mkdir(migrationsSourceDir, { recursive: true });
+      await writeFile(join(migrationsSourceDir, 'migration.sql'), '-- init\n', 'utf8');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho new-runtime\n', 'utf8');
+
+      // The killed update last refreshed its lock just over two minutes ago.
+      const { resolveRelayRuntimeDefaults } = await import('./relayRuntime.js');
+      const { installRoot } = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      const lockPath = `${installRoot}.mutation.lock`;
+      await mkdir(lockPath, { recursive: true });
+      const lastRefresh = new Date(Date.now() - 125_000);
+      await utimes(lockPath, lastRefresh, lastRefresh);
+
+      const { installOrUpdateRelayRuntimeLocal } = await import('./relayRuntimeInstall.js');
+      await installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath, channel: 'preview', mode: 'user', platform: 'linux', arch: 'arm64', homeDir,
+        runServiceCommands: true, skipHealthCheck: true,
+      });
+
+      await expect(readFile(join(installRoot, 'bin', 'happier-server'), 'utf8')).resolves.toContain('new-runtime');
+      await expect(stat(lockPath)).rejects.toThrow();
     } finally {
       await rm(homeDir, { recursive: true, force: true });
     }
