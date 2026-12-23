@@ -392,7 +392,7 @@ import { prepareWidgetDefinitionPublicationV1 } from '../widgets/widgetDefinitio
 import type { HomeHubLayoutActionId } from './specs/homeHub.js';
 import { executeWorkBoardActionV1 } from '../boards/executeWorkBoardActionV1.js';
 import { LaunchProfilePublishInputV1Schema } from '../launchProfiles/publishLaunchProfile.js';
-import { isProfileActionIdV1, parseProfileActionRequestV1 } from '../profiles/profileActionsV1.js';
+import { isProfileActionIdV1, parseProfileActionRequestV1, savesOtherLaunchProfileApprovalV1 } from '../profiles/profileActionsV1.js';
 import { isMcpServerActionIdV1 } from '../mcp/servers/serverActionIdsV1.js';
 import { isProviderActionIdV1, parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { isRemoteHostActionIdV1, REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1, type RemoteHostActionRequestV1 } from '../remoteHosts/remoteHostActionsV1.js';
@@ -1407,6 +1407,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? await readProjectSourceProfileChange(input as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
         : await readProjectOrganizationProfileChange(input as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
       return 'ok' in projectProfile || projectProfile.approvalProfileChange ? projectProfile : {};
+    }
+    if (actionId === 'launch_profiles.save') {
+      return await savesOtherLaunchProfileApprovalV1(input as AdmittedActionInputById['launch_profiles.save'], deps.profileActionExecute, ctx)
+        ? { approvalProfileChange: true } : {};
     }
     if (isWorkflowTriggerMutationActionId(actionId) && deps.workflowAction?.prepareTriggerMutation) {
       return await deps.workflowAction.prepareTriggerMutation({ actionId, input, context: ctx } as

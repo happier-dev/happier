@@ -503,6 +503,9 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
   // A trigger edit chooses through its own field, reported as `changesProfile`; this one only echoes what was shown.
   const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: echoedProfile, ...patch } = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(input.patch) : {};
+  // Work an outside event starts may use a Preset, so any choice in a new one counts. A save is compared with the stored Preset, as `approvalProfileChange`.
+  const savesPreset = args.actionId === 'launch_profiles.create' || args.actionId === 'launch_profiles.save';
+  const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: presetProfile, ...preset } = savesPreset ? readRecord(input.profile) : {};
   const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
     && (value !== (args.context?.approvalProfileId ?? null)
       // Accepting an inherited id clears tighten-only just as choosing another id does.
@@ -512,8 +515,9 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   return args.context?.approvalProfileChange === true || runProfileControl
     || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
     || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
+    || args.actionId === 'launch_profiles.create' && choosesApprovalProfileV1({ [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: presetProfile }, differsFromInherited, true)
     || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && (differsFromInherited(echoedProfile)
-      || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : args.input, differsFromInherited));
+      || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : savesPreset ? { ...input, profile: preset } : args.input, differsFromInherited));
 }
 
 /** Their profile fields choose nothing here: another owner decides each of them. */

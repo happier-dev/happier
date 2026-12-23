@@ -14,7 +14,8 @@ import { readBuiltInSessionPresetOperationV1, type ProfileOperations } from './p
 import { LaunchProfileListItemV1Schema } from './listProjection.js';
 import { AiLaunchProfileSaveV1Schema, AiLaunchProfileV1Schema, isHistoricalBuiltInAiLaunchProfileIdV1 } from './read.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
-import type { ActionExecutorContext } from '../actions/executor/types.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
 import {
   DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema,
   DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
@@ -227,6 +228,16 @@ export type ProfileActionHostPortsV1 = Readonly<{
   legacyConvert?: HostOperation<'launch_profiles.legacy.convert'>;
   legacyResolveConflict?: HostOperation<'launch_profiles.legacy.resolve_conflict'>;
 }>;
+
+/** Whether a save gives a Preset another approval profile than the stored one. One that can't be read can't show that it stays the same. */
+export async function savesOtherLaunchProfileApprovalV1(input: z.output<(typeof PROFILE_ACTION_INPUT_SCHEMAS_V1)['launch_profiles.save']>,
+  execute: ActionExecutorDeps['profileActionExecute'], context: ActionExecutorContext): Promise<boolean> {
+  const chosen = input.profile.approvalProfileId;
+  if (chosen === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) return false;
+  const current = await execute?.({ actionId: 'launch_profiles.read', input: { id: input.id } }, { ...context, onTransportIssued: undefined });
+  const opened = current?.ok ? ReadResult.safeParse(current.result) : undefined;
+  return !opened?.success || opened.data.status !== 'present' || opened.data.profile.approvalProfileId !== chosen;
+}
 
 /** Host ports perform transport/navigation; the existing domain service owns CRUD decisions. */
 export function createProfileActionExecuteV1(ports: ProfileActionHostPortsV1) {
