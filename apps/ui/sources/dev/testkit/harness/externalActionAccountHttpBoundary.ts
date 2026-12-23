@@ -53,7 +53,6 @@ import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 
 type MachineTarget = Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 
@@ -519,7 +518,10 @@ export async function createReceivingExecutorMachineActionBoundary(params: Reado
         async execute(input, transport) {
             const { authorization } = transport;
             if (!authorization || !('authentication' in authorization.binding)) throw new Error('Expected Home Account admission');
+            // This file stays free of App imports that load the Store: a suite's own dialog and text mocks are read when
+            // those modules first load, and a static import here would load them before the suite has set its mocks.
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const { resolveActionsSettingsV1FromState } = await import('@/sync/domains/settings/actionsSettings');
             const account = await captureLazyActionAccountContext(params.serverId);
             try {
                 const result = await params.receiver.execute(params.actionId, input, {
