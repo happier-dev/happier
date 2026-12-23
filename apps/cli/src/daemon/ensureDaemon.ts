@@ -6,7 +6,10 @@ export {
   shouldEnsureDaemonForInvocation,
 } from '@/daemon/daemonAutostartPolicy';
 
-import { isDaemonRunningCurrentlyInstalledHappyVersion } from '@/daemon/controlClient';
+import {
+  inspectDaemonRunningStateAndCleanupStaleState,
+  isDaemonRunningCurrentlyInstalledHappyVersion,
+} from '@/daemon/controlClient';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
 import {
@@ -19,11 +22,14 @@ import {
   readDaemonStartWaitPollMs,
   readDaemonStartWaitTimeoutMs,
 } from '@/daemon/startupWaitDefaults';
-import { hasObservableDaemonStartProcessExited } from '@/daemon/waitForDaemonRunningWithinBudget';
+import {
+  hasObservableDaemonStartProcessRunning,
+  waitForDaemonRunningWithinBudget,
+} from '@/daemon/waitForDaemonRunningWithinBudget';
 
 export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
   const ownership = await evaluateCurrentDaemonOwner();
-  if (ownership.kind === 'compatible') {
+  if (ownership.kind === 'compatible' && ownership.owner.status === 'running') {
     return;
   }
   if (ownership.kind === 'conflict') {
@@ -43,23 +49,23 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
     return;
   }
 
-  if (!(await isDaemonRunningCurrentlyInstalledHappyVersion())) {
-    logger.debug('Starting Happier background service...');
-    const daemonProcess = await spawnDetachedDaemonStartSync();
-    daemonProcess.unref();
+  if (await isDaemonRunningCurrentlyInstalledHappyVersion()) return;
 
-    const timeoutMs = readDaemonStartWaitTimeoutMs();
-    const pollMs = readDaemonStartWaitPollMs(DEFAULT_SESSION_AUTOSTART_DAEMON_WAIT_POLL_MS);
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-      if (await isDaemonRunningCurrentlyInstalledHappyVersion()) {
-        return;
-      }
-      if (hasObservableDaemonStartProcessExited(daemonProcess)) {
-        return;
-      }
-    }
-    logger.debug(`Daemon did not report ready within ${timeoutMs}ms; continuing`);
+  const isAnyStartInProgress = async () => (await inspectDaemonRunningStateAndCleanupStaleState()).status === 'starting';
+  // Sign-in may have started the daemon already. A second start would only find it and end.
+  const daemonProcess = await isAnyStartInProgress() ? null : await spawnDetachedDaemonStartSync();
+  if (daemonProcess) {
+    logger.debug('Starting Happier background service...');
+    daemonProcess.unref();
   }
+  const isStillStarting = async () => (daemonProcess !== null && hasObservableDaemonStartProcessRunning(daemonProcess))
+    || await isAnyStartInProgress();
+  await waitForDaemonRunningWithinBudget({
+    isRunning: isDaemonRunningCurrentlyInstalledHappyVersion,
+    shouldAbort: async () => !await isStillStarting(),
+    isStillStarting,
+    onStillStarting: () => { logger.debug('Daemon is still starting; waiting for it'); },
+    timeoutMs: readDaemonStartWaitTimeoutMs(),
+    pollMs: readDaemonStartWaitPollMs(DEFAULT_SESSION_AUTOSTART_DAEMON_WAIT_POLL_MS),
+  });
 }

@@ -33,7 +33,7 @@ export function hasObservableDaemonStartProcessRunning(
 
 export async function waitForDaemonRunningWithinBudget(params: {
   isRunning: () => Promise<boolean>;
-  shouldAbort?: () => boolean;
+  shouldAbort?: () => boolean | Promise<boolean>;
   isStillStarting?: () => boolean | Promise<boolean>;
   onStillStarting?: () => void;
   timeoutMs: number;
@@ -44,7 +44,7 @@ export async function waitForDaemonRunningWithinBudget(params: {
 }): Promise<boolean> {
   let deadline = performance.now() + (params.initialTimeoutMs ?? params.timeoutMs);
   if (await params.isRunning()) return true;
-  if (params.shouldAbort?.()) return false;
+  if (await params.shouldAbort?.()) return false;
 
   const sleep =
     typeof params.sleep === 'function'
@@ -66,7 +66,7 @@ export async function waitForDaemonRunningWithinBudget(params: {
     const sleepMs = Math.min(nextPollMs, remainingMs);
     await sleep(sleepMs);
     if (await params.isRunning()) return true;
-    if (params.shouldAbort?.()) return false;
+    if (await params.shouldAbort?.()) return false;
     // Startup can be slow under load. Keep the first readiness probe quick, then
     // match the stack's one-second lifecycle observation cadence on misses.
     nextPollMs = Math.min(nextPollMs * 2, 1_000);
