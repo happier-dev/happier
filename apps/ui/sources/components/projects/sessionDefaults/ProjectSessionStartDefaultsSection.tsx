@@ -11,7 +11,7 @@ import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
-import { useCrewMarkIds } from '@/components/settings/crews/crewMarks';
+import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import { useCrewCollection } from '@/components/settings/crews/useCrewCollection';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { describeInheritedDefaultSource } from '@/components/settings/teams/defaults/inheritedDefaultSourceLabel';
@@ -128,7 +128,7 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const inheritedTeam = (source: string | null | undefined) => source === 'project' || source === 'team' ? data?.teamName : undefined;
     const crewMark = (id: string, size: number) => {
         const row = references.get(id);
-        return row?.kind === 'ready' ? <CrewMark icon={row.icon} agentIds={row.marks.map(markId)} size={size} color={theme.colors.text.secondary} />
+        return row?.kind === 'ready' ? <CrewMark icon={row.icon} agentIds={crewMarkAgentIds({ marks: row.marks, startable: true }, markId)} size={size} color={theme.colors.text.secondary} />
             : row?.kind === 'notShared' ? <WarningMark /> : <CrewMark agentIds={[]} size={size} color={theme.colors.text.secondary} />;
     };
     const save = (operation: () => Promise<void>) => {
@@ -145,7 +145,7 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
         save(() => props.save(Object.keys(next).length ? next : null));
     };
     const crewItems = crewCatalogDemanded && execution.ready ? crews.items.map((item): DropdownMenuItem => ({ ...valueItem(item.crewId, item.name, item.description),
-        icon: <CrewMark icon={item.icon} agentIds={item.marks.map(markId)} size={18} color={theme.colors.text.secondary} /> })) : [];
+        icon: <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={18} color={theme.colors.text.secondary} /> })) : [];
     const crewControls = crews.failure ? [{ id: RETRY, title: t('common.retry'),
         subtitle: presentActionExecutionFailure(crews.failure, t('crews.loadFailed'), { closedCodesOnly: true }).reason }]
         : crews.pending ? [{ id: LOADING, title: t('common.loading'), disabled: true }]

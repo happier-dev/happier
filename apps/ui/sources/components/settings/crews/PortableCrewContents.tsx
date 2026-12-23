@@ -1,10 +1,7 @@
 import * as React from 'react';
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
-import { resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
-import { useUnistyles } from 'react-native-unistyles';
 
-import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -16,9 +13,10 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { crewRosterNames, crewRowTitle } from './crewRowPresentation';
+import { CrewRosterList } from './CrewRosterList';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
 import { useCrewMarkIds } from './crewMarks';
-import { projectCrewRows } from './crewRows';
+import { projectCrewRows, crewRowStarters } from './crewRows';
 
 const readCrewCopyRoles = (copy: PortableCrewV1) => buildRoleCatalog({ overrides: {}, items: copy.roles.map((role, index) => ({
     roleId: `role-${index + 1}`, role, shared: false, viewOnly: false, migratedFromV0_2: false })) });
@@ -38,13 +36,14 @@ function useCrewCopyRoster(copy: PortableCrewV1) {
         preset.preferredAgentTargetKey ? [[preset.id, preset.preferredAgentTargetKey] as const] : [])), [copy]);
     const rows = React.useMemo(() => projectCrewRows(copy.crew), [copy]);
     const markId = useCrewMarkIds(roles, presetTargets);
-    return { roles, rows, agentIdForRow: (row: CrewRowV1) => markId(buildCrewRosterMarkV1(row)) };
+    return { roles, rows, agentIdForRow: (row: CrewRowV1, starters: readonly CrewRowV1[]) =>
+        markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)) };
 }
 
 export function CrewCopyMark({ copy, size }: Readonly<{ copy: PortableCrewV1; size: number }>) {
     const { rows, agentIdForRow } = useCrewCopyRoster(copy);
     return <CrewMark icon={copy.crew.icon} size={size} presentation="stack"
-        agentIds={rows.ordered.map(({ row }) => agentIdForRow(row))} />;
+        agentIds={rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row)))} />;
 }
 
 /** How many Sessions and Subagents a copy has, in the words a saved Crew uses. */
@@ -66,31 +65,12 @@ export function PortableCrewContents({ copy, scope, hints = true, testID }: Read
     hints?: boolean;
     testID: string;
 }>) {
-    const { theme } = useUnistyles();
-    const { roles, rows, agentIdForRow } = useCrewCopyRoster(copy);
-    const { lead, needs } = copy.crew;
-    // `continues` carries, per ancestor level, whether that level's connector runs on past this branch.
-    const renderRows = (entries: readonly CrewRowV1[], continues: readonly boolean[] = []): React.ReactNode => entries.map((row, index) => {
-        const depth = rows.byId.get(row.rowId)!.depth;
-        const last = index === entries.length - 1;
-        const agentId = agentIdForRow(row);
-        return <React.Fragment key={row.rowId}>
-            <Item testID={`${testID}.row.${row.rowId}`} mode="info" showChevron={false}
-                title={crewRowTitle(row, roles.find(entry => entry.roleId === row.roleId))}
-                titleQualifier={depth === 0 ? t('crews.lead') : row.as === 'subagent' ? t('crews.subagent') : undefined}
-                subtitle={row.job || undefined} subtitleLines={0}
-                treeIndentPx={depth * resolveHappierCollectionTreeChildIndentPx()}
-                treeGuide={depth > 0 ? { continues, last } : undefined}
-                icon={agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} />
-                    : <Icon name="users" size={20} color={theme.colors.text.tertiary} />} />
-            {renderRows(rows.children.get(row.rowId) ?? [], depth > 0 ? [...continues, !last] : [])}
-        </React.Fragment>;
-    });
-    const members = rows.children.get(undefined) ?? [];
+    const { roles, agentIdForRow } = useCrewCopyRoster(copy);
+    const { needs } = copy.crew;
     return <>
         <ItemGroup title={t('crews.whoIsIn')}>
-            {lead ? renderRows([lead]) : null}
-            {renderRows([...members.filter(row => row.as === 'session'), ...members.filter(row => row.as === 'subagent')])}
+            <CrewRosterList crew={copy.crew} testID={testID} agentIdForRow={agentIdForRow}
+                titleOf={row => crewRowTitle(row, roles.find(entry => entry.roleId === row.roleId))} />
         </ItemGroup>
         {needs ? <CrewSetupNeeds needs={needs} scope={scope} testID={`${testID}.needs`}
             title={t('crews.worksBestWith')} description={hints ? t('crews.worksBestHint') : undefined} /> : null}

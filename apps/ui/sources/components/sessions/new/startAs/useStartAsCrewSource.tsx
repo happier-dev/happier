@@ -1,17 +1,17 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import { StyleSheet } from 'react-native-unistyles';
+import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews/crewEditorActions';
-import { useCrewMarkIds } from '@/components/settings/crews/crewMarks';
-import { projectCrewRows } from '@/components/settings/crews/crewRows';
+import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
+import { CrewRosterList } from '@/components/settings/crews/CrewRosterList';
+import { crewRowSetupLabel } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
 import type { SelectionListProps } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
@@ -58,14 +58,14 @@ export function useStartAsCrewSource(
     id: crew.crewId,
     title: crew.name,
     summary: crew.description ?? '',
-    mark: <CrewMark icon={crew.icon} agentIds={crew.marks.map(markId)} size={ICON_SIZE.sm} />,
+    mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds({ marks: crew.marks, startable: true }, markId)} size={ICON_SIZE.sm} />,
     keepsOpen: true,
     details: {
       ...(crew.description ? { description: crew.description } : {}),
       sections: [{
         id: 'who',
         title: t('newSession.crewStart.who'),
-        content: <StartAsCrewRoster api={api} ready={ready} crewId={crew.crewId} roleNames={roleNames}
+        content: <StartAsCrewRoster api={api} ready={ready} crewId={crew.crewId} roleNames={roleNames} markId={markId}
           selection={selection?.value === crew.crewId ? selection : undefined} />,
       }],
     },
@@ -131,7 +131,8 @@ export function useStartAsCrewSource(
 }
 
 /** Who is in a Crew: its lead, then the agents under it. Read when its details show; a chosen Crew is already read. */
-function StartAsCrewRoster({ api, ready, crewId, roleNames, selection }: Readonly<{
+function StartAsCrewRoster({ api, ready, crewId, roleNames, markId, selection }: Readonly<{
+  markId: ReturnType<typeof useCrewMarkIds>;
   api: CrewEditorActions;
   ready: boolean;
   crewId: string;
@@ -139,10 +140,10 @@ function StartAsCrewRoster({ api, ready, crewId, roleNames, selection }: Readonl
   selection?: NewSessionCrewSelection;
 }>) {
   const styles = stylesheet;
-  const { theme } = useUnistyles();
   const detail = useCrewDetail(api, crewId, ready && selection === undefined);
   const crew = selection?.selectedCrew ?? (detail.result?.ok ? detail.result.value.crew : null);
-  const rows = React.useMemo(() => (crew ? projectCrewRows(crew).ordered : []), [crew]);
+  const agentIdForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[]) =>
+    markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]);
   if (!crew) {
     const failed = selection?.selectedCrewFailed ?? detail.result?.ok === false;
     return failed ? (
@@ -152,19 +153,9 @@ function StartAsCrewRoster({ api, ready, crewId, roleNames, selection }: Readonl
       </View>
     ) : <Text variant="meta">{t('common.loading')}</Text>;
   }
-  const title = (row: NonNullable<CrewArtifactV1['lead']>) => row.label
-    ?? (row.roleId ? roleNames.get(row.roleId) ?? t('roles.rail.unavailableRole') : t('crews.rowName'));
-  return <>{rows.map(({ row, depth }) => {
-    const setup = row.setup?.kind === 'preset' ? row.setup.presetName
-      : row.setup?.kind === 'crew' ? row.setup.crewName
-        : row.setup ? t('crews.customAgent') : t('crews.roleDefault');
-    const kind = depth === 0 ? t('crews.lead') : row.as === 'subagent' ? t('crews.subagents') : t('crews.sessions');
-    return (
-      <View key={row.rowId} style={{ marginStart: depth * theme.space.s12 }}>
-        <Item title={title(row)} subtitle={row.job} detail={`${kind} · ${setup}`} />
-      </View>
-    );
-  })}</>;
+  return <CrewRosterList crew={crew} density="compact" agentIdForRow={agentIdForRow}
+    titleOf={(row) => row.label ?? (row.roleId ? roleNames.get(row.roleId) ?? t('roles.rail.unavailableRole') : t('crews.rowName'))}
+    metaOf={(row) => (row.setup ? crewRowSetupLabel(row.setup, '') : undefined)} />;
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

@@ -1,26 +1,42 @@
 import * as React from 'react';
-import { resolveRoleEngineTargetKey, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { resolveRoleEngineTargetKey, useDefaultRoleEngineEntry, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { CrewSummary } from './crewEditorActions';
 
 type Mark = CrewSummary['marks'][number];
+
+/** A Crew's marks in roster order; each member hangs from the lead, which a startable Crew lists first. */
+export function crewMarkAgentIds({ marks, startable }: Pick<CrewSummary, 'marks' | 'startable'>,
+    markId: ReturnType<typeof useCrewMarkIds>): (string | null)[] {
+    const lead = startable ? marks[0] : undefined;
+    return marks.map(mark => markId(mark, lead && mark !== lead ? [lead] : []));
+}
 
 export function useCrewMarkIds(
     roles: readonly RoleCatalogEntry[],
     presetTargets?: ReadonlyMap<string, string>,
     referencedLeadTargets?: ReadonlyMap<string, string>,
 ) {
-    const { entries } = useRoleEngineCatalog();
+    const catalog = useRoleEngineCatalog();
+    const { entries } = catalog;
+    const defaultAgentId = useDefaultRoleEngineEntry(catalog)?.agentCatalogEntry.agentId ?? null;
     return React.useMemo(() => {
         const ids = new Map(entries.map(entry => [entry.backendTargetKey, entry.agentCatalogEntry.agentId]));
         const engines = new Map(roles.filter(entry => entry.role.enabled)
             .map(entry => [entry.roleId, entry.role.engine?.agentTargetKey]));
-        return (mark: Mark): string | null => {
+        const ownAgentId = (mark: Mark): string | null => {
             const target = mark.setup?.kind === 'custom' ? mark.setup.agentTargetKey
                 : mark.setup?.kind === 'preset' ? presetTargets?.get(mark.setup.presetId)
                 : mark.setup?.kind === 'crew' ? referencedLeadTargets?.get(mark.setup.crewId)
                 : mark.roleId ? engines.get(mark.roleId) : undefined;
             return target ? ids.get(resolveRoleEngineTargetKey(target)) ?? null : null;
         };
-    }, [entries, roles, presetTargets, referencedLeadTargets]);
+        // `starters` are the rows this one hangs from, nearest first. A row that names no Agent runs on the one of
+        // whoever starts it, and the lead on the agent a new session would start with.
+        return (mark: Mark, starters: readonly Mark[] = []): string | null => {
+            const owner = [mark, ...starters].find(row => row.setup !== undefined
+                || row.roleId !== undefined && (!engines.has(row.roleId) || engines.get(row.roleId) !== undefined));
+            return owner ? ownAgentId(owner) : defaultAgentId;
+        };
+    }, [entries, roles, presetTargets, referencedLeadTargets, defaultAgentId]);
 }

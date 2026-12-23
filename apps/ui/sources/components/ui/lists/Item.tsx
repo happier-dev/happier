@@ -189,8 +189,9 @@ export interface ItemProps {
      */
     treeIndentPx?: number;
     /**
-     * Elbow connectors drawn in the tree indent (lab crewPage, startAs:ext, agentsPanel): `continues[i]` keeps ancestor
-     * level i's line running past this row; `last` ends this row's own line at its elbow. Rows without it draw none.
+     * A row of a drawn tree (lab crewPage, startAs:ext, agentsPanel): one level per entry in `continues`, plus its own.
+     * Its level indents by the row's whole leading column, so a child's mark stands under its parent's title and the
+     * elbow has room. `continues[i]` keeps ancestor level i's line running past this row; `last` ends this row's own.
      */
     treeGuide?: Readonly<{ continues: readonly boolean[]; last: boolean }>;
     /**
@@ -1777,6 +1778,7 @@ function ItemRow(props: ItemProps & Readonly<{
         ? MENU_ROW_METRICS.iconMarginRightPx
         : catalogGeometry ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap
         : ITEM_ICON_MARGIN_RIGHT[resolvedIconDensity];
+    const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * (resolvedIconBoxSize + resolvedIconMarginRight) : treeIndentPx ?? 0;
     // A page navigation row's glyph is a landmark, not a status: one family, one size and the
     // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
     // status glyphs on non-navigation rows keep their own colour.
@@ -1971,7 +1973,7 @@ function ItemRow(props: ItemProps & Readonly<{
         hovered: isHovered,
     });
     // Where the row's text starts: its own leading padding, then its glyph column.
-    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + (treeIndentPx ?? 0)
+    const rowTextStartPx = (readLeadingPadding(style) ?? ITEM_ROW_PADDING_HORIZONTAL[resolvedIconDensity]) + treeStartPx
         + (hasLeading ? (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight : 0);
     const listRuleStartPx = !listRuleShown ? 0
         : isPageRow && flatDividerInset !== null ? flatDividerInset.marginStart
@@ -2503,16 +2505,16 @@ function ItemRow(props: ItemProps & Readonly<{
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
     const treeIndentNode = React.useMemo(() => {
-        if (!treeIndentPx) return null;
-        if (!treeGuide) return <View style={{ width: treeIndentPx }} />;
+        if (!treeStartPx) return null;
+        if (!treeGuide) return <View style={{ width: treeStartPx }} />;
         // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
         const level = treeGuide.continues.length;
-        const step = treeIndentPx / (level + 1);
+        const step = treeStartPx / (level + 1);
         const centre = resolvedIconBoxSize / 2;
         const left = level * step + centre;
         const reach = Math.max(0, step - centre - theme.space.s4);
         const { stroke, line, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border.default, reach);
-        return <View style={{ width: treeIndentPx, alignSelf: 'stretch' }} pointerEvents="none">
+        return <View style={{ width: treeStartPx, alignSelf: 'stretch' }} pointerEvents="none">
             {treeGuide.continues.map((runs, index) => runs
                 ? <View key={index} style={[line, { top: 0, bottom: 0, width: stroke, left: index * step + centre }]} />
                 : null)}
@@ -2522,7 +2524,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 <View style={[line, { top: '50%', height: stroke, left, width: reach }]} />
             </>}
         </View>;
-    }, [resolvedIconBoxSize, theme.colors.border.default, theme.space.s4, treeGuide, treeIndentPx]);
+    }, [resolvedIconBoxSize, theme.colors.border.default, theme.space.s4, treeGuide, treeStartPx]);
     const content = React.useMemo(() => (
         <>
             <View style={[containerCore, containerPadding, style]} onLayout={measuresRowWidth ? handleRowLayout : undefined}>

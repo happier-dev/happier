@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierFieldRow, joinHappierFacts, resolveHappierCollectionTreeChildIndentPx } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
@@ -13,6 +14,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EntityDragGripTrigger, type EntityDragGripKeyEvent } from '@/components/ui/treeDragDrop/ui/EntityReleasePreview';
 import { Item } from '@/components/ui/lists/Item';
+import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { Text } from '@/components/ui/text/Text';
@@ -21,6 +23,7 @@ import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/rol
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
 import { CrewSaveNotice } from './CrewSaveNotice';
@@ -29,6 +32,8 @@ import { useCrewRowDrag, type CrewRowDragContext } from './useCrewRowDrag';
 import type { CrewEditorModel } from './useCrewEditor';
 
 const NO_ROLE = 'no-role';
+/** A page row's leading column: its mark and the gap before the title. */
+const ROW_LEADING_PX = HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx;
 /** A Role a row can take: the lead and every Session row start a Session, so they leave out run-only Roles. */
 export const acceptsCrewRole = (entry: RoleCatalogEntry, as: CrewRowV1['as']) =>
     entry.role.enabled && (as !== 'session' || entry.role.runsAs.kind === 'session');
@@ -43,6 +48,9 @@ export function crewRoleProblem(row: CrewRowV1, role: RoleCatalogEntry | undefin
 const roleChoiceId = (id: string) => `role:${id}`;
 export type CrewRowSetupControl = React.ComponentType<Readonly<{
     row: CrewRowV1; role?: RoleCatalogEntry; scope: ServerAccountScope | null; lead: boolean; hasChildren: boolean;
+    /** Its Custom agent is being written; the row then gives it a line of its own. */
+    editing: boolean; onEditingChange: (editing: boolean) => void;
+    inheritedEngine?: RoleEngineV1;
     onSelect: (value: CrewRowV1['setup']) => void;
 }>>;
 
@@ -56,14 +64,15 @@ export function CrewRosterRow(props: Readonly<{
     agentId?: string | null;
     /** Its model and effort, beside the Agent's mark. */
     engineLabel?: string | null;
+    /** The Agent of whoever starts it, for a Setup that names none. */
+    inheritedEngine?: RoleEngineV1;
     open: boolean;
     /** The row was just added with its Role: the Job is what is left to say. */
     focusJob: boolean;
     automations?: React.ReactNode;
     editable: boolean;
     lead: boolean;
-    depth: number;
-    treeGuide?: Readonly<{ continues: readonly boolean[]; last: boolean }>;
+    treeGuide?: React.ComponentProps<typeof Item>['treeGuide'];
     hasChildren: boolean;
     onOpen: () => void;
     onOpenRole: (id: string) => void;
@@ -83,6 +92,9 @@ export function CrewRosterRow(props: Readonly<{
     const { theme } = useUnistyles();
     const [roleNeedsLabel, setRoleNeedsLabel] = React.useState(false);
     const [menu, setMenu] = React.useState(false);
+    const [hovered, setHovered] = React.useState(false);
+    const [customAgent, setCustomAgent] = React.useState(false);
+    const phone = useDeviceType() === 'phone';
     const id = `crew.row.${row.rowId}`;
     const title = crewRowTitle(row, role, props.rolesStatus);
     const setup = crewRowSetupLabel(row.setup, t('crews.roleDefault'));
@@ -96,24 +108,56 @@ export function CrewRosterRow(props: Readonly<{
     const move = t('crews.moveTo');
     const drag = useCrewRowDrag(props.dragContext, row.rowId, title, lead, editable);
     const place = drag.pointerPlace ?? props.stagedPlace;
+    const active = props.dragging || drag.active;
+    // The fields stand under the row's title, at any depth; a phone keeps their width instead.
+    const titleStart = HAPPIER_PAGE_METRICS.cardPaddingPx + (phone ? 0 : (props.treeGuide ? props.treeGuide.continues.length + 2 : 1) * ROW_LEADING_PX);
     const change = <K extends 'label' | 'job' | 'instructions' | 'setup'>(key: K, value: CrewRowV1[K]) => {
         void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => latest[key] === value ? latest : { ...latest, [key]: value }));
     };
 
+    const roleField = open ? <View>
+        <Text variant="label">{t('crews.role')}</Text>
+        {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
+                items={[{ id: NO_ROLE, title: t('crews.noRole'), disabled: !row.label },
+                    ...props.roleEntries.filter(entry => acceptsCrewRole(entry, row.as))
+                        .map(entry => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role) }))]}
+                selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
+                searchPlaceholder={t('roles.rail.searchPlaceholder')}
+                onSelect={key => {
+                    const chosen = props.roleEntries.find(entry => roleChoiceId(entry.roleId) === key);
+                    if (chosen && !row.label && isCrewRoleUsed(model.current.crew, chosen.roleId, row.rowId)) {
+                        setRoleNeedsLabel(true);
+                        return;
+                    }
+                    setRoleNeedsLabel(false);
+                    void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => {
+                        const roleId = chosen?.roleId;
+                        if (latest.roleId === roleId) return latest;
+                        return { ...latest, roleId };
+                    }));
+                }} /> : <Text variant="body">{role ? roleDisplayName(role.role) : t('crews.noRole')}</Text>}
+    </View> : null;
+    const setupField = open ? <View>
+        <Text variant="label">{t('crews.setup')}</Text>
+        {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
+                editing={customAgent} onEditingChange={setCustomAgent} inheritedEngine={props.inheritedEngine}
+                onSelect={value => change('setup', value)} /> : <Text variant="body">{setup}</Text>}
+    </View> : null;
+
     return <View style={open ? styles.openCard : undefined}>
-        <View ref={drag.setHostRef} onLayout={drag.onLayout}>
+        <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} title={title} subtitle={row.job || undefined}
             titleQualifier={qualifier || undefined}
             titleMeta={joinHappierFacts(props.engineLabel, row.setup ? setup : null) || undefined}
-            treeIndentPx={props.depth * resolveHappierCollectionTreeChildIndentPx()} treeGuide={props.treeGuide}
+            treeGuide={props.treeGuide}
             icon={props.agentId ? <AgentGlyphSlotMark agentId={props.agentId} slotPx={20} /> : <Icon name="users" size={20} color={theme.colors.text.tertiary} />}
             accessibilityState={{ expanded: open }}
             onPress={props.onOpen}
             rightElementOutsidePressable
-            rightElement={editable ? <View style={styles.rowActions}>
+            rightElement={editable ? <RowActionRevealSlot revealed={phone || hovered || open || menu || active} style={styles.rowActions}>
                 {!lead ? <EntityDragGripTrigger testID={`${id}.grip`} accessibilityLabel={move}
-                    onPress={drag.open ?? (() => {})} onKeyDown={props.onKeyDown} active={props.dragging || drag.active}
-                    controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={open || props.dragging || drag.active} /> : null}
+                    onPress={drag.open ?? (() => {})} onKeyDown={props.onKeyDown} active={active}
+                    controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={phone || hovered || open || active} /> : null}
                 <DropdownMenu open={menu} onOpenChange={setMenu} items={[
                     ...(drag.open ? [{ id: 'move', title: move }] : []),
                     ...(canNest ? [
@@ -135,8 +179,8 @@ export function CrewRosterRow(props: Readonly<{
                     if (item === 'delete') props.onDelete();
                 }} trigger={({ toggle }) => <IconButton
                     accessibilityLabel={t('crews.rowActions')} testID={`${id}.menu`}
-                    iconName="dots-three" onPress={toggle} />} />
-            </View> : undefined}
+                    iconName="dots-three" variant="plain" onPress={toggle} />} />
+            </RowActionRevealSlot> : undefined}
         />
         {place ? <View pointerEvents="none" style={[styles.dropPreview, styles[place]]} /> : null}
         </View>
@@ -146,35 +190,13 @@ export function CrewRosterRow(props: Readonly<{
                 : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone')}
             action={editable && !open ? { label: t('crews.chooseRole'), onPress: props.onOpen } : undefined} /> : null}
         <CrewSaveNotice model={model} location={row.rowId} testID={`${id}.failure`} />
-        {open ? <View style={styles.fields}>
+        {open ? <View style={[styles.fields, { paddingInlineStart: titleStart }]}>
             <CrewEditField key={`label:${row.label}`} testID={`${id}.label`} label={t('crews.rowName')} value={row.label ?? ''}
                 editable={editable} placeholder={title} onCommit={value => {
                     if (value.trim()) setRoleNeedsLabel(false);
                     if (value.trim() || row.roleId) change('label', value.trim() || undefined);
                 }} />
-            <HappierFieldRow testID={`${id}.roleSetup`}>
-            {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')}
-                items={[{ id: NO_ROLE, title: t('crews.noRole'), disabled: !row.label },
-                    ...props.roleEntries.filter(entry => acceptsCrewRole(entry, row.as))
-                        .map(entry => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role) }))]}
-                selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
-                searchPlaceholder={t('roles.rail.searchPlaceholder')}
-                onSelect={key => {
-                    const chosen = props.roleEntries.find(entry => roleChoiceId(entry.roleId) === key);
-                    if (chosen && !row.label && isCrewRoleUsed(model.current.crew, chosen.roleId, row.rowId)) {
-                        setRoleNeedsLabel(true);
-                        return;
-                    }
-                    setRoleNeedsLabel(false);
-                    void model.commit(row.rowId, crew => updateCrewRow(crew, row.rowId, latest => {
-                        const roleId = chosen?.roleId;
-                        if (latest.roleId === roleId) return latest;
-                        return { ...latest, roleId };
-                    }));
-                }} /> : <View><Text variant="label">{t('crews.role')}</Text><Text variant="body">{role ? roleDisplayName(role.role) : t('crews.noRole')}</Text></View>}
-            {editable && props.SetupControl ? <props.SetupControl row={row} role={role} scope={props.dragContext.scope} lead={lead} hasChildren={hasChildren}
-                onSelect={value => change('setup', value)} /> : <View><Text variant="label">{t('crews.setup')}</Text><Text variant="body">{setup}</Text></View>}
-            </HappierFieldRow>
+            {customAgent ? <>{roleField}{setupField}</> : <HappierFieldRow testID={`${id}.roleSetup`} stack="narrow">{roleField}{setupField}</HappierFieldRow>}
             {roleNeedsLabel ? <Text variant="meta" accessibilityLiveRegion="polite">{t('crews.labelRepeatedRole')}</Text> : null}
             <CrewEditField key={`job:${row.job}`} testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
                 value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={value => change('job', value)} />
@@ -204,7 +226,7 @@ const styles = StyleSheet.create(theme => ({
     inside: { borderWidth: 2, borderColor: theme.colors.border.default },
     openCard: { backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.md },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineStart: theme.space.s12 + resolveHappierCollectionTreeChildIndentPx() },
+    fields: { gap: theme.space.s12, padding: theme.space.s12, paddingInlineEnd: theme.space.s16 },
     instructions: { gap: theme.space.s4 },
     quote: { gap: theme.space.s4, borderInlineStartWidth: 1, borderColor: theme.colors.border.default, paddingInlineStart: theme.space.s12 },
 }));

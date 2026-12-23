@@ -61,9 +61,11 @@ it('roots the Sessions tree at the lead, tagged Lead, with no section of its own
     expect(row('planner')?.titleQualifier).toBeUndefined();
     expect(row('writer')?.titleQualifier).toBeUndefined();
     expect(row('planner')?.treeGuide).toEqual({ continues: [], last: false });
-    expect(row('builder')?.treeGuide).toEqual({ continues: [], last: true });
+    // Add session closes the tree, so the last Session's line runs on to it.
+    expect(row('builder')?.treeGuide).toEqual({ continues: [], last: false });
+    expect(sessions.findAll(node => node.props.testID === 'crew.add.session' && node.props.treeGuide)[0]?.props.treeGuide).toEqual({ continues: [], last: true });
     expect(row('builder')?.titleMeta).toBe('Quick fix');
-    expect(row('planner')?.treeIndentPx).toBeGreaterThan(row('lead')?.treeIndentPx ?? 0);
+    expect(row('lead')?.treeGuide).toBeUndefined();
 });
 
 it('shows what a row’s Role is told when the row opens', async () => {
@@ -186,8 +188,9 @@ it('says which Role is gone or turned off, and only the lead’s own stops Start
     expect(startDisabled(member)).toBe(false);
 
     // Turned off in the reader's own Roles.
-    const off = buildRoleCatalog({ items: ROLE_ITEMS, overrides: { orchestrator: { roleId: 'orchestrator', enabled: false } } });
-    const lead = await render(memberGone, off);
+    const own = parseRolesListOutput({ items: [{ roleId: 'my-lead', role: { ...BUILT_IN_ROLES_V1.orchestrator, name: 'My lead', enabled: false },
+        shared: false, viewOnly: false, migratedFromV0_2: false }] })!;
+    const lead = await render({ ...memberGone, lead: { ...memberGone.lead!, roleId: 'my-lead' } }, buildRoleCatalog({ overrides: {}, items: own }));
     expect(lead.findByTestId('crew.row.lead.roleProblem')).not.toBeNull();
     expect(startDisabled(lead)).toBe(true);
 

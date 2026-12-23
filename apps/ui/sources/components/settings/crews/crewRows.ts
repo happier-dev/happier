@@ -45,6 +45,19 @@ export function projectCrewRows(crew: CrewArtifactV1) {
 
 export type CrewRows = ReturnType<typeof projectCrewRows>;
 
+/** Who starts a row, nearest first: the Sessions it hangs from, then the lead. */
+export function crewRowStarters(rows: CrewRows, row: CrewRowV1): readonly CrewRowV1[] {
+    const starters: CrewRowV1[] = [];
+    for (let id = row.parentRowId; id; id = starters[starters.length - 1]?.parentRowId) {
+        const parent = rows.byId.get(id)?.row;
+        if (!parent || starters.includes(parent)) break;
+        starters.push(parent);
+    }
+    const lead = rows.ordered[0];
+    if (lead?.depth === 0 && lead.row.rowId !== row.rowId && !starters.includes(lead.row)) starters.push(lead.row);
+    return starters;
+}
+
 export function crewBranch(rows: CrewRows, rowId: string): readonly CrewTreeRow[] {
     const root = rows.byId.get(rowId);
     if (!root) return [];

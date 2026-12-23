@@ -273,7 +273,8 @@ it('lets a row take the preset a copied crew brings, and names its engine before
     const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
 
     await press(row);
-    expect(meta()).toBe('');
+    // With no Setup it says whose Agent it will start on: here the lead's, which is the Account's own.
+    expect(meta()).toBe('Claude');
     await press(`${row}.setup.trigger`);
     await press(`${row}.setup:preset:${presetId}`);
     await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));

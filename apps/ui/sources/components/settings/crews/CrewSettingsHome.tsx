@@ -21,6 +21,7 @@ import { useCrewOwnerGroups, type CrewOwnerGroup } from './crewOwnerGroups';
 import { useCrewSettingsCollection } from './useCrewCollection';
 import { crewRoute, crewSettingsHref, NEW_CREW_SEGMENT, newCrewRoute } from './crewCollectionRoutes';
 import type { CrewSummary } from './crewEditorActions';
+import { crewMarkAgentIds } from './crewMarks';
 import { preparePortableCrewDraft } from './preparePortableCrewDraft';
 import { BUNDLED_CREW_STARTERS } from './useCrewBrowse';
 import { useOpenCrewDraft } from './useOpenCrewDraft';
@@ -66,7 +67,7 @@ export function CrewSettingsHome() {
         ? <RoundButton testID={`settings.crews.${item.crewId}.start`} size="small" display="secondary"
             title={t('crews.start')} onPress={() => catalog.start(item.crewId)} /> : null;
     const glyph = (item: CrewSummary) => <CrewMark icon={item.icon} size={22}
-        agentIds={item.marks.map(catalog.markId)} presentation="stack" />;
+        agentIds={crewMarkAgentIds(item, catalog.markId)} presentation="stack" />;
     const roster = (item: CrewSummary) => crewRosterNames(item.marks.map(catalog.rowTitle), item.startable) || null;
     return <ItemList testID="settings.crews.home">
         {empty ? <EmptyState layout="page" namesPage scene="exploring" testID="settings.crews.empty"
@@ -118,7 +119,7 @@ function CrewGroupRows({ groups, markId, roster, selectedId, testID, onOpen }: R
         <CollectionRows>{group.items.map(item => <CollectionNavigationRow key={item.crewId} surface="page"
             testID={`${testID}.${item.crewId}`} title={item.name} subtitle={roster?.(item) ?? undefined} selected={selectedId === item.crewId}
             icon={<HappierCollectionListMark>
-                <CrewMark icon={item.icon} agentIds={item.marks.map(markId)} size={20} />
+                <CrewMark icon={item.icon} agentIds={crewMarkAgentIds(item, markId)} size={20} />
             </HappierCollectionListMark>}
             onPress={() => onOpen(item)} />)}</CollectionRows>
     </React.Fragment>);

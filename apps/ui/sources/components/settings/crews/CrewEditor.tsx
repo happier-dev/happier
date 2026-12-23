@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 import type { CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -12,7 +13,6 @@ import { CrewMark } from '@/agents/presentation/CrewMark';
 import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
 import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -48,7 +48,8 @@ import { CrewSaveNotice } from './CrewSaveNotice';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
 import { crewCopiesInUse } from './preparePortableCrewDraft';
 import type { CrewEditorActions } from './crewEditorActions';
-import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows } from './crewRows';
+import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters } from './crewRows';
+import type { useCrewRowEngines } from './useCrewRowEngines';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
 import { useCrewRowMove } from './useCrewRowMove';
@@ -67,8 +68,10 @@ type CrewEditorProps = Readonly<{
     roleEntries: readonly RoleCatalogEntry[];
     /** Once `ready`, a Role the catalog does not list is really gone. */
     rolesStatus: RoleCatalogState['status'];
-    agentIdForRow?: (row: CrewRowV1) => string | null;
-    engineLabelForRow?: (row: CrewRowV1) => string | null;
+    /** What a row starts on; `starters` are the rows it hangs from (`crewRowStarters`). */
+    agentIdForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
+    engineLabelForRow?: (row: CrewRowV1, starters?: readonly CrewRowV1[]) => string | null;
+    startEngineForRow?: ReturnType<typeof useCrewRowEngines>['startEngineForRow'];
     onCreated: (crewId: string) => void;
     onClose: () => void;
     onOpenRole?: (roleId: string) => void;
@@ -104,7 +107,7 @@ export function CrewEditor(props: CrewEditorProps) {
     const rows = React.useMemo(() => projectCrewRows(crew), [crew]);
     const roles = React.useMemo(() => new Map(props.roleEntries.map(role => [role.roleId, role])), [props.roleEntries]);
     const { agentIdForRow } = props;
-    const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row)) : [], [agentIdForRow, rows]);
+    const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row))) : [], [agentIdForRow, rows]);
 
     const drop = async (rowId: string, instruction: TreeInstruction) => {
         setMoveError(instruction.kind === 'blocked' && instruction.reason !== 'same-position'
@@ -158,17 +161,21 @@ export function CrewEditor(props: CrewEditorProps) {
     }
 
     // `continues` carries, per ancestor level, whether that level's connector runs on past this branch.
-    const renderRows = (entries: readonly CrewRowV1[], continues: readonly boolean[] = []): React.ReactNode => entries.map((row, index) => {
+    const topSessions = (rows.children.get(undefined) ?? []).some(row => row.as === 'session');
+    // `inTree` rows hang from a row above them; a Subagent of the whole crew stands on its section's own edge.
+    const renderRows = (entries: readonly CrewRowV1[], inTree: boolean, continues: readonly boolean[] = [], closes = true): React.ReactNode => entries.map((row, index) => {
         const depth = rows.byId.get(row.rowId)!.depth;
         const children = rows.children.get(row.rowId) ?? [];
         const role = row.roleId ? roles.get(row.roleId) : undefined;
+        const starters = crewRowStarters(rows, row);
         const createRole = props.createRole;
-        const last = index === entries.length - 1;
+        const last = closes && index === entries.length - 1;
         return <React.Fragment key={row.rowId}>
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
                 row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} model={model} roleEntries={props.roleEntries}
-                agentId={agentIdForRow?.(row)} engineLabel={props.engineLabelForRow?.(row)} editable={editable} lead={row.rowId === crew.lead?.rowId} depth={depth}
-                treeGuide={depth > 0 ? { continues, last } : undefined}
+                agentId={agentIdForRow?.(row, starters)} engineLabel={props.engineLabelForRow?.(row, starters)}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} editable={editable} lead={row.rowId === crew.lead?.rowId}
+                treeGuide={inTree ? { continues, last } : undefined}
                 open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
                 automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
                     scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
@@ -194,7 +201,8 @@ export function CrewEditor(props: CrewEditorProps) {
                 onSaveBranch={!creating && acceptsCrewChildren(row) ? () => { void model.saveBranch(row.rowId); } : undefined}
                 SetupControl={props.SetupControl} />
             {/* The roster always shows its whole tree (lab crewPage:a); opening a row edits it in place. */}
-            {renderRows(children, depth > 0 ? [...continues, !last] : [])}
+            {/* What the lead starts shares one level with the crew's other Sessions, so its line runs on to them. */}
+            {renderRows(children, true, inTree ? [...continues, !last] : [], row.rowId !== crew.lead?.rowId || (!editable && !topSessions))}
             {adding?.kind === 'member' && adding.parentRowId === row.rowId ? newRowField(adding)
                 : choosing?.kind === 'member' && choosing.parentRowId === row.rowId
                     ? addRowControl(choosing, 'crew.add.under', t('crews.addUnder', { name: crewRowTitle(row, role, props.rolesStatus) })) : null}
@@ -206,7 +214,7 @@ export function CrewEditor(props: CrewEditorProps) {
         {shape.roleId ? <Text variant="meta">{t('crews.labelRepeatedRole')}</Text> : null}
     </View>;
     /** The Add row opens who can do it (lab create:adding): the Roles, then a row with instructions of its own. */
-    const addRowControl = (shape: AddRow, testID: string, title: string) => <DropdownMenu testID={`${testID}.choose`}
+    const addRowControl = (shape: AddRow, testID: string, title: string, inTree = false) => <DropdownMenu testID={`${testID}.choose`}
         open={choosing !== null && sameAddPlace(choosing, shape)} onOpenChange={next => { if (next) startAdding(shape); else setChoosing(null); }}
         search={roleChoices(shape).length > COLLECTION_LIST_SEARCH_THRESHOLD} searchPlaceholder={t('roles.rail.searchPlaceholder')} matchTriggerWidth={false}
         items={[...roleChoices(shape).map(entry => {
@@ -215,22 +223,24 @@ export function CrewEditor(props: CrewEditorProps) {
                 icon: agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} /> : undefined };
         }), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}
         onSelect={choice => choose(shape, choice)}
-        trigger={() => <ItemAddRow testID={testID} title={title} onPress={() => startAdding(shape)} />} />;
+        trigger={() => <ItemAddRow testID={testID} title={title} onPress={() => startAdding(shape)}
+            treeGuide={inTree ? LAST_CHILD : undefined} />} />;
     const sessionCount = (crew.lead ? 1 : 0) + crew.members.filter(row => row.as === 'session').length;
     const subagentCount = crew.members.filter(row => row.as === 'subagent').length;
     const renderSection = (as: 'session' | 'subagent') => {
         const topLevel = (rows.children.get(undefined) ?? []).filter(row => row.as === as);
-        // The lead is the root of the Sessions tree (lab crewPage:a), not a section of its own.
-        const entries = as === 'session' && crew.lead ? [crew.lead, ...topLevel] : topLevel;
+        // The lead is the root of the Sessions tree (lab crewPage:a), not a section of its own; Add session closes that tree.
+        const inTree = as === 'session' && crew.lead !== undefined;
         const title = as === 'session' ? t('crews.sessions') : t('crews.subagents');
         const contents = <>
             {as === 'session' && editable && !crew.lead ? adding?.kind === 'lead'
                 ? newRowField(adding)
                 : addRowControl({ kind: 'lead' }, 'crew.add.lead', t('crews.addLead')) : null}
-            {renderRows(entries)}
+            {inTree && crew.lead ? renderRows([crew.lead], false) : null}
+            {renderRows(topLevel, inTree, [], !editable)}
             {editable ? adding?.kind === 'member' && !adding.parentRowId && adding.as === as
                 ? newRowField(adding)
-                : addRowControl({ kind: 'member', as }, `crew.add.${as}`, t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent')) : null}
+                : addRowControl({ kind: 'member', as }, `crew.add.${as}`, t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent'), inTree) : null}
         </>;
         return defaultSubagents ? contents : <ItemGroup title={title}
             titleAccessory={<ManagedSectionCount count={as === 'session' ? sessionCount : subagentCount} />}
@@ -287,8 +297,8 @@ export function CrewEditor(props: CrewEditorProps) {
                 { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
             ] : [{ key: 'owner', text: t('crews.factYours') }, { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
-                matchTriggerWidth={false} trigger={({ toggle }) => <IconButton icon={mark} variant="plain"
-                    testID="crew.icon" accessibilityLabel={iconLabel} onPress={toggle} />}
+                matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
+                    accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}
                 renderContent={() => <CrewIconTiles value={crew.icon}
                     defaultMark={<CrewMark agentIds={agentIds} size={24} />}
                     defaultLabel={t('crews.rosterMark')} accessibilityLabel={iconLabel} testIDPrefix="crew"
@@ -393,6 +403,8 @@ function sameAddPlace(left: AddRow, right: AddRow): boolean {
     return left.kind === 'lead' || right.kind === 'lead' ? left.kind === right.kind
         : left.as === right.as && left.parentRowId === right.parentRowId;
 }
+
+const LAST_CHILD = { continues: [], last: true } as const;
 
 const styles = StyleSheet.create(theme => ({
     notice: { paddingInline: theme.space.s16, gap: theme.space.s4 },

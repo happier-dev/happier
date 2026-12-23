@@ -32,11 +32,10 @@ const crewChoiceId = (id: string) => `crew:${id}`;
  *
  * `unsavedPresets` are the ones a copied crew brings: they are saved with it, so until then only its draft lists them.
  */
-export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, unsavedPresets = [] }: React.ComponentProps<CrewRowSetupControl>
+export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelect, editing, onEditingChange, inheritedEngine, unsavedPresets = [] }: React.ComponentProps<CrewRowSetupControl>
     & Readonly<{ unsavedPresets?: readonly LaunchProfileV2[] }>) {
     const { setup } = row;
     const [open, setOpen] = React.useState(false);
-    const [editing, setEditing] = React.useState(false);
     const testID = `crew.row.${row.rowId}.setup`;
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
     const presets = useHomeAiLaunchProfileCatalog(scope);
@@ -45,7 +44,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
     const crewActions = useScopedCrewActions(scope?.serverId, offersCrews && open);
     const crews = useCrewCollection(crewActions.api, offersCrews && open && crewActions.ready);
 
-    const ownEngine = presentEngine(role?.role.engine, 14);
+    const ownEngine = presentEngine(role?.role.engine ?? inheritedEngine, 14);
     const ownLabel = crewRowOwnSetupLabel(row, role);
     const eligible = [...presets.profiles, ...unsavedPresets.filter(({ id }) => !presets.profiles.some(profile => profile.id === id))]
         .filter(profile => isCrewRowPresetEligibleV1(profile, row.roleId));
@@ -55,8 +54,8 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
             : applySetupAuthoringSelection(EMPTY_SESSION_SETUP, roleEngineToSessionSelectionV1(role?.role.engine), Date.now())}
         subtitle={t('crews.usedByRowOnly')} inheritedEngine={{ label: ownLabel, icon: ownEngine.icon }}
         inheritedPlacementLabel={row.as === 'subagent' ? undefined : lead ? t('profiles.launchPlacement.none') : t('crews.sameAsLead')}
-        onCancel={() => setEditing(false)}
-        onUse={choice => { setEditing(false); onSelect(choice); }} />;
+        onCancel={() => onEditingChange(false)}
+        onUse={choice => { onEditingChange(false); onSelect(choice); }} />;
 
     const presetsTitle = t('newSession.startAs.presetsTitle');
     const crewsTitle = t('crews.title');
@@ -97,7 +96,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
         onOpenChange={setOpen}
         keepsOpen={id => id === CREWS_MORE || id === CREWS_RETRY}
         footer={<ItemAddRow testID={`${testID}.custom.open`} title={t('crews.customAgentAdd')} subtitle={t('crews.customAgentHint')}
-            onPress={() => { setOpen(false); setEditing(true); }} />}
+            onPress={() => { setOpen(false); onEditingChange(true); }} />}
         onSelect={id => {
             if (id === CREWS_MORE) return void crews.more();
             if (id === CREWS_RETRY) return crews.refresh();

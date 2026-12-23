@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
@@ -29,11 +30,26 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
         ? [[preset.id, preset.preferredAgentTargetKey] as const] : [])), [presets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presetTargets);
+    // What the row starts on: its own engine, or only the Agent of whoever starts it. `null` while a document that
+    // decides it is not open here; `undefined` is the agent a new session would start with.
+    const startEngineForRow = React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []): RoleEngineV1 | undefined | null => {
+        for (const candidate of [row, ...starters]) {
+            const role = candidate.roleId ? roles.get(candidate.roleId) : undefined;
+            const preset = findCrewRowPreset(candidate, presets);
+            const engine = readCrewRowStartEngine(candidate, role?.engine, preset);
+            if (engine) return candidate === row ? engine : { agentTargetKey: engine.agentTargetKey };
+            const unopened = candidate.setup?.kind === 'crew' || (candidate.setup?.kind === 'preset' && !preset);
+            if (unopened || (candidate.roleId && !role)) return null;
+        }
+        return undefined;
+    }, [presets, roles]);
     return {
-        agentIdForRow: React.useCallback((row: CrewRowV1) => markId(buildCrewRosterMarkV1(row)), [markId]),
-        engineLabelForRow: React.useCallback((row: CrewRowV1) => {
-            const engine = readCrewRowStartEngine(row, row.roleId ? roles.get(row.roleId)?.engine : undefined, findCrewRowPreset(row, presets));
-            return engine ? presentEngine(engine).choiceLabel : null;
-        }, [presentEngine, presets, roles]),
+        agentIdForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) =>
+            markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1)), [markId]),
+        startEngineForRow,
+        engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []) => {
+            const engine = startEngineForRow(row, starters);
+            return engine === null ? null : presentEngine(engine).choiceLabel;
+        }, [presentEngine, startEngineForRow]),
     };
 }

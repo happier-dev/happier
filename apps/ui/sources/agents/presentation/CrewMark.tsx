@@ -37,7 +37,8 @@ function selectMarkIds(agentIds: CrewMarkProps['agentIds'], count: number): Crew
 
 /** A Crew's chosen glyph or its agents' marks, in the same leading box as an Agent or icon. */
 export function CrewMark({ icon, agentIds, size, presentation = 'slot', color, testID }: CrewMarkProps) {
-  if (icon || agentIds.length === 0) {
+  // Agents nobody can name yet say nothing; one crew glyph does.
+  if (icon || agentIds.every(agentId => agentId === null)) {
     return <Icon name={icon ? resolvePluginUiIconName(icon) : 'users'} size={size} color={color} testID={testID} />;
   }
 
