@@ -316,9 +316,9 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     />
                 ) : null}
                 <Item
+                    testID="board-settings.snap-row"
                     title={t('boards.settings.snap')}
                     showChevron={false}
-                    mode="info"
                     rightElement={(
                         <Switch
                             testID="board-settings.snap"
@@ -328,10 +328,10 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     )}
                 />
                 <Item
+                    testID="board-settings.pin-row"
                     title={t('boards.settings.pin')}
                     subtitle={t('boards.settings.pinDescription')}
                     showChevron={false}
-                    mode="info"
                     rightElement={(
                         <Switch
                             testID="board-settings.pin"

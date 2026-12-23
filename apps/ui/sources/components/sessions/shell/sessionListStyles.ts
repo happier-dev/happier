@@ -79,6 +79,8 @@ export const sessionListStyles = StyleSheet.create((theme) => ({
     groupSheetInset: {
         marginHorizontal: SESSION_LIST_SHEET_INSET_PX - (Platform.select(ITEM_GROUP_CONTAINER_HORIZONTAL_PADDING_PX) ?? 0),
     },
+    /** A column row the list draws itself, without the group container `groupSheetInset` makes up for. */
+    columnRowInset: { marginHorizontal: SESSION_LIST_SHEET_INSET_PX },
     groupHeaderSubtitle: {
         ...Typography.variant('micro'),
         color: theme.colors.text.secondary,

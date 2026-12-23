@@ -128,6 +128,10 @@ describe('Board settings picked items', () => {
         });
         expect(dispatch).toHaveBeenCalledWith({ kind: 'update', boardId: 'board', patch: { snap: false } });
         expect(dispatch).toHaveBeenCalledWith({ kind: 'update', boardId: 'board', patch: { pinnedInSessions: true } });
+        // The row's words turn it on too, as every switch row in the app.
+        dispatch.mockClear();
+        await screen.pressByTestIdAsync('board-settings.pin-row');
+        expect(dispatch).toHaveBeenCalledWith({ kind: 'update', boardId: 'board', patch: { pinnedInSessions: true } });
         expect(screen.findHostByTestId('board-settings.delete')).not.toBeNull();
         await screen.pressByTestIdAsync('board-settings.picks:settings:option:picks');
         await screen.pressByTestIdAsync(`board-settings.remove.${cards[39]!.key}`);

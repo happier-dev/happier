@@ -43,6 +43,7 @@ const { ColumnDestinationRows } = await import('@/components/appShell/destinatio
 const { CollectionList, CollectionListGroupLabel, CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
 const { HomeBotFacesRowView } = await import('@/components/hub/HomeBotFaces');
 const { ProjectGroupHeader } = await import('./sessionListChrome');
+const { SESSION_LIST_SHEET_INSET_PX } = await import('./sessionListStyles');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -158,6 +159,7 @@ it('fits rows to content and scrolls boards, Bots and windowed sessions together
         const titleOnlyPressHeight = layout.rect(rowId(0)).height;
         const detailPressHeight = layout.rect(rowId(1)).height;
         expect.soft(layout.rect(boardTestId).height).toBe(titleOnlyPressHeight);
+        expect.soft(layout.rect(boardTestId).left).toBe(SESSION_LIST_SHEET_INSET_PX);
         expect.soft(layout.rect(boardTestId).top).toBeGreaterThan(layout.rect('session-list-header:pinned-v1').top);
         expect.soft(layout.rect(boardTestId).top).toBeLessThan(layout.rect(rowId(0)).top);
         expect.soft(detailPressHeight).toBeGreaterThan(titleOnlyPressHeight);

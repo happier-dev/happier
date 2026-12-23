@@ -2688,7 +2688,7 @@ export function useSessionListViewStateFromPaneState(
         if (params.item.kind === 'my_work_source') return params.item.sourceRow ?? null;
         if (params.item.kind === 'supporting_sections') return null;
         const boardRow = params.item.pinnedBoardRow;
-        if (boardRow) return <View style={sessionListStyles.groupSheetInset}><ColumnRow {...boardRow} href={boardRow.href ?? null} /></View>;
+        if (boardRow) return <View style={sessionListStyles.columnRowInset}><ColumnRow {...boardRow} href={boardRow.href ?? null} /></View>;
         const older = params.item.olderSessions;
         if (older) return <SessionListOlderSessionsRow groupKey={older.groupKey} count={older.count}
             expanded={older.expanded} onToggle={toggleOlderGroup} />;
