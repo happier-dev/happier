@@ -293,6 +293,12 @@ describe('New workflow entry', () => {
         expect(screen.getTextContent()).toContain('Workstation');
         await screen.unmount();
     });
+    it('asks where to run while the Home has no Machine', async () => {
+        const screen = await renderScreen(<NewSessionComposerCard panelProps={{ ...panelProps(), machineName: null, machinePopover: { renderContent: null } }}
+            layout="embedded" />);
+        expect(screen.findByTestId('agent-input-machine-chip')?.props.accessibilityLabel).toBe('agentInput.runOn');
+    });
+
     it('keeps the selected Machine labelled while the admitted Machine joins', async () => {
         const scope = captureActiveServerAccountScopeLifetime();
         if (!scope) throw new Error('Expected the mounted Home Account');

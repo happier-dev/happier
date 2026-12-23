@@ -343,7 +343,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         collapseEmptyStatusRow={composerHeader !== null}
                         statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
-                        machineName={props.machineName ?? joiningMachineLabel ?? undefined}
+                        machineName={props.machineName ?? joiningMachineLabel ?? props.machineName}
                         machinePopover={props.machinePopover}
                         onMachineClick={undefined}
                         currentPath={props.selectedPath}
