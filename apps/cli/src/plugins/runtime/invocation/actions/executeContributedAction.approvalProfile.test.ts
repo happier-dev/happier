@@ -20,7 +20,12 @@ import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/wor
 import { configuration } from '@/configuration';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { PLUGIN_MANIFEST as WORKBENCH_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
+import { describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -281,29 +286,19 @@ it.each([
   },
 );
 
-it.each(['approve', 'reject'] as const)('asks the person when the Session profile asks for an App Action, then honours %s', async decision => {
-  const action = { pluginId: 'example.profile-open', localId: 'open' };
-  const settings = normalizeActionsSettingsV1(undefined);
+/** A Session whose approval profile asks for this App Action. Only the App and the Artifact store are substituted. */
+async function profileAskHarness(action: Readonly<{ pluginId: string; localId: string }>, respond: (input: unknown) => unknown,
+  open: (executeClientAction: ReturnType<typeof createClientActionMachineRpcExecutor>) =>
+    Promise<Pick<Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>, 'controller' | 'dispose'>>) {
   const delivered: unknown[] = [];
-  const input = { page: 'tables', formSecret: 'secret-from-form-field', listedSecret: 'secret-from-listed-path' };
-  // The answering App is across the Machine socket; its Account settings do not ask for this Action.
-  const executeClientAction = createClientActionMachineRpcExecutor(() => ({
+  const fixture = await open(createClientActionMachineRpcExecutor(() => ({
     callConnectedClientRpc: async (_method, raw, options) => {
       const request = UiContributedActionExecuteRequestV1Schema.parse(raw);
       delivered.push({ action: request.action, input: request.input });
       options.onIssued();
-      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse({ ok: true, result: { opened: input.formSecret } }) };
+      return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse(respond(request.input)) };
     },
-  }));
-  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: createPluginManifestV2Fixture({ id: action.pluginId,
-    contributes: { actions: [{ id: action.localId, title: 'Open', readOnly: true, scopes: ['global'], surfaces: ['ui', 'agent'], placementBindings: [], dangerLevel: 'safe',
-      inputSchema: { type: 'object', properties: { page: { type: 'string' }, formSecret: { type: 'string' }, listedSecret: { type: 'string' } } },
-      inputHints: { fields: [{ path: 'formSecret', title: 'Token', widget: 'secret' }] }, secretInputPaths: ['listedSecret'],
-      execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } }] } }),
-    files: { 'daemon.mjs': 'export function activate() {}' } }],
-    runtimeOptions: { executeClientAction, resolveCurrentMachineId: () => 'machine',
-      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }) } });
-  // Only the Artifact store is substituted. The waiter, the decision and the claim are the real owners.
+  })));
   let stored: TargetActionApprovalRequestV1 | undefined;
   let ready!: () => void;
   const asked = new Promise<void>(resolve => { ready = resolve; });
@@ -315,44 +310,116 @@ it.each(['approve', 'reject'] as const)('asks the person when the Session profil
     if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
     return transition;
   };
-  try {
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => settings,
-      readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:ask', profile: { id: 'profile:ask', name: 'Ask first',
-        actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } }, access: 'owner',
-        revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
-      invokeContributedAction: createCommittedContributedActionInvoker({ daemonHoldsApprovalWaiter: true,
-        acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
-        requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
-          create: async request => { stored = request; return { artifactId: 'open-ask', request }; },
-          subscribeChanges: () => { ready(); return { dispose() {} }; } }),
-      }),
-    });
-    const pending = executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, {
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => normalizeActionsSettingsV1(undefined),
+    readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:ask', profile: { id: 'profile:ask', name: 'Ask first',
+      actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } }, access: 'owner',
+      revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+    invokeContributedAction: createCommittedContributedActionInvoker({ daemonHoldsApprovalWaiter: true,
+      acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
+      requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
+        create: async request => { stored = request; return { artifactId: 'open-ask', request }; },
+        subscribeChanges: () => { ready(); return { dispose() {} }; } }),
+    }),
+  });
+  return {
+    delivered, readStored: () => stored,
+    invoke: (input: unknown) => executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input }, {
       surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
       actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
       runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
       actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
         persona: { serverId: 'home', sessionId: 'owner-session' }, origin: null },
-    });
-    await Promise.race([asked, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
-    expect(stored).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', summary: 'Open',
+    }),
+    untilAsked: (pending: Promise<unknown>) => Promise.race([asked, pending.then(result => { throw new Error(JSON.stringify(result)); })]),
+    decide: async (decision: 'approve' | 'reject') => {
+      const decided = await createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) })
+        .execute('approval.request.decide', { artifactId: 'open-ask', decision },
+          { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
+      expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    },
+    dispose: async () => { cancellation.abort(); await fixture.dispose(); },
+  };
+}
+
+const machineOrigin = { resolveCurrentMachineId: () => 'machine',
+  resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }) };
+
+it.each([
+  { decision: 'approve', scope: 'global' }, { decision: 'approve', scope: 'session' }, { decision: 'reject', scope: 'global' },
+  { decision: 'refused unasked', scope: 'global', personOnly: true },
+] as const)('asks the person when the Session profile asks for an App Action ($scope): $decision', async ({ decision, scope, ...declared }) => {
+  const action = { pluginId: 'example.profile-open', localId: 'open' };
+  const input = { page: 'tables', formSecret: 'secret-from-form-field', listedSecret: 'secret-from-listed-path',
+    connection: { name: 'main', token: 'secret-from-nested-field' }, hosts: [{ name: 'a', key: 'secret-from-list-field' }] };
+  const text = { type: 'string' };
+  const h = await profileAskHarness(action, () => ({ ok: true, result: { opened: input.formSecret } }), executeClientAction =>
+    createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: createPluginManifestV2Fixture({ id: action.pluginId,
+      contributes: { actions: [{ id: action.localId, title: 'Open', readOnly: true, scopes: [scope], ...declared, surfaces: ['ui', 'agent'],
+        placementBindings: [], dangerLevel: 'safe',
+        inputSchema: { type: 'object', properties: { page: text, formSecret: text, listedSecret: text,
+          connection: { type: 'object', properties: { name: text, token: text } },
+          hosts: { type: 'array', items: { type: 'object', properties: { name: text, key: text } } } } },
+        inputHints: { fields: [{ path: 'formSecret', title: 'Token', widget: 'secret' },
+          { path: 'connection.token', title: 'Connection token', widget: 'secret' }] },
+        secretInputPaths: ['listedSecret', 'hosts.[].key'],
+        execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } }] } }),
+      files: { 'daemon.mjs': 'export function activate() {}' } }], runtimeOptions: { executeClientAction, ...machineOrigin } }));
+  try {
+    const pending = h.invoke(input);
+    if (decision === 'refused unasked') {
+      expect(await pending).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      expect({ stored: h.readStored(), delivered: h.delivered }).toEqual({ stored: undefined, delivered: [] });
+      return;
+    }
+    await h.untilAsked(pending);
+    expect(h.readStored()).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', summary: 'Open',
+      input: { page: 'tables', connection: { name: 'main' }, hosts: [{ name: 'a' }] },
       executionOriginV1: { caller: { kind: 'session', sessionId: 'owner-session' }, approvalProfileId: 'profile:ask' } });
-    expect(stored).toMatchObject({ input: { page: 'tables' } });
-    expect(JSON.stringify(stored)).not.toContain('secret-from-');
-    expect(delivered).toEqual([]);
-    const decided = await createActionExecutor({ ...createUnavailableActionTransportDeps(),
-      targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }) })
-      .execute('approval.request.decide', { artifactId: 'open-ask', decision },
-        { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
-    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    expect(JSON.stringify(h.readStored())).not.toContain('secret-from-');
+    expect(h.delivered).toEqual([]);
+    await h.decide(decision);
     if (decision === 'approve') {
       expect(await pending).toEqual({ ok: true, result: { opened: input.formSecret } });
-      expect(delivered).toEqual([{ action, input }]);
-      expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
-      expect(JSON.stringify(stored)).not.toContain('secret-from-');
+      expect(h.delivered).toEqual([{ action, input }]);
+      expect(h.readStored()).toMatchObject({ status: 'executed', execution: { ok: true } });
+      expect(JSON.stringify(h.readStored())).not.toContain('secret-from-');
     } else {
       expect(await pending).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });
-      expect(delivered).toEqual([]);
+      expect(h.delivered).toEqual([]);
     }
-  } finally { cancellation.abort(); await fixture.dispose(); }
+  } finally { await h.dispose(); }
+});
+
+it.each([
+  { localId: 'ui/draft/read', input: { address: { mountId: 'mount' }, section: 'draft' }, shown: {},
+    answer: { ok: true, result: { status: 'ready', sql: "select * from people where email = 'private-value'" } } },
+  { localId: 'ui/navigate', input: { address: { mountId: 'mount' }, mode: 'data',
+    filters: { kind: 'and', filters: [{ kind: 'comparison', column: 'email', operator: 'eq', value: { type: 'text', value: 'private-value' } }] } },
+    shown: { filters: { filters: [{ column: 'email', operator: 'eq' }] } },
+    answer: { ok: false, errorCode: 'database_navigation_failed', error: 'No row for private-value', data: { value: 'private-value' } } },
+])('keeps row data and SQL out of the stored approval of $localId, and gives the Agent the full answer', async ({ localId, input, shown, answer }) => {
+  const action = { pluginId: WORKBENCH_MANIFEST.id, localId };
+  const h = await profileAskHarness(action, () => answer, executeClientAction => createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+    contributes: createResolvedContributionRegistry(projectLoadedPluginContributes({ loadResult: {
+      loadedPlugins: loadCurrentBundledPluginLocatorResult().loadedPlugins.filter(plugin => plugin.pluginId === action.pluginId)
+        .map(plugin => ({ ...plugin, manifest: normalizePluginManifestV2(WORKBENCH_MANIFEST) })), diagnosticsByPluginId: {},
+    }, provenance: 'first_party' })), pluginIds: [action.pluginId], executeClientAction, ...machineOrigin } }));
+  try {
+    const pending = h.invoke(input);
+    await h.untilAsked(pending);
+    const asked = h.readStored();
+    expect(asked).toMatchObject({ status: 'open', input: shown });
+    if (!asked) throw new Error('Missing approval');
+    const card = JSON.stringify(describeApprovalRequestFields(asked));
+    if (localId === 'ui/navigate') expect(card).toContain('email');
+    expect(card + JSON.stringify(asked)).not.toContain('private-value');
+    await h.decide('approve');
+    const result = await pending;
+    expect(JSON.stringify(result)).toContain('private-value');
+    expect(result).toMatchObject(answer.ok ? answer : { ok: false, errorCode: answer.errorCode, error: answer.error });
+    expect(h.delivered).toEqual([{ action, input }]);
+    expect(h.readStored()?.execution).toMatchObject(answer.ok ? { ok: true } : { ok: false, errorCode: answer.errorCode });
+    expect(JSON.stringify(h.readStored())).not.toContain('private-value');
+  } finally { await h.dispose(); }
 });

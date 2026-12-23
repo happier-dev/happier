@@ -134,7 +134,9 @@ const databaseActionDeclarations = {
             inputFields: [{ path: 'statements', title: 'SQL statements' }] },
     },
     [database.UI_DATABASE_OPEN_ACTION_ID_V1]: { ...read, title: 'Open database', placementBindings: ['commandPalette', 'secondary'] },
-    [database.UI_DATABASE_NAVIGATE_ACTION_ID_V1]: { ...read, title: 'Navigate database', placementBindings: ['toolbar', 'contextMenu'] },
+    [database.UI_DATABASE_NAVIGATE_ACTION_ID_V1]: { ...read, title: 'Navigate database', placementBindings: ['toolbar', 'contextMenu'],
+        // Filter values are row data, hidden here as in Read database rows.
+        approvalInputCustody: 'live_only', secretInputPaths: ['filters.**.value.value'] },
     [database.UI_DATABASE_DRAFT_READ_ACTION_ID_V1]: { ...read, title: 'Read database draft' },
     [database.UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1]: {
         title: 'Clear database history',

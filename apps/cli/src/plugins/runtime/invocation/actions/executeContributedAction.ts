@@ -51,7 +51,6 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
-import { readTargetActionDiagnosticConfidentiality } from '@/plugins/runtime/invocation/diagnostics';
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
@@ -988,8 +987,6 @@ export async function executeContributedAction(params: Readonly<{
           const secretInputs = readTargetActionSecretInputs(declaration);
           let settled: PluginActionExecutorResult | undefined;
           const asked = await createTargetActionExecutor({
-            // The approval keeps a receipt; with hidden input it must not repeat the App's answer.
-            rawDiagnosticConfidentiality: readTargetActionDiagnosticConfidentiality(actionInput, secretInputs.secretInputPaths),
             resolve: () => ({
               qualifiedId: `${pluginId}/actions/${definition.id}`, pluginId, localId: definition.id, occurrenceId: contributorOccurrenceId,
               title: declaration.title, dangerLevel: declaration.dangerLevel, scopes: declaration.scopes, surfaces: declaration.surfaces,
@@ -1008,11 +1005,15 @@ export async function executeContributedAction(params: Readonly<{
             requestCurrentIntent,
             invoke: async () => {
               settled = await dispatch();
-              return settled.ok ? { status: 'executed', value: (settled.result ?? null) as JsonValue }
-                : { status: 'failed', code: settled.errorCode, message: settled.error };
+              // What the App answers is the person's own data (a draft's SQL, a value in an error). It goes to the
+              // caller; the approval's stored receipt gets only success or the error code.
+              return settled.ok ? { status: 'executed', value: null }
+                : { status: 'failed', code: settled.errorCode, message: settled.errorCode };
             },
+            hostConsumesExecutedValue: true,
           }).execute({ pluginId, localId: definition.id, input: actionInput, surface: invocationSurface,
             invocationAuthority: declarationAuthority,
+            ...(params.context.defaultSessionId ? { sessionId: params.context.defaultSessionId } : {}),
             ...(params.context.signal ? { signal: params.context.signal } : {}) });
           // The App's own answer stays the result, whatever happened to the approval's receipt.
           if (settled) return settled;
