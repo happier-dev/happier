@@ -114,7 +114,7 @@ export function parseWorkflowActionCliInput(
 
   const parsed = parseActionCliInput(target, actionTokens);
   if (!parsed.ok) throw invalidCommandArguments(declaration.usage, parsed.message);
-  const malformed = validateActionCliCallerFields(compiled.callerSchema, parsed.callerOverlay);
+  const malformed = validateActionCliCallerFields(compiled.callerSchema, parsed.callerOverlay, owned);
   if (malformed) throw invalidCommandArguments(declaration.usage, malformed.message);
 
   return Object.freeze({
