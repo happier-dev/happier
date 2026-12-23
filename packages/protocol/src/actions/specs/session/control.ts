@@ -61,7 +61,7 @@ function createSessionWakeActionSpecs() {
       inputSchema: SessionWakeScheduleInputV1Schema, outputSchema: SessionScheduledWakeV1Schema },
     { ...common, id: 'session.wake.list', title: 'List scheduled wakes', sideEffectClass: 'read',
       description: 'List the pending wakes for this Session.', bindings: { mcpToolName: 'session_wake_list' },
-      inputSchema: lazyZodSchema(() => z.strictObject({})),
+      inputSchema: lazyZodSchema(() => z.strictObject({})), inputHints: { fields: [] },
       outputSchema: lazyZodSchema(() => z.strictObject({ wakes: z.array(SessionScheduledWakeV1Schema) })) },
     { ...common, id: 'session.wake.cancel', title: 'Cancel a scheduled wake', sideEffectClass: 'write', changesAccount: false,
       description: 'Cancel a pending wake by its ID.', bindings: { mcpToolName: 'session_wake_cancel' },

@@ -46,10 +46,15 @@ function isStrictCredentialValues(
   return true;
 }
 
-export const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.pipe(z
-  .custom<Readonly<Record<string, string>>>(isStrictCredentialValues, {
-    message: 'Qualified Connected Account credentials must be strict plain string data',
-  }), z.record(
+/** Actions that carry these values publish them as the plain string map this check admits. */
+function strictCredentialValuesSchema(message: string) {
+  const schema = z.custom<Readonly<Record<string, string>>>(isStrictCredentialValues, { message });
+  schema._zod.toJSONSchema = () => ({ type: 'object', additionalProperties: { type: 'string' } });
+  return schema;
+}
+
+export const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.pipe(
+  strictCredentialValuesSchema('Qualified Connected Account credentials must be strict plain string data'), z.record(
     QualifiedConnectedAccountCredentialKeyV1Schema,
     z.string().check(z.maxLength(500_000)),
   )).check(z.superRefine((values, context) => {
@@ -86,10 +91,8 @@ function isSharedSavedSecretResourceRef(value: string): boolean {
  * the reader's Saved Secret catalog, so a rotation of that resource is what
  * every consumer reads next.
  */
-const QualifiedConnectedAccountCredentialSecretRefsV1Schema = lazyZodSchema(() => z.pipe(z
-  .custom<Readonly<Record<string, string>>>(isStrictCredentialValues, {
-    message: 'Qualified Connected Account secret references must be strict plain string data',
-  }), z.record(
+const QualifiedConnectedAccountCredentialSecretRefsV1Schema = lazyZodSchema(() => z.pipe(
+  strictCredentialValuesSchema('Qualified Connected Account secret references must be strict plain string data'), z.record(
     QualifiedConnectedAccountCredentialKeyV1Schema,
     z.string().check(z.refine(isSharedSavedSecretResourceRef, 'Expected a shared Saved Secret resource reference')),
   )).check(z.superRefine((refs, context) => {

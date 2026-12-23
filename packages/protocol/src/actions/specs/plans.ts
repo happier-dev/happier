@@ -371,6 +371,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     bindings: { mcpToolName: 'plans_referral_link' },
     serverTransport: { method: 'POST', path: CUSTOMER_REFERRAL_LINK_PATH },
     inputSchema: EmptyObjectSchema,
+    inputHints: { fields: [] },
     outputSchema: CustomerReferralLinkV1Schema,
   },
   {
