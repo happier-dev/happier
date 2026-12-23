@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ensureMinimalMonorepoLayout } from '../../testkit/core/minimal_monorepo_layout.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { getComponentDir, getComponentRepoDir, getRepoDir } from './paths.mjs';
+import { coerceHappyMonorepoRootFromPath, getComponentDir, getComponentRepoDir, getRepoDir } from './paths.mjs';
 
 async function writeHappyMonorepoStub({ rootDir }) {
   const monoRoot = join(rootDir, 'main');
@@ -84,4 +85,15 @@ test('getRepoDir ignores the monorepo containing the CLI root in sandbox mode', 
   };
 
   assert.equal(getRepoDir(rootDir, env), join(workspaceDir, 'main'));
+});
+
+test('an MIT checkout without the FSL server workspace is still recognized as the monorepo', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-stacks-paths-monorepo-' });
+  const monoRoot = await writeHappyMonorepoStubAt({ monoRoot: join(fixture.root, 'happier') });
+  await rm(join(monoRoot, 'apps', 'server'), { recursive: true });
+  assert.equal(coerceHappyMonorepoRootFromPath(join(monoRoot, 'apps', 'ui')), monoRoot);
+
+  // One app directory alone is some other repository.
+  await rm(join(monoRoot, 'apps', 'cli'), { recursive: true });
+  assert.equal(coerceHappyMonorepoRootFromPath(join(monoRoot, 'apps', 'ui')), null);
 });
