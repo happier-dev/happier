@@ -1108,7 +1108,11 @@ it('preserves the incumbent refusal of an unsupported asynchronous Session brows
     f.setActionsSettings(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
       [parentActionId]: ['agent'], [readActionId]: ['agent'],
     } }));
-    const operation = f.operation(parentActionId, { commandId: 'mounted-directory-open' });
+    const requested = f.operation(parentActionId, { commandId: 'mounted-directory-open' });
+    // A screen Action reaches the App only for a message its own person sent, so the turn names the requester.
+    const operation: Operation = { ...requested, witness: { ...requested.witness,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
+        requester: { serverId, accountId: storage.account.id }, persona: { serverId, sessionId }, origin: null }) } };
     const opened = await f.execute(operation, { sessionId, isCurrent: async () => true });
     expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true });
     expect(mountedRequest?.context).toMatchObject({ surface: 'agent', authority: 'account_automation',
