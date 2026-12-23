@@ -4643,6 +4643,8 @@ const zhHant: BoardsTranslations = {
         disclosureRequired: "加密帳號需要開啟此項才能傳送摘要",
         needsWidgets: "請先在看板上加入摘要可以傳送的內容",
         needsMachine: "請先選擇執行它的機器",
+        needsSchedule: "請先選擇傳送時間",
+        needsDisclosure: "請先允許 Home 讀取每份摘要",
         contentHidden: "依通知設定，部分目的地可能會隱藏訊息內容",
         removedTitle: "已移除的小工具",
         removedSubtitle: "已不在此看板上。儲存時會將其排除。",

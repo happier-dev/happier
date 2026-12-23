@@ -4761,6 +4761,8 @@ const fr: BoardsTranslations = {
         disclosureRequired: "Un compte chiffré en a besoin pour envoyer un résumé",
         needsWidgets: "Ajoutez d’abord au tableau quelque chose qu’un résumé peut envoyer",
         needsMachine: "Choisissez d’abord la machine qui l’exécute",
+        needsSchedule: "Choisissez d’abord quand il est envoyé",
+        needsDisclosure: "Autorisez d’abord Home à lire chaque résumé",
         contentHidden: "Certaines destinations peuvent masquer le contenu des messages selon vos réglages de notification",
         removedTitle: "Widget retiré",
         removedSubtitle: "N'est plus sur ce tableau. L'enregistrement le laisse de côté.",

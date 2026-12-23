@@ -35,10 +35,10 @@ import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/lib
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import {
-    boardDigestBlockedBy,
     buildBoardDigestTestInput,
     buildBoardDigestWrite,
     readBoardDigests,
+    type BoardDigestMissing,
     type BoardDigestRecord,
     type BoardDigestValue,
     type BoardDigestWidget,
@@ -50,6 +50,13 @@ type BoardDigestSheetProps = Readonly<{
     /** The Board's widgets as the sheet opened, each with what a digest would send from it. */
     widgets: readonly BoardDigestWidget[];
 }>;
+
+const MISSING_REASON = {
+    widgets: 'boards.digest.needsWidgets',
+    machine: 'boards.digest.needsMachine',
+    schedule: 'boards.digest.needsSchedule',
+    disclosure: 'boards.digest.needsDisclosure',
+} as const satisfies Record<BoardDigestMissing, string>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
 
@@ -180,11 +187,9 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
         const sendable = new Set(props.widgets.filter(widget => widget.reach !== 'unsendable').map(widget => widget.id));
         return { ...value, widgets: value.widgets.filter(id => sendable.has(id)) };
     }, [value, props.widgets]);
-    // Home refuses to render an encrypted Account's digest it may not read, so neither send could work without this.
-    const missing = boardDigestBlockedBy(chosen);
-    const blockedReason = e2ee && !value.discloseToHome ? t('boards.digest.disclosureRequired')
-        : missing === 'widgets' ? t('boards.digest.needsWidgets') : missing === 'machine' ? t('boards.digest.needsMachine') : undefined;
-    const write = React.useMemo(() => buildBoardDigestWrite(boardId, chosen), [boardId, chosen]);
+    const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, e2ee), [boardId, chosen, e2ee]);
+    const write = built.ready ? built.write : null;
+    const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
     const testInput = React.useMemo(() => buildBoardDigestTestInput(boardId, chosen), [boardId, chosen]);
     const change = React.useCallback((next: Partial<BoardDigestValue>) => {
         setStatus(null);
@@ -238,13 +243,13 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
                 </Text>} status={status}>
                 <RoundButton testID="board-digest.test" display="secondary" title={t('boards.digest.sendTest')}
-                    disabled={!testInput || chosen.widgets.length === 0 || pending !== null || blockedReason !== undefined}
+                    disabled={!write || !testInput || pending !== null}
                     disabledReason={blockedReason} loading={pending === 'test'} onPress={sendTest} />
                 <RoundButton testID="board-digest.submit" title={t(record ? 'common.save' : 'boards.digest.start')}
-                    disabled={!write || pending !== null || blockedReason !== undefined} disabledReason={blockedReason}
+                    disabled={!write || pending !== null} disabledReason={blockedReason}
                     loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, props.title, status, testInput, chosen.widgets.length, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
+    }, [setChrome, props.title, status, testInput, pending, sendTest, submit, write, record, blockedReason, contentHidden]);
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>

@@ -4747,6 +4747,8 @@ const pl: BoardsTranslations = {
         disclosureRequired: "Zaszyfrowane konto potrzebuje tego, aby wysłać podsumowanie",
         needsWidgets: "Najpierw dodaj do tablicy coś, co podsumowanie może wysłać",
         needsMachine: "Najpierw wybierz maszynę, na której działa",
+        needsSchedule: "Najpierw wybierz, kiedy ma być wysyłane",
+        needsDisclosure: "Najpierw zezwól Home na odczyt każdego podsumowania",
         contentHidden: "Niektóre miejsca docelowe mogą ukrywać treść wiadomości zgodnie z ustawieniami powiadomień",
         removedTitle: "Usunięty widżet",
         removedSubtitle: "Nie ma go już na tej tablicy. Zapisanie go pominie.",

@@ -4731,6 +4731,8 @@ const it: BoardsTranslations = {
         disclosureRequired: "Un account crittografato ne ha bisogno per inviare un riepilogo",
         needsWidgets: "Aggiungi prima alla bacheca qualcosa che un riepilogo possa inviare",
         needsMachine: "Scegli prima la macchina su cui viene eseguito",
+        needsSchedule: "Scegli prima quando viene inviato",
+        needsDisclosure: "Consenti prima a Home di leggere ogni riepilogo",
         contentHidden: "Alcune destinazioni potrebbero nascondere il contenuto dei messaggi in base alle impostazioni di notifica",
         removedTitle: "Widget rimosso",
         removedSubtitle: "Non è più su questa bacheca. Salvando viene escluso.",

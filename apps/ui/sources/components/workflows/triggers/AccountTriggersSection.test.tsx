@@ -3331,8 +3331,9 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('shows saved widgets that left the Board or cannot be sent, and leaves both out on save', async () => {
-        const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], discloseToHome: false });
-        if (!write) throw new Error('Expected a digest write');
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr', 'gone', 'status'], discloseToHome: false }, false);
+        if (!built.ready) throw new Error('Expected a digest write');
+        const { write } = built;
         await addTrigger(write);
         resetTriggerSets();
         const screen = await openSheet(widgets);
@@ -3375,7 +3376,11 @@ describe('Board digest sheet over the Account trigger owner', () => {
             <InjectedAuthProvider credentials={credentials}><AccountModalHost>{children}</AccountModalHost></InjectedAuthProvider> });
         await act(async () => { showBoardDigestSheet({ boardId: 'board-1', boardName: 'Business', widgets }); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.disclose')).not.toBeNull());
+        const reason = () => screen.findAll(node => node.props.testID === 'board-digest.test' && node.props.disabledReason !== undefined)[0]?.props.disabledReason;
+        // The consent is worth asking for only once there is a digest that could be sent.
+        expect(reason()).toBe(t('boards.digest.needsMachine'));
         await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+        expect(reason()).toBe(t('boards.digest.needsDisclosure'));
         const off = (testID: string) => screen.findByTestId(testID)?.props.accessibilityState?.disabled === true;
         expect([off('board-digest.test'), off('board-digest.submit')]).toEqual([true, true]);
         expect(screen.getTextContent()).toContain(t('boards.digest.disclosureRequired'));
@@ -3434,8 +3439,9 @@ describe('Board digest sheet over the Account trigger owner', () => {
 
     it('lets the person pick between two digests an agent saved for the same Board', async () => {
         for (const widgetIds of [['mrr'], ['mrr', 'teams']]) {
-            const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, discloseToHome: false });
-            if (!write) throw new Error('Expected a digest write');
+            const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: widgetIds, discloseToHome: false }, false);
+            if (!built.ready) throw new Error('Expected a digest write');
+            const { write } = built;
             await addTrigger(write);
         }
         resetTriggerSets();
@@ -3453,8 +3459,10 @@ describe('Board digest sheet over the Account trigger owner', () => {
     });
 
     it('opens a digest edited in the Workflow editor there instead of overwriting it', async () => {
-        const write = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false });
-        if (write?.target.kind !== 'inline') throw new Error('Expected an inline digest write');
+        const built = buildBoardDigestWrite('board-1', { when: schedule, channels: [], message: '', project, widgets: ['mrr'], discloseToHome: false }, false);
+        if (!built.ready) throw new Error('Expected a digest write');
+        const { write } = built;
+        if (write.target.kind !== 'inline') throw new Error('Expected an inline digest write');
         const edited = { ...write, target: { kind: 'inline' as const, definition: { ...write.target.definition, blocks: [
             ...write.target.definition.blocks,
             { kind: 'action' as const, id: 'notify', actionId: 'notifications.notify_me', input: { message: { kind: 'literal' as const, value: 'Sent' } } },

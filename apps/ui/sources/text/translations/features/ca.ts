@@ -4724,6 +4724,8 @@ const ca: BoardsTranslations = {
         disclosureRequired: "Un compte xifrat ho necessita per enviar un resum",
         needsWidgets: "Afegeix primer al tauler alguna cosa que un resum pugui enviar",
         needsMachine: "Tria primer la màquina on s’executa",
+        needsSchedule: "Tria primer quan s’envia",
+        needsDisclosure: "Permet primer que el Home llegeixi cada resum",
         contentHidden: "Algunes destinacions poden amagar el contingut dels missatges segons la configuració de notificacions",
         removedTitle: "Widget eliminat",
         removedSubtitle: "Ja no és en aquest tauler. En desar, es deixa fora.",

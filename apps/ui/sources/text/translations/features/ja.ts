@@ -4682,6 +4682,8 @@ const ja: BoardsTranslations = {
         disclosureRequired: "暗号化されたアカウントでダイジェストを送信するには必要です",
         needsWidgets: "先にダイジェストで送れるものをボードに追加してください",
         needsMachine: "先に実行するマシンを選んでください",
+        needsSchedule: "先に送信する日時を選んでください",
+        needsDisclosure: "先に Home が各ダイジェストを読み取ることを許可してください",
         contentHidden: "通知設定によっては、一部の送信先でメッセージの内容が非表示になります",
         removedTitle: "削除されたウィジェット",
         removedSubtitle: "このボードにはもうありません。保存すると除外されます。",

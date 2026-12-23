@@ -4718,6 +4718,8 @@ const pt: BoardsTranslations = {
         disclosureRequired: "Uma conta encriptada precisa disto para enviar um resumo",
         needsWidgets: "Adicione primeiro ao quadro algo que um resumo possa enviar",
         needsMachine: "Escolha primeiro a máquina onde corre",
+        needsSchedule: "Escolha primeiro quando é enviado",
+        needsDisclosure: "Permita primeiro que o Home leia cada resumo",
         contentHidden: "Alguns destinos podem ocultar o conteúdo das mensagens conforme as tuas definições de notificações",
         removedTitle: "Widget removido",
         removedSubtitle: "Já não está neste quadro. Ao guardar, fica de fora.",

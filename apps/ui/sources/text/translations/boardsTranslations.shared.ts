@@ -94,6 +94,8 @@ export type BoardsTranslations = Readonly<{
         disclosureRequired: string;
         needsWidgets: string;
         needsMachine: string;
+        needsSchedule: string;
+        needsDisclosure: string;
         contentHidden: string;
         removedTitle: string;
         removedSubtitle: string;
@@ -264,6 +266,8 @@ export const en: BoardsTranslations = {
         disclosureRequired: "An encrypted account needs this to send a digest",
         needsWidgets: "Add something to the board that a digest can send first",
         needsMachine: "Choose the machine it runs on first",
+        needsSchedule: "Choose when it goes out first",
+        needsDisclosure: "Let Home read each digest first",
         contentHidden: "Some destinations may hide message content according to your notification settings",
         removedTitle: "Removed widget",
         removedSubtitle: "No longer on this board. Saving leaves it out.",
