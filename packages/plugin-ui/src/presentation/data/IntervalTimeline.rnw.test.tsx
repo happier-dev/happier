@@ -108,6 +108,27 @@ describe('a lanes timeline naming each lane beside its marks', () => {
       expect(early.style.left).toBe('20%');
     } finally { mount.unmount(); }
   });
+
+  // Plans, December 23: one plan's name printed on top of its reset's own word ("Comparable audit allowance").
+  it.each([
+    { where: 'after', at: 30 },
+    { where: 'before', at: 95 },
+  ] as const)('keeps the lane name clear of the word beside its last mark ($where)', ({ where, at }) => {
+    const markLabel = 'Comparable audit allowance';
+    const mount = mountThroughReactNativeWeb(<IntervalTimeline theme={theme} label="Resets" size="full" testID="timeline" layout="lanes"
+      laneLabelPlacement="beside" domain={{ start: 0, end: 100 }} geometry={{ width: 800, height: 400 }} intervals={[
+        { id: 'reset', kind: 'point', label: 'Reset', lane: 'Plans QA compatible', start: at, end: at, markLabel },
+      ]} />);
+    try {
+      const word = query(mount.container, 'timeline-mark-label-reset')!;
+      const name = query(mount.container, 'timeline-lane-label-0')!;
+      // Both are anchored on the side they are drawn from; a caption character is at least 5 px wide.
+      const anchor = (node: HTMLElement) => where === 'after'
+        ? parseFloat(node.style.left) * 8 + parseFloat(node.style.marginLeft)
+        : parseFloat(node.style.right) * 8 + parseFloat(node.style.marginRight);
+      expect(anchor(name)).toBeGreaterThanOrEqual(anchor(word) + markLabel.length * 5);
+    } finally { mount.unmount(); }
+  });
 });
 
 describe('a tile rows timeline', () => {

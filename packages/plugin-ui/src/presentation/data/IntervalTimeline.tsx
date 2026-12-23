@@ -433,7 +433,10 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     let to = 0;
     for (const track of lane.tracks) for (const interval of track) {
       const mark = laneMarkOf(marksOf(interval));
-      if (mark) { from = Math.min(from, mark.from); to = Math.max(to, mark.to); }
+      if (!mark) continue;
+      // A point's own word is part of what it draws, so the lane's name stands clear of it.
+      const drawn = markLabelPlacement(interval, mark) ?? mark;
+      from = Math.min(from, drawn.from); to = Math.max(to, drawn.to);
     }
     if (from > to) return null;
     const plot = plotWidth ?? 800;

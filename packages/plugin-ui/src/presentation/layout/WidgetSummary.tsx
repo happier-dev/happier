@@ -197,7 +197,8 @@ export function HappierWidgetSummary(props: HappierWidgetSummaryProps) {
           columnGap: HAPPIER_SPACE_STEPS.s8,
           ...(props.unitWraps ? { flexWrap: 'wrap' as const } : {}),
         }}>
-          <HappierText style={{ ...figureStyle, flexShrink: 1, minWidth: 0 }} tabularNumbers numberOfLines={1}>
+          {/* The figure is what the card is read for: beside it the unit is cut first. */}
+          <HappierText style={{ ...figureStyle, flexShrink: 0, maxWidth: '100%', minWidth: 0 }} tabularNumbers numberOfLines={1}>
             {props.figure}
           </HappierText>
           {props.unit ? (

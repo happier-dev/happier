@@ -30,3 +30,20 @@ describe('a widget summary still being read', () => {
     } finally { view.unmount(); }
   });
 });
+
+describe('a widget summary on a phone', () => {
+  // Plans at 390 px, December 23: "1h 59m" read "1h 5…" while its caption "until Plans QA compatible starts…" kept the room.
+  it('gives the room to the figure and lets the unit be cut instead', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierWidgetSummary theme={SURFACE_THEME_FIXTURE} testID="summary" widthPx={326} figure="1h 59m" unit="until Plans QA compatible starts over" />,
+    );
+    try {
+      const shrink = (text: string) => {
+        const node = [...view.container.querySelectorAll<HTMLElement>('*')].find(el => el.childElementCount === 0 && el.textContent === text)!;
+        return Number(getComputedStyle(node).flexShrink || '0');
+      };
+      expect(shrink('1h 59m')).toBe(0);
+      expect(shrink('until Plans QA compatible starts over')).toBeGreaterThan(0);
+    } finally { view.unmount(); }
+  });
+});
