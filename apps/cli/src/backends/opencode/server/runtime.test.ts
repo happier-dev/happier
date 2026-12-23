@@ -14061,17 +14061,40 @@ describe('buildOpenCodeRetryStatusError', () => {
 });
 
 describe('OpenCode V2 steer delivery', () => {
+
+  function createPermissionFixture() {
+    let agentState: AgentState = { requests: {}, completedRequests: {} };
+    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
+    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
+      sessionId: session.sessionId,
+      getAgentStateSnapshot: () => agentState,
+      updateAgentState: async (updater) => { agentState = updater(agentState); },
+      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
+    } });
+    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
+    return {
+      session,
+      permissionHandler,
+      async approve(id: string) {
+        await expect.poll(() => Object.keys(agentState.requests ?? {})).toEqual([id]);
+        await permissionSession.rpcHandlerManager.invokeLocal('permission', {
+          id, approved: true, decision: 'approved',
+        });
+      },
+    };
+  }
   it('keeps an unacknowledged answer recoverable without asking again', async () => {
     const client = createFakeClient();
     client.supportsInFlightSteer.mockReturnValue(false);
     client.getApiGeneration.mockResolvedValue('v1');
-    const permissionHandler = createFakePermissionHandler();
+    const permissions = createPermissionFixture();
     const permission = { id: 'perm-unacknowledged', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
-    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client, permissionHandler });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
     try {
       client.permissionReply.mockResolvedValueOnce(false);
       const event = { directory: '/tmp', payload: { type: 'permission.asked', properties: permission } };
       await client.__emit(event);
+      await permissions.approve(permission.id);
       await expect.poll(() => client.permissionReply.mock.calls.length).toBe(1);
       await flushTranscriptCommitMicrotasks();
       await client.__emit(event);
@@ -14079,7 +14102,7 @@ describe('OpenCode V2 steer delivery', () => {
         [{ requestId: permission.id, reply: 'once' }],
         [{ requestId: permission.id, reply: 'once' }],
       ]);
-      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
     } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
@@ -14089,10 +14112,10 @@ describe('OpenCode V2 steer delivery', () => {
 
   it('rechecks automatic approval after the permission mode tightens', async () => {
     const client = createFakeClient();
-    const permissionHandler = createFakePermissionHandler();
+    const permissions = createPermissionFixture();
     const permission = { id: 'perm-mode-change', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
     let mode: 'yolo' | 'read-only' = 'yolo';
-    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client, permissionHandler, getPermissionMode: () => mode });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client, getPermissionMode: () => mode });
     try {
       client.permissionReply.mockImplementationOnce(async () => {
         mode = 'read-only';
@@ -14104,7 +14127,7 @@ describe('OpenCode V2 steer delivery', () => {
         [{ requestId: permission.id, reply: 'once' }],
         [{ requestId: permission.id, reply: 'reject' }],
       ]);
-      expect(permissionHandler.handleToolCall).not.toHaveBeenCalled();
+      expect(permissions.session.getAgentStateSnapshot()).toMatchObject({ requests: {}, completedRequests: {} });
     } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
@@ -14139,22 +14162,23 @@ describe('OpenCode V2 steer delivery', () => {
 
   it.each([false, true])('recovers a permission first observed in the authoritative inventory after reconnect (transient list failure: %s)', async (failFirstRead) => {
     const client = createFakeClient();
-    const permissionHandler = createFakePermissionHandler();
+    const permissions = createPermissionFixture();
     const permission = { id: 'perm-while-disconnected', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
     const foreignPermission = { ...permission, id: 'perm-foreign', sessionID: 'ses_other' };
     const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
       client,
-      permissionHandler,
       env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
     });
     try {
       if (failFirstRead) client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable'));
       client.permissionList.mockResolvedValue([foreignPermission, permission]);
       await client.__emit({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+      await permissions.approve(permission.id);
       await expect.poll(() => client.permissionReply.mock.calls).toEqual([
         [{ requestId: permission.id, reply: 'once' }],
       ]);
-      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
     } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
@@ -14163,16 +14187,8 @@ describe('OpenCode V2 steer delivery', () => {
   });
 
   it('discovers a background child request even when its parent completes during the inventory read', async () => {
-    let agentState: AgentState = { requests: {}, completedRequests: {} };
-    const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
-    const permissionSession = createMutableApiSessionClientFixture({ overrides: {
-      sessionId: session.sessionId,
-      getAgentStateSnapshot: () => agentState,
-      updateAgentState: async (updater) => { agentState = updater(agentState); },
-      updateAgentStateRequestSettlement: async (updater) => { agentState = updater(agentState); },
-    } });
-    const permissionHandler = new ProviderEnforcedPermissionHandler(permissionSession, { logPrefix: '[Test]' });
-    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest({ session, permissionHandler });
+    const permissions = createPermissionFixture();
+    const { client, runtime, promptPromise } = await beginOpenCodePromptForTest(permissions);
     let finishInventory: ((requests: unknown[]) => void) | undefined;
     try {
       await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
@@ -14190,12 +14206,7 @@ describe('OpenCode V2 steer delivery', () => {
         { id: 'perm-retired-parent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'] },
         { id: 'perm-child', sessionID: 'ses_child', permission: 'bash', patterns: ['ls'] },
       ]);
-      await expect.poll(() => Object.keys(agentState.requests ?? {})).toEqual(['perm-child']);
-      await permissionSession.rpcHandlerManager.invokeLocal('permission', {
-        id: 'perm-child',
-        approved: true,
-        decision: 'approved',
-      });
+      await permissions.approve('perm-child');
       await expect.poll(() => client.permissionReply.mock.calls).toEqual([
         [{ requestId: 'perm-child', reply: 'once' }],
       ]);
@@ -14208,8 +14219,8 @@ describe('OpenCode V2 steer delivery', () => {
 
   it('ignores a permission discovered by an inventory read across cancellation', async () => {
     const client = createFakeClient();
-    const permissionHandler = createFakePermissionHandler();
-    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client, permissionHandler });
+    const permissions = createPermissionFixture();
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
     let finishInventory: ((requests: unknown[]) => void) | undefined;
     try {
       client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
@@ -14221,7 +14232,7 @@ describe('OpenCode V2 steer delivery', () => {
       await expect(promptPromise).rejects.toThrow();
       finishInventory?.([{ id: 'perm-retired', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} }]);
       await flushTranscriptCommitMicrotasks();
-      expect(permissionHandler.handleToolCall).not.toHaveBeenCalled();
+      expect(permissions.session.getAgentStateSnapshot()).toMatchObject({ requests: {}, completedRequests: {} });
       expect(client.permissionReply).not.toHaveBeenCalled();
     } finally {
       finishInventory?.([]);
@@ -14233,14 +14244,15 @@ describe('OpenCode V2 steer delivery', () => {
 
   it('recovers the original permission answer after reconnect confirms it is still open', async () => {
     const client = createFakeClient();
-    const permissionHandler = createFakePermissionHandler();
+    const permissions = createPermissionFixture();
     const permission = { id: 'perm-reconnect', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
-    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client, permissionHandler });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client });
     try {
       const initialReads = client.permissionList.mock.calls.length;
       client.permissionReply.mockRejectedValueOnce(new Error('fetch failed'));
       client.permissionList.mockRejectedValueOnce(new Error('inventory unavailable')).mockResolvedValue([permission]);
       await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
       await expect.poll(() => client.permissionList.mock.calls.length).toBe(initialReads + 1);
       await flushTranscriptCommitMicrotasks();
       expect(runtime.canSteerPrompt()).toBe(false);
@@ -14251,7 +14263,7 @@ describe('OpenCode V2 steer delivery', () => {
         [{ requestId: permission.id, reply: 'once' }],
       ]);
       await expect.poll(runtime.canSteerPrompt).toBe(true);
-      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
     } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
@@ -14261,11 +14273,11 @@ describe('OpenCode V2 steer delivery', () => {
 
   it('recovers an outstanding permission after repeated delivery failures without a reconnect', async () => {
     const client = createFakeClient();
-    const permissionHandler = createFakePermissionHandler();
+    const permissions = createPermissionFixture();
     const permission = { id: 'perm-multiple-retries', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
     const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      ...permissions,
       client,
-      permissionHandler,
       env: { ...process.env, HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25' },
     });
     try {
@@ -14276,9 +14288,10 @@ describe('OpenCode V2 steer delivery', () => {
         .mockRejectedValueOnce(new Error('inventory unavailable'))
         .mockResolvedValue([permission]);
       await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
       await expect.poll(() => client.permissionReply.mock.calls.length).toBe(3);
       await expect.poll(runtime.canSteerPrompt).toBe(true);
-      expect(permissionHandler.handleToolCall).toHaveBeenCalledTimes(1);
+      expect(permissions.session.getAgentStateSnapshot().requests).toEqual({});
     } finally {
       await runtime.cancel();
       await promptPromise.catch(() => undefined);
@@ -14290,6 +14303,7 @@ describe('OpenCode V2 steer delivery', () => {
     const client = createFakeClient();
     const permission = { id: 'perm-still-open', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], metadata: {} };
     client.permissionReply.mockRejectedValue(new Error('fetch failed'));
+    const permissions = createPermissionFixture();
     const materialize = vi.fn(async () => ({ type: 'no_pending' as const }));
     const consumer = createSessionProviderInputConsumer({
       messageQueue: new MessageQueue2<string>(() => 'mode'),
@@ -14300,12 +14314,13 @@ describe('OpenCode V2 steer delivery', () => {
         }),
       },
     });
-    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ client, pendingQueue: consumer });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({ ...permissions, client, pendingQueue: consumer });
     try {
       await expect.poll(runtime.canSteerPrompt).toBe(true);
       const initialReads = client.permissionList.mock.calls.length;
       client.permissionList.mockResolvedValue([permission]);
       await client.__emit({ directory: '/tmp', payload: { type: 'permission.asked', properties: permission } });
+      await permissions.approve(permission.id);
       await expect.poll(() => client.permissionList.mock.calls.length).toBe(initialReads + 1);
       await flushTranscriptCommitMicrotasks();
       expect(runtime.canSteerPrompt()).toBe(false);
