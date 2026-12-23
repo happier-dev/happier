@@ -95,7 +95,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
             serviceLocalId: true,
             groupId: true,
             displayName: true,
-            members: { select: { enabled: true } },
+            _count: { select: { members: { where: { enabled: true } } } },
         },
         orderBy: [{ servicePluginId: "asc" }, { serviceLocalId: "asc" }, { groupId: "asc" }],
     });
@@ -180,7 +180,7 @@ export async function listTeamCredentialSourceCandidatesInTx(
             // Enabled members only. A Pool whose members are all switched off
             // has nothing to select from, and reporting its full roster would
             // read as capacity the source owner has deliberately withdrawn.
-            memberCount: pool.members.filter((member) => member.enabled).length,
+            memberCount: pool._count.members,
             directExportSupport: resolution.directExportSupport,
             ...(resolution.directExportFailure ? { directExportFailure: resolution.directExportFailure } : {}),
             offeredByResourceId: offeredByCandidateId.get(candidateId) ?? null,

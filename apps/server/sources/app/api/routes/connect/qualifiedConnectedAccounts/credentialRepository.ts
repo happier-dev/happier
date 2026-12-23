@@ -308,10 +308,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
             activeConnectedAccountId: true,
             activeTeamCredentialMemberKey: true,
             stateJson: true,
-            members: {
-                take: 1,
-                select: { id: true },
-            },
+            _count: { select: { members: true } },
         },
     });
     const clearedUsage =
@@ -331,7 +328,7 @@ export async function clearQualifiedConnectedAccountsForAccountInTx(
     const groupUpdates: QualifiedAuthGroupCasUpdate[] = [];
     for (const group of groups) {
         const structuralStateChanged =
-            group.members.length > 0
+            group._count.members > 0
             || group.activeTeamCredentialMemberKey !== null
             || group.activeConnectedAccountId !== null
             || group.activeProfileId !== null;

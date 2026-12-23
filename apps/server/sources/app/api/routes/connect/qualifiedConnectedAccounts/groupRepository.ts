@@ -220,8 +220,45 @@ export function toQualifiedConnectedAccountGroup(
 
 type QualifiedGroupListStorage = Pick<
     Tx,
-    "connectedServiceAuthGroup"
+    "connectedServiceAuthGroup" | "connectedServiceAuthGroupMember" | "serviceAccountToken"
 >;
+
+/**
+ * An Account's groups are unbounded, and an include binds every column of the member and
+ * credential foreign keys per row in one query (SQLite allows 999). Read both by row id instead.
+ */
+async function attachQualifiedGroupMembers<Group extends Readonly<{ id: string }>, Credential extends Readonly<{ id: string }>>(
+    tx: QualifiedGroupListStorage,
+    groups: readonly Group[],
+    readCredentials: (ids: string[]) => Promise<Credential[]>,
+) {
+    const members = [];
+    for (const chunk of portableQueryChunks({ values: groups.map((group) => group.id), bindingsPerValue: 1, fixedBindings: 2 })) {
+        members.push(...await tx.connectedServiceAuthGroupMember.findMany({
+            where: { groupDbId: { in: [...chunk] } },
+            orderBy: [
+                { priority: "asc" },
+                { createdAt: "asc" },
+                { id: "asc" },
+            ],
+            include: { teamCredentialResource: { select: { teamId: true } } },
+        }));
+    }
+    const credentialIds = [...new Set(members.flatMap((member) => member.credentialId ?? []))];
+    const credentialById = new Map<string, Credential>();
+    for (const chunk of portableQueryChunks({ values: credentialIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        for (const credential of await readCredentials([...chunk])) credentialById.set(credential.id, credential);
+    }
+    type Member = (typeof members)[number] & Readonly<{ credential: Credential | null }>;
+    const membersByGroupDbId = new Map<string, Member[]>();
+    for (const member of members) {
+        const attached = { ...member, credential: member.credentialId === null ? null : credentialById.get(member.credentialId) ?? null };
+        const siblings = membersByGroupDbId.get(member.groupDbId);
+        if (siblings) siblings.push(attached);
+        else membersByGroupDbId.set(member.groupDbId, [attached]);
+    }
+    return groups.map((group) => ({ ...group, members: membersByGroupDbId.get(group.id) ?? [] }));
+}
 
 async function listQualifiedConnectedAccountGroupsByFilter(
     tx: QualifiedGroupListStorage,
@@ -242,28 +279,6 @@ async function listQualifiedConnectedAccountGroupsByFilter(
             ...(serviceDigest
                 ? { qualifiedServiceDigest: serviceDigest }
                 : {}),
-        },
-        include: {
-            members: {
-                orderBy: [
-                    { priority: "asc" },
-                    { createdAt: "asc" },
-                    { id: "asc" },
-                ],
-                include: {
-                    teamCredentialResource: { select: { teamId: true } },
-                    credential: {
-                        select: {
-                            accountId: true,
-                            servicePluginId: true,
-                            serviceLocalId: true,
-                            qualifiedServiceDigest: true,
-                            connectedAccountId: true,
-                            qualifiedIdentityDigest: true,
-                        },
-                    },
-                },
-            },
         },
         orderBy: [
             { servicePluginId: "asc" },
@@ -290,7 +305,19 @@ async function listQualifiedConnectedAccountGroupsByFilter(
         }
         return true;
     });
-    return preparedRows.map(toQualifiedConnectedAccountGroup);
+    const withMembers = await attachQualifiedGroupMembers(tx, preparedRows, async (ids) => await tx.serviceAccountToken.findMany({
+        where: { id: { in: ids } },
+        select: {
+            id: true,
+            accountId: true,
+            servicePluginId: true,
+            serviceLocalId: true,
+            qualifiedServiceDigest: true,
+            connectedAccountId: true,
+            qualifiedIdentityDigest: true,
+        },
+    }));
+    return withMembers.map(toQualifiedConnectedAccountGroup);
 }
 
 export async function listAllQualifiedConnectedAccountGroupsInTx(
@@ -320,6 +347,20 @@ const QUALIFIED_GROUP_MEMBER_CREDENTIAL_SELECT = {
     metadata: true,
 } as const satisfies Prisma.ServiceAccountTokenSelect;
 
+const qualifiedGroupCredentialSelect = {
+    accountId: true,
+    servicePluginId: true,
+    serviceLocalId: true,
+    qualifiedServiceDigest: true,
+    connectedAccountId: true,
+    qualifiedIdentityDigest: true,
+    profileId: true,
+    id: true,
+    metadata: true,
+    configurationRevision: true,
+    authenticationModeId: true,
+} as const satisfies Prisma.ServiceAccountTokenSelect;
+
 const qualifiedGroupInclude = {
     members: {
         orderBy: [
@@ -329,21 +370,7 @@ const qualifiedGroupInclude = {
         ],
         include: {
             teamCredentialResource: { select: { teamId: true } },
-            credential: {
-                select: {
-                    accountId: true,
-                    servicePluginId: true,
-                    serviceLocalId: true,
-                    qualifiedServiceDigest: true,
-                    connectedAccountId: true,
-                    qualifiedIdentityDigest: true,
-                    profileId: true,
-                    id: true,
-                    metadata: true,
-                    configurationRevision: true,
-                    authenticationModeId: true,
-                },
-            },
+            credential: { select: qualifiedGroupCredentialSelect },
         },
     },
 } satisfies Prisma.ConnectedServiceAuthGroupInclude;
@@ -498,17 +525,18 @@ export async function readQualifiedConnectedAccountGroupSourceSnapshotsInTx(
         else digestsByAccount.set(input.accountId, [input.qualifiedGroupDigest]);
     }
     const rowByKey = new Map<string, QualifiedGroupStoredRow>();
+    const attachStoredMembers = <Group extends Readonly<{ id: string }>>(groups: readonly Group[]) => attachQualifiedGroupMembers(
+        tx, groups, async (ids) => await tx.serviceAccountToken.findMany({ where: { id: { in: ids } }, select: qualifiedGroupCredentialSelect }));
     if (digestsByAccount.size > 1) {
         for (const chunk of portableQueryChunks({ values: unique, bindingsPerValue: 2, fixedBindings: 2 })) {
-            const rows = await tx.connectedServiceAuthGroup.findMany({
+            const rows = await attachStoredMembers(await tx.connectedServiceAuthGroup.findMany({
                 where: {
                     OR: chunk.map((item) => ({
                         accountId: item.accountId,
                         qualifiedGroupDigest: item.qualifiedGroupDigest,
                     })),
                 },
-                include: qualifiedGroupInclude,
-            });
+            }));
             for (const row of rows) {
                 rowByKey.set(`${row.accountId}\u0000${row.qualifiedGroupDigest}`, row);
             }
@@ -516,13 +544,12 @@ export async function readQualifiedConnectedAccountGroupSourceSnapshotsInTx(
     } else {
         for (const [accountId, digests] of digestsByAccount) {
             for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 2 })) {
-                const rows = await tx.connectedServiceAuthGroup.findMany({
+                const rows = await attachStoredMembers(await tx.connectedServiceAuthGroup.findMany({
                     where: {
                         accountId,
                         qualifiedGroupDigest: { in: [...chunk] },
                     },
-                    include: qualifiedGroupInclude,
-                });
+                }));
                 for (const row of rows) {
                     rowByKey.set(`${row.accountId}\u0000${row.qualifiedGroupDigest}`, row);
                 }

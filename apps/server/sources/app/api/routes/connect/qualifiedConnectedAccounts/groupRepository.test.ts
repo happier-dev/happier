@@ -99,6 +99,14 @@ function storageHolding(groupCount: number): GroupListStorage {
                     : rows
             ),
         },
+        connectedServiceAuthGroupMember: {
+            findMany: async (args: Readonly<{ where: { groupDbId: { in: string[] } } }>) => rows
+                .filter((group) => args.where.groupDbId.in.includes(group.id))
+                .flatMap((group) => group.members.map((member) => ({ ...member, groupDbId: group.id, credentialId: "credential-row" }))),
+        },
+        serviceAccountToken: {
+            findMany: async () => [{ ...rows[0]!.members[0]!.credential, id: "credential-row" }],
+        },
     } as unknown as GroupListStorage;
 }
 

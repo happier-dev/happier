@@ -271,6 +271,22 @@ describe("Team credential source candidates", () => {
         }))).resolves.toEqual({ ok: false, error: "forbidden" });
     });
 
+    it("offers every Pool of an Account that keeps 501", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Many pools" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "admin" } });
+        await db.connectedServiceAuthGroup.createMany({ data: Array.from({ length: 501 }, (_, index) => ({
+            accountId: owner.id, vendor: SERVICE_ID, groupId: `pool-${index}`,
+            ...createLegacyGroupFixtureIdentity({ serviceId: SERVICE_ID, groupId: `pool-${index}` }),
+            policyJson: JSON.stringify(ConnectedServiceAuthGroupPolicyV1Schema.parse({})),
+        })) });
+
+        const result = await inTx(tx => listTeamCredentialSourceCandidatesInTx(tx, {
+            actorAccountId: owner.id, teamId: team.id, authentication: TEST_AUTHENTICATION,
+        }));
+        expect(result.ok && result.candidates).toHaveLength(501);
+    }, 60_000);
+
     it("does not offer another Account's Pools", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });

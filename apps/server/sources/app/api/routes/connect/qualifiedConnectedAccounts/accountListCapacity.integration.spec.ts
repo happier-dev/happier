@@ -19,6 +19,7 @@ import {
     createUsageSnapshot,
 } from "../providerAccountUsageTestkit";
 import {
+    clearQualifiedConnectedAccountsForAccountInTx,
     listQualifiedConnectedAccounts,
     mutateQualifiedConnectedServiceCredential,
 } from "./credentialRepository";
@@ -179,6 +180,48 @@ describe("qualified Connected Account inventory", () => {
         await expect(db.connectedServiceAuthGroup.count({
             where: { accountId: owner.id },
         })).resolves.toBe(inventorySize - 1);
+    }, 120_000);
+
+    it("lists 501 members of one Account's groups in their priority order, each with its own account", async () => {
+        const owner = await account();
+        await retainGroupRows(owner.id, 2);
+        const groups = await db.connectedServiceAuthGroup.findMany({ where: { accountId: owner.id }, orderBy: { groupId: "asc" } });
+        await db.serviceAccountToken.createMany({
+            data: Array.from({ length: inventorySize }, (_, index) => ({
+                accountId: owner.id,
+                ...createServiceAccountTokenIdentityFields({
+                    ref: { service, accountId: `member/${index}` },
+                    authenticationModeId: "api-key",
+                }),
+                token: Buffer.from("opaque-token", "utf8"),
+            })),
+        });
+        const credentials = await db.serviceAccountToken.findMany({ where: { accountId: owner.id } });
+        await db.connectedServiceAuthGroupMember.createMany({
+            data: credentials.map((credential) => {
+                const index = Number(credential.connectedAccountId.split("/")[1]);
+                const group = groups[index % 2]!;
+                return {
+                    groupDbId: group.id, accountId: owner.id, credentialId: credential.id, priority: inventorySize - index,
+                    qualifiedServiceDigest: group.qualifiedServiceDigest, qualifiedGroupDigest: group.qualifiedGroupDigest,
+                    qualifiedIdentityDigest: credential.qualifiedIdentityDigest,
+                };
+            }),
+        });
+
+        const listed = await listQualifiedConnectedAccountGroups({ accountId: owner.id, service });
+        const expected = (remainder: number) => Array.from({ length: inventorySize }, (_, index) => inventorySize - 1 - index)
+            .filter((index) => index % 2 === remainder).map((index) => `member/${index}`);
+        expect(listed.map((group) => group.members.map((member) => "connectedAccountId" in member && member.connectedAccountId)))
+            .toEqual([expected(0), expected(1)]);
+    }, 120_000);
+
+    it("clears an Account that keeps 501 groups", async () => {
+        const owner = await account();
+        await retainGroupRows(owner.id, inventorySize);
+        await expect(inTx(async (tx) => (
+            await clearQualifiedConnectedAccountsForAccountInTx(tx, { accountId: owner.id })
+        ))).resolves.toBeDefined();
     }, 120_000);
 
     it("opens and deletes a usage record linked through 501 sources", async () => {
