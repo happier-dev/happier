@@ -26,7 +26,7 @@ import { projectCapturedSessionSpawnModel, selectsNewSessionProject } from './se
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
-import { ExecutionRunIntentSchema } from '../../execution/runs/runPrimitives.js';
+import { ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { executionRunKindForIntent } from '../../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
@@ -267,6 +267,18 @@ export async function prepareSessionStartActionInvocationV1(
     return { input: prepared, defaults, context: { ...creationContext, admittedSessionRolesV1 } };
 }
 
+/**
+ * Gives a start the kind of Run its Role is. What the caller filled in for another kind of Run doesn't
+ * describe it, and a Run that only reads stays that way whatever its starter or Setup may do.
+ */
+function projectRoleRunIntentV1(input: Readonly<Record<string, unknown>>, intent: ExecutionRunIntent | undefined): Readonly<Record<string, unknown>> {
+    if (!intent) return input;
+    const { intentInput: _otherKind, ...rest } = input;
+    return { ...(input.intent === undefined || input.intent === intent ? input : rest), intent,
+        ...(defaultExecutionRunPermissionMode(intent) === 'read_only' && input.permissionMode !== 'no_tools'
+            ? { permissionMode: 'read_only' } : {}) };
+}
+
 /** Resolve one current-Session Crew assignment before the ordinary Run admission. */
 export async function openCrewRunStartV1(
     actionId: 'execution.run.start' | typeof SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
@@ -346,14 +358,12 @@ export async function openCrewRunStartV1(
         effectAttempted: false, details: chosen.refusal };
     const { fields } = chosen;
     const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
-    // A Role whose run only reads needs no permission named, whatever its starter or Setup may do.
-    const permissionMode = input.permissionMode
-        ?? (intent && defaultExecutionRunPermissionMode(intent) === 'read_only' ? 'read_only' as const : undefined)
+    const { crewRowId: _selector, ...request } = projectRoleRunIntentV1(input, intent);
+    const permissionMode = request.permissionMode
         ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
     if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
-    const { crewRowId: _selector, ...request } = input;
     const hasAuthoredModel = input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined;
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
     const credentials = chosen.connected.bindings;
@@ -368,7 +378,7 @@ export async function openCrewRunStartV1(
         roleId: opened.role?.roleId,
         ...(actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1
             ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : { backendTarget: fields.agentTarget }),
-        ...(intent ? { intent, ...(input.kind !== undefined ? { kind: executionRunKindForIntent(intent) } : {}) } : {}),
+        ...(intent && input.kind !== undefined ? { kind: executionRunKindForIntent(intent) } : {}),
         ...(model === null ? { modelSelection: null }
             : model ? projectSessionModelRefToExecutionModelSelection(model.ref) : {}),
         ...(permissionMode === undefined ? {} : { permissionMode }),
@@ -1109,7 +1119,7 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
 }>, kind: 'spawn_new' | 'execution_run', baseline: AgentStartContextV1['baseline'], modelSelection?: SessionModelSelection | null) {
     const stamped = selection;
     const target = parseBackendTargetKeyV2(stamped.engine.agentTargetKey);
-    const result: Record<string, unknown> = { ...input, ...(kind === 'spawn_new' ? { agentTarget: target } : { backendTarget: target }) };
+    const result: Record<string, unknown> = { ...(kind === 'execution_run' ? projectRoleRunIntentV1(input, stamped.intent) : input), ...(kind === 'spawn_new' ? { agentTarget: target } : { backendTarget: target }) };
     delete result.modelSelection;
     delete result.modelId;
     delete result.teamCredentialModel;
@@ -1155,8 +1165,6 @@ export function projectAgentStartSelectionV1(input: Readonly<Record<string, unkn
     else if (modelSelection === null || input.modelSelection === null) result.modelSelection = null;
     if (stamped.profileId)
         result[kind === 'spawn_new' ? 'profileId' : 'launchProfileId'] = stamped.profileId;
-    if (stamped.intent && kind === 'execution_run')
-        result.intent = stamped.intent;
     if (stamped.engine.effort) {
         if (kind === 'spawn_new') {
             const configuration = SessionSpawnNewInputV2Schema.shape.configuration.parse(result.configuration);

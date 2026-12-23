@@ -421,7 +421,7 @@ describe('Machine reach through existing Session Action targets', () => {
     const { agentStartContext } = agent;
     if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
     const started = await executor.execute(actionId, { sessionId: source, crewRowId: 'look', instructions: 'Find the file',
-      ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}) }, {
+      ...(actionId === 'execution.run.start' ? { intent: 'delegate', intentInput: { instructions: 'Find the file' }, retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}) }, {
       ...agent, callerPermissionMode: 'default',
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, agentStartContext: { ...agentStartContext, callerPermissionCeiling: 'default', availableAgentTargetKeys: [targetKey],
         roles: { scout: { roleId: 'scout', ...BUILT_IN_ROLES_V1.scout } },
@@ -433,6 +433,43 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(starts).toHaveLength(1);
     expect(ExecutionRunStartRequestSchema.safeParse(starts[0]).error?.issues).toBeUndefined();
     expect(starts).toEqual([expect.objectContaining({ intent: 'task', permissionMode: 'read_only' })]);
+  });
+
+  it.each([undefined, 'workspace_write', 'no_tools'] as const)('hands a person\'s work to a reading Role chosen without a Crew (permission %s)', async permissionMode => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const started: unknown[] = [];
+    const host = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (_sessionId, request) => {
+        started.push(request);
+        return { runId: 'scout-run', callId: 'scout-call', sidechainId: 'scout-call' };
+      },
+    });
+    // The caller only knows the Role's id; the Session's host opens it, as over the Session RPC.
+    const caller = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (sessionId, request) => {
+        const result = await host.execute('execution.run.start', { ...JSON.parse(JSON.stringify(request)), sessionId }, {
+          surface: 'rpc', authority: 'present_user', defaultSessionId: source,
+          agentStartContext: { ...agentStartContext, crew: undefined,
+            roles: { scout: { roleId: 'scout', ...BUILT_IN_ROLES_V1.scout } },
+            baseline: { ...agentStartContext.baseline, configuration: {
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
+        });
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return { runId: 'scout-run', callId: 'scout-call', sidechainId: 'scout-call' };
+      },
+    });
+
+    const result = await caller.execute('subagents.delegate.start', {
+      sessionId: source, roleId: 'scout', instructions: 'Find the file', ...(permissionMode ? { permissionMode } : {}),
+    }, { surface: 'cli', authority: 'present_user' });
+
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(ExecutionRunStartRequestSchema.safeParse(started[0]).error?.issues).toBeUndefined();
+    expect(started).toEqual([expect.objectContaining({ intent: 'task', instructions: 'Find the file',
+      permissionMode: permissionMode === 'no_tools' ? 'no_tools' : 'read_only' })]);
   });
 
   it('carries attached Run placement even with unrestricted reach', async () => {
