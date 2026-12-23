@@ -904,7 +904,7 @@ describe('executeExternalAction', () => {
     const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     const accountId = 'browser-own-account';
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
-    const credentials = { token: 'installed-browser-custody', encryption: { ...material,
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { ...material,
       publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } };
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
     const target = { kind: 'machine' as const, machineId: 'browser-machine' };
@@ -2493,8 +2493,9 @@ describe('executeExternalAction', () => {
       prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
         purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: 'installation',
         installationPrivateKey: keyPair.secretKey, serverId: 'profile', serverIdentityId: 'srv_home',
-        serverHttpBaseUrl: 'https://home.test', ownCredentials: credentials, isCurrent: async () => true,
-        createExecutor: () => daemon }),
+        serverHttpBaseUrl: 'https://home.test', ownCredentials: custody === 'own' ? credentials : { encryption: null,
+          token: `fixture.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature` },
+        isCurrent: async () => true, createExecutor: () => daemon }),
     });
     const daemon: ReturnType<typeof createCliActionExecutorHarness>['executor'] = createCliActionExecutorHarness({ token, credentials: { token, encryption: null }, sessionId: '',
       serverId: 'profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test', mode: 'plain', ctx: null,
