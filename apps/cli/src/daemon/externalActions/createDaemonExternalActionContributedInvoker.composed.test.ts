@@ -1759,6 +1759,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     { decision: 'approve', viaMeta: true, requesterRefusal: 'settings' },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'access' },
     { decision: 'approve', viaMeta: true, requesterRefusal: 'access', competingClaim: true },
+    { decision: 'approve', viaMeta: true, requesterRefusal: 'homeUnavailable' },
   ] as const)('settles a deferred Workflow approval ($decision, meta=$viaMeta, requester refusal=$requesterRefusal, competing=$competingClaim)', async scenario => {
     const { decision, viaMeta } = scenario;
     // The original requester's acquisition refuses after admission: a thrown
@@ -1893,13 +1894,14 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         app.get('/v1/features', async () => features);
         app.get('/v1/features/authenticated', async () => features);
         app.addHook('preSerialization', async (request, _reply, payload) => {
-          if (request.url !== '/v2/account/settings' || request.headers.authorization !== `Bearer ${requesterCredentials.token}`) return payload;
+          if (requesterRefusal === 'homeUnavailable' || request.url !== '/v2/account/settings' || request.headers.authorization !== `Bearer ${requesterCredentials.token}`) return payload;
           settingsReads++;
           return { version: 1, content: { t: 'encrypted', c: 'fixture-wrong-account-mode' } };
         });
-        app.get('/v1/machines/:machineId/access', async (request, reply) => requesterRefusal === 'access'
+        let homeAvailable = requesterRefusal !== 'homeUnavailable';
+        app.get('/v1/machines/:machineId/access', async (request, reply) => (requesterRefusal === 'access' || !homeAvailable)
           && request.headers.authorization === `Bearer ${requesterCredentials.token}`
-          ? reply.code(403).send({ error: 'forbidden' }) : createMachineAccessReadFixture({
+          ? reply.code(homeAvailable ? 403 : 503).send({ error: homeAvailable ? 'forbidden' : 'unavailable' }) : createMachineAccessReadFixture({
           machineId: workspace.machineId, custodianAccountId: installedAccountId, effectiveAccessClass: 'full',
         }));
         const restoreHttp = installAxiosFastifyAdapter({ app, origin: endpoint });
@@ -1956,9 +1958,22 @@ describe('createDaemonExternalActionContributedInvoker', () => {
               credentials: installedCredentials, publication: 'invocation', signal,
             }))?.sessionAgentSpawnPolicyV1 ?? null,
           });
-          const result = await runWithServerHttpBaseUrl(endpoint, () => executor.execute('approval.request.decide',
+          const decide = () => runWithServerHttpBaseUrl(endpoint, () => executor.execute('approval.request.decide',
             { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
               runtimeAccountId: accountId, serverId: homeId })).catch((error: unknown) => ({ thrown: error instanceof Error ? error.message : String(error) }));
+          const result = await decide();
+          if (requesterRefusal === 'homeUnavailable') {
+            expect({ result, receipt: stored, effects }).toMatchObject({
+              result: { ok: false, errorCode: 'project_requester_home_unavailable' },
+              receipt: { status: 'approved', decision: { kind: 'approve' } }, effects: 0,
+            });
+            homeAvailable = true;
+            const retried = await decide();
+            expect({ retried, receipt: stored, effects }).toMatchObject({
+              retried: { ok: true }, receipt: { status: 'executed' }, effects: 1,
+            });
+            return;
+          }
           expect({ admittedRequester, settingsReads, staleReason }, 'the original Workflow requester reached the Home settings boundary')
             .toMatchObject({ admittedRequester: true, settingsReads: requesterRefusal === 'settings' ? 1 : 0, staleReason: undefined });
           const errorCode = requesterRefusal === 'settings' ? 'ACCOUNT_SETTINGS_CONTENT_INVALID' : 'approval_requester_unavailable';

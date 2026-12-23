@@ -307,6 +307,9 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         } catch (error) {
           // A cancelled decision leaves the saved consent for its next replay.
           if (signal?.aborted) throw error;
+          // Home could not answer, so nothing was refused: the consent stays approved for a retry.
+          const homeUnavailable = readRequesterHomeActionFailure(error);
+          if (homeUnavailable) return homeUnavailable;
           const errorCode = readPluginActionError(error)?.code
             ?? (isAccountSettingsContentInvalidError(error) ? 'ACCOUNT_SETTINGS_CONTENT_INVALID' : 'action_not_admitted');
           refusal = { ok: false, errorCode, error: errorCode, failureCause: projectActionFailureCauseV1(error,
