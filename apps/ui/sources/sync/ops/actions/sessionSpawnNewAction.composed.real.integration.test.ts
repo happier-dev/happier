@@ -46,7 +46,8 @@ import { createInitialHostRuntimeActivityMutation } from '../../../../../cli/src
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
 import { createTestApiSessionClient } from '../../../../../cli/src/testkit/backends/createTestApiSessionClient';
 import { createAccountSessionClientTransport } from '../../../../../cli/src/api/client/createAccountSessionClientTransport';
-import { readCredentials, updateSettings, writeCredentialsTokenOnly, writeDaemonState, type StoredCredentials } from '../../../../../cli/src/persistence';
+import { readStoredCredentials, updateSettings, writeCredentialsTokenOnly, writeDaemonState, type StoredCredentials } from '../../../../../cli/src/persistence';
+import { ensureLocalMachineId } from '../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from '../../../../../cli/src/ui/logger';
 import { configuration } from '../../../../../cli/src/configuration';
 import { readInstallationIdentityIfExistsSync } from '../../../../../cli/src/daemon/identity/store';
@@ -83,6 +84,7 @@ import { readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 }
 import { buildPluginSessionBindingInput } from '../../../../../cli/src/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '../../../../../cli/src/daemon/agentRuntime/sessionBridgeAuthorization';
 import { buildHappyCliSubprocessLaunchSpec, resolveTsxImportHookPath } from '../../../../../cli/src/utils/spawnHappyCLI';
+import { LINUX_USER_SESSION_ENV_KEYS } from '../../../../../cli/src/utils/processEnv/environmentKeys';
 import { partitionProviderSessionArgs } from '../../../../../cli/src/cli/providerSessionArgPartition';
 import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
 import { readRequesterSessionCredentialsForChild, prepareRequesterSessionBootstrap, REQUESTER_SESSION_ID_ENV, bindRequesterSessionRuntimeMachineAdmissionCurrentness, resolveRequesterSessionBootstrapFromCustody, createRequesterSessionRuntimeContextResolver, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
@@ -1659,6 +1661,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
             trackedSessions, spawnAwaiterByKey: awaiters, getRequester: () => requesterRuntime, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             getApiMachineForSessions: () => apiMachine,
             processEnv: { NODE_ENV: 'test', HAPPIER_CLAUDE_PATH: process.execPath,
+                ...Object.fromEntries(LINUX_USER_SESSION_ENV_KEYS.map(key => [key, process.env[key]])),
                 ...(fullHostRuntime ? { HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: fixtureEntrypoint } : {}),
                 [resolveAgentCliOverrideEnvKey(`${fixturePluginId}/${fixtureLocalId}`)]: process.execPath },
             beforeStartup: async () => {
@@ -1727,6 +1730,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
         if (retainedRunner) {
             await mkdir(configuration.activeServerDir, { recursive: true });
             await writeCredentialsTokenOnly({ token: ownerToken });
+            expect(await ensureLocalMachineId({ accountId: owner.id, initialMachineId: machine.id })).toEqual({ machineId: machine.id });
             await updateSettings(settings => ({ ...settings, machineIdByServerId: {
                 ...settings.machineIdByServerId, [homeId]: machine.id,
             }, machineIdByServerIdByAccountId: { ...settings.machineIdByServerIdByAccountId,
@@ -1836,7 +1840,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                         } else {
                             // Only the named own-Account scenario reads the
                             // fixture's actual persisted Account credential.
-                            credentials = await readCredentials();
+                            credentials = await readStoredCredentials();
                         }
                         if (!credentials) throw new Error('Retained requester child credential was not admitted');
                         const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(bootstrapPath, 'utf8')));
