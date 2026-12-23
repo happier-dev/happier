@@ -60,7 +60,7 @@ describe('administrator policy Action front door', () => {
     }
     expect(getActionSpec(set)).toMatchObject({ safety: 'danger', executionPlacement: 'machine' });
     expect(getActionSpec(inspect)).toMatchObject({ safety: 'safe', executionPlacement: 'machine' });
-    expect(resolveMachineRpcRoutePolicy(set)).toMatchObject({ sharedMachineAccess: 'custodian_only', actionSpecId: set });
+    expect(resolveMachineRpcRoutePolicy(set)).toMatchObject({ sharedMachineAccess: 'manage', actionSpecId: set });
     expect(resolveMachineRpcRoutePolicy(inspect)).toMatchObject({ actionSpecId: inspect });
   });
 

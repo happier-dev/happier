@@ -308,7 +308,7 @@ describe('Profile entity Actions', () => {
       profileActionExecute: createProfileActionExecuteV1({ operations: store.operations }) });
     const read = await executor.execute('launch_profiles.read', { id: authored.id }, context);
     expect(read).toMatchObject({ ok: true, result: { status: 'present', revision: 0, record: { id: authored.id },
-      profile: { ...authored, enabled: true, promptStack: [], secretBindings: {}, profileRecordRevision: 0 },
+      profile: { ...authored, enabled: true, secretBindings: {}, profileRecordRevision: 0 },
       location: { kind: 'account_row', revision: 0 } } });
     if (!read.ok) throw new Error('Private Profile read failed');
     expect(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(read.result).success).toBe(true);

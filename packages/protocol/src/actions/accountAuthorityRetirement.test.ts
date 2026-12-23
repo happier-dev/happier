@@ -14,7 +14,9 @@ describe('known Account authority retirement receipts', () => {
     ['home.accounts.delete', 'disabled_pending_completion'],
     ['session.pending.next', 'opened'],
   ] as const)('preserves only the declared %s completion status', (actionId, status) => {
-    expect(projectKnownAccountAuthorityRetirementReceipt(getActionSpec(actionId), { ok: true, result: { status } }))
+    // A finished erasure also names the outside steps nobody confirmed; the receipt leaves them out.
+    const details = actionId.endsWith('.delete') && status !== 'disabled_pending_completion' ? { unconfirmedExternalSteps: [] } : {};
+    expect(projectKnownAccountAuthorityRetirementReceipt(getActionSpec(actionId), { ok: true, result: { status, ...details } }))
       .toEqual({ ok: true, result: { status } });
   });
 
