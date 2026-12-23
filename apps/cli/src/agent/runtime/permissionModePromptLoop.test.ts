@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -8,6 +8,9 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createUnsettledReplaySeedRetirement } from './replaySeed/unsettledReplaySeedRetirement';
 import {
   combinePermissionModeQueuedPrompts,
@@ -26,6 +29,7 @@ import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/s
 import {
   MENTION_KIND_V1,
   ProviderConnectionIdSchema,
+  accountSettingsParse,
   buildComposerReferenceMentionPayloadV1,
   buildMentionRefForKindV1,
 } from '@happier-dev/protocol';
@@ -3693,6 +3697,58 @@ describe('runPermissionModePromptLoop', () => {
     expect(onBeforeReset).toHaveBeenCalledWith({ reason: 'mode_change' });
     expect(onAfterReset).toHaveBeenCalledWith({ reason: 'mode_change' });
     expect(onAfterLoopBoundary).toHaveBeenCalledWith({ reason: 'mode_change_reset' });
+  });
+
+  it('keeps a Session answer when a permission mode change restarts the Agent, and forgets it on /clear', async () => {
+    setActiveAccountSettingsSnapshot({ scopeKey: 'prompt-loop-test', source: 'network', settingsVersion: 1, settings: accountSettingsParse({}),
+      rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,
+      promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] } });
+    onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
+    const session = createPromptLoopSession();
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const rpc = new ServerBoundPermissionRpcHandlerManager(session.sessionId);
+    const permissionHandler = new ProviderEnforcedPermissionHandler(
+      Object.assign(session, { rpcHandlerManager: rpc as never }), { logPrefix: '[Test]' });
+    const asked: string[] = [];
+    const answers: string[] = [];
+    // The Agent process is the boundary: every message makes it ask for the same command.
+    runtime.sendTurnPrompt = vi.fn(async (text: string) => {
+      const answer = permissionHandler.handleToolCall(`ask-${text}`, 'Bash', { command: 'touch note.txt' });
+      let settled = false;
+      void answer.then(() => { settled = true; });
+      const isOpen = () => Boolean(session.getAgentStateSnapshot()?.requests?.[`ask-${text}`]);
+      await vi.waitFor(() => expect(settled || isOpen()).toBe(true));
+      if (isOpen()) {
+        asked.push(text);
+        await rpc.handlers.get('permission')?.(text === 'first'
+          ? { id: `ask-${text}`, approved: true, decision: 'approved_for_session' }
+          : { id: `ask-${text}`, approved: false, decision: 'denied' });
+      }
+      answers.push((await answer).decision);
+    });
+    queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+    queue.push({ text: 'reading', localId: 'reading' }, { permissionMode: 'read-only' });
+    queue.push({ text: 'back', localId: 'back' }, { permissionMode: 'default' });
+    queue.pushIsolate({ text: '/clear', localId: 'clear' }, { permissionMode: 'default' });
+    queue.push({ text: 'cleared', localId: 'cleared' }, { permissionMode: 'default' });
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: queue, permissionHandler,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => runtime.sendTurnPrompt.mock.calls.length >= 4,
+      getAbortSignal: () => new AbortController().signal, keepAlive: () => {}, setThinking: () => {}, sendReady: () => {},
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`, registerProviderAcceptedEffect: () => undefined,
+    });
+
+    // Two mode changes and one /clear each replaced the Agent.
+    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledTimes(3);
+    expect(asked).toEqual(['first', 'reading', 'cleared']);
+    expect(answers).toEqual(['approved_for_session', 'denied', 'approved_for_session', 'denied']);
   });
 
   it('drops vendor resume when permission settings change on a runtime that requires a fresh session', async () => {

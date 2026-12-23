@@ -1222,7 +1222,7 @@ export async function runPermissionModePromptLoop(opts: {
       opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (permission settings changed)…`, 'status');
       await opts.onBeforeReset?.({ reason: 'mode_change' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
-      await opts.permissionHandler.reset();
+      await opts.permissionHandler.reset({ scope: 'agent_restart' });
       await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
       wasStarted = false;
       nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
@@ -1453,7 +1453,7 @@ export async function runPermissionModePromptLoop(opts: {
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
-            await opts.permissionHandler.reset();
+            await opts.permissionHandler.reset({ scope: 'agent_restart' });
             await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
             currentRuntimeRestartModeHash = runtimeRestartModeHash;
             runtimePermissionModeApplied = null;

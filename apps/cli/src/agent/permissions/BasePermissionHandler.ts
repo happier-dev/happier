@@ -4676,28 +4676,32 @@ export abstract class BasePermissionHandler {
     /**
      * Reset state for new sessions. Foreground Stop only withdraws its prompts;
      * independent Runs retain the shared store and Session permission policy.
+     * An Agent restart inside the Session (a mode or model change) keeps the Session answers;
+     * the current mode still decides whether each one counts.
      * Whole-Session reset is idempotent - safe to call multiple times.
      */
-    reset(options?: Readonly<{ scope: 'foreground' }>): Promise<void> {
+    reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart' }>): Promise<void> {
         // Stop withdraws foreground prompts while shared Run/policy owners stay alive.
         if (options?.scope === 'foreground') return this.cancelPendingRequests('Foreground turn stopped', options.scope);
         if (this.resetPromise) {
             logger.debug(`${this.getLogPrefix()} Reset already in progress, awaiting active cleanup`);
             return this.resetPromise;
         }
-        const resetPromise = this.performReset();
+        const resetPromise = this.performReset(options?.scope === 'agent_restart');
         this.resetPromise = resetPromise;
         return resetPromise;
     }
 
-    private async performReset(): Promise<void> {
+    private async performReset(keepSessionAnswers: boolean): Promise<void> {
         try {
             this.releaseQuestionManagerOffline?.();
             this.releaseQuestionManagerOffline = undefined;
             await this.cancelPendingRequests('Session reset', undefined, true);
 
-            this.allowedToolIdentifiers.clear();
-            this.allowedToolIdentifiersByOwner.clear();
+            if (!keepSessionAnswers) {
+                this.allowedToolIdentifiers.clear();
+                this.allowedToolIdentifiersByOwner.clear();
+            }
             this.requestStore.dispose();
             logger.debug(`${this.getLogPrefix()} Permission handler reset`);
         } finally {

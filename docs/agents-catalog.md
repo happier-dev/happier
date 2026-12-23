@@ -1429,7 +1429,8 @@ stops asking and would go on in Read only and Plan. For prompts other than MCP t
 the Session answer covers in that choice's `allowedTools`, and the host repeats the answer only for an offer whose
 names were all answered before. Codex file changes name each file; OpenCode requests name the patterns OpenCode
 itself would keep and the working folder, because a Run of the same Session may work in another one. A choice that
-names nothing asks again. An answer also decides equal requests that are already waiting. Where a repeat can't be recognised, no Session answer is
+names nothing asks again. An answer also decides equal requests that are already waiting. It lasts through a mode or
+model change that restarts the Agent, and `/clear` forgets it. Where a repeat can't be recognised, no Session answer is
 offered: Codex commands, network access and extra permissions get "Allow once" and the refusals. Lasting choices the
 Agent offers in its own words, such as an ACP "always" option or a Codex command rule, stay with the Agent. Older
 versions, 0.2 included, stored OpenCode Session answers in OpenCode for the whole project; those apply until removed
