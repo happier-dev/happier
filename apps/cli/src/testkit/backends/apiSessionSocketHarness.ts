@@ -477,3 +477,22 @@ export function bindApiSessionSocketSequenceMock(
 
     mockIo.mockImplementation(() => fallbackSocket);
 }
+
+/** A receiver behind the socket: opens each sealed call and binds its reply to that call, through the real codec. */
+export function createSealedRpcSocketStub(
+    encryptionKey: Uint8Array,
+    respond: (call: Readonly<{ method: string; params: unknown }>) => unknown,
+): ApiSessionSocketStub {
+    return createApiSessionSocketStub({
+        emitWithAck: async (event, payload) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return resolveApiSessionSocketDefaultAck(event, payload);
+            const request = payload as { method: string; params: unknown };
+            const { socketRpcCodec } = await import('@happier-dev/sync-client');
+            const { resolveSessionRpcContent } = await import('@/session/transport/rpc/sessionRpc');
+            const content = resolveSessionRpcContent({ ctx: { encryptionKey, encryptionVariant: 'dataKey' } });
+            const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+            const result = await respond({ method: request.method, params });
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, callId) };
+        },
+    });
+}

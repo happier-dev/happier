@@ -6,13 +6,12 @@ import {
   deriveBoxPublicKeyFromSeed,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
   bindApiSessionSocketMock,
-  bindApiSessionSocketSequenceMock,
-  createApiSessionSocketStub,
-  type ApiSessionSocketStub,
+  createSealedRpcSocketStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -33,7 +32,16 @@ describe('happier session run start (integration)', () => {
   let server: Server | null = null;
   let happyHomeDir = '';
   let sessionActive = true;
-  let startRpcSocket: ApiSessionSocketStub;
+  type RpcCall = Readonly<{ method: string; params: unknown }>;
+  const RUN_START = 'sess_integration_run_start_123:execution.run.start';
+  const READ_AGENTS = `machine-integration-1:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+  /** What the Session or its Machine was asked to do, without the Machine's Agents read. */
+  let rpcCalls: RpcCall[] = [];
+  let answerRpc: (call: RpcCall) => unknown;
+  // Like a sign-in's token, it names the Account the command acts for.
+  const accountToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account-integration-1' })).toString('base64url')}.sig`;
+  const accountSettings = { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: {} } };
+  let settingsContent: Readonly<{ t: 'encrypted'; c: string }> | Readonly<{ t: 'plain'; v: typeof accountSettings }>;
 
   beforeEach(async () => {
     happyHomeDir = await createTempDir('happier-cli-session-run-start-');
@@ -58,6 +66,13 @@ describe('happier session run start (integration)', () => {
     );
     const dataEncryptionKeyBase64 = encodeBase64Session(envelope, 'base64');
 
+    // What the settings writer stores for an encrypted Account: sealed with its key, never plain.
+    settingsContent = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      kind: 'account_settings', material: { type: 'dataKey', machineKey: machineKeySeed },
+      payload: accountSettings, randomBytes: (length) => new Uint8Array(length).fill(7),
+    }) };
+
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (req.method === 'GET' && url.pathname === '/v2/account/settings') {
@@ -65,19 +80,26 @@ describe('happier session run start (integration)', () => {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({
           version: 1,
-          content: { t: 'plain', v: { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: {} } } },
+          content: settingsContent,
         }));
         return;
       }
-      if (req.method === 'GET' && url.pathname === '/v1/machines/machine-integration-1') {
+      if (req.method === 'GET' && url.pathname.startsWith('/v1/machines')) {
+        const machine = ExternalActionMachineBootstrapV1Schema.parse({
+          id: 'machine-integration-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+          dataEncryptionKey: dataEncryptionKeyBase64,
+          access: { custodian: { accountId: 'account-integration-1', displayName: 'Owner' },
+            role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+        });
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({
-          machine: {
-            id: 'machine-integration-1',
-            dataEncryptionKey: dataEncryptionKeyBase64,
-          },
-        }));
+        res.end(JSON.stringify(url.pathname === '/v1/machines' ? [machine] : { machine }));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/account/encryption') {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ mode: 'e2ee', updatedAt: 1 }));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
@@ -109,9 +131,11 @@ describe('happier session run start (integration)', () => {
                 updatedAt: 2,
                 active: sessionActive,
                 activeAt: 0,
-                metadata: metadataCiphertext,
+                documents: 'omitted',
+                metadataAudience: 'owner',
+                agentStateDocument: 'omitted',
                 metadataVersion: 0,
-                agentState: null,
+                metadataLayoutVersion: 0,
                 agentStateVersion: 0,
                 pendingCount: 0,
                 pendingVersion: 0,
@@ -175,27 +199,17 @@ describe('happier session run start (integration)', () => {
 
     mockIo.mockReset();
 
-    const { decodeBase64, decrypt, encodeBase64: encodeBase64Rpc, encrypt } = await import('@/api/encryption');
-
-    startRpcSocket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        const decodedParams = decodeBase64(String(data.params ?? ''), 'base64');
-        const decrypted = decrypt(dek, 'dataKey', decodedParams) as any;
-        expect(decrypted).toMatchObject({
-          intent: 'review',
-          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-        });
-
-        const resultPayload = { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
-        cb?.({
-          ok: true,
-          result: encodeBase64Rpc(encrypt(dek, 'dataKey', resultPayload), 'base64'),
-        });
-      },
-    });
-    bindApiSessionSocketMock(mockIo, startRpcSocket);
+    rpcCalls = [];
+    answerRpc = () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' });
+    // The Session and Machine envelopes in this fixture carry the same content key.
+    bindApiSessionSocketMock(mockIo, createSealedRpcSocketStub(dek, (call) => {
+      if (call.method === READ_AGENTS) return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+        'happier.agent.claude/claude': { id: 'claude', title: 'Claude Code',
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+      } } };
+      rpcCalls.push(call);
+      return answerRpc(call);
+    }));
   });
 
   afterEach(async () => {
@@ -226,7 +240,7 @@ describe('happier session run start (integration)', () => {
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -237,6 +251,7 @@ describe('happier session run start (integration)', () => {
       );
 
       const parsed = output.json();
+      expect(parsed.error ?? null).toBeNull();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_run_start');
       expect(parsed.data?.sessionId).toBe('sess_integration_run_start_123');
@@ -244,6 +259,38 @@ describe('happier session run start (integration)', () => {
       expect(parsed.data?.callId).toBe('call_1');
       expect(parsed.data?.backendId).toBe('claude');
       expect(parsed.data?.backendTarget).toEqual({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
+      expect(rpcCalls).toEqual([{ method: RUN_START,
+        params: expect.objectContaining({ intent: 'review',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } }) }]);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('refuses before any Run request when the Home reports this encrypted Account as plain', async () => {
+    const { handleSessionCommand } = await import('../index');
+    const output = captureConsoleJsonOutput();
+    const machineKeySeed = new Uint8Array(32).fill(8);
+    settingsContent = { t: 'plain', v: accountSettings };
+
+    try {
+      await handleSessionCommand(
+        ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude', '--json'],
+        {
+          readCredentialsFn: async () => ({
+            token: accountToken,
+            encryption: {
+              type: 'dataKey',
+              publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
+              machineKey: machineKeySeed,
+            },
+          }),
+        },
+      );
+
+      expect(output.json()).toMatchObject({ ok: false, kind: 'session_run_start',
+        error: { code: 'account_mode_downgrade_unverified' } });
+      expect(mockIo).not.toHaveBeenCalled();
     } finally {
       output.restore();
     }
@@ -251,93 +298,33 @@ describe('happier session run start (integration)', () => {
 
   it('resumes an inactive resumable parent before starting its execution run', async () => {
     const { handleSessionCommand } = await import('../index');
-    const { decodeBase64, decrypt, encodeBase64, encrypt } = await import('@/api/encryption');
     const output = captureConsoleJsonOutput();
     const machineKeySeed = new Uint8Array(32).fill(8);
-    // Machine RPC content is sealed with the Machine's own content key — the
-    // key the published envelope carries — not with the Account seed that
-    // merely opens that envelope. The two were the same before the Machine
-    // content codec existed; they are not the same now.
-    const machineContentKey = new Uint8Array(32).fill(3);
-    const rpcOrder: string[] = [];
     let spawnNonce = '';
     sessionActive = false;
 
-    const userSocket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        rpcOrder.push(String(data.method ?? ''));
-        expect(data.method).toBe(`machine-integration-1:${RPC_METHODS.SPAWN_HAPPY_SESSION}`);
-        const request = decrypt(
-          machineContentKey,
-          'dataKey',
-          decodeBase64(String(data.params ?? ''), 'base64'),
-        ) as any;
-        expect(request).toMatchObject({
-          type: 'resume-session',
-          sessionId: 'sess_integration_run_start_123',
-          directory: '/tmp',
-          spawnNonce: expect.stringMatching(/^inactive-session\.resume:/u),
-        });
-        spawnNonce = String(request.spawnNonce);
-        cb?.({
-          ok: true,
-          result: encodeBase64(
-            encrypt(machineContentKey, 'dataKey', {
-              type: 'success',
-            }),
-            'base64',
-          ),
-        });
-      },
-    });
-    const readinessSocket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        rpcOrder.push(String(data.method ?? ''));
-        expect(data.method).toBe(
-          `machine-integration-1:${RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE}`,
-        );
-        const request = decrypt(
-          machineContentKey,
-          'dataKey',
-          decodeBase64(String(data.params ?? ''), 'base64'),
-        ) as any;
-        expect(request).toEqual({ spawnNonce });
-        cb?.({
-          ok: true,
-          result: encodeBase64(
-            encrypt(machineContentKey, 'dataKey', {
-              status: 'success',
-              sessionId: 'sess_integration_run_start_123',
-            }),
-            'base64',
-          ),
-        });
-      },
-    });
-    const orderedStartSocket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        rpcOrder.push(String(data.method ?? ''));
-        return startRpcSocket.emit(event, data, cb);
-      },
-    });
-    bindApiSessionSocketSequenceMock(mockIo, [
-      userSocket,
-      readinessSocket,
-      orderedStartSocket,
-    ]);
+    answerRpc = ({ method, params }) => {
+      if (method === RUN_START) return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      if (method === `machine-integration-1:${RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE}`) {
+        expect(params).toMatchObject({ spawnNonce });
+        return { status: 'success', sessionId: 'sess_integration_run_start_123' };
+      }
+      expect(params).toMatchObject({
+        type: 'resume-session',
+        sessionId: 'sess_integration_run_start_123',
+        directory: '/tmp',
+        spawnNonce: expect.stringMatching(/^inactive-session\.resume:/u),
+      });
+      spawnNonce = (params as { spawnNonce: string }).spawnNonce;
+      return { type: 'success' };
+    };
 
     try {
       await handleSessionCommand(
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -352,10 +339,10 @@ describe('happier session run start (integration)', () => {
       // defect, so the typed failure is asserted first and printed on failure.
       expect(envelope.error ?? null).toBeNull();
       expect(envelope).toMatchObject({ ok: true, kind: 'session_run_start' });
-      expect(rpcOrder).toEqual([
+      expect(rpcCalls.map(({ method }) => method)).toEqual([
         `machine-integration-1:${RPC_METHODS.SPAWN_HAPPY_SESSION}`,
         `machine-integration-1:${RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE}`,
-        'sess_integration_run_start_123:execution.run.start',
+        RUN_START,
       ]);
     } finally {
       output.restore();
@@ -364,35 +351,19 @@ describe('happier session run start (integration)', () => {
 
   it('fails an active unsupported runtime immediately without attempting a resume', async () => {
     const { handleSessionCommand } = await import('../index');
-    const { encodeBase64, encrypt } = await import('@/api/encryption');
     const output = captureConsoleJsonOutput();
-    const rpcOrder: string[] = [];
-    const socket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        rpcOrder.push(String(data.method ?? ''));
-        cb?.({
-          ok: true,
-          result: encodeBase64(
-            encrypt(new Uint8Array(32).fill(3), 'dataKey', {
-              ok: false,
-              errorCode: 'execution_run_protocol_unsupported',
-              error: 'execution_run_protocol_unsupported',
-            }),
-            'base64',
-          ),
-        });
-      },
+    answerRpc = () => ({
+      ok: false,
+      errorCode: 'execution_run_protocol_unsupported',
+      error: 'execution_run_protocol_unsupported',
     });
-    bindApiSessionSocketMock(mockIo, socket);
 
     try {
       await handleSessionCommand(
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
@@ -403,7 +374,7 @@ describe('happier session run start (integration)', () => {
       );
 
       expect(output.json().error?.code).toBe('execution_run_protocol_unsupported');
-      expect(rpcOrder).toEqual(['sess_integration_run_start_123:execution.run.start']);
+      expect(rpcCalls.map(({ method }) => method)).toEqual([RUN_START]);
     } finally {
       output.restore();
     }
@@ -418,7 +389,7 @@ describe('happier session run start (integration)', () => {
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude,codex', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(8)),
@@ -464,25 +435,11 @@ describe('happier session run start (integration)', () => {
 
     const output = captureConsoleJsonOutput();
 
-    const { encodeBase64: encodeBase64Rpc, encrypt } = await import('@/api/encryption');
-    const socket = createApiSessionSocketStub({
-      emit: (event: string, args: unknown[]) => {
-        const [_data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        cb?.({
-          ok: true,
-          result: encodeBase64Rpc(
-            encrypt(new Uint8Array(32).fill(3), 'dataKey', {
-              ok: false,
-              errorCode: 'execution_run_budget_exceeded',
-              error: 'Execution run budget exceeded',
-            }),
-            'base64',
-          ),
-        });
-      },
+    answerRpc = () => ({
+      ok: false,
+      errorCode: 'execution_run_budget_exceeded',
+      error: 'Execution run budget exceeded',
     });
-    bindApiSessionSocketMock(mockIo, socket);
 
     try {
       const machineKeySeed = new Uint8Array(32).fill(8);
@@ -490,7 +447,7 @@ describe('happier session run start (integration)', () => {
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'review', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -520,7 +477,7 @@ describe('happier session run start (integration)', () => {
         ['run', 'start', 'sess_inte', '--intent', 'review', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -531,6 +488,7 @@ describe('happier session run start (integration)', () => {
       );
 
       const parsed = output.json();
+      expect(parsed.error ?? null).toBeNull();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_run_start');
       expect(parsed.data?.sessionId).toBe('sess_integration_run_start_123');
@@ -545,25 +503,7 @@ describe('happier session run start (integration)', () => {
     const { handleSessionCommand } = await import('../index');
 
     const output = captureConsoleJsonOutput();
-    let voiceStartParams: unknown = null;
-
-    const socket = createApiSessionSocketStub({
-      emit: async (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        const { decodeBase64, decrypt, encodeBase64: encodeBase64Rpc, encrypt } = await import('@/api/encryption');
-        const decodedParams = decodeBase64(String(data.params ?? ''), 'base64');
-        const decrypted = decrypt(new Uint8Array(32).fill(3), 'dataKey', decodedParams) as any;
-        voiceStartParams = decrypted;
-
-        const resultPayload = { runId: 'run_voice_1', callId: 'call_voice_1', sidechainId: 'call_voice_1' };
-        cb?.({
-          ok: true,
-          result: encodeBase64Rpc(encrypt(new Uint8Array(32).fill(3), 'dataKey', resultPayload), 'base64'),
-        });
-      },
-    });
-    bindApiSessionSocketMock(mockIo, socket);
+    answerRpc = () => ({ runId: 'run_voice_1', callId: 'call_voice_1', sidechainId: 'call_voice_1' });
 
     try {
       const machineKeySeed = new Uint8Array(32).fill(8);
@@ -571,7 +511,7 @@ describe('happier session run start (integration)', () => {
         ['run', 'start', 'sess_integration_run_start_123', '--intent', 'voice_agent', '--agent', 'claude', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -582,9 +522,10 @@ describe('happier session run start (integration)', () => {
       );
 
       const parsed = output.json();
+      expect(parsed.error ?? null).toBeNull();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_run_start');
-      expect(voiceStartParams).toMatchObject({
+      expect(rpcCalls[0]?.params).toMatchObject({
         intent: 'voice_agent',
         backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         retentionPolicy: 'resumable',
@@ -604,39 +545,26 @@ describe('happier session run start (integration)', () => {
 
     const output = captureConsoleJsonOutput();
 
-    const socket = createApiSessionSocketStub({
-      emit: async (event: string, args: unknown[]) => {
-        const [data, cb] = args as [any, ((value: unknown) => void) | undefined];
-        if (event !== SOCKET_RPC_EVENTS.CALL) return;
-        const { decodeBase64, decrypt, encodeBase64: encodeBase64Rpc, encrypt } = await import('@/api/encryption');
-        const decodedParams = decodeBase64(String(data.params ?? ''), 'base64');
-        const decrypted = decrypt(new Uint8Array(32).fill(3), 'dataKey', decodedParams) as any;
-        expect(decrypted).toMatchObject({
-          intent: 'delegate',
-          backendTarget: {
-            kind: 'backend',
-            backendId: 'review-bot',
-            configuredBackendId: 'review-bot',
-            sourceKind: 'configured',
-          },
-        });
-
-        const resultPayload = { runId: 'run_custom_1', callId: 'call_custom_1', sidechainId: 'call_custom_1' };
-        cb?.({
-          ok: true,
-          result: encodeBase64Rpc(encrypt(new Uint8Array(32).fill(3), 'dataKey', resultPayload), 'base64'),
-        });
-      },
-    });
-    bindApiSessionSocketMock(mockIo, socket);
+    answerRpc = ({ params }) => {
+      expect(params).toMatchObject({
+        intent: 'delegate',
+        backendTarget: {
+          kind: 'backend',
+          backendId: 'review-bot',
+          configuredBackendId: 'review-bot',
+          sourceKind: 'configured',
+        },
+      });
+      return { runId: 'run_custom_1', callId: 'call_custom_1', sidechainId: 'call_custom_1' };
+    };
 
     try {
       const machineKeySeed = new Uint8Array(32).fill(8);
       await handleSessionCommand(
-        ['run', 'start', 'sess_integration_run_start_123', '--intent', 'delegate', '--agent', 'acpBackend:review-bot', '--json'],
+        ['run', 'start', 'sess_integration_run_start_123', '--intent', 'delegate', '--agent', 'acpBackend:review-bot', '--instructions', 'Review the change.', '--json'],
         {
           readCredentialsFn: async () => ({
-            token: 'token_test',
+            token: accountToken,
             encryption: {
               type: 'dataKey',
               publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
@@ -647,6 +575,7 @@ describe('happier session run start (integration)', () => {
       );
 
       const parsed = output.json();
+      expect(parsed.error ?? null).toBeNull();
       expect(parsed.ok).toBe(true);
       expect(parsed.kind).toBe('session_run_start');
       expect(parsed.data?.sessionId).toBe('sess_integration_run_start_123');
