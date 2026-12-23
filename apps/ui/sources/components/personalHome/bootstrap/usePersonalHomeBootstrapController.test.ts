@@ -412,9 +412,12 @@ describe('usePersonalHomeBootstrapController', () => {
     it('re-runs the snapshot operation through the shared executor on explicit retry', async () => {
         let current = facts({ relayRuntime: null });
         let failFirst = true;
+        let finishRetry = () => {};
+        const retryMayFinish = new Promise<void>((resolve) => { finishRetry = resolve; });
         const readFacts = vi.fn(async () => current);
         const ensureHomeReady = vi.fn(async () => {
             if (failFirst) throw new Error('download failed');
+            await retryMayFinish;
             current = facts({
                 anonymousSignup: 'disabled',
                 completedPersonalHomeProfile: completedProfile,
@@ -433,6 +436,10 @@ describe('usePersonalHomeBootstrapController', () => {
         await act(async () => {
             hook.getCurrent().retry();
         });
+        // The person sees setup working again, not the failure they just answered.
+        expect(hook.getCurrent().isOperating).toBe(true);
+        expect(hook.getCurrent().snapshot.phase).not.toBe('blocked');
+        await act(async () => finishRetry());
         await flushHookEffects();
 
         expect(ensureHomeReady).toHaveBeenCalledTimes(2);

@@ -206,6 +206,8 @@ export function usePersonalHomeBootstrapController(
         const startedFromExistingRuntimeDecision = snapshot.action === 'choose-existing-runtime';
         operationInFlightRef.current = true;
         setIsOperating(true);
+        // Pressing Retry shows the work again, not the failure it is repairing.
+        if (context?.trigger === 'retry') setFailure(null);
 
         let operationError: Error | null = null;
         try {
