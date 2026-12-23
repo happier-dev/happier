@@ -1095,7 +1095,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         await expect(configurePluginEventAutomationSetup({
             ...base,
             presentSetupSurface: async () => ({ kind: 'completed', input: { repository: '' } }),
-        })).resolves.toEqual({ kind: 'unavailable' });
+        })).resolves.toEqual({ kind: 'unavailable', reason: 'invalid_input', code: 'invalid_input' });
         await expect(configurePluginEventAutomationSetup({
             ...base,
             presentSetupSurface: async () => ({ kind: 'cancelled' }),

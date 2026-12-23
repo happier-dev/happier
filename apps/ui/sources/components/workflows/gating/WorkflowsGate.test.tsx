@@ -51,11 +51,17 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+/** A signed-in App reads its Home's features from the signed-in endpoint. */
+function answerFeatures(home: string, answer: Parameters<typeof homes.answer>[2]) {
+    homes.answer(home, '/v1/features', answer);
+    homes.answer(home, '/v1/features/authenticated', answer);
+}
+
 async function publishFeatures(workflows: boolean, automations = true) {
     const features = createRootLayoutFeaturesResponse({ features: {
         workflows: { enabled: workflows }, automations: { enabled: automations },
     } });
-    homes.answer(serverId, '/v1/features', { body: features });
+    answerFeatures(serverId, { body: features });
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     return getServerFeaturesSnapshot({ serverId, force: true });
 }
@@ -75,7 +81,7 @@ describe('WorkflowsGate', () => {
     });
     it('fails closed while the decisions are unresolved', async () => {
         const response = createDeferred<void>();
-        homes.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse(), respondAfter: response.promise });
+        answerFeatures(serverId, { body: createRootLayoutFeaturesResponse(), respondAfter: response.promise });
         try {
             const tree = await renderGate();
             expect(tree.root.findAllByProps({ testID: 'workflows-allowed-child' })).toHaveLength(0);
@@ -124,7 +130,7 @@ describe('WorkflowsGate', () => {
                 name: 'Unresolved Home', serverUrl: 'https://workflow-gate-next.example',
                 accountId: 'next-account', active: false,
             });
-            homes.answer(nextServerId, '/v1/features', {
+            answerFeatures(nextServerId, {
                 body: createRootLayoutFeaturesResponse(), respondAfter: response.promise,
             });
         });

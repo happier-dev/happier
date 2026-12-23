@@ -14,6 +14,7 @@ import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStor
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -398,17 +399,18 @@ describe('canonical Run page occurrence target', () => {
     it('offers installed-client renewal for an unsigned hosted occurrence without changing its schedule', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
-        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
         try {
             const { row, artifactId } = await seedHostedViewOccurrence('data_view_rearm_required');
             const screen = await open(row);
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
                 .toBe('workflows.bi.hostedResultNeedsRearm'));
+            // A browser holds no broker signer: pressing there says so and changes nothing.
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
             await screen.pressByTestIdAsync('hosted-data-view-result-renew');
             await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
                 .toBe('workflows.bi.hostedBrokerSignerUnavailable'));
             expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
-            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+            expect(harness.requests.some(request => request.method === 'PUT' && request.path.split('?')[0] === '/v3/automations/a1')).toBe(false);
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
         }
@@ -596,7 +598,7 @@ describe('canonical Run page occurrence target', () => {
                     definition: { operation: 'trend', input: { environmentId: 'analytics-environment' } } } });
             await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request),
                 decodeBase64(signed.signature, 'base64url'), signingKey)).resolves.toBe(true);
-            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(true);
+            expect(harness.requests.some(request => request.method === 'PUT' && request.path.split('?')[0] === '/v3/automations/a1')).toBe(true);
             expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
@@ -1199,7 +1201,10 @@ describe('canonical Run page occurrence target', () => {
     it('keeps fresher direct status when Account currentness is unavailable and never paints retained bytes', async () => {
         const sealed = privateDetail(run({ updatedAt: 12, errorCode: 'workspace_unavailable' }));
         harness.answer(serverId, DETAIL_PATH, { body: sealed });
+        // The Home reports a change of the Account's encryption, and reading the new state fails.
         harness.answer(serverId, '/v1/account/encryption/currentness', { status: 503, body: { error: 'unavailable' } });
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        invalidateAccountEncryptionModeCache({ serverId });
         const screen = await open();
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.problem.workspaceUnavailable'));
         expect(screen.getTextContent()).toContain('Private Run detail is temporarily unavailable while account encryption changes.');
@@ -1681,19 +1686,23 @@ describe('canonical Run page occurrence target', () => {
 
     it('does not let an older direct response regress cached status or reveal its private recipe', async () => {
         const pending = createDeferred<void>();
-        const currentnessRequested = createDeferred<void>();
+        let currentnessRequests = 0;
         const stale = privateDetail(run({ state: 'running', updatedAt: 11, errorCode: 'stale-direct-status' }), 'Stale');
         harness.answer(serverId, DETAIL_PATH, { body: stale, respondAfter: pending.promise });
         harness.answer(serverId, '/v1/account/encryption/currentness', { select: () => {
-            currentnessRequested.resolve();
+            currentnessRequests += 1;
             return { body: createPlainAccountEncryptionCurrentnessFixture() };
         } });
         const screen = await open(run({ state: 'cancelled', updatedAt: 20, finishedAt: 20, errorCode: null }));
         await waitForHomeGovernance(() => expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1));
+        // The late response re-reads the Account's encryption before it may open anything.
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
         await act(async () => {
+            invalidateAccountEncryptionModeCache({ serverId });
             pending.resolve();
-            await currentnessRequested.promise;
         });
+        await waitForHomeGovernance(() => expect(currentnessRequests).toBeGreaterThan(0));
+        await flushHookEffects();
         expect(screen.getTextContent()).toContain('Cancelled');
         expect(screen.getTextContent()).not.toContain('stale-direct-status');
         expect(screen.getTextContent()).not.toContain('Stale private');

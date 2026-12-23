@@ -145,7 +145,7 @@ describe('A reopened Action trigger names its saved resource', () => {
       ])));
       expect(execute).toHaveBeenCalledOnce();
       expect(execute).toHaveBeenCalledWith({
-        action: { pluginId: DATABASE_PLUGIN_ID_V1, localId }, expectedContributorOccurrenceId: 'database-list',
+        action: { pluginId: DATABASE_PLUGIN_ID_V1, localId },
         input: { scope: { kind: 'environment', environment: { serverId: serverIdentityId,
           projectSourceId: environment.projectSourceId, environmentId: environment.id } } },
       }, expect.objectContaining({ target: expect.objectContaining({ machineId }) }));

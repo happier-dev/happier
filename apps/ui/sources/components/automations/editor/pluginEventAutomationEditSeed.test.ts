@@ -216,12 +216,18 @@ describe('pluginEventAutomationEditSeed', () => {
             : { ...definition, detail: { kind: 'unloaded', templateVersion: definition.templateVersion } } } });
         // apiSocket's prepared request is the network boundary; API parsing, currentness and opening stay real.
         const paths: string[] = [];
-        const transport = vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockReturnValue(async (path: string) => {
+        const answer = (path: string) => {
             paths.push(path);
             return new Response(JSON.stringify(path === '/v1/account/encryption/currentness'
                 ? { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
                 : definition.detail.kind === 'available' ? definition.detail.value : null), { status: 200 });
-        });
+        };
+        function request(path: string): Promise<Response>;
+        function request<T>(path: string, init: unknown, options: unknown, consumeResponse: (response: Response) => Promise<T>): Promise<T>;
+        async function request<T>(path: string, _init?: unknown, _options?: unknown, consumeResponse?: (response: Response) => Promise<T>) {
+            return consumeResponse ? await consumeResponse(answer(path)) : answer(path);
+        }
+        const transport = vi.spyOn(apiSocket, 'createRequestForPreparedTarget').mockReturnValue(request);
         owner.credentials = { token: 'event-authoring-token' };
         owner.appliedServerTarget = { serverId: 'event-authoring-home', serverUrl: 'https://event-authoring.test', generation: 0 };
         try {
@@ -250,7 +256,7 @@ describe('pluginEventAutomationEditSeed', () => {
             source: { sourceInstanceId: 'repository:42', sourceContractVersion: 3 },
             observation: {
                 kind: 'checkpointedPull',
-                watcherMaterializationRef: { machineId: 'machine-1', machineInstallationId: 'installation-1' },
+                watcherMaterializationRef: { machineId: 'machine-1', pluginId: 'acme.github', materializationId: 'github-1' },
             },
         });
         expect(readPluginEventAutomationEditSeed(definition, 'another-trigger', { mode: 'plain' })).toBeNull();
@@ -276,7 +282,6 @@ describe('pluginEventAutomationEditSeed', () => {
             kind: 'socket',
             watcherMaterializationRef: {
                 machineId: 'machine-1',
-                machineInstallationId: 'installation-1',
                 pluginId: 'acme.github',
                 materializationId: 'github-1',
             },

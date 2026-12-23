@@ -370,8 +370,7 @@ describe('ExternalSessionsIntegrationSection', () => {
                 _integration: ExternalSessionsIntegrationDescriptor,
                 confirm: Parameters<ExternalSessionsIntegrationOperations['reviewAndInstall']>[1],
             ) => {
-                await confirm(installPreview(), { actionId: 'plugins.sessionHooks.install', input: {}, context: { surface: 'ui' },
-                    preview: { summary: 'The receiver also updates its startup hooks.' } });
+                await confirm(installPreview());
                 await deferred.promise;
             }),
             disable: vi.fn(async () => {}),
@@ -380,10 +379,6 @@ describe('ExternalSessionsIntegrationSection', () => {
             checkAgain: vi.fn(async () => {}),
         };
 
-        modalMock.spies.show.mockImplementationOnce(config => {
-            queueMicrotask(() => { if (typeof config.props?.onAnswer === 'function') config.props.onAnswer(true); });
-            return 'hook-review';
-        });
         const screen = await renderSettingsView(
             <ExternalSessionsIntegrationSection
                 integrations={[integration('install', 'not_installed', {
@@ -420,12 +415,10 @@ describe('ExternalSessionsIntegrationSection', () => {
             await first;
             await duplicate;
         });
-        expect(modalMock.spies.show).toHaveBeenCalledTimes(1);
-        const review = modalMock.spies.show.mock.calls[0]?.[0];
-        expect(review?.props?.preview).toEqual({ summary: 'The receiver also updates its startup hooks.' });
-        if (review?.chrome?.kind !== 'card') throw new Error('Expected a card confirmation');
-        expect(review.chrome.subtitle).toContain('/Users/alice/.agent/settings.json');
-        expect(review.chrome.subtitle).toContain('happier hook --event session-start');
+        expect(modalMock.spies.confirm).toHaveBeenCalledTimes(1);
+        const body = modalMock.spies.confirm.mock.calls[0]?.[1];
+        expect(body).toContain('/Users/alice/.agent/settings.json');
+        expect(body).toContain('happier hook --event session-start');
     });
 
     it('keeps the refreshed Review and Install action authoritative after a replaced preview', async () => {

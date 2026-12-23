@@ -109,8 +109,14 @@ describe('readPluginEventAutomationWebhookEndpoint', () => {
             .toBe('providerConfirmationRequired');
     });
 
+    // Slack, Discord and GitHub App events arrive on the provider's own installation endpoint (7c59d4e97f3).
+    it('rebinds an endpoint routed through a provider installation', async () => {
+        await expect(read({ result: readResult({ routing: 'providerInstallation' }) })).resolves.toMatchObject({
+            kind: 'available', binding: { endpoint: { webhookEndpointId: ENDPOINT_ID }, sourceInstanceId: SOURCE_INSTANCE_ID },
+        });
+    });
+
     const rejections: readonly (readonly [string, Record<string, unknown>])[] = [
-        ['an endpoint routed through a provider installation', { routing: 'providerInstallation' }],
         ['a revoked endpoint', { revokedAt: 1_700_000_100_000 }],
         ['an endpoint whose target machine is gone', { readiness: 'targetUnavailable' }],
         ['an endpoint whose route is gone', { readiness: 'routeUnavailable' }],

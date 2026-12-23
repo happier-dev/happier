@@ -9,6 +9,11 @@ describe('Plugin Event Automation payload browser', () => {
         expect(browser.fields).toEqual([
             { pointer: '/launchProfileId', label: 'Launch profile id', scalarKind: 'string', sampleValue: '' },
             { pointer: '/changedFiles', label: 'Changed files', scalarKind: 'boolean', sampleValue: true },
+            { pointer: '/attentionKind', label: 'Attention kind', scalarKind: 'string', sampleValue: 'decision' },
+            { pointer: '/contextUsagePercent', label: 'Context usage percent', scalarKind: 'number', sampleValue: 0 },
+            { pointer: '/costUsd', label: 'Cost usd', scalarKind: 'number', sampleValue: 0 },
+            { pointer: '/idleMinutes', label: 'Idle minutes', scalarKind: 'number', sampleValue: 0 },
+            { pointer: '/prAction', label: 'Pr action', scalarKind: 'string', sampleValue: 'opened' },
         ]);
     });
     it('exposes only declared scalar leaves of a strict payload object and renders a bounded sample', () => {
