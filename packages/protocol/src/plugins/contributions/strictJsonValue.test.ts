@@ -51,7 +51,7 @@ describe('cloneStrictPluginJsonValue', () => {
 
   it('walks external data once, then reuses its immutable proof through nested boundary checks', () => {
     const input = { identity: { pluginId: 'acme.count' }, values: [1, 2] };
-    const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const descriptors = vi.spyOn(Reflect, 'ownKeys');
     try {
       const admitted = cloneStrictPluginJsonValue(input, 'external');
       expect(descriptors.mock.calls.length).toBe(3);
@@ -76,7 +76,7 @@ describe('cloneStrictPluginJsonValue', () => {
   it('reuses only its own deeply frozen snapshots without walking them again', () => {
     const authored = { identity: { pluginId: 'acme.agent', localId: 'review' }, values: [1, 2] };
     const normalized = cloneStrictPluginJsonValue(authored, 'catalog');
-    const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const descriptors = vi.spyOn(Reflect, 'ownKeys');
     try {
       const before = performance.now();
       for (let index = 0; index < 1_000; index += 1) cloneStrictPluginJsonValue(authored, 'catalog');
@@ -327,5 +327,39 @@ describe('cloneStrictPluginJsonValue', () => {
     expect(measureSerializedStrictPluginJsonUtf8Bytes(cloned, 'value'))
       .toBe(serializedUtf8Bytes(value));
     expect(() => cloneStrictPluginJsonValue(new ExtendedArray('value'), 'value')).toThrow();
+  });
+
+  it('inspects objects and arrays via single ownKeys pass without Object.getOwnPropertyDescriptors', () => {
+    const getAllSpy = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const ownKeysSpy = vi.spyOn(Reflect, 'ownKeys');
+    let cloned: unknown;
+    let getAllCount = -1;
+    let ownKeysCount = -1;
+    const input = {
+      id: 'panel',
+      nested: { enabled: true, count: 3 },
+      items: ['a', 1, null, { leaf: 'x' }],
+    };
+    try {
+      cloned = cloneStrictPluginJsonValue(input, 'value');
+      getAllCount = getAllSpy.mock.calls.length;
+      ownKeysCount = ownKeysSpy.mock.calls.length;
+    } finally {
+      getAllSpy.mockRestore();
+      ownKeysSpy.mockRestore();
+    }
+    expect(cloned).toEqual(input);
+    expect(getAllCount).toBe(0);
+    // 4 containers: root, nested, items, items[3]
+    expect(ownKeysCount).toBe(4);
+
+    // Unstable Proxy ownKeys (returns key whose descriptor is undefined) is still refused.
+    const unstableProxy = new Proxy({ a: 1 }, {
+      ownKeys() { return ['a', 'ghost']; },
+      getOwnPropertyDescriptor(target, prop) {
+        return prop === 'ghost' ? undefined : Object.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    expect(() => cloneStrictPluginJsonValue(unstableProxy, 'value')).toThrow(/must contain stable own properties/);
   });
 });

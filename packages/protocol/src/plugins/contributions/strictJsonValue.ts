@@ -119,9 +119,9 @@ type StrictJsonWalkTask = {
   output: Record<string, unknown> | unknown[] | undefined;
 };
 
-type StrictJsonObjectDescriptors = Readonly<{
-  descriptors: Readonly<Record<string, PropertyDescriptor>>;
+type StrictJsonObjectMembers = Readonly<{
   keys: string[];
+  values: unknown[];
 }>;
 
 export type StrictPluginJsonTraversalLimits = Readonly<{
@@ -139,33 +139,26 @@ export class StrictPluginJsonTraversalLimitError extends Error {
   }
 }
 
-function strictJsonObjectDescriptors(
+function strictJsonObjectMembers(
   input: object,
   rootPath: string,
   pathNode?: StrictJsonPathNode,
-): StrictJsonObjectDescriptors {
+): StrictJsonObjectMembers {
   const prototype = Object.getPrototypeOf(input);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain only plain objects`);
   }
-  // One descriptor read per member. Every listed own key must still describe a
-  // property: a reflective object that lists a key it cannot describe is refused.
-  const descriptors = Object.getOwnPropertyDescriptors(input);
-  const ownKeys = Reflect.ownKeys(descriptors);
-  if (ownKeys.length !== Reflect.ownKeys(input).length) {
-    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
-  }
+  // Single ownKeys pass + per-key descriptor read avoids allocating a temporary
+  // descriptors map object and double Reflect.ownKeys traversal. Every listed
+  // own key must still describe a property.
+  const ownKeys = Reflect.ownKeys(input);
   const keys: string[] = [];
-  for (const key of ownKeys) {
-    let descriptor = descriptors[key as string]!;
-    // A host-deferred declaration field (bundled Action schemas) is data that
-    // has not been read yet: read it here, the one strict JSON owner. Any other
-    // accessor is still refused below.
-    const deferred = typeof key === 'string' && descriptor.enumerable === true
-      ? readDeferredDeclarationDescriptor(input, descriptor) : null;
-    if (deferred) {
-      descriptor = { value: deferred.value, writable: false, enumerable: true, configurable: true };
-      (descriptors as Record<string, PropertyDescriptor>)[key as string] = descriptor;
+  const values: unknown[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i]!;
+    const descriptor = Object.getOwnPropertyDescriptor(input, key);
+    if (!descriptor) {
+      throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
     }
     if (typeof key === 'symbol') {
       // Host-only brands are deliberately non-enumerable because they are
@@ -177,47 +170,57 @@ function strictJsonObjectDescriptors(
       }
       continue;
     }
+    // A host-deferred declaration field (bundled Action schemas) is data that
+    // has not been read yet: read it here, the one strict JSON owner. Any other
+    // accessor is still refused below.
+    const deferred = descriptor.enumerable === true
+      ? readDeferredDeclarationDescriptor(input, descriptor) : null;
+    if (deferred) {
+      keys.push(key);
+      values.push(deferred.value);
+      continue;
+    }
     if (!('value' in descriptor) || descriptor.enumerable !== true) {
       throw new Error(`${formatStrictJsonPath(rootPath, pathNode)}.${key} must be an enumerable data property`);
     }
     keys.push(key);
+    values.push(descriptor.value);
   }
-  return { descriptors, keys };
+  return { keys, values };
 }
 
-function strictJsonArrayDescriptors(
+function strictJsonArrayMembers(
   input: object,
   rootPath: string,
   pathNode?: StrictJsonPathNode,
 ): Readonly<{
-  descriptors: Readonly<Record<string, PropertyDescriptor>>;
+  values: unknown[];
   length: number;
 }> {
   if (Object.getPrototypeOf(input) !== Array.prototype) {
     throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain only ordinary arrays`);
   }
-  const descriptors = Object.getOwnPropertyDescriptors(input);
-  const ownKeys = Reflect.ownKeys(descriptors);
-  if (ownKeys.length !== Reflect.ownKeys(input).length) {
-    throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
-  }
-  const lengthDescriptor = descriptors.length;
+  const ownKeys = Reflect.ownKeys(input);
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(input, 'length');
   if (!lengthDescriptor || !('value' in lengthDescriptor) || typeof lengthDescriptor.value !== 'number') {
     throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain a dense JSON array`);
   }
   const length = lengthDescriptor.value;
+  const values = new Array<unknown>(length);
   for (let index = 0; index < length; index += 1) {
-    const descriptor = descriptors[String(index)];
+    const descriptor = Object.getOwnPropertyDescriptor(input, index);
     if (!descriptor || !('value' in descriptor) || descriptor.enumerable !== true) {
       throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must not contain holes or accessors`);
     }
+    values[index] = descriptor.value;
   }
   // Loop above already verified all `length` distinct integer index keys plus
   // `length` itself; only inspect remaining own keys when extra keys exist.
   if (ownKeys.length > length + 1) {
-    for (const key of ownKeys) {
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i]!;
       if (key === 'length') continue;
-      const descriptor = descriptors[key as string];
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
       if (!descriptor) throw new Error(`${formatStrictJsonPath(rootPath, pathNode)} must contain stable own properties`);
       if (typeof key === 'symbol') {
         if (descriptor.enumerable) {
@@ -230,10 +233,7 @@ function strictJsonArrayDescriptors(
       }
     }
   }
-  return {
-    descriptors,
-    length,
-  };
+  return { values, length };
 }
 
 function walkStrictPluginJsonValue(
@@ -318,9 +318,9 @@ function walkStrictPluginJsonValue(
 
     const childDepth = task.depth + 1;
     if (Array.isArray(input)) {
-      const { descriptors, length } = admitted
-        ? { descriptors: undefined, length: input.length }
-        : strictJsonArrayDescriptors(input, path, task.pathNode);
+      const { values, length } = admitted
+        ? { values: undefined, length: input.length }
+        : strictJsonArrayMembers(input, path, task.pathNode);
       if (limits && scheduledValues + length > limits.maxValues) {
         throw new StrictPluginJsonTraversalLimitError('values');
       }
@@ -328,7 +328,7 @@ function walkStrictPluginJsonValue(
       const output = copiesValue ? new Array<unknown>(length) : undefined;
       tasks.push({ kind: 'finish', input, pathNode: task.pathNode, depth: task.depth, target: task.target, key: task.key, output });
       for (let index = length - 1; index >= 0; index -= 1) {
-        const member = descriptors ? descriptors[String(index)]!.value : input[index];
+        const member = values ? values[index] : input[index];
         if (!limits) {
           if (member === null || typeof member === 'boolean' || typeof member === 'string') {
             if (output) output[index] = member;
@@ -353,10 +353,26 @@ function walkStrictPluginJsonValue(
       continue;
     }
 
-    const { descriptors, keys } = admitted
-      ? { descriptors: undefined, keys: Object.keys(input) }
-      : strictJsonObjectDescriptors(input, path, task.pathNode);
-    if (canonicalOrder) keys.sort();
+    let { keys, values } = admitted
+      ? { keys: Object.keys(input), values: undefined }
+      : strictJsonObjectMembers(input, path, task.pathNode);
+    if (canonicalOrder && keys.length > 1) {
+      if (values) {
+        const order = keys.map((_, i) => i);
+        order.sort((a, b) => (keys[a]! < keys[b]! ? -1 : keys[a]! > keys[b]! ? 1 : 0));
+        const sortedKeys = new Array<string>(keys.length);
+        const sortedValues = new Array<unknown>(keys.length);
+        for (let i = 0; i < order.length; i += 1) {
+          const idx = order[i]!;
+          sortedKeys[i] = keys[idx]!;
+          sortedValues[i] = values[idx];
+        }
+        keys = sortedKeys;
+        values = sortedValues;
+      } else {
+        keys.sort();
+      }
+    }
     if (limits && scheduledValues + keys.length > limits.maxValues) {
       throw new StrictPluginJsonTraversalLimitError('values');
     }
@@ -370,7 +386,7 @@ function walkStrictPluginJsonValue(
     let firstChildTaskIndex = tasks.length;
     for (let index = 0; index < keys.length; index += 1) {
       const key = keys[index]!;
-      const member = descriptors ? descriptors[key]!.value : (input as Record<string, unknown>)[key];
+      const member = values ? values[index] : (input as Record<string, unknown>)[key];
       if (omitUndefinedObjectMembers && member === undefined) continue;
       if (!limits) {
         if (member === null || typeof member === 'boolean' || typeof member === 'string') {
@@ -627,17 +643,24 @@ export function adoptParsedNativeJsonValueForTransport<T>(value: T, path: string
     ancestors.add(input);
     tasks.push({ kind: 'finish', input, path: task.path });
     if (Array.isArray(input)) {
-      const { descriptors, length } = strictJsonArrayDescriptors(input, task.path);
+      const { values, length } = strictJsonArrayMembers(input, task.path);
       for (let index = length - 1; index >= 0; index -= 1) {
-        tasks.push({ kind: 'visit', input: descriptors[String(index)]!.value, path: `${task.path}[${index}]` });
+        const member = values[index];
+        if (member === null || typeof member === 'boolean' || typeof member === 'string') continue;
+        if (typeof member === 'number') {
+          if (!Number.isFinite(member)) throw new Error(`${task.path}[${index}] must contain finite JSON numbers`);
+          continue;
+        }
+        if (typeof member === 'object' && normalizedStrictJsonObjects.has(member)) continue;
+        tasks.push({ kind: 'visit', input: member, path: `${task.path}[${index}]` });
       }
       continue;
     }
-    const { descriptors, keys } = strictJsonObjectDescriptors(input, task.path);
+    const { keys, values } = strictJsonObjectMembers(input, task.path);
     const record = input as Record<string, unknown>;
     for (let index = keys.length - 1; index >= 0; index -= 1) {
       const key = keys[index]!;
-      const member = descriptors[key]!.value;
+      const member = values[index];
       if (member === undefined) {
         delete record[key];
         continue;
@@ -646,6 +669,12 @@ export function adoptParsedNativeJsonValueForTransport<T>(value: T, path: string
       if (!('value' in (Object.getOwnPropertyDescriptor(record, key) ?? {}))) {
         Object.defineProperty(record, key, { value: member, enumerable: true, writable: true, configurable: true });
       }
+      if (member === null || typeof member === 'boolean' || typeof member === 'string') continue;
+      if (typeof member === 'number') {
+        if (!Number.isFinite(member)) throw new Error(`${task.path}.${key} must contain finite JSON numbers`);
+        continue;
+      }
+      if (typeof member === 'object' && normalizedStrictJsonObjects.has(member)) continue;
       tasks.push({ kind: 'visit', input: member, path: `${task.path}.${key}` });
     }
   }

@@ -83,16 +83,24 @@ describe('matchesDecodedJsonCanonicalSigningInput', () => {
     expect(matchesDecodedJsonCanonicalSigningInput({ a: 1 }, getterObj)).toBe(false);
   });
 
-  it('skips per-element Object.getOwnPropertyDescriptor re-reads for valid dense arrays during normalizeStrictJsonValue', () => {
+  it('avoids Object.getOwnPropertyDescriptors and double ownKeys scans for valid dense arrays during normalizeStrictJsonValue', () => {
     const raw = { arr: Array.from({ length: 32 }, (_, i) => i) };
-    const getOwnPropDesc = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    const getOwnPropDescs = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const ownKeysSpy = vi.spyOn(Reflect, 'ownKeys');
+    let normalized: unknown;
+    let descsCount = -1;
+    let ownKeysCount = -1;
     try {
-      const normalized = normalizeStrictJsonValue(raw);
-      expect(normalized).toEqual(raw);
-      expect(getOwnPropDesc).not.toHaveBeenCalled();
+      normalized = normalizeStrictJsonValue(raw);
+      descsCount = getOwnPropDescs.mock.calls.length;
+      ownKeysCount = ownKeysSpy.mock.calls.length;
     } finally {
-      getOwnPropDesc.mockRestore();
+      getOwnPropDescs.mockRestore();
+      ownKeysSpy.mockRestore();
     }
+    expect(normalized).toEqual(raw);
+    expect(descsCount).toBe(0);
+    expect(ownKeysCount).toBe(2);
     const extraArray = [1, 2] as unknown as Record<string, unknown>;
     extraArray.extra = 'bad';
     expect(() => normalizeStrictJsonValue(extraArray)).toThrow(/extra array properties/i);

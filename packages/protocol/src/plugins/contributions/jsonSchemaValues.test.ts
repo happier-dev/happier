@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { cloneStrictPluginJsonValue } from './strictJsonValue.js';
 
 import { pluginJsonValuesEqual } from './jsonSchemaValues';
 import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema } from './jsonSchema.js';
@@ -127,5 +128,34 @@ describe('pluginJsonValuesEqual', () => {
 
     expect(pluginJsonValuesEqual(hostile, { valueOf: 'literal', enabled: true })).toBe(false);
     expect(reads).toBe(0);
+  });
+
+  it('short-circuits identical normalized strict JSON and skips descriptor scans on normalized graphs', () => {
+    const a = cloneStrictPluginJsonValue({ type: 'object', properties: { id: { type: 'string' }, items: [1, 2, 3] }, additionalProperties: false }, 'a');
+    const b = cloneStrictPluginJsonValue({ type: 'object', properties: { id: { type: 'string' }, items: [1, 2, 3] }, additionalProperties: false }, 'b');
+    const c = cloneStrictPluginJsonValue({ type: 'object', properties: { id: { type: 'number' }, items: [1, 2, 3] }, additionalProperties: false }, 'c');
+
+    const getAllSpy = vi.spyOn(Object, 'getOwnPropertyDescriptors');
+    const getOneSpy = vi.spyOn(Object, 'getOwnPropertyDescriptor');
+    let eqSame = false;
+    let eqClone = false;
+    let eqDiff = true;
+    let getAllCount = -1;
+    let getOneCount = -1;
+    try {
+      eqSame = pluginJsonValuesEqual(a, a);
+      eqClone = pluginJsonValuesEqual(a, b);
+      eqDiff = pluginJsonValuesEqual(a, c);
+      getAllCount = getAllSpy.mock.calls.length;
+      getOneCount = getOneSpy.mock.calls.length;
+    } finally {
+      getAllSpy.mockRestore();
+      getOneSpy.mockRestore();
+    }
+    expect(eqSame).toBe(true);
+    expect(eqClone).toBe(true);
+    expect(eqDiff).toBe(false);
+    expect(getAllCount).toBe(0);
+    expect(getOneCount).toBe(0);
   });
 });

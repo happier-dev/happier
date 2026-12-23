@@ -72,46 +72,189 @@ const PluginJsonValueShallowSchema = lazyZodSchema(() => z.union([
   z.array(z.unknown()), z.record(z.string(), z.unknown()),
 ]));
 
+type PluginJsonPathNode = Readonly<{
+  parent: PluginJsonPathNode | undefined;
+  segment: string | number;
+}>;
+
+function materializePluginJsonPath(node: PluginJsonPathNode | undefined): (string | number)[] {
+  if (!node) return [];
+  const reversed: (string | number)[] = [];
+  let cursor: PluginJsonPathNode | undefined = node;
+  while (cursor) {
+    reversed.push(cursor.segment);
+    cursor = cursor.parent;
+  }
+  reversed.reverse();
+  return reversed;
+}
+
+function setPlainObjectMember(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+  } else {
+    target[key] = value;
+  }
+}
+
 // Stored Workflow envelopes reach this structural JSON owner before their
 // purpose-specific schema. Parse its existing dialect without recursive calls;
 // strict normalization and transport byte limits remain separate owners.
 function parsePluginJsonValue(value: unknown, context: z.core.ParsePayload): PluginJsonValueV2 {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+
   let output: unknown;
   let failed = false;
   const ancestors = new WeakSet<object>();
-  type Task = { value: unknown; path: (string | number)[]; assign: (value: unknown) => void }
-    | { finish: object };
-  const pending: Task[] = [{ value, path: [], assign: (parsed) => { output = parsed; } }];
+  type Task =
+    | { kind: 'visit'; value: unknown; pathNode: PluginJsonPathNode | undefined; target: Record<string, unknown> | unknown[] | undefined; key: string | number }
+    | { kind: 'finish'; source: object };
+  const pending: Task[] = [{ kind: 'visit', value, pathNode: undefined, target: undefined, key: '' }];
+
+  const publish = (target: Record<string, unknown> | unknown[] | undefined, key: string | number, resolved: unknown): void => {
+    if (target === undefined) output = resolved;
+    else if (Array.isArray(target)) target[key as number] = resolved;
+    else setPlainObjectMember(target, key as string, resolved);
+  };
+
+  const pushInvalid = (invalidValue: unknown, pathNode: PluginJsonPathNode | undefined): void => {
+    failed = true;
+    const parsed = PluginJsonValueShallowSchema.safeParse(invalidValue);
+    const basePath = materializePluginJsonPath(pathNode);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.issues.push({
+          ...issue,
+          path: [...basePath, ...issue.path],
+          input: ('input' in issue ? issue.input ?? context.value : context.value),
+        } as z.core.$ZodRawIssue);
+      }
+    }
+  };
+
   while (pending.length > 0) {
     const task = pending.pop()!;
-    if ('finish' in task) { ancestors.delete(task.finish); continue; }
-    if (task.value !== null && typeof task.value === 'object') {
-      if (ancestors.has(task.value)) {
-        context.issues.push({ code: 'custom', path: task.path, message: 'JSON values cannot contain cycles', input: context.value });
-        failed = true;
-        continue;
-      }
-      ancestors.add(task.value);
-      pending.push({ finish: task.value });
-    }
-    const parsed = PluginJsonValueShallowSchema.safeParse(task.value);
-    if (!parsed.success) {
-      failed = true;
-      for (const issue of parsed.error.issues) context.issues.push({ ...issue, path: [...task.path, ...issue.path], input: ('input' in issue ? issue.input ?? context.value : context.value) } as z.core.$ZodRawIssue);
+    if (task.kind === 'finish') {
+      ancestors.delete(task.source);
       continue;
     }
-    const result = parsed.data;
-    task.assign(result);
-    if (Array.isArray(result)) {
-      for (let index = result.length - 1; index >= 0; index -= 1) {
-        pending.push({ value: result[index], path: [...task.path, index], assign: (child) => { result[index] = child; } });
+    const current = task.value;
+    if (current === null || typeof current === 'boolean' || typeof current === 'string') {
+      publish(task.target, task.key, current);
+      continue;
+    }
+    if (typeof current === 'number') {
+      if (Number.isFinite(current)) {
+        publish(task.target, task.key, current);
+      } else {
+        pushInvalid(current, task.pathNode);
       }
-    } else if (result !== null && typeof result === 'object') {
+      continue;
+    }
+    if (typeof current !== 'object') {
+      pushInvalid(current, task.pathNode);
+      continue;
+    }
+    if (ancestors.has(current)) {
+      context.issues.push({
+        code: 'custom',
+        path: materializePluginJsonPath(task.pathNode),
+        message: 'JSON values cannot contain cycles',
+        input: context.value,
+      });
+      failed = true;
+      continue;
+    }
+    if (Array.isArray(current)) {
+      const len = current.length;
+      const copy = new Array<unknown>(len);
+      publish(task.target, task.key, copy);
+      ancestors.add(current);
+      pending.push({ kind: 'finish', source: current });
+      for (let index = len - 1; index >= 0; index -= 1) {
+        const child = current[index];
+        if (child === null || typeof child === 'boolean' || typeof child === 'string'
+          || (typeof child === 'number' && Number.isFinite(child))) {
+          copy[index] = child;
+        } else {
+          pending.push({
+            kind: 'visit',
+            value: child,
+            pathNode: { parent: task.pathNode, segment: index },
+            target: copy,
+            key: index,
+          });
+        }
+      }
+      continue;
+    }
+    const proto = Object.getPrototypeOf(current);
+    if (proto !== Object.prototype && proto !== null) {
+      // Delegate non-plain objects (Date, Map, class instances, etc.) to the
+      // canonical Zod union so exact acceptance/issue semantics stay unchanged.
+      const parsed = PluginJsonValueShallowSchema.safeParse(current);
+      if (!parsed.success) {
+        failed = true;
+        const basePath = materializePluginJsonPath(task.pathNode);
+        for (const issue of parsed.error.issues) {
+          context.issues.push({
+            ...issue,
+            path: [...basePath, ...issue.path],
+            input: ('input' in issue ? issue.input ?? context.value : context.value),
+          } as z.core.$ZodRawIssue);
+        }
+        continue;
+      }
+      const result = parsed.data as Record<string, unknown>;
+      publish(task.target, task.key, result);
+      ancestors.add(current);
+      pending.push({ kind: 'finish', source: current });
       const keys = Object.keys(result);
       for (let index = keys.length - 1; index >= 0; index -= 1) {
         const key = keys[index]!;
-        pending.push({ value: result[key], path: [...task.path, key], assign: (child) => { result[key] = child; } });
+        pending.push({
+          kind: 'visit',
+          value: result[key],
+          pathNode: { parent: task.pathNode, segment: key },
+          target: result,
+          key,
+        });
       }
+      continue;
+    }
+    const record = current as Record<string, unknown>;
+    const keys = Object.keys(record);
+    const copy: Record<string, unknown> = {};
+    publish(task.target, task.key, copy);
+    ancestors.add(current);
+    pending.push({ kind: 'finish', source: current });
+    const firstChildTaskIndex = pending.length;
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      const child = record[key];
+      if (child === null || typeof child === 'boolean' || typeof child === 'string'
+        || (typeof child === 'number' && Number.isFinite(child))) {
+        setPlainObjectMember(copy, key, child);
+      } else {
+        setPlainObjectMember(copy, key, undefined);
+        pending.push({
+          kind: 'visit',
+          value: child,
+          pathNode: { parent: task.pathNode, segment: key },
+          target: copy,
+          key,
+        });
+      }
+    }
+    for (let lo = firstChildTaskIndex, hi = pending.length - 1; lo < hi; lo += 1, hi -= 1) {
+      const swap = pending[lo]!;
+      pending[lo] = pending[hi]!;
+      pending[hi] = swap;
     }
   }
   return failed ? z.NEVER : output as PluginJsonValueV2;
