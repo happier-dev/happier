@@ -156,10 +156,11 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
       { message: 'Author effect review requires the sealed source launch.' }))
     .check(z.refine(content => {
       if (content.preparationExecution === undefined) return true;
-      if (content.launch === undefined || content.reviewedFacts === undefined) return false;
+      // A computer the Home makes by itself has no device review to keep beside its choice.
+      if (content.launch === undefined) return false;
       return sameStrictJsonValue(readPresetLaunchSelection(content.launch),
         readPresetLaunchSelection(content.preparationExecution.launch));
-    }, { message: 'Prepared execution requires a review and the authored provider and credential selection.' }))
+    }, { message: 'Prepared execution requires the authored provider and credential selection.' }))
     .check(z.refine(content => content.reviewedFacts === undefined
       || content.launch !== undefined && sameStrictJsonValue(content.preparationExecution?.launch ?? content.launch, content.reviewedFacts.launch),
     { message: 'Reviewed facts must describe the sealed launch snapshot.' }))

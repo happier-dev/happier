@@ -370,7 +370,7 @@ function openEncryptedPresetContentForRecipient(
 }
 
 /** Author replacements may edit authored fields, but cannot introduce daemon-owned private state. */
-function parseManagedMachinePresetAuthorContentV1(content: unknown): ManagedMachinePresetContentV1 {
+function parseManagedMachinePresetAuthorContentV1(content: unknown, copiesSavedPreset = false): ManagedMachinePresetContentV1 {
   const parsed = ManagedMachinePresetContentV1Schema.parse(content);
   if (parsed.nativeResult !== undefined) throw new Error('managed_preset_author_native_result_forbidden');
   if (parsed.observation !== undefined) throw new Error('managed_preset_author_observation_forbidden');
@@ -380,7 +380,8 @@ function parseManagedMachinePresetAuthorContentV1(content: unknown): ManagedMach
   if (parsed.reviewedFacts !== undefined) throw new Error('managed_preset_author_reviewed_facts_forbidden');
   if (parsed.authorEffectReview !== undefined) throw new Error('managed_preset_author_effect_review_forbidden');
   if (parsed.setupSourceFacts !== undefined) throw new Error('managed_preset_author_setup_source_facts_forbidden');
-  if (parsed.prepared !== undefined) throw new Error('managed_preset_author_prepared_forbidden');
+  if (parsed.preparationExecution !== undefined) throw new Error('managed_preset_author_preparation_execution_forbidden');
+  if (parsed.prepared !== undefined && !copiesSavedPreset) throw new Error('managed_preset_author_prepared_forbidden');
   return parsed;
 }
 
@@ -850,7 +851,8 @@ export function sealManagedMachinePresetContentV1(
   params: ManagedMachinePresetContentSealParamsV1,
 ): ManagedMachinePresetContentSealV1 | Promise<ManagedMachinePresetContentSealV1> {
   const presetId = parsePresetId(params.presetId);
-  const content = parseManagedMachinePresetAuthorContentV1(params.content);
+  // A copy of a saved preset keeps the image that preset was prepared with.
+  const content = parseManagedMachinePresetAuthorContentV1(params.content, params.mode === 'e2ee' && params.copyDataKey !== undefined);
   if (params.mode === 'plain') {
     return { content: { t: 'plain', v: content }, recipients: [] };
   }

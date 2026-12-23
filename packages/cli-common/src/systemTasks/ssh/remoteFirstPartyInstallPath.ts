@@ -405,7 +405,7 @@ export function normalizeRemoteReleaseOs(value: unknown): 'linux' | 'darwin' {
   const normalized = String(value ?? '').trim().toLowerCase();
   if (normalized.includes('darwin')) return 'darwin';
   if (normalized.includes('linux')) return 'linux';
-  throw new Error(`Unsupported remote bootstrap platform: ${normalized || 'unknown'}`);
+  throw new SystemTaskExecutionError('guest_architecture_unsupported', `Unsupported remote bootstrap platform: ${normalized || 'unknown'}`);
 }
 
 export const REMOTE_RELEASE_ARCHITECTURES = [

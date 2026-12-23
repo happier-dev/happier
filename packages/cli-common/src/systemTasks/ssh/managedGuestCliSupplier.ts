@@ -124,6 +124,8 @@ export type ManagedGuestCliLocalBuildMetadata = Pick<ManagedGuestCliLocalBuildPa
 
 type ManagedGuestCliBuildSourceRequest<Local extends ManagedGuestCliLocalBuildMetadata> = ManagedGuestCliHomeTransport & Readonly<{
   homeUrl: string;
+  /** The Home itself already knows what it offers and does not ask over its own address. */
+  guestCli?: GuestCliIdentityV1;
   target?: Readonly<{ os: string; arch: string }>;
   guestDownload?: Readonly<{ homeId: string }>;
   readLocalPayload?: (target: ManagedGuestCliBuildTarget) => Promise<Local>;
@@ -135,7 +137,7 @@ async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCl
     throw new SystemTaskExecutionError('guest_architecture_unsupported', 'Preparation requires an explicit supported image OS and architecture.');
   }
   const target = parsedTarget.data;
-  const { identity, descriptor } = await readManagedGuestCliHome(input);
+  const { identity, descriptor } = input.guestCli ? { identity: input.guestCli, descriptor: undefined } : await readManagedGuestCliHome(input);
   const { channel } = identity;
   const source = await selectManagedGuestCliSource(identity, input);
   if (source.kind === 'public-release') {

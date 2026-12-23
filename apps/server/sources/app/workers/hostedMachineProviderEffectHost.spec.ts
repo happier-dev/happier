@@ -2,6 +2,8 @@ import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
+import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import * as hostedEffects from './hostedMachineProviderEffectHost';
 import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 
@@ -21,6 +23,93 @@ const guestFacts = (key: Uint8Array) => JSON.stringify({ installationId: 'guest-
 const guestAnswer = (stdout: string) => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(stdout)), stderrBase64: '',
     stdoutTruncated: false, stderrTruncated: false,
     termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } });
+
+describe('Happier on a computer the Home makes', () => {
+    const launch = { provider: { pluginId: policy.pluginId, localId: policy.localId }, schemaVersion: 1, name: 'Cloud', choices: { templateId: 'plain' } };
+    const releases = { source: 'home-payload', line: '0.3', channel: 'publicdev',
+        payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/cli.tar.gz' }] } as const;
+    const preparedCli = '/opt/happier/cli-dev/current/happier';
+    const prepared = (cliIdentity: string) => ({ preparation: { enabled: true }, prepared: { status: 'ready' as const,
+        binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity, credentialConfigurations: [] }),
+        artifact: nativeRef({ launch: { templateId: 'built' } }), cliBinaryPath: preparedCli } });
+
+    async function make(preset: object, options: Readonly<{ retainedResult?: AcquireResultV1; archiveStatus?: number }> = {}) {
+        const templates: unknown[] = [];
+        const reports: unknown[] = [];
+        const installed = new Set<string>();
+        const string = { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false };
+        const result = runManagedMachineProviderSandboxProvision({ ...policy,
+            bindMaterializer: () => policy.materialize, choices: launch.choices, managedId: 'managed-1', retainedResult: options.retainedResult,
+            fetch: vi.fn<typeof globalThis.fetch>(async () => new Response('archive', { status: options.archiveStatus ?? 200 })),
+            guest: { preset: { v: 1, name: 'Cloud', launch, ...preset }, guestCli: releases, readHomeUrl: async () => 'https://home.example' },
+            reportResult: async (native, execution) => { reports.push([native.kind, execution]); },
+            plugin: { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: string }], machineProvisioners: [{
+                id: policy.localId, schemaVersion: 1, launchSchema: string,
+                actions: { acquire: 'acquire', bootstrap: 'bootstrap', options: 'options' },
+                bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
+                preparation: { inputSchema: string, nativeOperationSchema: string, artifactLaunchPath: 'launch',
+                    artifactSchema: { type: 'object', properties: { launch: string }, required: ['launch'], additionalProperties: false },
+                    actions: { build: 'build', inspect: 'inspect', destroy: 'destroy' } },
+            }] } }, activateAccount(api) {
+                api.actions.register('acquire', async ({ launch: choices }: { launch: Readonly<{ templateId: string }> }) => {
+                    templates.push(choices.templateId);
+                    if (choices.templateId === 'built') installed.add(preparedCli);
+                    return { kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) };
+                });
+                api.actions.register('options', async () => ({ base: { launch: launch.choices }, dimensions: { size: [], location: [], network: [], duration: [],
+                    image: [{ id: 'plain', title: 'Plain', assignments: [{ path: 'templateId', value: 'plain' }],
+                        nativeFacts: { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } } }] } }));
+                api.actions.register('bootstrap', async () => ({ kind: 'native', daemonStartup: 'native-process',
+                    transport: { contributionRef: { pluginId: policy.pluginId, localId: policy.localId }, schemaVersion: 1 } }));
+                api.actions.register('put-file', async () => ({ kind: 'confirmed' }));
+                // The computer's own shell is the boundary here; the always-on journey runs the same commands for real.
+                api.actions.register('exec', async ({ argv: [, , command = ''] }: { argv: string[] }) => {
+                    if (command.startsWith('uname')) return guestAnswer('Linux\nx86_64\n/home/user\n');
+                    if (command.includes('mktemp -d') && !command.includes('sha256')) return guestAnswer('/home/user/.happier/bootstrap-upload.one\n');
+                    if (!command.includes('installation-public-key')) {
+                        installed.add('/home/user/.happier/cli-dev/current/happier');
+                        return guestAnswer('');
+                    }
+                    const present = [...installed].some(path => command.includes(path));
+                    return present ? guestAnswer(guestFacts(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey))
+                        : { ...guestAnswer(''), termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 127 } } };
+                });
+            } } });
+        return { settled: await Promise.allSettled([result]), templates, reports, installed };
+    }
+
+    it('starts from the prepared image and keeps that choice with the computer', async () => {
+        const run = await make(prepared(`home-payload:${'a'.repeat(64)}`));
+        expect(run.settled).toMatchObject([{ status: 'fulfilled', value: { nativeResource: { sandboxId: 'one' } } }]);
+        expect(run.templates).toEqual(['built']);
+        expect(run.reports).toEqual([['bound', { binaryPath: preparedCli, launch: { ...launch, choices: { templateId: 'built' } } }]]);
+        expect([...run.installed]).toEqual([preparedCli]);
+    });
+    it('brings an older image to the version this Home offers', async () => {
+        const run = await make(prepared('home-payload:older'));
+        expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
+        expect(run.templates).toEqual(['built']);
+        expect(run.reports).toMatchObject([['bound', { updateCli: true }]]);
+        expect(run.installed).toContain('/home/user/.happier/cli-dev/current/happier');
+    });
+    it('installs Happier when nothing was prepared', async () => {
+        const run = await make({});
+        expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
+        expect(run.templates).toEqual(['plain']);
+        expect(run.reports).toEqual([['bound', undefined]]);
+        expect([...run.installed]).toEqual(['/home/user/.happier/cli-dev/current/happier']);
+    });
+    it('finishes a computer made from the original choices without switching to a newer image', async () => {
+        const run = await make(prepared(`home-payload:${'a'.repeat(64)}`), { retainedResult: { kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) } });
+        expect(run.settled).toMatchObject([{ status: 'fulfilled' }]);
+        expect(run.templates).toEqual([]);
+        expect([...run.installed]).toEqual(['/home/user/.happier/cli-dev/current/happier']);
+    });
+    it('names a missing package as the reason', async () => {
+        const run = await make({}, { archiveStatus: 404 });
+        expect(run.settled).toMatchObject([{ status: 'rejected', reason: { name: 'ManagedMachineControllerError', code: 'guest_payload_missing' } }]);
+    });
+});
 
 describe('managed provider effect host', () => {
     it.each([

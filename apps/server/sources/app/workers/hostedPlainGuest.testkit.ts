@@ -9,6 +9,22 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { db } from '@/storage/db';
+import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
+/** What "Prepare ahead" saves with a preset: an image of the same choices that already holds Happier. */
+export function withPreparedImage(launch: Parameters<typeof createManagedMachinePresetPreparationBindingV1>[0]['content']['launch'],
+    artifact: Readonly<Record<string, JsonValue>>) {
+    const { provider, schemaVersion, choices } = launch;
+    return { launch, preparation: { enabled: true }, prepared: { status: 'ready' as const, operationId: 'preparation', cliBinaryPath: '/opt/happier/cli-dev/current/happier',
+        binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, machineId: 'device', cliIdentity: 'image', credentialConfigurations: [] }),
+        artifact: { contributionRef: provider, schemaVersion, value: { ...artifact, launch: choices } } } };
+}
+
+/** The first thing asked of any new computer: its system and home folder. */
+export function answerPlatformProbe(command: string): string | undefined {
+    return command.includes('uname -s; uname -m') ? 'Linux\nx86_64\n/root\n' : undefined;
+}
 
 /**
  * The `happier` command inside a provider's sandbox, the process boundary of the hosted worker specs. It registers through
@@ -49,6 +65,8 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
         facts, commands,
         registration: () => registered,
         async run(command: string, stdin = ''): Promise<string> {
+            const platform = answerPlatformProbe(command);
+            if (platform !== undefined) return platform;
             const name = ['installation-public-key', 'enroll-remote', 'daemon'].find(item => command.includes(item));
             commands.push(name ?? command);
             if (name === 'installation-public-key') return JSON.stringify(facts);

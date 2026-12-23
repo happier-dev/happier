@@ -48,7 +48,7 @@ import {
     readManagedController, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, requireManagedHomeInTx, resolveManagedMachineRoleInTx,
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
-import { hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { canHomeStartManagedMachine, hasManagedHomeLifecycle, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -319,8 +319,8 @@ export async function admitManagedControl(params: Readonly<{
         const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
             && request.input.when === 'now' && request.input.intent === 'stop';
         const homeLifecycle = hasManagedHomeLifecycle(row, admitted);
-        const homeStop = immediateStop && homeLifecycle;
-        if (!controller && immediateStop && !homeStop) {
+        const homePower = canHomeStartManagedMachine(row);
+        if (!controller && immediateStop && !homePower) {
             throw new ManagedMachineError('controller_unavailable');
         }
         await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
@@ -396,7 +396,9 @@ export async function admitManagedControl(params: Readonly<{
                     data.desiredWhen = 'now';
                     data.desiredAfterMs = null;
                 } else if ('intent' in request.input) {
-                    data.desired = request.input.intent;
+                    // The Home stops and starts its computers in whichever way their provider parks them.
+                    data.desired = !homePower || request.input.when !== 'now' ? request.input.intent
+                        : request.input.intent === 'suspend' ? 'stop' : request.input.intent === 'resume' ? 'start' : request.input.intent;
                     data.desiredWhen = request.input.when;
                     data.desiredAfterMs = request.input.when === "after-idle" && request.input.afterMs !== undefined
                         ? request.input.afterMs : null;
@@ -482,8 +484,9 @@ export async function admitManagedControl(params: Readonly<{
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
-        if (homeLifecycle && !params.admittedCreationRecovery
-            && ((request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now') || current.desired === 'delete')) {
+        if (!params.admittedCreationRecovery
+            && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
+                || homeLifecycle && current.desired === 'delete')) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
             afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));
@@ -520,7 +523,7 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
-    options: Readonly<{ hostedRetentionStop?: true; hostedLifecycle?: ManagedHostedLifecycleV1 }> = {}) {
+    options: Readonly<{ hostedRetentionStop?: true; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1 }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
@@ -542,7 +545,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
         observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped',
             // The provider confirmed its own parked state, which keeps the disk for the next start.
             ...(options.hostedRetentionStop ? { storage: 'retained' as const } : {}) },
-        ...(options.hostedRetentionStop ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
+        ...(options.hostedRetentionStop && !options.startNext ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
     await invalidateManagedMachineInTx(tx, current);

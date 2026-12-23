@@ -104,7 +104,7 @@ describe('private prepared preset content', () => {
       .toMatchObject({ nativeCause });
   });
 
-  it.each(['plain', 'e2ee'] as const)('refuses unreviewed or foreign provider/schema/Account execution through the real %s sealer', async mode => {
+  it.each(['plain', 'e2ee'] as const)('refuses foreign provider/schema/Account execution through the real %s sealer', async mode => {
     const secret = new Uint8Array(32).fill(4);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
     let nonce = 80;
@@ -129,7 +129,8 @@ describe('private prepared preset content', () => {
     const replacement = { presetId: 'preset', ...auth, content: sealed.content, launchName: launch.name };
     expect(preset.replaceManagedMachinePresetLaunchNameV1({ ...replacement, preparationExecution,
       reviewedFacts: review(effectiveLaunch) })).not.toBeNull();
-    expect.soft(preset.replaceManagedMachinePresetLaunchNameV1({ ...replacement, preparationExecution }), 'missing review').toBeNull();
+    // The Home makes a computer on its own; nobody reviewed it on a device.
+    expect(preset.replaceManagedMachinePresetLaunchNameV1({ ...replacement, preparationExecution })).not.toBeNull();
     const foreignSelections: Array<readonly [string, typeof launch]> = [
       ['provider', { ...effectiveLaunch, provider: { pluginId: 'other.compute', localId: 'guest' } }],
       ['schema', { ...effectiveLaunch, schemaVersion: 2 }],

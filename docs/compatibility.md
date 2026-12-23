@@ -65,6 +65,10 @@ Machine. Updated clients send Stop to Home without opening the provider or
 preset credentials. Earlier strict development clients require an update to
 read pilot Machines that carry this field.
 
+`homePower` marks a Machine this Home starts and stops with the provider key its
+owner lets it use. Clients then send Start and Stop to Home, which carries them
+out with every own device off. Deleting it stays with the owner's provider account.
+
 
 ## Browser extension automation capability (unreleased 0.3)
 

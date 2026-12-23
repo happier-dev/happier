@@ -54,6 +54,8 @@ export {
   type DedicatedDaemonBootstrapExec,
 } from './ssh/dedicatedDaemonBootstrap.js';
 export { deliverManagedNativeArchive, type ManagedNativeFileDeliveryIO } from '../machines/managed/nativeFileDelivery.js';
+export { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, probeManagedNativeGuestPlatform,
+  resolveManagedNativeGuestStartup } from '../machines/managed/nativeBootstrap.js';
 export * from '../machineSetup/effectInternalProtocol.js';
 export { MANAGED_SUDOERS_PATH, resolveManagedSudoersPath, buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from '../machineSetup/managedSudoers.js';
 export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from '../machineSetup/agentIsolationBootstrap.js';

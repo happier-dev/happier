@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { fakeClaudeFixturePath } from './fakeClaude';
 import { repoRootDir } from './paths';
@@ -24,9 +25,14 @@ function frame(value: unknown, flags = 0) {
   return Buffer.concat([head, json]);
 }
 
+/** The template "Prepare ahead" built: the only one that already holds Happier. */
+export const PREPARED_TEMPLATE_ID = 'happier-prepared';
+export const PREPARED_CLI_PATH = '/opt/happier/cli-dev/current/happier';
+
 /**
  * Answers the sandbox provider's HTTP API and runs each sandbox as its own home folder here.
- * The `happier` command inside is the real CLI and daemon; only the Agent's program is a stand-in.
+ * An ordinary template is empty: `happier` is there only after somebody installed the package this Home offers.
+ * That command is the real CLI and daemon; only the Agent's program is a stand-in.
  * Load `sandboxProvider.preload.mjs` in the Home process with `env`.
  */
 export async function startSandboxProviderStandIn(scratch: string) {
@@ -34,14 +40,26 @@ export async function startSandboxProviderStandIn(scratch: string) {
   const guests = new Map<string, Guest>();
   const created: string[] = [];
   const commands: SandboxCommand[] = [];
+  const cli = `#!/bin/sh\ncd "${root}/apps/cli"\nexec "${process.execPath}" --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"\n`;
+  const payload = join(scratch, 'package', 'happier');
+  await mkdir(payload, { recursive: true });
+  await writeFile(join(payload, 'happier'), cli, { mode: 0o755 });
+  await writeFile(join(payload, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.0' }));
+  const archivePath = join(scratch, 'package', 'happier.tar.gz');
+  await promisify(execFile)('tar', ['-czf', archivePath, '-C', join(scratch, 'package'), 'happier']);
+  const sha256 = createHash('sha256').update(await readFile(archivePath)).digest('hex');
 
-  async function createGuest(input: { timeout?: number; metadata: Record<string, string> }) {
+  async function createGuest(input: { templateID: string; timeout?: number; metadata: Record<string, string> }) {
     const managedId = input.metadata['happier-managed-id']!;
     const id = `guest-${managedId}`;
     const home = join(scratch, id);
     const bin = join(home, 'bin');
     await mkdir(bin, { recursive: true, mode: 0o700 });
-    await writeFile(join(bin, 'happier'), `#!/bin/sh\ncd "${root}/apps/cli"\nexec "${process.execPath}" --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"\n`, { mode: 0o755 });
+    if (input.templateID === PREPARED_TEMPLATE_ID) {
+      const prepared = join(home, PREPARED_CLI_PATH);
+      await mkdir(dirname(prepared), { recursive: true });
+      await writeFile(prepared, cli, { mode: 0o755 });
+    }
     const guest: Guest = { id, managedId, home, bin, state: 'running', endAt: Date.now() + (input.timeout ?? 300) * 1_000 };
     guests.set(id, guest);
     created.push(id);
@@ -49,9 +67,10 @@ export async function startSandboxProviderStandIn(scratch: string) {
   }
 
   function run(guest: Guest, requested: string, requestedArgs: readonly string[], envs: Record<string, string> = {}) {
-    const happier = join(guest.bin, 'happier');
-    const command = requested === 'happier' || requested.endsWith('/bin/happier') ? happier : requested;
-    const args = requestedArgs.map(arg => arg.replaceAll('/opt/happier/bin/happier', happier));
+    const inside = (value: string) => value.replaceAll('/opt/happier/', `${guest.home}/opt/happier/`);
+    // Like the provider, a missing program is the shell's answer and not a failed request.
+    const command = '/usr/bin/env';
+    const args = [requested, ...requestedArgs].map(inside);
     // A sandbox starts with its own environment, never the Home's.
     const env = { HOME: guest.home, HAPPIER_HOME_DIR: join(guest.home, '.happier'), LANG: 'C.UTF-8',
       PATH: `${guest.bin}:${process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'}`,
@@ -61,7 +80,7 @@ export async function startSandboxProviderStandIn(scratch: string) {
       execFile(command, args, { cwd: guest.home, env, encoding: 'buffer', maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') return reject(error);
         const exitCode = typeof error?.code === 'number' ? error.code : 0;
-        commands.push({ command: requested, args, exitCode, stderr: stderr.toString('utf8') });
+        commands.push({ command: requested, args: args.slice(1), exitCode, stderr: stderr.toString('utf8') });
         resolve({ exitCode, stdout, stderr });
       });
     });
@@ -138,7 +157,12 @@ export async function startSandboxProviderStandIn(scratch: string) {
 
   return {
     env: { HAPPIER_E2E_SANDBOX_PROVIDER_ORIGIN: `http://127.0.0.1:${address.port}`,
+      // The Happier package this Home offers to new computers.
+      HAPPIER_DEV_GUEST_CLI_EXPORT: '1',
+      HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives: [{ target: { os: 'linux', arch: process.arch }, sha256, archivePath }] }),
       NODE_OPTIONS: `--import=${new URL('./sandboxProvider.preload.mjs', import.meta.url).href}` },
+    /** The package's identity, as "Prepare ahead" records it. */
+    cliIdentity: `home-payload:${sha256}`,
     /** Every sandbox ever created, in order. */
     created: created as readonly string[],
     commands: commands as readonly SandboxCommand[],

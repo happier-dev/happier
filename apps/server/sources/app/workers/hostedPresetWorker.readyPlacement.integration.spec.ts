@@ -106,6 +106,7 @@ import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
+import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
 import { reconcileHostedManagedMachine } from './hostedMachineReconciliation';
 import { startGrowthWorker } from './growthWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -1126,15 +1127,17 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const scope = { homeId, accountId: account.accountId, automationId, templateVersion: 1, armingGrantId: randomUUID() };
         const scopedPresetContent = {
             v: 1 as const, name: 'Private armed preset copy',
-            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+            ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                 schemaVersion: 1, name: 'Private armed preset copy', choices: { templateId: 'base', timeoutSeconds: 300 } },
+                { name: 'prepared', templateId: 'base', buildId: 'build-1' }),
             hostedProviderSecretRef: { resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
         };
         const recipientCensus = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
             ownerAccountId: account.accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
         }));
+        const { prepared: _preparedByMachine, ...authoredPresetContent } = scopedPresetContent;
         const original = await sealManagedMachinePresetContentV1({
-            homeId, presetId, mode: 'e2ee', content: scopedPresetContent, recipientCensus: recipientCensus.recipients, randomBytes,
+            homeId, presetId, mode: 'e2ee', content: authoredPresetContent, recipientCensus: recipientCensus.recipients, randomBytes,
             actor: { accountId: account.accountId, readXWingPublicKey: async () => account.currentRecipient.publicKey },
         });
         await db.managedMachinePreset.update({ where: { id: presetId },
@@ -1342,14 +1345,16 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 }
                 if (location.pathname === '/process.Process/Start') {
                     const command = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
-                    expect(command.process).toMatchObject({ cmd: '/opt/happier/bin/happier',
-                        args: ['machine', 'installation-public-key', '--format=installation'] });
+                    const platform = answerPlatformProbe(command.process.args.join(' '));
+                    // The private copy keeps the prepared image, so nothing is installed here.
+                    if (platform === undefined) expect(command.process.args.join(' ')).toMatch(
+                        /\/opt\/happier\/cli-dev\/current\/happier.*machine.*installation-public-key/);
                     const retainedAllocation = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
                     expect(retainedAllocation).toMatchObject({ allocation: 'bound', resource: null });
                     expect(JSON.stringify(retainedAllocation.launch)).not.toContain(sandboxId);
                     return new Response(Buffer.concat([
                         frame({ event: { start: { pid: 1 } } }),
-                        frame({ event: { data: { stdout: encodeBase64(Buffer.from(JSON.stringify(guestInstallation))) } } }),
+                        frame({ event: { data: { stdout: encodeBase64(Buffer.from(platform ?? JSON.stringify(guestInstallation))) } } }),
                         frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2),
                     ]));
                 }

@@ -43,7 +43,7 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { markAccountChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { readWorkflowRunOriginWakeCandidatesInTx } from '@/app/workflows/workflowRunAttention';
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from '@/app/plugins/webhooks/verifiers/catalog';
-import { canHomeStartManagedMachine } from './managedMachineProjection';
+import { canHomeStartManagedMachine, isManagedMachineObservedAsleep } from './managedMachineProjection';
 import { readMachineAudienceAccountIdsForMachinesInTx } from '@/app/machines/machineRecipientWork';
 import { ManagedMachineError, hasBoundManagedLifecycle, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedAdmissionState, readManagedController, readManagedCreationSetup, resolveManagedMachineRoleInTx, type StoredManagedMachine } from './managedRows';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
@@ -1193,7 +1193,7 @@ export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ hom
     if (input.machineIds) for (const ids of portableQueryChunks({ values: input.machineIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         rows.push(...await readRows({ in: [...ids] }));
     } else rows.push(...await readRows({ not: null }));
-    const asleep = rows.filter(row => (row.observation as { power?: unknown } | null)?.power === 'stopped' && canHomeStartManagedMachine(row));
+    const asleep = rows.filter(row => isManagedMachineObservedAsleep(row) && canHomeStartManagedMachine(row));
     if (asleep.length === 0) return [];
     const managedIdByGuest = new Map(asleep.map(row => [row.enrolledMachineId!, row.id]));
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...managedIdByGuest.keys()]);

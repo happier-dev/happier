@@ -32,6 +32,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -39,7 +41,7 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { createPluginWebhookDeliveryIdentityDigestV1 } from '@/app/plugins/webhooks/deliveryIdentity';
-import { createHostedPlainGuest } from './hostedPlainGuest.testkit';
+import { answerPlatformProbe, createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const homeId = `srv_${'b'.repeat(32)}`;
@@ -436,8 +438,9 @@ it.each([
                 ...(stopWhenQuiet === undefined ? {} : { stopWhenQuiet }),
                 content: { t: 'plain', v: { v: 1, name: 'Daytona sandbox',
                     hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
-                    launch: { provider: { pluginId: 'happier.machine.daytona', localId: 'daytona' },
+                    ...withPreparedImage({ provider: { pluginId: 'happier.machine.daytona', localId: 'daytona' },
                         schemaVersion: 1, name: 'Daytona sandbox', choices: { snapshot: 'daytona-small' } },
+                        { snapshotId: 'snapshot-1', name: 'prepared', organizationId: 'org-owned' }),
                 } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -480,7 +483,8 @@ it.each([
         if (location.origin === 'https://proxy.app.daytona.io'
             && location.pathname === '/toolbox/daytona-owned/process/execute') {
             return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
-                stdoutBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(guest.facts)), 'base64'),
+                stdoutBase64: encodeBase64(new TextEncoder().encode(answerPlatformProbe(
+                    JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).command) ?? JSON.stringify(guest.facts)), 'base64'),
                 stderrBase64: '',
             }) });
         }
@@ -530,9 +534,10 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
                         ...(scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
                             ? { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } } : {}),
-                        launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
+                        ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
                             schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300,
                                 ...(scenario === 'pool-enabled-without-lease' ? { size: 'small' } : {}) } },
+                            { name: 'prepared', templateId: 'base', buildId: 'build-1' }),
                     } }, recipients: [],
                 } });
             expect(saved.statusCode, saved.body).toBe(200);
@@ -625,12 +630,16 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
         let deleted = false;
         let sandboxState: 'running' | 'paused' = 'running';
         let refuseResume = false;
+        let refusePower: 401 | 404 | undefined;
         let loseResumeAnswer = false;
         let duringPause: (() => Promise<void>) | undefined;
+        let duringResume: (() => Promise<void>) | undefined;
         let refuseDelete = scenario === 'account-erasure' || scenario === 'orphaned-bootstrap' || scenario === 'retention-delete';
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
+            if (refusePower && location.origin === 'https://api.e2b.app') return location.pathname === '/v2/sandboxes'
+                ? Response.json([]) : new Response(null, { status: refusePower });
             if (deleted && location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'GET') return Response.json([]);
             if (recoverSubmitted && location.origin === 'https://api.e2b.app'
@@ -674,6 +683,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             }
             if (location.pathname === '/v2/sandboxes/sandbox-1/connect') {
                 if (refuseResume) return new Response(null, { status: 500 });
+                await duringResume?.();
                 sandboxState = 'running';
                 if (loseResumeAnswer) return new Response(null, { status: 502 });
                 return Response.json({ sandboxID: 'sandbox-1', envdAccessToken: 'guest-token' });
@@ -687,9 +697,10 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 }
                 const { process } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
                 let stdout: string;
-                if (scenario === 'orphaned-bootstrap') stdout = 'invalid-key';
-                else if (guestHome && process.args.includes('installation-public-key')) {
-                    stdout = (await runGuestNode('./apps/cli/src/index.ts', ...process.args)).stdout.trim();
+                const command = process.args.join(' ');
+                if (scenario === 'orphaned-bootstrap') stdout = answerPlatformProbe(command) ?? 'invalid-key';
+                else if (guestHome && command.includes('installation-public-key')) {
+                    stdout = (await runGuestNode('./apps/cli/src/index.ts', 'machine', 'installation-public-key', '--format=installation')).stdout.trim();
                 } else stdout = interrupted ? '' : await guest.runE2b(process);
                 return new Response(Buffer.concat([
                     frame({ event: { start: { pid: 1 } } }),
@@ -767,11 +778,11 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 const errorsBeforeFailure = onError.mock.calls.length;
                 releaseInterruptedBootstrap.resolve();
                 await worker.settled();
-                expect(onError.mock.calls.slice(errorsBeforeFailure)).toContainEqual([expect.objectContaining({ code: 'provider_unavailable' })]);
+                expect(onError.mock.calls.slice(errorsBeforeFailure)).toContainEqual([expect.objectContaining({ code: 'remote_command_failed' })]);
                 expect(await db.automationRunAssignment.findMany({ where: { runId: admitted.run.id } })).toEqual([beforeFailure]);
                 expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
-                // One interrupted key read, then the competing worker's key read and bootstrap.
-                expect(calls.filter(url => new URL(url).pathname === '/process.Process/Start')).toHaveLength(5);
+                // One interrupted first command, then the competing worker's first command, key read and bootstrap.
+                expect(calls.filter(url => new URL(url).pathname === '/process.Process/Start')).toHaveLength(6);
                 return;
             }
             await worker.settled();
@@ -872,7 +883,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 } };
                 expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: qualifiedResult } });
                 expect(row).toMatchObject({ allocation: 'bound', enrolledMachineId: null });
-                expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
+                expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'remote_command_failed' }));
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
                 const { publicKey: originalKey } = await readGuestIdentity();
                 interruptBootstrap = false;
@@ -898,7 +909,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 await db.machine.update({ where: { id: row.enrolledMachineId! }, data: {
                     lastActiveAt: new Date(Date.now() - resolvePresenceTimeoutConfig().machineTimeoutMs - 120_000),
                 } });
-                await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
+                await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 60 * 60_000),
+                    observation: { ...row.observation as object, observedAt: Date.now() - 60 * 60_000 } } });
                 worker.wake();
                 await worker.settled();
                 // The Home only just started listening: the silence before that is its own.
@@ -972,10 +984,32 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 let errorsBeforeStop = onError.mock.calls.length;
                 await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
                 await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 10 * 60_000) } });
-                await db.machine.update({ where: { id: enrolled.id }, data: { managedActivityKind: 'idle',
-                    managedActivityIdleSince: new Date(Date.now() - 6 * 60_000) } });
-                worker.wake();
-                await worker.settled();
+                // This provider pauses its computers, so the App asks to suspend and resume them.
+                const setPower = async (intent: 'suspend' | 'resume') => {
+                    const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                    const admitted = await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: 'machines.managed.power.set', requestId: randomUUID(),
+                        input: { homeId, managedId: row.id, intent, when: 'now', expectedRevision: current.intentRevision } } });
+                    expect(isManagedHomeOwnedControlV1(admitted.machine, 'machines.managed.power.set', { intent, when: 'now' })).toBe(true);
+                    // Deleting it stays with the person's own provider account.
+                    expect(isManagedHomeOwnedControlV1(admitted.machine, 'machines.managed.delete', {})).toBe(false);
+                    await worker.settled();
+                    return await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                };
+                const goQuiet = async () => {
+                    await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle',
+                        managedActivityIdleSince: new Date(Date.now() - 6 * 60_000) } });
+                    const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                    await db.managedMachine.update({ where: { id: row.id }, data: { observation: { ...current.observation as object,
+                        observedAt: Date.now() - 10 * 60_000 } } });
+                    worker.wake({ kind: 'machine', machineId: enrolled.id });
+                    await worker.settled();
+                };
+                // Stopped from the App before it was ever stopped before.
+                expect(await setPower('suspend')).toMatchObject({ desired: 'stop', observation: { power: 'stopped', storage: 'retained' } });
+                expect(sandboxState).toBe('paused');
+                expect(await setPower('resume')).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+                await goQuiet();
                 expect(sandboxState).toBe('paused');
                 await db.machine.update({ where: { id: enrolled.id }, data: { active: false,
                     lastActiveAt: new Date(Date.now() - 24 * 60 * 60_000) } });
@@ -997,6 +1031,14 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 worker.wake();
                 await worker.settled();
                 expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'stop', archivedAt: null });
+                // Somebody deleted it at the provider: the Run says so, and the Home doesn't keep asking for it.
+                refusePower = 404;
+                const gone = await admitLater();
+                worker.wake();
+                await worker.settled();
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: gone.run.id } })).toMatchObject({ state: 'failed', errorCode: 'e2b_resource_absent' });
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                refusePower = undefined;
                 errorsBeforeStop = onError.mock.calls.length;
                 const next = await admitLater();
                 worker.wake();
@@ -1014,15 +1056,6 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
 
                 // A message to a Session there wakes the stopped computer, with no other device of the person on.
                 process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
-                const goQuiet = async () => {
-                    await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle',
-                        managedActivityIdleSince: new Date(Date.now() - 6 * 60_000) } });
-                    const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
-                    await db.managedMachine.update({ where: { id: row.id }, data: { observation: { ...current.observation as object,
-                        observedAt: Date.now() - 10 * 60_000 } } });
-                    worker.wake();
-                    await worker.settled();
-                };
                 await db.automationRun.update({ where: { id: next.run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
                 await goQuiet();
                 expect(sandboxState).toBe('paused');
@@ -1076,6 +1109,49 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 expect(readManagedAdmissionState((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedInput).submittedEffect)
                     .toBeUndefined();
 
+                // The person stops and starts it from the App; the Home does both, with every device off.
+                expect(await setPower('suspend')).toMatchObject({ desired: 'stop', observation: { power: 'stopped', storage: 'retained' } });
+                expect(sandboxState).toBe('paused');
+                expect(await setPower('resume')).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+                expect(sandboxState).toBe('running');
+                await setPower('suspend');
+                loseResumeAnswer = true;
+                expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                expect(sandboxState).toBe('paused');
+                // When the stop after a lost answer fails too, the next look at the computer stops it.
+                duringPause = async () => { duringPause = undefined; throw new Error('provider unreachable'); };
+                expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'running' } });
+                expect(sandboxState).toBe('running');
+                worker.wake({ kind: 'lifecycle' });
+                await worker.settled();
+                expect(sandboxState).toBe('paused');
+                loseResumeAnswer = false;
+                // Deleted at the provider, or the key no longer works: nothing was started, so nothing is asked again and again.
+                for (const status of [404, 401] as const) {
+                    refusePower = status;
+                    expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                    const asked = calls.length;
+                    worker.wake({ kind: 'lifecycle' });
+                    await worker.settled();
+                    expect(calls.length).toBe(asked);
+                }
+                refusePower = undefined;
+                await setPower('resume');
+                expect(sandboxState).toBe('running');
+                // Start pressed while it is being stopped, and Stop pressed while it is being started: the last one counts.
+                duringPause = async () => { duringPause = undefined; void setPower('resume'); await vi.waitFor(async () =>
+                    expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).desired).toBe('start')); };
+                await setPower('suspend');
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+                expect(sandboxState).toBe('running');
+                await setPower('suspend');
+                duringResume = async () => { duringResume = undefined; void setPower('suspend'); await vi.waitFor(async () =>
+                    expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).desired).toBe('stop')); };
+                await setPower('resume');
+                expect(sandboxState).toBe('paused');
+                await setPower('resume');
+                expect(sandboxState).toBe('running');
+
                 // Accepted while the Home itself was down: its next start still wakes the computer.
                 await goQuiet();
                 await worker.stop();
@@ -1122,10 +1198,11 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
                 contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
                 wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Vercel sandbox',
                     hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
-                    launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'sandbox' },
+                    ...withPreparedImage({ provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' },
                         schemaVersion: 1, name: 'Vercel sandbox', choices: {
                             image: 'node:22', region: 'iad1', vcpus: 1, timeoutMs: 300_000, snapshotExpirationMs: 0,
-                        } },
+                        } }, { snapshotId: 'snapshot-0', acquisition: { kind: 'acquire', name: 'prepared', managedId: 'preparation',
+                        teamId, projectId } }),
                 } }, recipients: [],
             } });
         expect(saved.statusCode, saved.body).toBe(200);
@@ -1227,6 +1304,7 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
             : observedAt;
         await db.managedMachine.update({ where: { id: row.id }, data: {
             createdAt: new Date(lastActiveAt.getTime() - 10 * 60_000),
+            observation: { ...row.observation as object, observedAt: lastActiveAt.getTime() - 10 * 60_000 },
         } });
         await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt,
             managedActivityKind: scenario === 'silent' ? 'busy' : 'idle',

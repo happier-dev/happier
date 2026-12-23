@@ -5,18 +5,20 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { CONTRIBUTION } from '../../../plugins/machine-e2b/src/machine/schemas';
+import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import { CONTRIBUTION, reference } from '../../../plugins/machine-e2b/src/machine/schemas';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createTestAuth } from '../../src/testkit/auth';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight } from '../../src/testkit/process/serverLight';
-import { startSandboxProviderStandIn } from '../../src/testkit/sandboxProvider';
+import { PREPARED_CLI_PATH, PREPARED_TEMPLATE_ID, startSandboxProviderStandIn } from '../../src/testkit/sandboxProvider';
 import { waitFor } from '../../src/testkit/timing';
 
 type Run = Readonly<{ id: string; state: string; producedSessionId?: string | null; claimedByMachineId?: string | null; errorCode?: string | null }>;
 
-it('brings back the Agent\'s answer from a plain Account\'s new cloud computer, and again after it paused', async () => {
+it.each(['a prepared template', 'an ordinary template'] as const)('brings back the Agent\'s answer from a plain Account\'s new cloud computer made from %s', async template => {
+  const prepared = template === 'a prepared template';
   const scratch = await createTempDirHandle({ prefix: 'always-on-' });
   onTestFinished(() => scratch.cleanup());
   const provider = await startSandboxProviderStandIn(join(scratch.path, 'sandboxes'));
@@ -57,11 +59,18 @@ it('brings back the Agent\'s answer from a plain Account\'s new cloud computer, 
       hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } },
   });
   const presetId = randomUUID();
+  const launch = { name: 'My cloud computer', provider: CONTRIBUTION, schemaVersion: 1, choices: { templateId: 'stand-in', timeoutSeconds: 300 } };
   expect(await call('/v1/machines/presets/create', 'POST', {
     homeId, id: presetId, owner: { kind: 'account', accountId }, contentEncryptionMode: 'plain',
     retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, recipients: [],
     content: { t: 'plain', v: { v: 1, name: 'My cloud computer', hostedProviderSecretRef: { resourceId, resourceRevision: secret.revision },
-      launch: { name: 'My cloud computer', provider: CONTRIBUTION, schemaVersion: 1, choices: { templateId: 'stand-in', timeoutSeconds: 300 } } } },
+      launch,
+      // What "Prepare ahead" saved from the person's own computer.
+      ...(prepared ? { preparation: { enabled: true }, prepared: { operationId: randomUUID(), status: 'ready', cliBinaryPath: PREPARED_CLI_PATH,
+        binding: createManagedMachinePresetPreparationBindingV1({ content: { launch }, cliIdentity: provider.cliIdentity,
+          machineId: randomUUID(), credentialConfigurations: [] }),
+        artifact: reference({ name: PREPARED_TEMPLATE_ID, templateId: PREPARED_TEMPLATE_ID, buildId: 'build-one',
+          launch: { ...launch.choices, templateId: PREPARED_TEMPLATE_ID } }) } } : {}) } },
   })).toMatchObject({ kind: 'saved' });
 
   const automationId = randomUUID();
@@ -106,6 +115,9 @@ it('brings back the Agent\'s answer from a plain Account\'s new cloud computer, 
 
   const first = await finishedRun([]);
   await expectAnswer(first);
+  expect(provider.created).toHaveLength(1);
+  if (!prepared) return;
+  // It pauses when quiet and the same computer answers again.
   await waitFor(() => provider.states().every(state => state === 'paused'), { timeoutMs: 180_000, intervalMs: 1_000 });
   await call(`/v3/automations/${automationId}/run-now`, 'POST', undefined, { 'idempotency-key': randomUUID() });
   const second = await finishedRun([first.id]);

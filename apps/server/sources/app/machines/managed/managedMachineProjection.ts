@@ -148,6 +148,12 @@ export function isHomeRunManagedMachine(row: Pick<StoredManagedMachine, 'control
         || (row.bootstrapCredentialRef as { kind?: unknown } | null)?.kind === 'shared_resource';
 }
 
+/** Off, as the Home or one of the person's devices last saw it; some providers call it suspended. */
+export function isManagedMachineObservedAsleep(row: Pick<StoredManagedMachine, 'observation'>): boolean {
+    const power = (row.observation as { power?: unknown } | null)?.power;
+    return power === 'stopped' || power === 'suspended';
+}
+
 /** The Home can start a computer it runs only when it can read which one it is; sealed content stays with the person's devices. */
 export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManagedMachine>[0] & Pick<StoredManagedMachine, 'launch'>): boolean {
     return isHomeRunManagedMachine(row) && (hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
@@ -284,7 +290,7 @@ export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, ad
     const { structural, homeStop, fundedResource } = projectManagedMachineStructural(row);
     const projection = {
         ...structural,
-        ...(homeStop ? { homeStop: true as const } : {}),
+        ...(homeStop ? { homeStop: true as const } : canHomeStartManagedMachine(row) ? { homePower: true as const } : {}),
         ...(fundedResource ? { resource: fundedResource } : {}),
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: storedOpaquePreset.contentEncryptionMode } } : {}),
     };

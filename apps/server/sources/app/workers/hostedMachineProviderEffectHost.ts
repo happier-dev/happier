@@ -13,14 +13,20 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
-import { createHappierJsonExecutorFromTextRunner, runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
+import { buildRemoteHappierInvocationCommand, createHappierJsonExecutorFromTextRunner, runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
 import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/managed/reconcile';
-import { readManagedSshTrustedHostKey } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
-import { AcquireResultV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
+    probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
+    SystemTaskExecutionError, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { AcquireResultV1Schema, ManagedBootstrapCarrierV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
-import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsResultV1Schema,
-    projectMachineProvisionerSelectionV1, readMachineProvisionerSelectionForLaunchV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
+    readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSelectionForLaunchV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 const UTF8_DECODER = new TextDecoder();
 
@@ -69,10 +75,11 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
-    machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
+    machineProvisioners?: readonly Readonly<{ id: string; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
+        preparation?: MachineProvisionerContributionV1['preparation']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
         reconciliation?: Readonly<{ action: string }>; retention?: Readonly<{
             supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][] }>;
-        bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
+        bootstrapTransport?: Readonly<{ kind: string; exec: string; putFile?: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 
 export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
@@ -184,12 +191,21 @@ export async function openHostedProvider(
         savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
 }
 
+/** What the Home knows when it makes a computer from a preset by itself. */
+type HostedGuest = Readonly<{
+    preset: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
+    guestCli: GuestCliIdentityV1;
+    readHomeUrl(): Promise<string>;
+}>;
+
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
-    reportResult(result: AcquireResultV1): Promise<void>;
+    /** Absent when the chosen image is known to hold Happier already. */
+    guest?: HostedGuest;
+    reportResult(result: AcquireResultV1, execution?: ManagedMachinePresetPreparationExecutionV1): Promise<void>;
 }>;
 
 type SandboxProvisionResult = Readonly<{
@@ -199,26 +215,115 @@ type SandboxProvisionResult = Readonly<{
     nativeExecutor: ReturnType<typeof createHappierJsonExecutorFromTextRunner>;
 }>;
 
+type OpenedProvisioner = ReturnType<typeof openManagedMachineProviderEffectHost>;
+
+async function readPreparationGuest(input: SandboxProvisionInput, { provisioner, invoke }: OpenedProvisioner) {
+    if (!provisioner.actions?.options) return undefined;
+    const action = input.plugin.manifest.contributes.actions?.find(item => item.id === provisioner.actions?.options);
+    if (!action?.inputSchema || !provisioner.launchSchema) throw new PluginError({ code: 'provider_unavailable' });
+    const selectors = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(action.inputSchema)).parse(input.choices);
+    const options = MachineProvisionerOptionsResultV1Schema.parse(await invoke(provisioner.actions.options, selectors));
+    const projection = projectMachineProvisionerSelectionV1({ options, launchSchema: provisioner.launchSchema,
+        selection: readMachineProvisionerSelectionForLaunchV1(options, input.choices) });
+    if (projection.kind !== 'ready') throw new PluginError({ code: 'provider_unavailable' });
+    return projection.nativeFacts.preparationGuest;
+}
+
+/** The choice a person's own device makes for the same preset: its prepared image when usable, otherwise the preset's own choices. */
+async function selectPreparedExecution(input: SandboxProvisionInput, guest: HostedGuest, opened: OpenedProvisioner):
+    Promise<ManagedMachinePresetPreparationExecutionV1 | undefined> {
+    const { provisioner: { id, schemaVersion, launchSchema, preparation } } = opened;
+    const { launch, prepared } = guest.preset;
+    if (!prepared || !preparation || !launchSchema || schemaVersion === undefined) return undefined;
+    const decision = await resolveManagedMachinePresetPreparationV1({ content: guest.preset, preparationDefaults: preparation,
+        // The Home spends its own saved key, so it has no device key revision to compare.
+        credentialConfigurations: prepared.binding.credentialConfigurations,
+        readCliIdentity: async () => {
+            try {
+                const { source } = guest.guestCli;
+                return (await resolveManagedGuestCliBuildIdentity({ guestCli: guest.guestCli, target: (await readPreparationGuest(input, opened))?.target,
+                    homeUrl: source === 'home-payload' ? await guest.readHomeUrl() : '', fetchImpl: input.fetch, signal: input.signal })).identity;
+            } catch {
+                input.signal.throwIfAborted();
+                // The image's own version still works when the current one cannot be named right now.
+                return prepared.binding.cliIdentity;
+            }
+        } });
+    if (decision.kind === 'cold') return undefined;
+    const choices = readMachineProvisionerPreparedLaunchV1({ provisioner: launch.provider,
+        descriptor: { id, schemaVersion, launchSchema, preparation }, artifact: decision.artifact });
+    if (!choices.success) return undefined;
+    // Rebuilding the image stays with the person's own device; this computer updates the image's version instead.
+    const updateCli = decision.kind === 'rebuild' || decision.updateCli;
+    return { launch: { ...launch, choices: choices.data }, binaryPath: decision.binaryPath, ...(updateCli ? { updateCli } : {}),
+        ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
+}
+
+/** Address this Home's Happier inside a new computer, installing it first when the image does not hold it. */
+async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGuest, { provisioner, invoke }: OpenedProvisioner,
+    resource: JsonObject, execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<(args: readonly string[]) => string[]> {
+    const { actions, bootstrapTransport: transport } = provisioner;
+    if (!actions?.bootstrap || !transport?.putFile) throw new PluginError({ code: 'provider_unavailable' });
+    const { exec: execAction, putFile: putFileAction } = transport;
+    const { signal } = input;
+    const { guestCli } = guest;
+    const native = createManagedNativeBootstrapIO({ resource: { value: resource } }, async (role, body) =>
+        StrictJsonValueSchema.parse(await invoke(role === 'putFile' ? putFileAction : execAction, body)));
+    const run: ManagedNativeBootstrapIO['exec'] = request => native.exec({ ...request, allowWake: false });
+    const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke(actions.bootstrap, buildManagedBootstrapInput({ resource })));
+    if (carrier.kind !== 'native') throw new PluginError({ code: 'provider_unavailable' });
+    const startup = await resolveManagedNativeGuestStartup(carrier, run, signal);
+    const wrap = (command: string) => buildManagedNativeGuestCommand(command, startup.home);
+    const exec: ManagedNativeBootstrapIO['exec'] = request => run({ ...request, command: wrap(request.command) });
+    const install = async () => {
+        const homeUrl = guestCli.source === 'home-payload' ? await guest.readHomeUrl() : '';
+        try {
+            const { os, arch } = startup.platform ?? await probeManagedNativeGuestPlatform(exec, signal);
+            return (await installManagedGuestCliViaRemoteDownload({ guestCli, channel: guestCli.channel, os, arch, homeUrl,
+                remoteHomeDir: startup.home?.happyHomeDir, signal, fetchImpl: input.fetch,
+                runRemoteText: command => exec({ command, signal }),
+                transferArchive: ({ path, chunks }) => deliverManagedNativeArchive({ chunks, guestPath: path, resource, signal },
+                    { exec, putFile: native.putFile }),
+            })).binaryPath;
+        } catch (error) {
+            signal.throwIfAborted();
+            // Without the package, or when this computer cannot install it, the Run says so instead of waiting.
+            if (error instanceof SystemTaskExecutionError && ['guest_payload_missing', 'guest_architecture_unsupported', 'remote_command_failed'].includes(error.code)) {
+                throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
+            }
+            throw error;
+        }
+    };
+    const binaryPath = execution && !execution.updateCli ? execution.binaryPath : await install();
+    return args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))];
+}
+
 export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
-    const { context, provisioner, invoke } = openManagedMachineProviderEffectHost(input);
+    const opened = openManagedMachineProviderEffectHost(input);
+    const { context, provisioner, invoke } = opened;
     if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
         throw new PluginError({ code: 'provider_unavailable' });
     }
+    const { guest } = input;
+    // One choice per computer: a computer that already exists keeps the one it was made with.
+    const execution = guest && (guest.preset.preparationExecution
+        ?? (input.retainedResult ? undefined : await selectPreparedExecution(input, guest, opened)));
+    const choices = execution?.launch.choices ?? input.choices;
     const report = async (value: unknown, previous?: AcquireResultV1) => {
         const result = AcquireResultV1Schema.parse(value);
-        if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
+        if (!sameStrictJsonValue(result, previous)) await input.reportResult(result, ...(execution ? [execution] : []));
         return result;
     };
     const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
-            managedId: input.managedId, requestId: input.requestId, launch: input.choices,
+            managedId: input.managedId, requestId: input.requestId, launch: choices,
         } }), previous);
     };
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-            { managedId: input.managedId, launch: input.choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }) }));
+            { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }) }));
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
             // The provider may have created the resource. Reconcile only; a
@@ -240,22 +345,17 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     }
     const nativeResource = parsedResource.data;
     const transport = provisioner.bootstrapTransport;
-    let remoteHomeDir: string | undefined;
-    if (provisioner.actions.options) {
-        const action = input.plugin.manifest.contributes.actions?.find(item => item.id === provisioner.actions?.options);
-        if (!action?.inputSchema || !provisioner.launchSchema) throw new PluginError({ code: 'provider_unavailable' });
-        const selectors = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(action.inputSchema)).parse(input.choices);
-        const options = MachineProvisionerOptionsResultV1Schema.parse(await invoke(provisioner.actions.options, selectors));
-        const projection = projectMachineProvisionerSelectionV1({ options, launchSchema: provisioner.launchSchema,
-            selection: readMachineProvisionerSelectionForLaunchV1(options, input.choices) });
-        if (projection.kind !== 'ready') throw new PluginError({ code: 'provider_unavailable' });
-        remoteHomeDir = projection.nativeFacts.preparationGuest?.remoteHomeDir;
+    let argvFor: (args: readonly string[]) => string[];
+    if (guest) {
+        argvFor = await openHostedGuestCli(input, guest, opened, nativeResource, execution);
+    } else {
+        const remoteHomeDir = (await readPreparationGuest(input, opened))?.remoteHomeDir;
+        argvFor = args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args];
     }
-    const binary = remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier';
     const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
         options?.signal?.throwIfAborted();
         const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
-            resource: nativeResource, argv: [binary, ...args], allowWake: false,
+            resource: nativeResource, argv: argvFor(args), allowWake: false,
             ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
         }));
         if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
