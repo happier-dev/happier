@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import nacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -27,6 +29,12 @@ import {
 
 const SESSION_BIRTH_HOME_ID = 'srv_session_birth';
 
+/** A terminal sign-in: the CLI refuses to load an Account-kind bearer from its credential file. */
+function terminalToken(accountId: string): string {
+  const claims = { sub: accountId, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } };
+  return `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+}
+
 const { mockPost, mockGet, testHome } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn(),
   testHome: { directory: '', serverId: 'native-home' },
 }));
@@ -38,6 +46,7 @@ vi.mock('axios', () => ({
     interceptors: { request: { use: vi.fn() } },
     post: mockPost,
     get: mockGet,
+    getUri: (config?: { url?: string }) => config?.url ?? '',
     isAxiosError: () => false,
   },
   isAxiosError: () => false,
@@ -52,6 +61,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
+    organizationPolicy: { status: 'absent' },
     get happyHomeDir() { return testHome.directory; },
     get serversDir() { return testHome.directory; },
     get activeServerId() { return testHome.serverId; },
@@ -88,6 +98,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
   afterEach(() => {
     vi.mocked(sessionKeyOpener.openServedSessionDataEncryptionKey).mockRestore();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it.each([
@@ -162,28 +173,37 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
-  it.each(['recovery', 'paired', 'rotated requester', 'non-rotated requester', 'non-rotated requester with current metadata', 'rotated owner with an admitted start'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+  it.each(['recovery', 'paired', 'rotated requester', 'non-rotated requester', 'non-rotated requester with current metadata', 'initially enrolled owner with an admitted start', 'rotated owner with an admitted start'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
     const secret = new Uint8Array(32).fill(17);
     const contentRoot = deriveAccountContentRootV2(secret);
+    const initiallyEnrolledOwner = kind === 'initially enrolled owner with an admitted start';
+    const installedPredecessorKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = kind === 'non-rotated requester'
       ? nacl.box.keyPair.fromSecretKey(secret).publicKey
-      : kind === 'recovery'
-        ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
-        : libsodiumPublicKeyFromSecretKey(secret);
-    const usesPredecessorMetadata = kind === 'non-rotated requester';
-    const unrotatedRequester = usesPredecessorMetadata || kind === 'non-rotated requester with current metadata';
+      : libsodiumPublicKeyFromSecretKey(kind === 'recovery' || initiallyEnrolledOwner ? installedPredecessorKey : secret);
+    const usesPredecessorMetadata = kind === 'non-rotated requester' || initiallyEnrolledOwner;
+    const unrotatedRequester = kind === 'non-rotated requester' || kind === 'non-rotated requester with current metadata';
     const requester = kind === 'rotated requester' || unrotatedRequester;
     const rotatedOwner = kind === 'rotated owner with an admitted start';
     const staleClassicalKey = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(42));
     const accountId = 'synthetic-requester';
-    const token = unrotatedRequester ? `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` : 'token-test';
-    const enrollment = unrotatedRequester ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    // An unrotated Account's fresh birth needs the enrollment proof its Home returns.
+    const hasSignedEnrollment = kind !== 'rotated requester' && !rotatedOwner;
+    const token = hasSignedEnrollment ? terminalToken(accountId) : 'token-test';
+    const enrollment = hasSignedEnrollment ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
       homeId: SESSION_BIRTH_HOME_ID, accountId, recoverySecret: secret, randomBytes: nacl.randomBytes,
     }) : undefined;
     testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-self-birth-'));
     try {
       let api: ApiClient;
-      if (kind === 'paired') {
+      if (initiallyEnrolledOwner) {
+        await writeStoredCredentialsForServerId(testHome.serverId, { token, encryption: {
+          type: 'dataKey', publicKey, machineKey: installedPredecessorKey, contentRoot,
+        } });
+        const installed = await readStoredCredentialsForServerId(testHome.serverId);
+        if (!installed) throw new Error('Expected installed Account credentials');
+        api = await ApiClient.create(installed);
+      } else if (kind === 'paired') {
         await writeStoredCredentialsForServerId(testHome.serverId, { token, encryption: { type: 'dataKey', publicKey, machineKey: secret } });
         const predecessor = await readStoredCredentialsForServerId(testHome.serverId);
         if (!predecessor) throw new Error('Expected installed predecessor credentials');
@@ -213,27 +233,29 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
         happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
       };
-      if (usesPredecessorMetadata) {
+      if (kind === 'non-rotated requester') {
         const mismatched = await ApiClient.create({ token, encryption: { type: 'dataKey', contentRoot,
           publicKey: staleClassicalKey.publicKey, machineKey: staleClassicalKey.secretKey } });
         await expect(mismatched.getOrCreateSession({ tag: 'mismatched-classical-key', metadata, state: null,
           localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } }))
           .rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
       }
+      const creationAuthorization = requester || rotatedOwner || initiallyEnrolledOwner ? { token: 'admitted-birth' } : undefined;
       mockPost.mockImplementationOnce(async (_path: string, body: {
         dataEncryptionKey: string;
         ownerMetadata: unknown;
         displayProjectionV1?: { owner: unknown };
       }, config: { headers: Record<string, string> }) => {
+        const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+        if (!envelope) throw new Error('Expected canonical Session key envelope');
+        expect(readEncryptedDataKeyEnvelopeV1Tag(envelope), 'fresh Session should offer a SELF envelope').toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
         const material = usesPredecessorMetadata
-          ? { type: 'dataKey' as const, machineKey: secret }
+          ? { type: 'dataKey' as const, machineKey: initiallyEnrolledOwner ? installedPredecessorKey : secret }
           : { type: 'contentRoot' as const, contentRoot };
         expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: body.ownerMetadata, material })).toMatchObject({ ok: true });
         expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: body.displayProjectionV1?.owner, material })).toMatchObject({ ok: true });
+        expect(config.headers[SESSION_CREATION_AUTHORIZATION_HEADER_V1]).toBe(creationAuthorization?.token);
         expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }));
-        const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
-        if (!envelope) throw new Error('Expected canonical Session key envelope');
-        expect(envelope[0]).toBe(1);
         const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' });
         if (!dataKey) throw new Error('Expected a Session DEK for the selected writer');
         return { data: { created: true, machineAccessBindingCommittedFor: 'installed-machine', session: {
@@ -244,10 +266,70 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       });
       await expect(api.getOrCreateSession({
         tag: 'self-without-id', metadata, state: null,
-        ...(requester || rotatedOwner ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
+        ...(requester || rotatedOwner ? { localBirthMachineId: 'installed-machine' } : {}),
+        ...(creationAuthorization ? { creationAuthorization } : {}),
       }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
       expect(sessionKeyOpener.openServedSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
+    } finally {
+      await rm(testHome.directory, { recursive: true, force: true });
+      testHome.directory = '';
+    }
+  });
+
+  it.each(['stored sign-in', 'scoped credential'] as const)('never uses the installed Account root for another Account\'s signed start (%s)', async kind => {
+    const readAccount = async (accountId: string, fill: number) => {
+      const secret = new Uint8Array(32).fill(fill);
+      const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+      const contentRoot = deriveAccountContentRootV2(secret);
+      return { contentRoot, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+        token: terminalToken(accountId),
+        enrollment: await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+          homeId: SESSION_BIRTH_HOME_ID, accountId, recoverySecret: secret, randomBytes: nacl.randomBytes,
+        }) };
+    };
+    vi.stubEnv('HAPPIER_API_CREATE_SESSION_RETRY_MAX_ATTEMPTS', '1');
+    const installed = await readAccount('installed-account', 17);
+    const requester = await readAccount('foreign-requester', 23);
+    testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-foreign-birth-'));
+    try {
+      // The requester signed in here first, without a root. The installed Account then replaced it and holds one.
+      await writeStoredCredentialsForServerId(testHome.serverId, { token: requester.token, encryption: {
+        type: 'dataKey', publicKey: requester.publicKey, machineKey: requester.machineKey,
+      } });
+      const captured = await readStoredCredentialsForServerId(testHome.serverId);
+      if (!captured) throw new Error('Expected the requester credentials');
+      await writeStoredCredentialsForServerId(testHome.serverId, { token: installed.token, encryption: {
+        type: 'dataKey', publicKey: installed.publicKey, machineKey: installed.machineKey, contentRoot: installed.contentRoot,
+      } });
+      const api = await ApiClient.create(kind === 'stored sign-in' ? captured : { ...captured,
+        requesterSessionCredentialScope: { serverId: testHome.serverId, serverHttpBaseUrl: 'https://api.example.com' } });
+      api.setLocalMachineId('installed-machine');
+      mockGet.mockResolvedValue({ status: 200, data: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(requester.publicKey), updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true, accountScopedWriteV2At: null,
+        signedXWingRecipient: requester.enrollment, recipientEd25519Pk: requester.enrollment.binding.ed25519Pk,
+      } });
+      const offered: string[] = [];
+      mockPost.mockImplementation(async (_path: string, body: { dataEncryptionKey: string }) => {
+        offered.push(body.dataEncryptionKey);
+        throw new Error('Home refused the birth');
+      });
+      const birth = api.getOrCreateSession({ tag: 'foreign-start', state: null, creationAuthorization: { token: 'admitted-birth' },
+        metadata: { path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
+          happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools' } });
+      if (kind === 'stored sign-in') {
+        await expect(birth).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+        expect(offered, 'a refused start must not offer a Session key').toEqual([]);
+        return;
+      }
+      await expect(birth).rejects.toThrow();
+      expect(offered).toHaveLength(1);
+      const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(offered[0]!);
+      if (!envelope) throw new Error('Expected a canonical Session key envelope');
+      expect(openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot: installed.contentRoot, purpose: 'session' })).toBeNull();
+      expect(readEncryptedDataKeyEnvelopeV1Tag(envelope)).toBe(ENCRYPTED_DATA_KEY_LEGACY_TAG);
     } finally {
       await rm(testHome.directory, { recursive: true, force: true });
       testHome.directory = '';
