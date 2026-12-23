@@ -42,7 +42,8 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
     getActiveServerUrl: () => 'https://stack.example.test',
 }));
 
-vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
+vi.mock('@/sync/domains/session/sessionSurfaceVisibility', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/session/sessionSurfaceVisibility')>(),
     isSessionSurfaceVisible: () => false,
 }));
 
@@ -67,6 +68,11 @@ vi.mock('../backgroundWake/defineSessionChangedBackgroundWakeTask', async (impor
     ...await importOriginal<typeof import('../backgroundWake/defineSessionChangedBackgroundWakeTask')>(),
     syncSessionChangedBackgroundWakeTaskRegistration,
 }));
+
+/** Lets the runtime's own first reads arrive, so a count covers only the change under test. */
+async function settleMount(): Promise<void> {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+}
 
 describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
     beforeEach(() => {
@@ -97,6 +103,8 @@ describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
                 <ActivityLocalNotificationRuntime />
             </React.Profiler>,
         );
+        await settleMount();
+        updateCount = 0;
 
         await act(async () => {
             getStorage().getState().applyLocalSettings({ uiFontScale: 1.1 });
@@ -119,6 +127,8 @@ describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
                 <ActivityLocalNotificationRuntime />
             </React.Profiler>,
         );
+        await settleMount();
+        updateCount = 0;
 
         await act(async () => {
             getStorage().getState().applySettingsLocal({ analyticsOptOut: true });
@@ -147,6 +157,8 @@ describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
                 <ActivityLocalNotificationRuntime />
             </React.Profiler>,
         );
+        await settleMount();
+        updateCount = 0;
 
         // Three streamed deltas of one reply: the transcript moves, no notification fact does.
         for (const [index, text] of ['word0 ', 'word0 word1 ', 'word0 word1 word2 '].entries()) {
@@ -174,6 +186,8 @@ describe('ActivityLocalNotificationRuntime settings subscriptions', () => {
                 <ActivityLocalNotificationRuntime />
             </React.Profiler>,
         );
+        await settleMount();
+        updateCount = 0;
 
         // A turn sent from another device: the row starts thinking, commits messages and settles.
         const turn = [

@@ -84,7 +84,7 @@ describe('account-service sign-in methods', () => {
     it('names email creation as an email journey, not as a generated key', () => {
         const presentation = describeAccountServiceAuthenticationAction(emailCreate, 'Acme Accounts');
 
-        expect(presentation.title).toBe('settingsAccount.nativePassword.createAccount');
+        expect(presentation.title).toBe('settingsAccount.nativePassword.signUpWithEmail');
         expect(presentation.subtitle).toBe('Acme Accounts');
         expect(presentation.iconName).toBe('envelope');
     });

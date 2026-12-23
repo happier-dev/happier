@@ -1,12 +1,15 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
 import { BrowserViewFrame } from './BrowserViewFrame.web';
 
 describe('BrowserViewFrame web', () => {
-    it('loads an inline document in the shared opaque frame without a URL', async () => {
+    it('hands an inline document to the shared opaque frame, never to a URL or the frame markup', async () => {
+        const browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/' });
+        onTestFinished(() => browser.restore());
         const html = '<!doctype html><html><body><button>Local document</button></body></html>';
         const screen = await renderScreen(
             <BrowserViewFrame
@@ -21,8 +24,9 @@ describe('BrowserViewFrame web', () => {
         );
 
         const iframe = screen.findByType('iframe');
-        expect(iframe.props.srcDoc).toBe(html);
-        expect(iframe.props.src).toBeUndefined();
+        expect(iframe.props.srcDoc).toBeUndefined();
+        expect(new URL(iframe.props.src).pathname).toBe('/mcp-app-sandbox.html');
+        expect(iframe.props.src).not.toContain('Local');
         expect(iframe.props.sandbox).toBe('allow-scripts');
     });
 

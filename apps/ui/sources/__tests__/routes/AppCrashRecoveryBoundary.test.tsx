@@ -213,6 +213,7 @@ describe('AppCrashRecoveryBoundary', () => {
     let downloaded: Blob | undefined;
     const anchor = { href: '', download: '', click: vi.fn() };
     vi.stubGlobal('document', {
+      documentElement: { classList: { remove: () => undefined } },
       scripts: [{ src: 'https://build.example/assets/frontend-748.js?token=private-canary#secret' }],
       createElement: () => anchor,
     });
@@ -270,7 +271,7 @@ describe('AppCrashRecoveryBoundary', () => {
   it('keeps the crash copyable and retries a failed local diagnostics export even when wrapper metadata is unavailable', async () => {
     const { AppCrashRecoveryBoundary } = await import('@/components/appShell/AppCrashRecoveryBoundary');
     const anchor = { href: '', download: '', click: vi.fn() };
-    vi.stubGlobal('document', { scripts: [], createElement: () => anchor });
+    vi.stubGlobal('document', { documentElement: { classList: { remove: () => undefined } }, scripts: [], createElement: () => anchor });
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => { throw new Error('Unsupported local metadata operation'); } });
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => { throw new Error('Download unavailable'); });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -24,6 +24,7 @@ vi.mock('react-native', async () => {
 
 vi.mock('expo-router', () => ({
     router: { replace: routeState.replace },
+    useRouter: () => ({ replace: routeState.replace }),
     useLocalSearchParams: () => routeState.params,
     Redirect: (props: Record<string, unknown>) => React.createElement('Redirect', props),
 }));
@@ -44,7 +45,10 @@ vi.mock('@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurf
 
 vi.mock('@/sync/store/settingsWriters', () => ({ useApplyLocalSettings: () => vi.fn() }));
 vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({ clearPendingSetupIntent: vi.fn() }));
-vi.mock('@/utils/platform/desktopHost', () => ({ isDesktopHost: () => false }));
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    isDesktopHost: () => false,
+}));
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     subscribeActiveServer: () => () => {},
     getActiveServerSnapshot: () => ({ serverId: 'home-l2', serverUrl: 'https://home-l2.example.test', runtimeOrigin: null }),

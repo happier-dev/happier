@@ -15,6 +15,10 @@ vi.mock('expo', () => ({
     }),
 }));
 
+// Phones load the package's native bridge; this host would otherwise pick its web stand-in.
+vi.mock('expo-widgets/src/ExpoWidgets', () => import('expo-widgets/src/ExpoWidgets.native'));
+vi.mock('expo-widgets/build/ExpoWidgets', () => import('expo-widgets/build/ExpoWidgets.native'));
+
 import { LiveActivityFactory } from 'expo-widgets/src/Widgets';
 import { LiveActivityFactory as BuiltLiveActivityFactory } from 'expo-widgets/build/Widgets';
 

@@ -59,8 +59,8 @@ describe('managed Machine deletion reminder Account preference', () => {
             settings: { managedMachineDeletionReminderLeadTimeMs: day },
         }], route: request => {
             if (request.path === '/v1/machines/managed/actions/list') {
-                const archived = request.body && typeof request.body === 'object' && 'archived' in request.body && request.body.archived;
-                return Response.json({ machines: archived ? [] : [request.home === 'sibling' ? sibling : machine] });
+                const archivedOnly = request.body && typeof request.body === 'object' && 'archived' in request.body && request.body.archived === true;
+                return Response.json({ machines: archivedOnly ? [] : [request.home === 'sibling' ? sibling : machine] });
             }
             return undefined;
         } });

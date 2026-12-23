@@ -119,6 +119,11 @@ async function setActiveAccountSettings(raw: Record<string, unknown>): Promise<v
     saveAccountSettings({ serverId, accountId }, accountSettingsValue, 3);
 }
 
+/** Message text and Session titles stay out of an alert until the Account asks for them. */
+const showAlertContent = () => setActiveAccountSettings({
+    attentionDeliveryPolicyV1: { v: 1, privacy: { defaultPreviewBehavior: 'include_preview' } },
+});
+
 async function expectNotificationDelivery(assertion: () => void): Promise<void> {
     // The public arrival bus is fire-and-forget; Account and mute admission finish asynchronously.
     await waitForHomeGovernance(async () => {
@@ -1065,6 +1070,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     });
 
     it('sends ready events to the Expo local notification channel when enabled', async () => {
+        await showAlertContent();
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
         const { notifyActivityReady } = await import('./activityLocalNotificationBus');
 
@@ -1118,6 +1124,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     });
 
     it('uses the generic ready body when rich ready previews are disabled locally', async () => {
+        await showAlertContent();
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
         const { notifyActivityReady } = await import('./activityLocalNotificationBus');
 
@@ -1175,6 +1182,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     });
 
     it('sends same-session Tauri notifications when the desktop window is not active', async () => {
+        await showAlertContent();
         const globalWithDocument = globalThis as unknown as { document?: unknown };
         const originalDocument = globalWithDocument.document;
         globalWithDocument.document = {
@@ -1273,6 +1281,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     });
 
     it('respects per-topic device-local toggles and routes tauri events to the desktop channel', async () => {
+        await showAlertContent();
         reactNativeRuntime.platformOs = 'web';
         reactNativeRuntime.isDesktopHost = true;
         localSettingsValue = {
@@ -1541,6 +1550,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     });
 
     it('shows one browser notification per event across tabs and opens its Session on its Home when clicked', async () => {
+        await showAlertContent();
         reactNativeRuntime.platformOs = 'web';
         browserRuntime = await installBrowserRuntimeForTests({ url: 'https://happier.example.test/' });
         const browser = installBrowserNotificationApiStub('granted');

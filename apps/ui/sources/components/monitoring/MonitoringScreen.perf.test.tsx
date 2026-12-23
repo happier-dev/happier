@@ -44,7 +44,8 @@ vi.mock('@/sync/store/hooks', () => ({
   useActiveServerAccountScopeLifetime: () => null,
 }));
 
-vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', () => ({
+vi.mock('@/components/ui/presentation/PluginSurfaceFocusEligibility', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/presentation/PluginSurfaceFocusEligibility')>(),
   useLayoutPresentationActive: () => true,
 }));
 

@@ -534,6 +534,9 @@ vi.mock('@/sync/sync', () => ({
         // No admitted Account transport exists in this fixture: Action Account context capture
         // observes an absent binding instead of throwing.
         getAccountEncryptionObservationBinding: () => undefined,
+        // No edit waits in this fixture, so each change goes straight to the Settings write.
+        sendWaitingAccountSettings: async () => undefined,
+        applyOwnAccountSetting: () => false,
     },
 }));
 
@@ -596,7 +599,8 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
     } });
 });
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
+vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
     getActiveServerSnapshot: () => activeServerSnapshot,
     subscribeActiveServer: (listener: (snapshot: ActiveServerSnapshot) => void) => {
         activeServerSubscribers.add(listener);
@@ -1702,6 +1706,7 @@ describe('PluginAgentSettingsScreen', () => {
             payload: {
                 machineId: 'm1',
                 intent: 'passive_inventory',
+                includeAutoLinkSources: true,
                 agent: {
                     pluginId: 'happier.agent.codex',
                     localId: 'codex',
@@ -1783,6 +1788,7 @@ describe('PluginAgentSettingsScreen', () => {
             payload: {
                 machineId: 'm1',
                 intent: 'passive_inventory',
+                includeAutoLinkSources: true,
                 agent: {
                     pluginId: 'happier.agent.codex',
                     localId: 'codex',
@@ -2131,6 +2137,7 @@ describe('PluginAgentSettingsScreen', () => {
             payload: {
                 machineId: 'm1',
                 intent: 'passive_inventory',
+                includeAutoLinkSources: true,
                 agent: { pluginId: 'acme.voice', localId: 'claude' },
                 limit: 50,
             },

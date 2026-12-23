@@ -40,6 +40,7 @@ vi.mock('@/sync/domains/plugins/ui/surfacePlacementSelectors', () => ({
 
 vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineTarget: () => ({ machineId: 'machine-b', basePath: '/repo' }),
+    useSessionMachineDisplayTarget: () => ({ machineId: 'machine-b', basePath: '/repo' }),
 }));
 
 vi.mock('@/sync/store/hooks', () => ({

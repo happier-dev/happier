@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createDeferred, createSessionAccessFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -13,6 +13,7 @@ import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersist
 import { removeServerProfile, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { handleNewMessageSocketUpdate } from '@/sync/engine/sessions/sessionSocketUpdate';
 import { handleEphemeralSocketUpdate, handleUpdateContainer } from '@/sync/engine/socket/socket';
+import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { ActivityLocalNotificationRuntime } from './ActivityLocalNotificationRuntime';
 import { notifyActivityAgentRequest, notifyActivityReady, resetActivityLocalNotificationRuntimeForTests } from './activityLocalNotificationBus';
 import { resetActivityAlertPresentationNotesForTests } from '../remoteAlerts/activityAlertPresentationNotes';
@@ -229,6 +230,25 @@ describe('live Follow socket notifications', () => {
     let webLocks: ReturnType<typeof installWebLockManagerMock>;
     let previousDesktopHost: PropertyDescriptor | undefined;
     let restoredHome: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+    /** Signs account-a in on the kind of device `boundary.desktop` names, with one owned Session. */
+    async function signIn() {
+        restoredHome = await restoreServerAccountForTest({ serverUrl: boundary.active.serverUrl,
+            serverIdentityId: 'srv_home_a', accountId: 'account-a' });
+        storage.getState().activateProfileScope({ serverId: 'srv_home_a', accountId: 'account-a' });
+        setRuntimeFetch(async url => new URL(String(url)).pathname === '/v2/account/session-delivery-mutes'
+            ? Response.json({ scopes: [] }) : Response.json({}));
+        storage.setState({ settings: settingsParse({}), localSettings: localSettingsParse({}) });
+        saveAccountSettings({ serverId: 'srv_home_a', accountId: 'account-a' }, settingsParse({}), 1);
+        applySessions([createSessionFixture({ id: 'session-1', serverId: 'srv_home_a', seq: 0, active: true, viewer: {
+            latestFailureSeq: null,
+            readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
+            follow: { follows: false, notificationLevel: null },
+            attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
+            notification: { level: 'important', source: 'owner' },
+        } })]);
+        // An Account's delivery mutes are read once and shared by every arriving event.
+        expect(await readAccountDeliveryMutedScopes({ serverId: 'srv_home_a', accountId: 'account-a' })).toEqual([]);
+    }
     beforeEach(async () => {
         storage.setState(initialState, true);
         storage.setState({ isDataReady: false });
@@ -280,20 +300,7 @@ describe('live Follow socket notifications', () => {
             credentialWrites.push({ desktop, write });
         }
         boundary.desktop = false;
-        restoredHome = await restoreServerAccountForTest({ serverUrl: boundary.active.serverUrl,
-            serverIdentityId: 'srv_home_a', accountId: 'account-a' });
-        storage.getState().activateProfileScope({ serverId: 'srv_home_a', accountId: 'account-a' });
-        setRuntimeFetch(async url => new URL(String(url)).pathname === '/v2/account/session-delivery-mutes'
-            ? Response.json({ scopes: [] }) : Response.json({}));
-        storage.setState({ settings: settingsParse({}), localSettings: localSettingsParse({}) });
-        saveAccountSettings({ serverId: 'srv_home_a', accountId: 'account-a' }, settingsParse({}), 1);
-        applySessions([createSessionFixture({ id: 'session-1', serverId: 'srv_home_a', seq: 0, active: true, viewer: {
-            latestFailureSeq: null,
-            readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['owned_by_me'] },
-            follow: { follows: false, notificationLevel: null },
-            attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' },
-            notification: { level: 'important', source: 'owner' },
-        } })]);
+        await signIn();
     });
     afterEach(async () => {
         await act(async () => { screen?.tree.unmount(); });
@@ -402,6 +409,13 @@ describe('live Follow socket notifications', () => {
 
     it.each([false, true])('delivers live Follow messages on desktop=%s without remote enrollment or history replay', async (desktop) => {
         boundary.desktop = desktop;
+        // A focused window shows the message itself; the system alert is for a person working elsewhere.
+        if (desktop) {
+            vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+            onTestFinished(() => { vi.unstubAllGlobals(); });
+            await restoredHome?.dispose();
+            await signIn();
+        }
         applySessions([{ ...getSession(), viewer: {
             latestFailureSeq: null,
             readState: { state: 'not_started' }, relevance: { relevant: true, reasons: ['followed_by_me'] },
@@ -487,10 +501,7 @@ describe('live Follow socket notifications', () => {
         });
         const { ActivityPersonalSessionMembershipProvider } = await import('@/activity/source/activityPersonalSessionMembership');
         screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled><ActivityLocalNotificationRuntime /></ActivityPersonalSessionMembershipProvider>);
-        // The membership owner reads them as it acquires the Home (and again on its own change push).
-        await vi.waitFor(() => expect(muteReads).toBeGreaterThan(0));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-        const acquired = muteReads;
         const transition = (turn: number) => handleEphemeralSocketUpdate({
             sourceServerId: 'srv_home_a', update: { type: 'session-personal-event', sessionId: 'session-1', eventId: `mutation-${turn}`, event: 'failed', turnId: `turn-${turn}` },
             addActivityUpdate: () => undefined, addMachineActivityUpdate: () => undefined,
@@ -498,7 +509,8 @@ describe('live Follow socket notifications', () => {
         });
         for (let turn = 1; turn <= 3; turn++) await act(async () => { await transition(turn); });
         await vi.waitFor(() => expect(boundary.expo).toHaveBeenCalledTimes(3));
-        expect(muteReads - acquired).toBe(0);
+        // Setup made the Account's one read; the membership owner and every alert share it.
+        expect(muteReads).toBe(0);
     });
 
     it('does not let native scheduling overwrite the foreground presentation owner', async () => {
