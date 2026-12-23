@@ -402,7 +402,9 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
   const privateEntries = new Map();
   const locatorPath = join(projectionDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
   if (exists(locatorPath)) {
-    const { decodeBundledDeclarationManifest } = await import('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
+    // Only a checkout has this file: a literal specifier would break every bundle of the installed package copy.
+    const { decodeBundledDeclarationManifest } = await import(
+      new URL('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs', import.meta.url).href);
     const transformed = await transform(await readText(locatorPath), { loader: 'ts', format: 'esm' });
     const generated = await import(`data:text/javascript;base64,${Buffer.from(transformed.code).toString('base64')}`);
     for (const locator of generated.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {

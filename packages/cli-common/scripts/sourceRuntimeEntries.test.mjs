@@ -594,6 +594,25 @@ console.log(JSON.stringify({ value: (await import('./value.mts')).Value.answer, 
     })).toThrow('Source runtime requires an explicit source export');
   });
 
+  it('bundles from an installed package copy that has no checkout beside it', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-installed-cli-common-'));
+    try {
+      const packageRoot = join(fixture, 'node_modules/@happier-dev/cli-common');
+      await mkdir(packageRoot, { recursive: true });
+      const source = fileURLToPath(new URL('..', import.meta.url));
+      for (const name of (await readdir(source)).filter(name => name.endsWith('.mjs') && !name.includes('.test.'))) {
+        await cp(join(source, name), join(packageRoot, name));
+      }
+      const outfile = join(fixture, 'bundle.mjs');
+      // The Runner core is compiled this way: one standalone file from the installed copy.
+      await build({ entryPoints: [join(packageRoot, 'sourceRuntimeEntries.mjs')], outfile,
+        bundle: true, format: 'esm', platform: 'node', logLevel: 'silent' });
+      expect(await import(pathToFileURL(outfile).href)).toHaveProperty('readCliSourceEntries');
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('includes a bundled plugin native worker declared by its package imports', async () => {
     const repoDir = await mkdtemp(join(tmpdir(), 'happier-plugin-native-entries-'));
     try {
