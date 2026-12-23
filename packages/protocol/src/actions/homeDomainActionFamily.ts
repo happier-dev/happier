@@ -10,7 +10,7 @@ import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Sche
 import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
   ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
-  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, HOME_REVIEW_READ_ACTION_IDS_V1,
   MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
 import { MachineDriveReachFailureV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
@@ -136,7 +136,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.session_organization_resources,
   ...ACTION_ID_FAMILIES_V1.collection_space_membership,
-  ...ACTION_ID_FAMILIES_V1.review_reads,
+  ...HOME_REVIEW_READ_ACTION_IDS_V1,
   ...Object.values(REVIEW_HUMAN_ACTION_IDS_V1),
   'session.delete',
   'session.folder.set',
@@ -191,7 +191,7 @@ export type HomeDomainActionIdV1 =
   | typeof PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID
   | typeof ACTION_ID_FAMILIES_V1.session_organization_resources[number]
   | typeof ACTION_ID_FAMILIES_V1.collection_space_membership[number]
-  | typeof ACTION_ID_FAMILIES_V1.review_reads[number]
+  | typeof HOME_REVIEW_READ_ACTION_IDS_V1[number]
   | ReviewHumanActionIdV1
   | 'session.delete' | 'session.folder.set' | 'session.tags.set'
   | typeof PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1
