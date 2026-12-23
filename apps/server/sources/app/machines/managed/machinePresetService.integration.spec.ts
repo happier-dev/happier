@@ -1293,6 +1293,56 @@ describe("Machine preset relational owner", () => {
         expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: controller.machineId, accountId: member } })).toBe(0);
     });
 
+    it.each(['stays', 'stays while the Preset is archived', 'stays behind a required sign-in',
+        'leaves', 'becomes a Guest without a seat'] as const)(
+        'creates a machine from an admitted Session Preset only while its requester %s in the Team', async change => {
+        const homeId = await getOrCreateServerIdentityId();
+        const key = change.replaceAll(' ', '-');
+        const owner = `approved-preset-owner-${key}`, member = `approved-preset-member-${key}`;
+        await db.account.createMany({ data: [owner, member].map(id => ({ id, publicKey: null, encryptionMode: 'plain' })) });
+        const team = await db.team.create({ data: { name: 'Approved start' } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: owner, role: 'admin' },
+            { teamId: team.id, accountId: member, role: 'member' }] });
+        const controller = await seedCurrentProvisioner(owner, homeId);
+        const definition = taggedPlainPreset({ id: `approved-preset-${key}`, homeId, name: 'Approved Preset',
+            owner: { kind: 'team', teamId: team.id }, privateFields: { launch }, controller, teamAcquireDelegated: true,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const created = await requestPreset(owner, 'create', definition);
+        expect(created.statusCode, created.body).toBe(200);
+        const selection = { kind: 'preset' as const, homeId, id: definition.id, revision: 0 };
+        // What Home captured when the member asked, before the approver answered.
+        const asked = await inTx(tx => resolveMachinePresetForAcquireInTx(tx, { accountId: member, ...selection }));
+        if (asked.kind !== 'ready') throw new Error('Expected the member to ask with a readable Preset');
+        const { content: _content, recipients: _recipients, ...preset } = asked.preset;
+        const request = { custodianAccountId: owner, requesterAccountId: member, managedAcquireDelegation: true as const,
+            requestEnvelopeDigest: `approved-start-${key}`,
+            sessionPresetAcquisition: { selection, controller,
+                admission: { preset, presetContent: asked.presetContent, delegated: asked.delegated } },
+            input: { requestId: `approved-start-${key}`, continuationPresent: false,
+                input: { selection, controller, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } } };
+        if (change === 'leaves') await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: member } } });
+        if (change === 'stays while the Preset is archived') {
+            await db.managedMachinePreset.update({ where: { id: definition.id }, data: { archivedAt: new Date() } });
+        }
+        // The approver's computer makes this request, so the requester's own sign-in was settled when they asked.
+        if (change === 'stays behind a required sign-in') await db.team.update({ where: { id: team.id }, data: {
+            authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
+
+        if (change === 'becomes a Guest without a seat') {
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 5 } });
+            await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: member } }, data: { role: 'guest' } });
+        }
+
+        if (change.startsWith('stays')) {
+            const admitted = await admitManagedAcquire(request);
+            await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: member } } });
+            expect(await admitManagedAcquire(request)).toMatchObject({ replayed: true, machine: { id: admitted.machine.id } });
+            return;
+        }
+        await expect(admitManagedAcquire(request)).rejects.toMatchObject({ code: 'preset_not_found' });
+        expect(await db.managedMachine.count({ where: { presetId: definition.id } })).toBe(0);
+    });
+
     it('repairs a late Team member on the retained snapshot key after the source key has changed', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-late-snapshot-owner';

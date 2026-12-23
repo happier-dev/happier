@@ -202,6 +202,17 @@ export async function requireMachinePresetManageInTx(tx: Tx, context: ManagedMac
     }
 }
 
+/**
+ * A Preset captured when its requester asked still needs that requester in its owner now. Their sign-in was
+ * settled when they asked; here the approver's computer makes the request.
+ */
+export async function requireCapturedMachinePresetAccessInTx(tx: Tx, accountId: string,
+    owner: ManagedMachinePresetV1['owner']): Promise<void> {
+    const access = owner.kind === 'account' ? await resolvePresetAccessInTx(tx, { accountId }, owner, 'read')
+        : await resolveTeamPresetAccessInTx(tx, { accountId }, owner.teamId, 'read');
+    if (!access || 'error' in access && access.error === 'team_seat_required') throw new ManagedMachineError('preset_not_found');
+}
+
 async function requireHomeInTx(tx: Tx, homeId: string): Promise<void> {
     if (await readCurrentServerIdentityId(process.env, tx) !== homeId) throw new ManagedMachineError("permission_denied");
 }

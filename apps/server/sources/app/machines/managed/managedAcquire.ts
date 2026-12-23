@@ -33,7 +33,7 @@ import {
     acquireManagedMachinePublicationAccountsInTx,
     readManagedProjectionFactsInTx,
 } from "./managedRows";
-import { hasMachinePresetAcquireCapacityInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
+import { hasMachinePresetAcquireCapacityInTx, requireCapturedMachinePresetAccessInTx, resolveMachinePresetForAcquireInTx, validateManagedLaunchInTx } from "./machinePresetService";
 import { sealHostedTeardownCopyDataKey } from './hostedMachineCleanup';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -251,6 +251,7 @@ Promise<ManagedAcquireAdmissionResult> {
             if (isPresetAcquire(request.input)) {
                 const escrowCopy = await openHostedEscrowCopy(tx);
                 const snapshot = admittedSessionPreset ? params.sessionPresetAcquisition?.admission : undefined;
+                if (snapshot) await requireCapturedMachinePresetAccessInTx(tx, params.requesterAccountId, snapshot.preset.owner);
                 const selected = snapshot ? { kind: 'ready' as const,
                     preset: ManagedMachinePresetV1Schema.parse({ ...snapshot.preset, ...snapshot.presetContent }),
                     presetContent: snapshot.presetContent, custodianAccountId: params.custodianAccountId,
