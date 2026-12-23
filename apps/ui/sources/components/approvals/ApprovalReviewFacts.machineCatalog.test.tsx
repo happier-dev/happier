@@ -268,7 +268,7 @@ it.each(zeroDefectCases)('keeps $actionId free of technical operands and untrans
                     text = text.replaceAll(operand.value, '');
                 }
                 // Deleting a person this reviewer can't read names them by the whole ID, once; every other ID stays checked.
-                if (actionId === 'home.accounts.delete' && 'accountId' in actionArgs) text = text.replace(String(actionArgs.accountId), '');
+                if (actionId === 'home.accounts.delete' && typeof actionArgs === 'object' && actionArgs !== null && 'accountId' in actionArgs) text = text.replace(String(actionArgs.accountId), '');
                 const visibleTokens = new Set(text.match(/[a-z][a-z0-9]*(?:_[a-z0-9]+)+/g));
                 const visible = [
                     ...exposedEnvelopes,
