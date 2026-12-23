@@ -1,0 +1,280 @@
+// @happier-test-preparation host-native
+
+import { createHash, randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
+
+const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+const modes = ['plain', 'encrypted'] as const;
+const ways = ['Session', 'attached Run', 'attached Run with an own key', 'background Run', 'Workflow step'] as const;
+type Way = typeof ways[number];
+type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
+type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
+/** What a person starts, and how they read its answer or stop it. */
+type Call = readonly [ActionId, unknown, Parameters<Execute>[2]?];
+type Work = Readonly<{ sessionId?: string; read: Call; stop: Call }>;
+/** An encrypted Account's Runs stay on its own computers; on another person's computer only a Session starts. */
+const attachedRunRefusal = ['"errorCode":"execution_run_not_allowed"', 'your own Machine', '"runCreation":"noRunCreated"'];
+const refusedOnAnotherPersonsComputer: Partial<Record<Way, readonly string[]>> = { 'attached Run': attachedRunRefusal,
+  'attached Run with an own key': attachedRunRefusal, 'background Run': ['"errorCode":"pq_account_foreign_machine"'],
+  'Workflow step': ['"errorCode":"pq_account_foreign_machine"'] };
+/** To anyone else this work doesn't exist. */
+const unknownToOthers: Record<Way, string> = { Session: 'not_found', 'attached Run': 'session_not_found',
+  'attached Run with an own key': 'session_not_found', 'background Run': 'execution_run_not_found', 'Workflow step': 'run_not_found' };
+/** What the owner exported on their computer. Only their own work may get it. */
+const OWNER_EXPORTS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'OWNER_EXPORTED_VALUE'] as const;
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** An owner with their computer and fake Agent, and another person who may use that computer. */
+async function startComputer(fixture: ProjectDaemonFixture, testDir: string, mode: typeof modes[number], owner: Person, member: Person) {
+  const asker = async (person: Person, name: string) => {
+    const key = `${SYNTHETIC_CREDENTIAL_MARKER}${name}-${randomUUID()}`;
+    return { person, key, selectedKey: await selectOwnAgentKey(person, key) };
+  };
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}`),
+    captureEnvironmentKeys: OWNER_EXPORTS, logFullStdin: true, scenario: 'echo-user-text' });
+  const exported = Object.fromEntries(OWNER_EXPORTS.map(name => [name, `${SYNTHETIC_CREDENTIAL_MARKER}computer-${randomUUID()}`]));
+  // The sign-ins of whoever runs this test must not reach the fake Agent.
+  const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...exported, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(member) } });
+  if (mode === 'encrypted') await accept(owner, 'machines.access.prepareKeys', machine.target);
+  return { agent, machine, exported, askers: {
+    owner: await asker(owner, 'owner'),
+    'another person': await asker(member, 'member'),
+  } };
+}
+
+function accountIdOf(person: Person) {
+  const accountId = readAccountIdFromToken(person.credentials.token);
+  if (!accountId) throw new Error('Fixture credential omitted its Account');
+  return accountId;
+}
+
+async function accept(person: Person, actionId: ActionId, input: unknown) {
+  const settled = await person.executeAsPerson(actionId, input);
+  if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+  return settled.result;
+}
+
+/** Columns of the Home's database that hold one of these texts readably, as text or base64. */
+function readableColumns(dataDir: string, texts: readonly string[]) {
+  const forms = texts.flatMap(text => [text, ...[0, 1, 2].map(offset =>
+    Buffer.from(' '.repeat(offset) + text).toString('base64').slice(offset ? 4 : 0, -4))]);
+  const database = new DatabaseSync(join(dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    const found = new Set<string>();
+    for (const { name } of database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
+      for (const row of database.prepare(`SELECT * FROM "${String(name)}"`).iterate()) {
+        for (const [column, value] of Object.entries(row)) {
+          const stored = value instanceof Uint8Array ? Buffer.from(value).toString('latin1') : String(value);
+          if (forms.some(form => stored.includes(form))) found.add(`${String(name)}.${column}`);
+        }
+      }
+    }
+    return [...found].sort();
+  } finally { database.close(); }
+}
+
+/** Whose Session the Home keeps, and how it stores each of its messages. */
+function storedSession(dataDir: string, sessionId: string) {
+  const database = new DatabaseSync(join(dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+  try {
+    return { accountId: database.prepare('SELECT accountId FROM Session WHERE id = ?').get(sessionId)?.accountId,
+      // An encrypted message is stored as its bytes, a plain one as JSON.
+      forms: database.prepare('SELECT content, contentBytes FROM SessionMessage WHERE sessionId = ?').all(sessionId)
+        .map(row => row.contentBytes ? 'encrypted' : (JSON.parse(String(row.content)) as { t?: unknown }).t) };
+  } finally { database.close(); }
+}
+
+describe('one message from the person who asks to the Agent and back', () => {
+  let fixture: ProjectDaemonFixture;
+  let computers: Record<typeof modes[number], Awaited<ReturnType<typeof startComputer>>>;
+  const ownerWork = new Map<string, Work>();
+  const sessions = new Map<Person, string>();
+  const delivered: { logPath: string; message: string }[] = [];
+  const restore: (() => void)[] = [];
+
+  beforeAll(async () => {
+    const startedAt = performance.now();
+    restore.push(installPersonFirstUseAnswerBoundary(), installPersonTransientConfirmationBoundary());
+    const testDir = createRunDirs({ runLabel: 'core' }).testDir(`agent-path-${randomUUID()}`);
+    fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+      serverEnv: { ...FEATURES, HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    const encrypted = { owner: await fixture.createAccount('encrypted-owner'), member: await fixture.createAccount('encrypted-member') };
+    await fixture.claimHomeOwner(encrypted.owner);
+    // The Home owner's recommendation decides whether the next new Accounts are encrypted.
+    const home = HomeGovernanceProjectionV1Schema.parse(await accept(encrypted.owner, 'home.governance.get', {}));
+    HomeGovernancePolicyProjectionV1Schema.parse(await accept(encrypted.owner, 'home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' } }));
+    const plain = { owner: await fixture.createAccount('plain-owner', { encryptionMode: 'plain' }),
+      member: await fixture.createAccount('plain-member', { encryptionMode: 'plain' }) };
+    const team = TeamSummaryV1Schema.parse(await accept(encrypted.owner, 'teams.create', { v: 1, name: 'Agent path',
+      initialOwnerAccountId: accountIdOf(encrypted.owner), requestKey: randomUUID() }));
+    for (const person of [encrypted.member, plain.owner, plain.member]) {
+      await accept(encrypted.owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(person),
+        role: 'member', historyAccess: 'all_existing' });
+    }
+    computers = {
+      plain: await startComputer(fixture, testDir, 'plain', plain.owner, plain.member),
+      encrypted: await startComputer(fixture, testDir, 'encrypted', encrypted.owner, encrypted.member),
+    };
+    console.info(`[agent-path] bed ready after ${Math.round(performance.now() - startedAt)} ms`);
+  }, 600_000);
+  afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
+
+  describe.each(modes)('%s Account', mode => {
+    describe.each(['owner', 'another person'] as const)('%s', asker => {
+      for (const way of ways) {
+        it(way, async () => {
+          const { agent, machine, exported, askers } = computers[mode];
+          const { person, key, selectedKey } = askers[asker];
+          const { machineId } = machine.target;
+          const onMachine = { executionRunTargetMachineId: machineId,
+            externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+          const message = `path-message-${randomUUID()}`;
+          // The App sends a chosen key with a Run. With a Session it does so only for a start that leaves the Account's own computers.
+          const sendsKey = !['Session', 'attached Run'].includes(way) || (mode === 'encrypted' && asker === 'another person');
+          const refusal = mode === 'encrypted' && asker === 'another person' ? refusedOnAnotherPersonsComputer[way] : undefined;
+
+          await person.withPersonActionClient(async execute => {
+            const act = async (actionId: ActionId, input: unknown, context: Parameters<Execute>[2] = {}) => {
+              const settled = await execute(actionId, input, context);
+              if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+              return settled.result;
+            };
+            const openSession = async () => {
+              const started = SessionSpawnNewActionResultV1Schema.parse(await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+                await execute('session.spawn_new', { ...(mode === 'encrypted' && asker === 'another person' ? selectedKey : {}), executionTarget: machine.target,
+                  directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
+                  approvalProfileId: null, connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } }))
+                .then(settled => settled.ok ? settled.result : Promise.reject(new Error(`Session start refused: ${JSON.stringify(settled)}`))));
+              if (started.type !== 'success') throw new Error(`Session start: ${JSON.stringify(started)}`);
+              sessions.set(person, started.sessionId);
+              return started.sessionId;
+            };
+            const start: Record<Way, () => Promise<Work>> = {
+              Session: async () => {
+                const sessionId = await openSession();
+                await act('session.message.send', { sessionId, message, reply: 'none' });
+                return { sessionId, read: ['session.transcript.get', { sessionId, roles: ['assistant'] }], stop: ['session.stop', { sessionId }] };
+              },
+              'attached Run': () => startRun(sessions.get(person) ?? null),
+              'attached Run with an own key': () => startRun(sessions.get(person) ?? null),
+              'background Run': () => startRun(null),
+              'Workflow step': async () => {
+                const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', { runId: randomUUID(),
+                  executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: { version: 1, inputs: [],
+                    defaults: { ...selectedKey, agentTarget, conversation: { kind: 'fresh' } },
+                    roles: [{ roleId: 'helper', name: 'Helper', instructions: [], engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+                      runsAs: { kind: 'background_run', intent: 'task' } }],
+                    blocks: [{ kind: 'step', id: 'ask', document: { text: message, references: [], attachments: [] }, input: [],
+                      execution: { roleId: 'helper' }, result: { kind: 'text' } }] } } }, onMachine));
+                return { read: ['workflow.run.invocations.list', { runId: run.id, includeContent: true }, onMachine],
+                  stop: ['workflow.run.cancel', { runId: run.id, expectedRevision: run.revision }, onMachine] };
+              },
+            };
+            const startRun = async (sessionId: string | null): Promise<Work> => {
+              if (way !== 'background Run') sessionId ??= await openSession();
+              const target = sessionId ? {} : onMachine;
+              const { runId } = ExecutionRunStartResponseSchema.parse(await act('execution.run.start', { ...(sendsKey ? selectedKey : {}), sessionId,
+                ...(sessionId ? {} : { cwd: machine.workspaceDir }), intent: 'agent', backendTarget: agentTarget, instructions: message,
+                modelSelection: null, permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+              target));
+              return { ...(sessionId ? { sessionId } : {}), read: ['execution.run.get', { sessionId, runId, includeStructured: true }, target],
+                stop: ['execution.run.stop', { sessionId, runId }, target] };
+            };
+
+            const answered = async () => {
+              const work = await start[way]();
+              if (asker === 'owner') ownerWork.set(`${mode} ${way}`, work);
+              let seen: unknown;
+              const received = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message)).catch(async cause => {
+                throw new Error(`The Agent never got the message: ${JSON.stringify(await execute(...work.read))}`, { cause });
+              });
+              const answer = fakeClaudeEchoResponseText(received);
+              await waitFor(async () => {
+                seen = await execute(...work.read);
+                return JSON.stringify(seen).includes(answer);
+              }, { timeoutMs: 60_000, context: 'the asker reads the answer' }).catch(cause => {
+                throw new Error(`The asker can't read the answer: ${JSON.stringify(seen)}`, { cause });
+              });
+
+              const events = await readFakeClaudeLogEvents(agent.logPath);
+              const deliveries = events.filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(message));
+              expect(deliveries).toHaveLength(1);
+              delivered.push({ logPath: agent.logPath, message });
+              const environment = events.find(event => event.type === 'invocation' && event.invocationId === deliveries[0]!.invocationId)?.environmentAttestation;
+              const absent = { present: false };
+              // The owner's Runs get the exported value, which shows that a leak to somebody else would be seen here.
+              if (asker === 'owner') expect(environment).toMatchObject({
+                ...(way === 'Session' ? {} : { OWNER_EXPORTED_VALUE: { sha256: sha256(exported.OWNER_EXPORTED_VALUE!) } }),
+                ...(sendsKey ? { ANTHROPIC_API_KEY: { sha256: sha256(key) } } : {}) });
+              else expect(environment).toEqual({ ANTHROPIC_API_KEY: sendsKey ? expect.objectContaining({ sha256: sha256(key) }) : absent,
+                ANTHROPIC_AUTH_TOKEN: absent, CLAUDE_CODE_OAUTH_TOKEN: absent, OWNER_EXPORTED_VALUE: absent });
+
+              const readable = readableColumns(fixture.server.dataDir, [message, answer, ...(mode === 'encrypted' ? [key] : [])]);
+              if (mode === 'encrypted') expect(readable).toEqual([]);
+              console.info(`[agent-path] ${mode}, ${asker}, ${way}: readable at Home in ${readable.join(', ') || 'nothing'}`);
+              if (way === 'Session') {
+                if (mode === 'plain') expect(readable).not.toEqual([]);
+                const stored = storedSession(fixture.server.dataDir, work.sessionId!);
+                expect(stored.accountId).toBe(accountIdOf(person));
+                expect(stored.forms.length).toBeGreaterThan(1);
+                expect(new Set(stored.forms)).toEqual(new Set([mode]));
+              }
+            };
+            if (refusal) {
+              const refused = await start[way]().then(() => 'started', String);
+              for (const part of refusal) expect(refused).toContain(part);
+              expect(readableColumns(fixture.server.dataDir, [message, key])).toEqual([]);
+              expect((await readFakeClaudeLogEvents(agent.logPath)).filter(event => JSON.stringify(event).includes(message))).toEqual([]);
+            } else await answered();
+
+            if (asker === 'owner') return;
+            const foreign = ownerWork.get(`${mode} ${way}`);
+            if (!foreign) throw new Error(`Run the owner's ${way} case first`);
+            for (const attempt of [foreign.read, foreign.stop]) {
+              const refused = await execute(...attempt);
+              expect(refused, attempt[0]).toMatchObject({ ok: false, errorCode: unknownToOthers[way] });
+            }
+          });
+        });
+      }
+    });
+  });
+
+  it.each(modes)("keeps the owner's Session going after another person tried to stop it, %s Account", async mode => {
+    const { agent, askers } = computers[mode];
+    const message = `path-message-${randomUUID()}`;
+    await accept(askers.owner.person, 'session.message.send', { sessionId: ownerWork.get(`${mode} Session`)!.sessionId, message, reply: 'none' });
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(message));
+    delivered.push({ logPath: agent.logPath, message });
+  });
+
+  it('brought no message to an Agent a second time later', async () => {
+    expect(delivered).not.toEqual([]);
+    for (const { logPath, message } of delivered) {
+      expect((await readFakeClaudeLogEvents(logPath)).filter(event => event.type === 'sdk_stdin' && String(event.userText).includes(message))).toHaveLength(1);
+    }
+  });
+});
