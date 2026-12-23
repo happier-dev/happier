@@ -19,7 +19,7 @@ export function projectInputOptionsDependencies(input: Readonly<Record<string, u
   // Widget drafts are already projected from declared non-secret bindings at the binder. Their
   // arbitrary typed fields can be option dependencies; the built-in Action shortlist cannot name them.
   if (consumer?.kind === 'widget') return { ...input };
-  const keys = ['sessionId', 'homeId', 'machineId', 'machine', 'agentId', 'backendTargetKey', 'backendTargetKeys', 'executionTarget',
+  const keys = ['sessionId', 'target', 'homeId', 'machineId', 'machine', 'agentId', 'backendTargetKey', 'backendTargetKeys', 'executionTarget',
     'agentTarget', 'modelId', 'modelSelection', 'configuration', 'configId', 'directory', 'path', 'selection', 'capabilitySelection',
     'profileId', 'connectedServices', 'runtimeDescriptorV1', 'probe',
     'includeDisabled', 'includeUnavailable', 'limit', 'scope', 'selectedPaths', 'selectedFiles', 'fieldPath', 'consumer',

@@ -22,6 +22,7 @@ import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSet
   ReviewNewRoundInputV1Schema, ReviewNewRoundResultV1Schema } from '../../reviews/reviewRoundActionsV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewArtifactV1.js';
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
+import { resolveReviewExecutionPlacementForInput } from '../executor/reviewEngineInventoryTarget.js';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
@@ -33,10 +34,6 @@ const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
 
 /** Change and base selection only apply when a Review reads changes, not the whole repository. */
 const REVIEW_SCOPE_IS_CHANGES = { op: 'not', predicate: { op: 'eq', path: 'scope', value: 'repository' } } as const;
-
-function resolveReviewExecutionPlacementForInput(input: unknown): 'machine' | 'session' {
-  return readRecord(readRecord(input).target).kind === 'detached' ? 'machine' : 'session';
-}
 
 function resolveReviewNewRoundExecutionPlacementForInput(input: unknown): 'account' | 'session' | 'machine' {
   return typeof readRecord(input).reviewId === 'string'

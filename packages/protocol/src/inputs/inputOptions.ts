@@ -1,7 +1,7 @@
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import type { ActionHomeEquivalence } from '../actions/executor/coreInvocation.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/executor/types.js';
-import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
+import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
 import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
@@ -940,7 +940,8 @@ export async function resolveInputOptions(params: Readonly<{
     const importing = actionId === REVIEW_IMPORT_ACTION_ID_V1;
     const importMachineId = importing ? readNonEmptyString(readRecord(input.machine).machineId) : undefined;
     const target = resolveReviewEngineInventoryTarget(importing
-      ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) } : input, ctx, params.resolveSessionId);
+      ? { ...input, sessionId: null, ...(importMachineId ? { machineId: importMachineId } : {}) }
+      : reviewActionEngineInventoryInput(input), ctx, params.resolveSessionId);
     if (!target.ok) {
       return importing && target.errorCode === 'machine_not_selected'
         ? { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency', details: { requiredDraftPath: 'machine' } }
