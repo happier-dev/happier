@@ -941,10 +941,11 @@ function ExceptionWrites({
 }>): React.ReactElement {
   const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+    // Whole keys, never built from the id: the translation check reads the ones written in the source.
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
-      title: string,
-      applied: string,
+      [title, titleKey]: readonly [string, string],
+      [appliedTitle, appliedTitleKey]: readonly [string, string],
     ): TriageSourceWriteV1 => ({
       id,
       action: TRANSITION_ACTION,
@@ -955,19 +956,23 @@ function ExceptionWrites({
         action: id,
       },
       title,
-      titleKey: `plugins.telemetry.exceptions.write.${id}`,
+      titleKey,
       variant: 'secondary',
-      appliedTitle: applied,
-      appliedTitleKey: `plugins.telemetry.exceptions.write.${id}.applied`,
+      appliedTitle,
+      appliedTitleKey,
     });
     if (data.status === 'open')
       return [
-        write('resolve', 'Resolve', 'Resolved'),
-        write('ignore', 'Ignore', 'Ignored'),
+        write('resolve', ['Resolve', 'plugins.telemetry.exceptions.write.resolve'],
+          ['Resolved', 'plugins.telemetry.exceptions.write.resolve.applied']),
+        write('ignore', ['Ignore', 'plugins.telemetry.exceptions.write.ignore'],
+          ['Ignored', 'plugins.telemetry.exceptions.write.ignore.applied']),
       ];
     if (data.status === 'resolved')
-      return [write('reopen', 'Reopen', 'Reopened')];
-    return [write('unignore', 'Stop ignoring', 'No longer ignored')];
+      return [write('reopen', ['Reopen', 'plugins.telemetry.exceptions.write.reopen'],
+        ['Reopened', 'plugins.telemetry.exceptions.write.reopen.applied'])];
+    return [write('unignore', ['Stop ignoring', 'plugins.telemetry.exceptions.write.unignore'],
+      ['No longer ignored', 'plugins.telemetry.exceptions.write.unignore.applied'])];
   }, [data.environmentId, data.status, issueId, serverId]);
   return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
     {...(header ? { headerWrite: writes[0]!.id } : {})}
