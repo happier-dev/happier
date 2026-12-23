@@ -23,14 +23,7 @@ import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
 import { derivePendingMessagesRuntimePresentation, getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { captureSessionDraftCurrentness, clearSessionDraftCurrentness, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
-import { settleNewSessionFirstTurnLaunch } from '@/components/sessions/new/navigation/presentCreatedNewSession';
-import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
 import { Modal } from '@/modal';
 import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
@@ -60,6 +53,7 @@ import {
     isAcceptedLocalPendingProjection,
     isLaunchOwnedPendingMessage,
     isAnotherAccountsUnsentMessage,
+    isReadablePendingMessage,
     isRetryableNewSessionFirstTurn,
     canUseDirectPendingDeliveryActions,
     canDeliverHeldInputByResume,
@@ -207,34 +201,6 @@ export type PendingMessageEditRequest = Readonly<{
     /** Host-only receipt from the direct UI confirmation, never an Action input. */
     withdrawalConfirmed?: true;
 }>;
-
-function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {
-    return messages.some((message) => message.localId === localId && !isLaunchOwnedPendingMessage(message)
-        && !isAnotherAccountsUnsentMessage(message, viewer));
-}
-
-function isReadablePendingMessage(message: PendingMessage, messages: readonly PendingMessage[], viewer: ServerAccountScope | null): boolean {
-    return !isAnotherAccountsUnsentMessage(message, viewer)
-        // Sending it again gives the message its ordinary row, which then speaks for it.
-        && !(isRetryableNewSessionFirstTurn(message) && hasOrdinaryRowForFirstTurn(messages, message.localId, viewer));
-}
-
-async function hasFirstMessageArrived({ scope, ...message }: Readonly<{
-    scope: ServerAccountScope; sessionId: string; localId: string; message: string;
-}>): Promise<boolean> {
-    try {
-        const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
-        try {
-            return await readConflictingSessionMessageArrival({ ...message, scope: account.accountLifetime.scope,
-                isCurrent: account.accountLifetime.isCurrent }) === 'arrived';
-        } finally {
-            account.dispose();
-        }
-    } catch {
-        // Not readable now: the message stays unconfirmed.
-        return false;
-    }
-}
 
 export type PendingMessageEditHandler = (request: PendingMessageEditRequest) => void | Promise<void | PendingMessageWithdrawRecoveryResult>;
 
@@ -532,41 +498,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 if (isRetryableNewSessionFirstTurn(message)) {
                     const scope = accountActorViewerScope;
                     if (!scope || isAnotherAccountsUnsentMessage(message, scope)) return;
-                    const address = { kind: 'session' as const, sessionId: props.sessionId };
-                    const text = message.text;
-                    const savedText = getSessionComposerDraftSnapshot(scope, address)?.composer.text.value;
-                    const currentness = savedText === text.trim()
-                        ? captureSessionDraftCurrentness({ scope, address, fieldIds: ['composer.text'] }) : null;
-                    const meta = message.rawRecord?.meta;
-                    const structuredInput = RawIngressStructuredInputV1Schema.safeParse(meta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]);
-                    const result = await pendingRecoveryExecutor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
-                        sessionId: props.sessionId, localId: message.localId, message: text, requestedAction: { v: 1, kind: 'send_now' },
-                        ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
-                        messageMeta: { displayText: message.displayText, happier: meta?.happier },
-                    }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
-                    const admission = result.ok ? readSessionComposerMessageAdmission(result.result) : null;
-                    const failureCode = !result.ok ? result.errorCode : admission?.kind === 'unaccepted' ? admission.code : null;
-                    if (isActionApprovalDeclinedErrorCode(failureCode)) return;
-                    // The first try may have reached Home by another route, which wraps the same message differently.
-                    const conflicts = failureCode === 'session_input_idempotency_conflict';
-                    const arrived = conflicts && await hasFirstMessageArrived({ scope, sessionId: props.sessionId, localId: message.localId, message: text });
-                    // Without an answer the ordinary queue keeps the message and its id, and delivers it itself.
-                    const queued = hasOrdinaryRowForFirstTurn(storage.getState().sessionPending[props.sessionId]?.messages ?? [], message.localId, scope);
-                    if (failureCode !== null && !arrived && !queued) {
-                        // Only a definite refusal of a message that was never in doubt may say it wasn't sent.
-                        const refused = message.pendingLaunch.state === 'failed' && !conflicts && !isActionOutcomeUnknownErrorCodeV1(failureCode)
-                            && (admission === null || admission.kind === 'unaccepted' && admission.receipt?.status === 'rejected');
-                        const label = refused ? getSessionInputFailureLabelKey({ code: failureCode }) : null;
-                        if (!label) settleNewSessionFirstTurnLaunch({ sessionId: props.sessionId, localId: message.localId, settlement: { state: 'unresolved' } });
-                        Modal.alert(t(label ? 'newSession.initialInputRejectedTitle' : 'newSession.initialInputNotConfirmedTitle'),
-                            t(label ?? 'newSession.initialInputNotConfirmed'));
-                        return;
-                    }
-                    const row = storage.getState().sessionPending[props.sessionId]?.messages
-                        .find(row => row.localId === message.localId && isRetryableNewSessionFirstTurn(row));
-                    if (row) storage.getState().removePendingMessage(props.sessionId, row.id);
-                    if (currentness) fireAndForget(clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: ['composer.text'] }),
-                        { tag: 'PendingMessages.clearRetriedFirstMessageDraft' });
+                    await resendNewSessionFirstTurn({ sessionId: props.sessionId, scope, message, executor: pendingRecoveryExecutor });
                     return;
                 }
                 await executePendingRecovery('session.pending.retry', message);
@@ -1853,7 +1785,7 @@ const styles = StyleSheet.create((theme) => ({
     // On a phone the reason wraps, and the action drops below it when both don't fit.
     wholeReasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
     wholeReason: { alignItems: 'flex-start', maxWidth: '100%' },
-    wholeReasonText: { ...Typography.variant('meta'), flexShrink: 1, minWidth: 0, textAlign: 'right' },
+    wholeReasonText: { ...Typography.variant('meta'), flexShrink: 1, minWidth: 0 },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.
     // It starts under the notice's own words (past its glyph column); its status reads at the queue's edge.

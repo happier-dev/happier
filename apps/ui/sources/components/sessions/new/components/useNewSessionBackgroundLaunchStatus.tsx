@@ -84,11 +84,14 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                 // The receipt keeps saying it started once the title arrives; Open is the one way to watch it.
                 text: failureText ?? (title ? t('sessionDrafts.startedTitled', { title }) : t('session.transcriptNavigation.sessionStarted')),
                 color: theme.colors.text.primary,
-                dotColor: failureText ? theme.colors.state.danger.foreground : theme.colors.state.success.foreground,
+                // An unconfirmed first message needs a look; only a known failure is red.
+                dotColor: failureText === null ? theme.colors.state.success.foreground
+                    : !startFailure && unsettledFirstTurn?.pendingLaunch?.state === 'unresolved'
+                        ? theme.colors.state.attention.foreground : theme.colors.state.danger.foreground,
                 transitionKey: latest.href,
                 action: { label: t('common.open'), onPress: () => openSession(latest.href), testID: 'new-session-docked-open' },
             };
         }
         return undefined;
-    }, [failureText, latest, launchFailure, openDraft, openSession, starting, theme, title]);
+    }, [failureText, latest, launchFailure, openDraft, openSession, startFailure, starting, theme, title, unsettledFirstTurn]);
 }

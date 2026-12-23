@@ -39,7 +39,8 @@ import { formatPermissionRequestDisplayHeadline, resolveRequestToolLabel } from 
 import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissions/usePendingPromptPrimaryFocus';
 import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
-import { canUseDirectPendingDeliveryActions, isLaunchOwnedPendingMessage, isNextTurnHostInput, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
+import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
+import { canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isNextTurnHostInput, offersPendingDeliverAndResume, readQueuedInputDeliverable, resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
 import { useComposerTextStore, type ComposerTextSource } from "@/components/sessions/agentInput/composerTextStore";
@@ -7527,6 +7528,23 @@ export function useSessionComposerController({
                         return;
                     }
 
+                    // The kept, unchanged first message goes out under its original id, exactly as its notice's Send again.
+                    const uneditedFirstTurn = redirectTargets || sendOptions?.resetStart || recipientState.recipient
+                        || recipientState.sessionMessage || recipientState.scmDiffSummaryDiscussion || hasIncludedReviewCommentDrafts
+                        || sendableAttachmentDrafts(getAttachmentDraftsSnapshot()).length > 0 ? null
+                        : findUneditedFirstTurn(storage.getState().sessionPending[sessionId]?.messages ?? [],
+                            outboundAccountLifetime.scope, composerMessage);
+                    if (uneditedFirstTurn) {
+                        const { references, attachments } = readSessionComposerSubmissionSnapshot(composerMessage);
+                        if (references.length === 0 && attachments.length === 0) {
+                            setIsComposerSending(true);
+                            try {
+                                await resendNewSessionFirstTurn({ sessionId, scope: outboundAccountLifetime.scope,
+                                    message: uneditedFirstTurn, executor: actionExecutor });
+                            } finally { if (outboundAccountLifetime.isCurrent()) setIsComposerSending(false); }
+                            return;
+                        }
+                    }
                     const sendComposerText = async (
                         messageToSend: string,
                         composerTextBeforeSend: string,

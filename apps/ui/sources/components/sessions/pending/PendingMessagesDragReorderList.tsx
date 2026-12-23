@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { View } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';
+import { useUnistyles } from 'react-native-unistyles';
 import type { PendingReorderInputV1 } from '@happier-dev/protocol/actions/listReorderAction';
 import { entityDragScopesEqualV1, type EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -77,6 +78,7 @@ const PendingMessagesVirtualizedBody = React.memo(function PendingMessagesVirtua
             onContentSizeChange={props.onContentSizeChange}
             ListFooterComponent={listFooter}
             renderItem={props.renderListItem}
+            extraData={props.renderListItem}
         />
     );
 });
@@ -84,6 +86,7 @@ const PendingMessagesVirtualizedBody = React.memo(function PendingMessagesVirtua
 /** The queue's recycler owns row geometry; the reorder realm retains the full eligible inventory. */
 export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReorderListProps>((props) => {
     const executeReorder = useEntityReorderAction(props.scope);
+    const { theme } = useUnistyles();
     const presentation = React.useMemo(() => props.presentation ?? resolvePendingMessagesPresentation(props.messages),
         [props.presentation, props.messages]);
     const binding: EntityFlatReorderBinding = React.useMemo(() => {
@@ -141,7 +144,8 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
             {({ renderHandle, isDragging }) => renderItemRef.current({ message, index, isDragging,
                 renderDragHandle: args => renderHandle(args.testID) })}
         </EntityFlatReorderRow>
-    ), []);
+        // Rows draw theme colours, so a theme change is the one redraw their unchanged data can't announce.
+    ), [theme.colors.text.secondary, theme.colors.text.link]);
 
     return (
         <EntityFlatReorderList binding={binding} testID="pendingMessages.reorder"

@@ -610,10 +610,12 @@ export function isLaunchOwnedPendingMessage(message: PendingMessage): boolean {
     return message.source !== 'server_pending' && message.pendingLaunch !== undefined;
 }
 
-export function isRetryableNewSessionFirstTurn(message: PendingMessage): message is PendingMessage & {
+export type RetryableNewSessionFirstTurn = PendingMessage & {
     localId: string;
     pendingLaunch: Extract<NonNullable<PendingMessage['pendingLaunch']>, { state: 'failed' | 'unresolved' }>;
-} {
+};
+
+export function isRetryableNewSessionFirstTurn(message: PendingMessage): message is RetryableNewSessionFirstTurn {
     return isLaunchOwnedPendingMessage(message) && message.sendState === 'failed' && typeof message.localId === 'string'
         && (message.pendingLaunch?.state === 'unresolved' || message.pendingLaunch?.state === 'failed');
 }
@@ -625,6 +627,23 @@ export function isAnotherAccountsUnsentMessage(message: PendingMessage, viewer: 
     if (isRetryableNewSessionFirstTurn(message)) return !message.accountActor || !isViewer(message.accountActor);
     return viewer !== null && message.source === 'local_outbound'
         && message.pendingOutboxScope !== undefined && !isViewer(message.pendingOutboxScope);
+}
+
+export function hasOrdinaryRowForFirstTurn(messages: readonly PendingMessage[], localId: string, viewer: ServerAccountScope | null): boolean {
+    return messages.some((message) => message.localId === localId && !isLaunchOwnedPendingMessage(message)
+        && !isAnotherAccountsUnsentMessage(message, viewer));
+}
+
+export function isReadablePendingMessage(message: PendingMessage, messages: readonly PendingMessage[], viewer: ServerAccountScope | null): boolean {
+    return !isAnotherAccountsUnsentMessage(message, viewer)
+        // Sending it again gives the message its ordinary row, which then speaks for it.
+        && !(isRetryableNewSessionFirstTurn(message) && hasOrdinaryRowForFirstTurn(messages, message.localId, viewer));
+}
+
+/** The composer still holds exactly the first message a notice offers to send again. */
+export function findUneditedFirstTurn(messages: readonly PendingMessage[], viewer: ServerAccountScope, composerText: string): RetryableNewSessionFirstTurn | null {
+    return messages.find((message): message is RetryableNewSessionFirstTurn => isRetryableNewSessionFirstTurn(message)
+        && message.text.trim() === composerText.trim() && isReadablePendingMessage(message, messages, viewer)) ?? null;
 }
 
 export function isAcceptedLocalPendingProjection(message: PendingMessage): boolean {

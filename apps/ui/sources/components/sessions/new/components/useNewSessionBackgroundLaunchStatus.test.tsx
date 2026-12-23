@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -93,6 +94,9 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     newSessionBackgroundLaunches.started('/session/s1');
     const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus({ ...actions, openSession }));
     expect(hook.getCurrent()?.text).toBe(t(text));
+    // Red says it failed; an unconfirmed message only needs a look.
+    const { state } = (await renderHook(() => useUnistyles())).getCurrent().theme.colors;
+    expect(hook.getCurrent()?.dotColor).toBe(pendingLaunch.state === 'failed' ? state.danger.foreground : state.attention.foreground);
     act(() => { hook.getCurrent()?.action?.onPress(); });
     expect(openSession).toHaveBeenCalledWith('/session/s1');
   });

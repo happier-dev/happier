@@ -1633,6 +1633,32 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(lifetime?.isCurrent()).toBe(false);
     });
 
+    it.each([
+        { name: 'under its original id while the draft is unchanged', typed: 'List the failing tests', original: true },
+        { name: 'as a new message once the person changed it', typed: 'List the failing tests again', original: false },
+    ])('sends a kept first message $name', async ({ typed, original }) => {
+        const localId = 'original-first-message';
+        const text = 'List the failing tests';
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
+        const { buildLocalOutboundAccountActor } = await import('@/sync/domains/messages/outgoingUserMessage');
+        storage.getState().upsertPendingMessage('s1', { id: localId, localId, createdAt: 1, updatedAt: 1, source: 'local_outbound',
+            sendState: 'failed', pendingLaunch: { state: 'unresolved' }, text, accountActor: buildLocalOutboundAccountActor(scope()),
+            rawRecord: { role: 'user', content: { type: 'text', text } } });
+        const notice = () => storage.getState().sessionPending.s1?.messages.filter(message => message.pendingLaunch) ?? [];
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, typed);
+            await send(screen, { forceImmediate: true });
+            const sentId = await expectHomeSend({ message: typed });
+            await waitForSubmittedDraft(screen);
+            expect(homeSends).toHaveLength(1);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            if (original) expect(sentId).toBe(localId);
+            else expect(sentId).not.toBe(localId);
+            expect(notice()).toHaveLength(original ? 0 : 1);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['outcomeUnknown', 'rejected'] as const)('keeps the composer draft on Home Send %s', async status => {
         updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
         homeSendResult = localId => status === 'outcomeUnknown'
