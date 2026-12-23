@@ -15,6 +15,8 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { commitDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
@@ -112,7 +114,7 @@ import { SessionMessageReplyAccountMutationV1Schema, type SessionMessageReplyPro
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '../workflows/workflowRunStorage.testkit';
 import { createWorkflowRunRecoveryReader } from '../workflows/recovery';
@@ -944,7 +946,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       await updateSettings(settings => ({ ...settings, servers: { [serverId]: profile } }));
       for (const [unproved, errorCode] of [
         ['foreign-account', 'requester_account_material_unavailable'],
-        [undefined, 'admission_unavailable'],
+        [undefined, 'access_denied'],
       ] as const) {
         custodian = unproved;
         const readsBeforeRefusal = sourcePublicationReads;
@@ -953,10 +955,14 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         expect(issued).toBe(2);
       }
       custodian = accountId;
-      for (const unavailable of ['missing', 'revoked', 'replaced'] as const) {
+      for (const [unavailable, code] of [
+        ['missing', 'access_denied'],
+        ['revoked', 'machine_unavailable'],
+        ['replaced', 'machine_unavailable'],
+      ] as const) {
         publicationState = unavailable;
         const readsBeforeRefusal = sourcePublicationReads;
-        await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'admission_unavailable' });
+        await expect(inspect({ source, signal }), unavailable).rejects.toMatchObject({ code });
         expect(sourcePublicationReads - readsBeforeRefusal).toBe(1);
         expect(issued).toBe(2);
       }
@@ -994,7 +1000,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
 
   it('publishes summary changes once and republishes on reconnect and API replacement', async () => {
     let scanListeners: readonly LocalServiceListenerFact[] = [];
-    const scan = vi.fn(async () => ({ listeners: scanListeners, processes: new Map(), workspaces: [], diagnostics: [] }));
+    const listenerPid = process.pid + 1;
+    const scan = vi.fn(async () => ({ listeners: scanListeners, processes: new Map([
+      [listenerPid, { pid: listenerPid, ppid: 1, command: 'node ./node_modules/vite/bin/vite.js', cwd: '/repo' }],
+    ]), workspaces: [], diagnostics: [] }));
     const services = createLocalServicesDaemonRuntime({ machineId: 'machine-a', inventoryEnabled: () => true, scan, startLoop: false });
     const publications: unknown[] = [];
     const listeners = new Set<(state: ManagedConnectionState) => void>();
@@ -1035,10 +1044,12 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     connection('online');
     await vi.waitFor(() => expect(publications.at(-1)).toEqual({ v: 1, state: 'ready', runningCount: 0 }));
     delayPublication = true;
-    scanListeners = [{ address: '127.0.0.1', port: 5173, protocol: 'tcp' }];
+    scanListeners = [{ address: '127.0.0.1', port: 5173, protocol: 'tcp', pid: listenerPid }];
     await services.refreshInventoryNow();
+    expect(services.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 1 });
     scanListeners = [];
     await services.refreshInventoryNow();
+    expect(services.getSummary()).toEqual({ v: 1, state: 'ready', runningCount: 0 });
     expect(pendingPublications).toHaveLength(2);
     // A transport/CAS attempt may execute after a newer scan. Even the older handler
     // must read the current owner rather than reverting the machine to its captured count.
@@ -1186,7 +1197,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       machineId: 'registered-machine',
       apiMachine: expect.anything(),
     });
-    expect(setProviderBrokerIngressLive).toHaveBeenCalledWith(true, false);
+    expect(setProviderBrokerIngressLive).toHaveBeenCalledWith(true, false, false, false);
     await expect(withOwner.peerMediationMachineRpc?.resolveProviderBrokerApplicationTarget?.(input))
       .resolves.toEqual({ port: 47_001, localCapability: 'local-capability' });
     expect(resolveProviderBrokerApplicationTarget).toHaveBeenCalledWith(input);
@@ -1590,6 +1601,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
   it('retires cancelled publication custody after the last approved original returns without reconnecting', async () => {
     const accountId = 'account';
     const machineId = 'publication-worker';
+    const admittedRuntime = await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController, runtimeOptions: { pluginIds: [] },
+    });
+    onTestFinished(() => admittedRuntime.dispose());
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const serverId = 'srv_home';
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
@@ -1622,8 +1637,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       if (path === '/v1/account/encryption/currentness') return reply({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       if (path === '/v2/account/settings') return reply({ version: 1, content: { t: 'plain', v: {} } });
       if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return reply(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
-      if (path === `/v2/sessions/${sessionId}`) return reply({ session: { ...createSessionRecordFixture({ id: sessionId,
-        active: false, encryptionMode: 'plain' }), metadataLayoutVersion: sessionMetadata.metadataLayoutVersion,
+      if (path === `/v2/sessions/${sessionId}`) return reply({ session: { ...createSessionNotificationContextFixture(sessionId),
+        encryptionMode: 'plain', metadataLayoutVersion: sessionMetadata.metadataLayoutVersion,
         metadata: sessionMetadata.sharedMetadata.ciphertext, ownerMetadata: sessionMetadata.ownerMetadata } });
       const originalPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
       if (path.startsWith(originalPrefix) && path.endsWith('/reply')) {
