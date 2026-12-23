@@ -21,10 +21,12 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { useProviderConnectionUsage } from '@/providers/hooks/useProviderConnectionUsage';
 import {
+  isOverdrawnProviderAmount,
   presentProviderConnectionUsage,
   type ProviderConnectionUsagePresentation,
   type ProviderUsageMeterPresentation,
@@ -56,6 +58,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     connectedAccountPlanLabel?: string | null;
     identity: string;
     providerName: string;
+    websiteUrl?: string;
     serverId: string | null;
     scope: ServerAccountScope | null;
     machineId: string | null;
@@ -94,6 +97,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     return (
         <ProviderConnectionUsageSectionView
             providerName={props.providerName}
+            websiteUrl={props.websiteUrl}
             presentation={presentation}
             refreshing={usage.refreshing}
             failed={usage.failed}
@@ -109,6 +113,8 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
 /** The section itself, from its presentation: the dev specimen renders every state through it. */
 export const ProviderConnectionUsageSectionView = React.memo(function ProviderConnectionUsageSectionView(props: Readonly<{
     providerName: string;
+    /** Where the person adds credit when the provider reports none left. */
+    websiteUrl?: string;
     presentation: ProviderConnectionUsagePresentation;
     refreshing: boolean;
     failed: boolean;
@@ -120,7 +126,8 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     onChooseApiKey: ((event?: unknown) => void) | null;
 }>) {
     const styles = stylesheet;
-    const { presentation } = props;
+    const { presentation, websiteUrl } = props;
+    const creditRequired = presentation.groups.some(group => group.meters.some(meter => isOverdrawnProviderAmount(meter.amount)));
     const testID = 'provider-connection-usage';
     const retry = props.refresh ? { label: t('common.retry'), onPress: props.refresh } : undefined;
     const withTestID = (action: SurfaceStateAction | undefined, id: string) => action ? { ...action, testID: `${id}:action` } : undefined;
@@ -184,6 +191,12 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
                     </UsageMeterStack>
                 </SectionContentRow>
             ))}
+            {creditRequired ? (
+                <SurfaceStateCard testID={`${testID}:credit-required`} size="line" kind="warning"
+                    title={t('session.runtimeFailure.providerCreditRequired')}
+                    action={withTestID(websiteUrl ? { label: t('settingsProviders.links.providerWebsite'),
+                        onPress: () => openExternalUrlWithFeedback(websiteUrl) } : undefined, `${testID}:credit-required`)} />
+            ) : null}
             {/* Each failed source says what failed; one Retry refreshes them all. */}
             {sourceFailures.map(({ failure, recovery }, index) => (
                 <SurfaceStateCard

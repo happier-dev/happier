@@ -39,4 +39,13 @@ describe('Kilo ACP runtime definition', () => {
       details: { source: 'auth_error', failureCause: { failureReason: 'authentication_required' } } });
     expect(project({ ...refusal, message: 'Internal error: model unavailable' })).toBeNull();
   });
+
+  it('keeps a model provider that refuses for missing credit a payment refusal', () => {
+    const project = KILO_ACP_RUNTIME_DEFINITION.sessionUpdates.projectTerminalEvidence;
+    // Kilo 7.11.2 with a DeepSeek key whose balance is used up; DeepSeek documents this wording as HTTP 402.
+    expect(project({ kind: 'request_error', code: -32603, data: { service: 'session', errorName: 'APIError' },
+      message: 'Internal error: Insufficient Balance (request_id: 00000000-0000-4000-8000-000000000000)' }))
+      .toMatchObject({ code: 'acp_turn_failed', details: { source: 'agent_session_error',
+        failureCause: { phase: 'turn', httpStatus: 402, providerErrorMessage: 'Insufficient Balance' } } });
+  });
 });

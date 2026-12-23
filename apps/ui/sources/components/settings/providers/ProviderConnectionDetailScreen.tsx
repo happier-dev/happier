@@ -1636,6 +1636,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         declaration: usageDeclaration, machineId,
                         secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })}
                     providerName={presentation.title}
+                    websiteUrl={websiteUrl}
                     serverId={serverId}
                     scope={addressedScope}
                     sources={usageSources}

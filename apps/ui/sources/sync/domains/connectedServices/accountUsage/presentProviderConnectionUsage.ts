@@ -115,6 +115,11 @@ function presentAmount(
   return null;
 }
 
+/** The provider reports less than nothing left, so it refuses paid requests until credit is added. */
+export function isOverdrawnProviderAmount(amount: ProviderUsageAmount | null): boolean {
+  return amount !== null && amount.kind !== 'used' && amount.remaining < 0;
+}
+
 /** Connected-account windows retain percentages for capped counts and report money or uncapped amounts as amounts. */
 export function presentConnectedServiceQuotaReportedAmount(
   meter: ConnectedServiceQuotaMeterV1,
@@ -139,8 +144,6 @@ function presentMeter(
   const amount = presentAmount(meter);
   const { remainingPct } = deriveQuotaMeterValues(meter);
   const resetAtMs = meter.resetAtMs ?? meter.resetsAt;
-  const overdrawn =
-    amount !== null && amount.kind !== 'used' && amount.remaining < 0;
   return {
     meterId: meter.meterId,
     label: meter.label,
@@ -149,7 +152,7 @@ function presentMeter(
     amount,
     remainingPct,
     ...(resetAtMs == null ? {} : { resetAtMs }),
-    tone: overdrawn
+    tone: isOverdrawnProviderAmount(amount)
       ? 'danger'
       : resolveQuotaMeterTone({ remainingPct, status: meter.status }),
     estimated: meter.status === 'estimated',

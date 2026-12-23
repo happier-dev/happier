@@ -7,6 +7,7 @@ import { formatUsageCost } from '@happier-dev/protocol/usage/usageFormatting';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { t } from '@/text';
 import { presentProviderConnectionUsage } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 
 import { ProviderConnectionUsageSectionView } from './ProviderConnectionUsageSection';
@@ -49,7 +50,7 @@ async function renderSection(
     const screen = await renderScreen(
         <ItemList>
             <ProviderConnectionUsageSectionView
-                providerName="OpenRouter" presentation={presentation} refreshing={false} failed={false}
+                providerName="OpenRouter" websiteUrl="https://openrouter.ai" presentation={presentation} refreshing={false} failed={false}
                 refresh={refresh} onOpenApproval={null} isBillingKeySaved={() => true}
                 onChooseBillingKey={onChooseBillingKey} onChooseApiKey={onChooseApiKey}
             />
@@ -76,6 +77,17 @@ describe('ProviderConnectionUsageSectionView failure recovery', () => {
         const rendered = screen.getTextContent();
         expect(rendered).toContain(`−${formatUsageCost(0.0123, 'CNY')}`);
         expect(rendered).toContain(formatUsageCost(1.25, 'USD'));
+    });
+    it('says a negative balance needs credit and opens the provider, and says nothing for a positive one', async () => {
+        const withBalance = (remaining: number) => ({ ...failedRefresh({}), groups: [{ scope: 'account' as const, meters: [
+            { meterId: 'balance', label: 'Balance (USD)', unit: 'usd' as const, amount: { kind: 'remaining' as const, remaining },
+                remainingPct: null, tone: 'neutral' as const, estimated: false },
+        ] }] });
+        const overdrawn = await renderSection(withBalance(-0.01));
+        expect(overdrawn.screen.getTextContent()).toContain(t('session.runtimeFailure.providerCreditRequired'));
+        expect(actionTitle(overdrawn.screen, 'provider-connection-usage:credit-required:action')).toBe(t('settingsProviders.links.providerWebsite'));
+        const funded = await renderSection(withBalance(4.2));
+        expect(funded.screen.findByTestId('provider-connection-usage:credit-required')).toBeNull();
     });
     it('takes a missing API key to the API key picker instead of offering a Retry that cannot help', async () => {
         const { screen, refresh, onChooseApiKey } = await renderSection(failedRefresh({ 'key-usage': 'provider_secret_missing' }));

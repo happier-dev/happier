@@ -28,10 +28,14 @@ export const KILO_ACP_RUNTIME_DEFINITION = Object.freeze({
       return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
     },
     projectTerminalEvidence(evidence: AgentAcpTerminalEvidence) {
-      // Kilo 7.11 reports a model that needs a Kilo sign-in as an internal error with only this sentence.
-      const refusal = evidence.kind === 'request_error'
-        ? /\bYou need to sign in to use this model\b\.?/u.exec(evidence.message)?.[0] : undefined;
-      return refusal ? buildAgentProviderAuthDiagnostic(refusal) : null;
+      if (evidence.kind !== 'request_error') return null;
+      // Kilo 7.11 reports both refusals as an internal error with only the refusing side's sentence.
+      const signIn = /\bYou need to sign in to use this model\b\.?/u.exec(evidence.message)?.[0];
+      if (signIn) return buildAgentProviderAuthDiagnostic(signIn);
+      // DeepSeek's wording for HTTP 402 (https://api-docs.deepseek.com/quick_start/error_codes).
+      const unfunded = /\bInsufficient Balance\b/u.exec(evidence.message)?.[0];
+      return unfunded ? { code: 'acp_turn_failed', severity: 'error', message: unfunded, details: { v: 1, source: 'agent_session_error',
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402, providerErrorMessage: unfunded } } } : null;
     },
   },
   mcp: { policy: 'pass_through' },
