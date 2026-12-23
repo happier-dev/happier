@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Der ausgewählte Review-Arbeitsbereich gehörte nicht zu diesem Pull Request. Es wurde nichts gestartet.",
   "plugins.triage.surface.session.deliveryFailed": "Die Session wurde geöffnet, aber der Prompt dieser Aktion konnte nicht darin eingefügt werden.",
   "plugins.triage.surface.session.deliveryUnknown": "Die Session wurde geöffnet, aber Happier konnte nicht bestätigen, ob der Prompt dieser Aktion gesendet wurde. Erneutes Drücken sendet denselben Prompt noch einmal statt eines zweiten.",
+  "plugins.triage.surface.automate": "Automatisieren",
+  "plugins.triage.surface.automateUnavailable": "Die Automatisierungen für diesen Pull Request konnten nicht geöffnet werden.",
   "plugins.triage.surface.actions.title": "Aktionen",
   "plugins.triage.surface.actions.configure": "Aktionen konfigurieren",
   "plugins.triage.surface.actions.add": "Aktion hinzufügen",

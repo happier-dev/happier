@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "所选审查工作区不属于此拉取请求，因此未启动任何内容。",
   "plugins.triage.surface.session.deliveryFailed": "会话已打开，但无法将此操作的提示词放入其中。",
   "plugins.triage.surface.session.deliveryUnknown": "会话已打开，但 Happier 无法确认此操作的提示词是否已发送。再次按下将重发同一条，而不是第二条。",
+  "plugins.triage.surface.automate": "自动化",
+  "plugins.triage.surface.automateUnavailable": "无法打开此拉取请求的自动化。",
   "plugins.triage.surface.actions.title": "操作",
   "plugins.triage.surface.actions.configure": "配置操作",
   "plugins.triage.surface.actions.add": "添加操作",

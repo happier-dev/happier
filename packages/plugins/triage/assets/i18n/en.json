@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "The selected review workspace did not belong to this pull request, so nothing was started.",
   "plugins.triage.surface.session.deliveryFailed": "The session opened, but this action’s prompt could not be placed in it.",
   "plugins.triage.surface.session.deliveryUnknown": "The session opened, but Happier could not confirm whether this action’s prompt was sent. Pressing again resends the same one rather than a second.",
+  "plugins.triage.surface.automate": "Automate",
+  "plugins.triage.surface.automateUnavailable": "Automations could not open for this pull request.",
   "plugins.triage.surface.actions.title": "Actions",
   "plugins.triage.surface.actions.configure": "Configure actions",
   "plugins.triage.surface.actions.add": "Add an action",

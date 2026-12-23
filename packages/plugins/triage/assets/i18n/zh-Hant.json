@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "所選審查工作區不屬於此提取要求，因此未啟動任何項目。",
   "plugins.triage.surface.session.deliveryFailed": "工作階段已開啟，但無法將此動作的提示詞放入其中。",
   "plugins.triage.surface.session.deliveryUnknown": "工作階段已開啟，但 Happier 無法確認此動作的提示詞是否已傳送。再次按下將重傳同一條，而不是第二條。",
+  "plugins.triage.surface.automate": "自動化",
+  "plugins.triage.surface.automateUnavailable": "無法開啟此拉取請求的自動化。",
   "plugins.triage.surface.actions.title": "操作",
   "plugins.triage.surface.actions.configure": "設定操作",
   "plugins.triage.surface.actions.add": "新增操作",

@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Lo spazio di lavoro di revisione selezionato non apparteneva a questa pull request, quindi non è stato avviato nulla.",
   "plugins.triage.surface.session.deliveryFailed": "La sessione si è aperta, ma il prompt di questa azione non è stato inserito.",
   "plugins.triage.surface.session.deliveryUnknown": "La sessione si è aperta, ma Happier non ha potuto confermare se il prompt di questa azione sia stato inviato. Premendo di nuovo si rinvia lo stesso, non un secondo.",
+  "plugins.triage.surface.automate": "Automatizza",
+  "plugins.triage.surface.automateUnavailable": "Impossibile aprire le automazioni di questa pull request.",
   "plugins.triage.surface.actions.title": "Azioni",
   "plugins.triage.surface.actions.configure": "Configura le azioni",
   "plugins.triage.surface.actions.add": "Aggiungi un’azione",

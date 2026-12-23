@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "Выбранная рабочая область для проверки не относилась к этому pull request, поэтому ничего не запущено.",
   "plugins.triage.surface.session.deliveryFailed": "Сессия открылась, но промпт этого действия не удалось в неё поместить.",
   "plugins.triage.surface.session.deliveryUnknown": "Сессия открылась, но Happier не смог подтвердить, был ли отправлен промпт этого действия. Повторное нажатие отправит тот же промпт, а не второй.",
+  "plugins.triage.surface.automate": "Автоматизировать",
+  "plugins.triage.surface.automateUnavailable": "Не удалось открыть автоматизации для этого pull request.",
   "plugins.triage.surface.actions.title": "Действия",
   "plugins.triage.surface.actions.configure": "Настроить действия",
   "plugins.triage.surface.actions.add": "Добавить действие",

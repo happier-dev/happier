@@ -104,6 +104,8 @@
   "plugins.triage.surface.session.rejected.preparedWorkspaceEntryMismatch": "選択したレビュー用ワークスペースはこのプルリクエストのものではなかったため、何も開始されませんでした。",
   "plugins.triage.surface.session.deliveryFailed": "セッションは開きましたが、このアクションのプロンプトを配置できませんでした。",
   "plugins.triage.surface.session.deliveryUnknown": "セッションは開きましたが、このアクションのプロンプトが送信されたか Happier は確認できませんでした。もう一度押すと、二つ目ではなく同じものを再送信します。",
+  "plugins.triage.surface.automate": "自動化",
+  "plugins.triage.surface.automateUnavailable": "このプルリクエストの自動化を開けませんでした。",
   "plugins.triage.surface.actions.title": "アクション",
   "plugins.triage.surface.actions.configure": "アクションを設定",
   "plugins.triage.surface.actions.add": "アクションを追加",
