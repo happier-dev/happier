@@ -4180,6 +4180,10 @@ const artifactsBrowserTranslations = { ca: {
             title: 'Ha canviat mentre editaves',
             body: 'S’ha desat una versió més recent. Els teus canvis encara hi són: revisa la versió actual abans de desar.',
         },
+        locked: {
+            title: 'Esperant l’accés',
+            body: 'Això està xifrat i el teu compte encara no en té la clau. La rebràs quan algú que gestioni aquest element l’obri a Happier.',
+        },
         open: {
             document: 'Obre el document',
             prompt: 'Obre el prompt',

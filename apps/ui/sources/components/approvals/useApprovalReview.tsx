@@ -23,6 +23,7 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useTargetActionApprovalPresentation } from './useTargetActionApprovalPresentation';
 import { useApprovalArtifact } from './useApprovalArtifact';
+import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
 import {
   storage,
   useServerScopedMachine,
@@ -611,8 +612,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
 
   if (isLoading) return { kind: 'loading' as const };
   if (artifact?.isDecrypted === false) {
-    return { kind: 'locked' as const, goBack, message: artifact.availability.reason === 'encryption_material_unavailable'
-      ? t('settingsAccount.secretKeyMissing') : t('approvals.loadError') };
+    return { kind: 'locked' as const, goBack, message: presentLockedArtifact(artifact).body ?? t('approvals.loadError') };
   }
   if (error || !parsed) {
     return { kind: 'error' as const, goBack, message: error || t('approvals.loadError'), diagnosticCode: loadErrorCode,

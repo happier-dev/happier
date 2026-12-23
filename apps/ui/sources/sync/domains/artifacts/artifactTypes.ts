@@ -88,6 +88,8 @@ export type ArtifactBody = ArtifactBodyEnvelopeV1;
 
 export type ArtifactLockedReason =
     | 'encryption_material_unavailable'
+    /** Home admits this Account to the row but holds no key for it, so the row's kind is still known. */
+    | 'key_not_held'
     | 'decryption_failed'
     | 'invalid_stored_content';
 

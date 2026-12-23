@@ -215,7 +215,7 @@ type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ shared
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
 type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
 type PreparedArtifactReadBatch<T> = Readonly<{ release: () => void; read: (artifactIds: readonly string[]) => Promise<T> }>;
-type ArtifactListPage<T = Artifact> = Readonly<{ items: T[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
+type ArtifactListPage = Readonly<{ items: ArtifactListItem[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
     /** Follows the rows the Home returned, so a skipped row cannot end or repeat the list. */
     nextCursor?: string;
     /** This App could not read one or more rows of the page. */
@@ -399,7 +399,7 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                             let skippedRows = 0;
                             const read = parsed.data.items.map((item): ArtifactReadBatchItem => {
                                 if (!item.ok) return item;
-                                try { readArtifactResponse(item.artifact); return item; }
+                                try { readArtifactListItem(item.artifact); return item; }
                                 catch {
                                     skippedRows += 1;
                                     return { artifactId: item.artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
@@ -738,14 +738,12 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
 export async function fetchArtifacts(
     credentials: AuthCredentials,
     opts: ArtifactApiOptions = {},
-): Promise<Artifact[]> {
+): Promise<ArtifactListItem[]> {
     return (await fetchArtifactListPage(credentials, opts)).items;
 }
 
-export function fetchArtifactListPage(credentials: AuthCredentials, opts: ArtifactTeamListApiOptions | ArtifactSharedFolderListApiOptions): Promise<ArtifactListPage<ArtifactListItem>>;
-export function fetchArtifactListPage(credentials: AuthCredentials, opts?: ArtifactApiOptions): Promise<ArtifactListPage>;
 export async function fetchArtifactListPage(credentials: AuthCredentials,
-    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'> & Pick<ArtifactSharedFolderListApiOptions, 'sharedFolderId'>> = {}): Promise<ArtifactListPage<ArtifactListItem>> {
+    opts: ArtifactApiOptions & Partial<Pick<ArtifactTeamListApiOptions, 'sharedWithTeamId' | 'teamResourceKind'> & Pick<ArtifactSharedFolderListApiOptions, 'sharedFolderId'>> = {}): Promise<ArtifactListPage> {
     throwIfAborted(opts.signal);
     const binding = captureArtifactReadBinding(opts);
     const approvalSelected = opts.approvalStates !== undefined || opts.approvalSessionIds !== undefined;
@@ -778,7 +776,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
         const run = () => {
             throwIfAborted(sharedSignal);
             const cached = conditional
-                ? readConditionalHttpCache<ArtifactListPage<ArtifactListItem>>(conditional.cacheKey)
+                ? readConditionalHttpCache<ArtifactListPage>(conditional.cacheKey)
                 : undefined;
             return binding.read(path, {
                 ...(sharedSignal ? { signal: sharedSignal } : {}),
@@ -823,7 +821,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                     const id: unknown = row && typeof row === 'object' ? Reflect.get(row, 'id') : undefined;
                     const updatedAt: unknown = row && typeof row === 'object' ? Reflect.get(row, 'updatedAt') : undefined;
                     if (typeof id === 'string' && typeof updatedAt === 'number') last = { artifactId: id, updatedAt };
-                    try { data.push(scopeSelected ? readArtifactListItem(row) : readArtifactResponse(row)); }
+                    try { data.push(readArtifactListItem(row)); }
                     catch { /* Counted and reported below. */ }
                 }
                 const skippedRows = items.length - data.length;
@@ -832,7 +830,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                     throw new HappyError('Artifact content is unavailable', false, { code: 'artifact_content_unavailable' });
                 }
                 reportSkippedArtifactRows('list', skippedRows, items.length);
-                const page: ArtifactListPage<ArtifactListItem> = {
+                const page: ArtifactListPage = {
                     items: opts.ownerAccountId === undefined ? data : data.filter(artifact => artifact.ownerAccountId === opts.ownerAccountId),
                     ...(filtered ? { hasUnclassified: hasUnclassified as boolean } : {}),
                     ...(kindCoverage ? { kindCoverage } : {}),

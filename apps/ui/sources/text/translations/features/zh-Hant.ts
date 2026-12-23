@@ -4104,6 +4104,10 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             title: '編輯時已被變更',
             body: '已儲存了較新的版本。你的編輯仍在這裡——儲存前請先查看目前版本。',
         },
+        locked: {
+            title: '等待存取權',
+            body: '此內容已加密，你的帳戶還沒有金鑰。管理此項目的人在 Happier 中開啟它後，你就會收到金鑰。',
+        },
         open: {
             document: '開啟文件',
             prompt: '開啟提示詞',

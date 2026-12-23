@@ -69,6 +69,7 @@ import { ArtifactFolderTree, useArtifactFolderCommands, type ArtifactFolderTreeH
 import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from './artifactKindPresentation';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
+import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactView } from './ArtifactView';
 import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
@@ -794,7 +795,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
     const glyphPx = presentation === 'list' && !phone ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph : ICON_SIZE.md;
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
         glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
-        title: (row) => (row.artifact.isDecrypted === false ? t('settingsAccount.restoreRequiredTitle') : rowTitle(row)),
+        title: (row) => (row.artifact.isDecrypted === false ? presentLockedArtifact(row.artifact).title : rowTitle(row)),
         // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
         where: phoneList ? (row) => <ArtifactListFacts row={row}
             fact={bySize ? formatShortRelativeTime(row.artifact.updatedAt) : formatStoredSize(row)} /> : (row) => {

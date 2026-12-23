@@ -16,6 +16,12 @@ export function readArtifactBrowserMembership(artifact: DecryptedArtifact): bool
         ? getArtifactKindPolicyV1(artifact.kindHint).browserListed : null;
 }
 
+/** Home's own classification settles a row it holds no key for; every other locked row stays unresolved. */
+export function isArtifactRowClassified(artifact: DecryptedArtifact): boolean {
+    return artifact.isDecrypted ? Boolean(artifact.rawHeader)
+        : artifact.availability.reason === 'key_not_held' && artifact.kind != null;
+}
+
 /** Local membership follows the query owner, retaining unresolved candidates truthfully. */
 export function doesArtifactInventoryViewMatchRow(view: ArtifactInventoryView, artifact: DecryptedArtifact): boolean {
     if (artifact.draft) return false;

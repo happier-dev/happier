@@ -1568,6 +1568,22 @@ describe('Artifact composed view reads', () => {
         expect(screen.findByTestId('artifact:history') !== null).toBe(true);
         await screen.unmount();
     });
+    it('tells a Team member without the key how an encrypted Team item opens, and keeps account recovery for their own item', async () => {
+        const { t } = await import('@/text');
+        const locked = { id: 'keyless', title: null, header: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            kind: 'other' as const, kindHint: null, isDecrypted: false as const, storageMode: 'e2ee' as const,
+            availability: { kind: 'locked' as const, reason: 'key_not_held' as const } };
+        for (const [artifact, title, body] of [
+            [{ ...locked, access: 'edit' as const, owner: { kind: 'team' as const, teamId: 'team-1' } }, t('artifacts.browser.locked.title'), t('artifacts.browser.locked.body')],
+            [{ ...locked, access: 'owner' as const, ownerAccountId: 'account' }, t('settingsAccount.restoreRequiredTitle'), t('settingsAccount.secretKeyMissing')],
+        ] as const) {
+            const screen = await renderScreen(<ArtifactView artifactId="keyless" artifact={artifact} presentation="page" />);
+            expect(screen.findByTestId('artifact:locked')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(title);
+            expect(screen.getTextContent()).toContain(body);
+        }
+    });
+
     it('retains a known Review body read refusal and retries through its Artifact owner', async () => {
         let refused = true;
         const row: DecryptedArtifact = { id: 'document', title: 'Known Review', isDecrypted: true,

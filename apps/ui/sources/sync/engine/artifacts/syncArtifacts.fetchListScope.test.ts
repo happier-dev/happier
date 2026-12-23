@@ -149,6 +149,34 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(store.getState().artifacts[personal.id]).not.toHaveProperty('ownerAccountId');
     });
 
+    it('keeps an encrypted Team item without a key as a locked row in every list and opens it when the key arrives', async () => {
+        const { fetchAndApplyArtifactsList, fetchAndApplyArtifactChanges } = await import('./syncArtifacts');
+        const { isArtifactInventoryLoaded } = await import('@/sync/domains/artifacts/artifactInventory');
+        const personal = plainHead(1);
+        const { header: _header, dataEncryptionKey: _key, provenance: _provenance, provenanceDataEncryptionKey: _provenanceKey, ...facts } = teamOwnedHead(2);
+        // The Home answers this row for a member whose key nobody has prepared yet.
+        const locked = { ...facts, kindHint: null, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        const params = { credentials: { token: 'locked-row' }, encryption: null, artifactDataKeys: new Map() };
+        for (const selection of [undefined, 'browserListed'] as const) {
+            const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+            await fetchAndApplyArtifactsList({ ...params, ...(selection ? { ...artifactInventorySelectionOptions(selection), inventoryReadStartedWith: {} } : {}),
+                request: async path => new URL(path, 'https://locked-row.test').searchParams.has('unclassified') || selection
+                    ? json({ items: [locked, personal], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } }) : json([locked, personal]),
+                applyArtifacts: (rows, source) => store.getState().applyArtifacts(rows, source === undefined ? undefined : {}, selection, source) });
+            expect(store.getState().artifacts[locked.id]).toMatchObject({ isDecrypted: false, title: null, access: 'edit',
+                owner: { kind: 'team', teamId: 'team-1' }, availability: { kind: 'locked', reason: 'key_not_held' } });
+            expect(store.getState().artifacts[personal.id]?.title).toBe('Document 1');
+            expect(isArtifactInventoryLoaded(store.getState(), 'browserListed')).toBe(true);
+            const readable = { ...teamOwnedHead(2), seq: 3 };
+            for (const [artifact, title] of [[locked, null], [readable, 'Document 2']] as const) {
+                await fetchAndApplyArtifactChanges({ ...params, artifactIds: [locked.id], getCurrentArtifacts: () => store.getState().artifacts,
+                    request: async () => json({ projection: 'headers', items: [{ artifactId: locked.id, ok: true, artifact }] }),
+                    applyArtifacts: store.getState().applyArtifacts, deleteArtifact: store.getState().deleteArtifact });
+                expect(store.getState().artifacts[locked.id]).toMatchObject({ title, isDecrypted: title !== null });
+            }
+        }
+    });
+
     it('preserves a concurrent Session receipt when a pending-state census observes settlement and proves true deletion by exact id', async () => {
         const { fetchAndApplyArtifactsList, decryptArtifactListItems } = await import('./syncArtifacts');
         const approval = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,

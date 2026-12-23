@@ -99,6 +99,8 @@ export type ArtifactsBrowserTranslations = Readonly<{
     }>;
     /** A save refused because a newer version was saved meanwhile (`version_mismatch`). */
     conflict: Readonly<{ title: string; body: string }>;
+    /** An encrypted item whose key a manager still has to pass on. */
+    locked: Readonly<{ title: string; body: string }>;
     open: Readonly<{
         document: string;
         prompt: string;
@@ -517,6 +519,10 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         conflict: {
             title: 'Changed while you edited',
             body: 'A newer version was saved. Your edits are still here — review the current version before you save.',
+        },
+        locked: {
+            title: 'Waiting for access',
+            body: 'This is encrypted, and your account doesn’t have its key yet. You get the key when someone who manages this item opens it in Happier.',
         },
         open: {
             document: 'Open document',

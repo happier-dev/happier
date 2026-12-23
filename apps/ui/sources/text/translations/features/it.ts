@@ -4187,6 +4187,10 @@ const artifactsBrowserTranslations = { it: {
             title: 'Modificato mentre lo modificavi',
             body: 'È stata salvata una versione più recente. Le tue modifiche sono ancora qui: controlla la versione attuale prima di salvare.',
         },
+        locked: {
+            title: 'In attesa di accesso',
+            body: 'Questo elemento è cifrato e il tuo account non ha ancora la chiave. La riceverai quando qualcuno che lo gestisce lo aprirà in Happier.',
+        },
         open: {
             document: 'Apri documento',
             prompt: 'Apri prompt',

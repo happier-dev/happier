@@ -37,6 +37,7 @@ import {
     resolveArtifactOpenRoute,
 } from './artifactBrowserModel';
 import { artifactKindFact } from './artifactKindPresentation';
+import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
@@ -229,12 +230,13 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         );
     }
     if (artifact.isDecrypted === false) {
+        const locked = presentLockedArtifact(artifact);
         return titled(t('artifacts.kind'),
             <SurfaceStateCard
                 testID="artifact:locked"
                 kind="warning"
-                title={t('settingsAccount.restoreRequiredTitle')}
-                reason={artifact.availability.reason === 'encryption_material_unavailable' ? t('settingsAccount.secretKeyMissing') : t('artifacts.error')}
+                title={locked.title}
+                reason={locked.body ?? t('artifacts.error')}
             />,
         );
     }

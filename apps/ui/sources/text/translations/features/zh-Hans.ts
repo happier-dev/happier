@@ -4083,6 +4083,10 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             title: '编辑时已被更改',
             body: '已保存了较新的版本。你的编辑仍在这里——保存前请先查看当前版本。',
         },
+        locked: {
+            title: '等待访问权限',
+            body: '此内容已加密，你的账户还没有密钥。管理此项目的人在 Happier 中打开它后，你就会收到密钥。',
+        },
         open: {
             document: '打开文档',
             prompt: '打开提示词',

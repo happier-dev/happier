@@ -290,7 +290,7 @@ const ArtifactInventoryWarmCacheSchema = z.object({
         kindHint: z.optional(z.nullable(z.string())),
         rawHeader: z.nullable(z.record(z.string(), z.unknown())),
         isDecrypted: z.boolean(),
-        lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'decryption_failed', 'invalid_stored_content'])),
+        lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'key_not_held', 'decryption_failed', 'invalid_stored_content'])),
         storageMode: z.enum(['plain', 'e2ee']),
         access: z.optional(ArtifactCallerAccessV1Schema),
         ownerAccountId: z.optional(z.string()),

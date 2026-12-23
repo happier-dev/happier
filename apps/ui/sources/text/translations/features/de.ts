@@ -4193,6 +4193,10 @@ const artifactsBrowserTranslations = { de: {
             title: 'Während der Bearbeitung geändert',
             body: 'Eine neuere Version wurde gespeichert. Deine Änderungen sind noch hier — prüfe die aktuelle Version, bevor du speicherst.',
         },
+        locked: {
+            title: 'Wartet auf Zugriff',
+            body: 'Das hier ist verschlüsselt, und dein Konto hat den Schlüssel noch nicht. Du bekommst ihn, sobald jemand, der dieses Element verwaltet, es in Happier öffnet.',
+        },
         open: {
             document: 'Dokument öffnen',
             prompt: 'Prompt öffnen',

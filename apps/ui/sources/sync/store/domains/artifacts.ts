@@ -4,7 +4,7 @@ import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/wid
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '../../domains/artifacts/artifactOwnerAccess';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
-import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
+import { doesArtifactInventoryViewMatchRow, isArtifactRowClassified, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
 import { patchInboxArtifactOrder, readInboxArtifactEntry, type InboxArtifactEntry, type InboxArtifactOrderChange } from '../../domains/artifacts/inboxArtifacts';
 import type { ListedOpenApproval, OpenApprovalInboxEntry } from '../../domains/artifacts/approvalArtifactAdmission';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -179,8 +179,7 @@ function inventoryUnready(artifact: DecryptedArtifact | undefined): boolean {
 }
 
 function browserUnready(artifact: DecryptedArtifact | undefined): boolean {
-  return artifact !== undefined && readArtifactBrowserMembership(artifact) !== false
-    && (!artifact.isDecrypted || !artifact.rawHeader);
+  return artifact !== undefined && readArtifactBrowserMembership(artifact) !== false && !isArtifactRowClassified(artifact);
 }
 
 function approvalArtifactCandidate(artifact: DecryptedArtifact | undefined): DecryptedArtifact | null {
@@ -504,7 +503,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         let browserLoaded = projected.artifactBrowserLoaded;
         if (inventoryReadStartedWith && observesBrowser) {
           if (publication === 'unreadable') browserLoaded = false;
-          else if (complete) browserLoaded = artifacts.every(artifact => artifact.isDecrypted && artifact.rawHeader)
+          else if (complete) browserLoaded = artifacts.every(isArtifactRowClassified)
             && !browserOpaqueSurvivor;
         }
         const previousKinds = state.artifactInventoryKindsLoaded;

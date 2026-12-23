@@ -8,7 +8,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ArtifactIdScopeV1 } from '@happier-dev/protocol';
 import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { doesApprovalInventoryKindMatchHeader, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
+import { doesApprovalInventoryKindMatchHeader, isArtifactRowClassified, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
@@ -60,6 +60,7 @@ import type {
     Artifact,
     ArtifactBodyInput,
     ArtifactCreateRequest,
+    ArtifactListItem,
     ArtifactLockedReason,
     ArtifactHtmlPreview,
     ArtifactUpdateRequest,
@@ -404,7 +405,7 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
 }
 
 function createLockedArtifactView(params: Readonly<{
-    artifact: ArtifactContentProjection | DecryptedArtifact;
+    artifact: ArtifactContentProjection | Extract<ArtifactListItem, { availability: unknown }> | DecryptedArtifact;
     reason: ArtifactLockedReason;
     storageMode?: 'plain' | 'e2ee';
 }>): DecryptedArtifact {
@@ -449,7 +450,7 @@ export async function decryptArtifactListItem(params: {
 }
 
 export async function decryptArtifactListItems(params: {
-    artifacts: readonly Artifact[];
+    artifacts: readonly ArtifactListItem[];
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     includeBody?: boolean;
@@ -461,8 +462,11 @@ export async function decryptArtifactListItems(params: {
 }): Promise<Array<DecryptedArtifact | null>> {
     const provenanceKeys = params.includeProvenance === false && !params.includeBody
         ? undefined : new Map<string, Uint8Array | null>();
-    const keys = await resolveArtifactDataKeys({ ...params, provenanceKeys });
+    const keys = await resolveArtifactDataKeys({ ...params, provenanceKeys,
+        artifacts: params.artifacts.filter((artifact): artifact is Artifact => !('availability' in artifact)) });
     return await Promise.all(params.artifacts.map(async (artifact) => {
+        // Home holds no key for this Account, so there is nothing to open.
+        if ('availability' in artifact) return createLockedArtifactView({ artifact, reason: 'key_not_held', storageMode: artifact.encryptionMode });
         const dataKey = keys.get(artifact.id) ?? null;
         const resolvedProvenanceDataKey = provenanceKeys?.get(artifact.id) ?? null;
         if (params.includeBody) {
@@ -932,7 +936,7 @@ export async function fetchAndApplyArtifactsList(params: {
                 console.warn('[sync] Coverage miss → full read.', { owner: 'artifact-inventory', reason: coverageLoss });
             }
             log.log('📦 fetchArtifactsList: Fetching artifacts from server');
-            const unreadable: DecryptedArtifact[] = [];
+            const unreadable: DecryptedArtifact[] = [], keyless: DecryptedArtifact[] = [];
             let windowed = false;
             const selectionOptions = { signal: params.signal, ...(params.kinds ? { kinds: params.kinds } : {}),
                 ...(params.approvalStates ? { approvalStates: params.approvalStates } : {}),
@@ -959,7 +963,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     // Preserve the same locked structural observations as the full read.
                     // The selector still owns which readable rows match and whether legacy discovery is required.
                     if (selected) for (const artifact of opened)
-                        if (artifact && !artifact.isDecrypted) unreadable.push(artifact);
+                        if (artifact && !artifact.isDecrypted) (isArtifactRowClassified(artifact) ? keyless : unreadable).push(artifact);
                     const items = opened.filter((artifact): artifact is DecryptedArtifact => artifact !== null && (!selected || artifact.isDecrypted))
                         .map(artifact => ({ artifactId: artifact.id, header: artifact.rawHeader ?? {},
                             createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, artifact,
@@ -983,7 +987,7 @@ export async function fetchAndApplyArtifactsList(params: {
                     }
                     return { items, ...(page.kindCoverage ? { kindCoverage: page.kindCoverage } : {}),
                         ...(page.hasUnclassified !== undefined ? { hasUnclassified: page.hasUnclassified } : {}),
-                        ...(opened.some(artifact => !artifact?.isDecrypted) ? { coverage: 'partial' as const } : {}),
+                        ...(opened.some(artifact => !artifact || !isArtifactRowClassified(artifact)) ? { coverage: 'partial' as const } : {}),
                         ...(hasFullPage ? { nextCursor: page.nextCursor } : {}) };
                 },
             });
@@ -1000,7 +1004,8 @@ export async function fetchAndApplyArtifactsList(params: {
                 backfillPublishedKinds();
                 return 'windowed';
             }
-            decryptedArtifacts = complete.items.map(item => item.artifact);
+            // Home matched its keyless rows to this selection; they carry no header to match again here.
+            decryptedArtifacts = [...complete.items.map(item => item.artifact), ...keyless];
             // Exhausted typed selection can render like a full read with locked rows,
             // reconciling structural absence without certifying readable classification.
             if (selected && complete.coverage !== 'complete') {
