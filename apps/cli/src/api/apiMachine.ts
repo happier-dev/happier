@@ -5743,8 +5743,7 @@ export class ApiMachineClient {
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();
             return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
-                params: input.request, content: createWorkspaceSyncTargetContent({ destination,
-                    method: `${input.machineId}:${input.method}`, routing: originalSourceRouting }),
+                params: input.request, content,
                 workspaceSyncSourceRouting: originalSourceRouting, timeoutMs: null,
                 createExternalActionExecution: wire => {
                     const execution = createExternalActionMachineRpcExecution({ context: { ...input.context,
