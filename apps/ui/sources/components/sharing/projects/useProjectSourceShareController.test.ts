@@ -7,6 +7,7 @@ import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSource
 import { createProjectSourcesController } from '@/components/projects/sources/projectSourcesController';
 import { presentProjectSourceShareFailure, useProjectSourceShareController } from './useProjectSourceShareController';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { presentProjectSourceIssue } from '@/components/projects/sources/projectSourceIssue';
@@ -16,7 +17,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { flushHookEffects } from '@/dev/testkit';
@@ -44,14 +45,14 @@ describe('Source audience ShareSheet controller', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
         if (!encryption) throw new Error('E2EE fixture needs actual key material');
         const serverUrl = 'https://source-grant-labels.test';
-        const serverId = await homes.addHome({ name: 'Source sharing Home', serverUrl, accountId: scope.accountId,
-            teamsEnabled: true, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-        const ownedScope = { serverId, accountId: scope.accountId };
-        homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name: 'Source sharing Home', serverUrl,
+            serverIdentityId: 'srv_source_grant_labels', accountId: scope.accountId, teamsEnabled: true, currentAccount: true, credentials });
+        const ownedScope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: scope.accountId };
         homes.answer(serverId, '/v1/account/private-labels/recipient-census', { body: { contentEncryptionMode: 'e2ee', recipients: [{
             account: { kind: 'account', accountId: scope.accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
             readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing',
+            signedXWingRecipient: currentness.signedXWingRecipient, recipientEd25519Pk: currentness.recipientEd25519Pk,
         }] } });
         const group = { kind: 'group', teamId: principal.teamId, groupId: 'existing-private-group' } as const;
         const sealed = await createPrivateLabelClient(ownedScope).seal({ owner: principal,
