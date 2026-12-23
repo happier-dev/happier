@@ -35,6 +35,7 @@ import type {
     AgentInputAttachmentUploadProgress,
 } from '../agentInputContracts';
 import { readAgentInputImageNumbers } from '../agentInputContracts';
+import { resolveAttachmentError, resolveAttachmentNote } from '../agentInputAttachmentIssue';
 import { AGENT_INPUT_CARD_CONTENT_LEADING_INSET } from './agentInputChromeStyles';
 import { ImageNumberBadge } from '@/components/ui/referenceChip/ImageNumberBadge';
 import { HappierUiThemeProvider, HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
@@ -693,17 +694,6 @@ export const AgentInputAttachmentsRow = React.memo(function AgentInputAttachment
         );
     }, [compactRailViewport, contentSurfaceBandTop, props.verticalViewport, surfaceLayouts]);
 
-    const resolveAttachmentError = (item: AgentInputAttachmentsRowItem): string | null => {
-        if (item.status === 'error') return item.error?.trim() || t('common.error');
-        if (item.availability === 'invalid') return t('errors.invalidFormat');
-        return null;
-    };
-    // An item that cannot be read right now (its source is offline, signed out) keeps its last-known name: the
-    // reason is in its accessible name and tooltip, not a red alarm on the chip.
-    const resolveAttachmentNote = (item: AgentInputAttachmentsRowItem): string | null => (
-        // Only a known reason is said: the chip shows no unavailable state of its own (D4).
-        item.availability === 'unavailable' ? item.availabilityReason?.trim() || null : null
-    );
     const resolveAttachmentAccessibilityLabel = (item: AgentInputAttachmentsRowItem): string => {
         const error = resolveAttachmentError(item) ?? resolveAttachmentNote(item);
         const label = item.accessibilityLabel ?? item.label;

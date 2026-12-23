@@ -295,6 +295,7 @@ import type {
     AgentInputStatusBadge as AgentInputStatusBadgeDescriptor,
 } from './agentInputContracts';
 import { projectAgentInputAttachmentRowItems, readAgentInputImageNumbers } from './agentInputContracts';
+import { resolveAttachmentError, resolveAttachmentNote } from './agentInputAttachmentIssue';
 import { describeComposerFileDropOutcome } from '@/components/sessions/composer/composerFileDropOutcome';
 import type { AgentInputSendIntentOptions, AgentInputSendOptions } from './agentInputSendOptions';
 import type { MessageSendMode } from '@/sync/domains/session/control/submitMode';
@@ -3621,13 +3622,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     readableMarker };
             }
             const attachment = attachments.get(parsed.opaque);
-            if (!attachment || attachment.status === 'error') {
+            if (!attachment) {
                 return { ...reference, binding, state: 'removed', label: t('composerReferences.attachmentRemoved'),
                     accessibilityLabel: t('composerReferences.attachmentRemoved'), readableMarker: label };
             }
             const number = imageNumbers.get(parsed.opaque);
             const state = attachment.status === 'uploading' || (attachment.attachmentType === 'folder' && attachment.status === 'pending')
-                ? 'pending' : attachment.availability && attachment.availability !== 'ready' ? 'unavailable' : 'ready';
+                ? 'pending' : attachment.status === 'error' || (attachment.availability && attachment.availability !== 'ready') ? 'unavailable' : 'ready';
+            const issue = resolveAttachmentError(attachment) ?? resolveAttachmentNote(attachment);
+            const name = number === undefined ? attachment.accessibilityLabel ?? attachment.label
+                : t('composerReferences.imageAccessibility', { number, name: attachment.label });
             const thumbnail = attachment.kind === 'media' && attachment.media === 'image'
                 ? attachment.renderedPreview ?? (attachment.preview?.kind === 'image'
                     ? <Image source={{ uri: attachment.preview.uri }} style={{ width: '100%', height: '100%' }} contentFit="cover" />
@@ -3635,8 +3639,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 : undefined;
             return { ...reference, binding, state,
                 label: number === undefined ? attachment.label : t('composerReferences.imageNumber', { number }),
-                accessibilityLabel: number === undefined ? attachment.accessibilityLabel ?? attachment.label
-                    : t('composerReferences.imageAccessibility', { number, name: attachment.label }),
+                accessibilityLabel: issue ? `${name}: ${issue}` : name,
+                ...(issue ? { stateDetail: issue } : {}),
                 readableMarker: attachment.pastedText ? `[${attachment.label}]`
                     : number === undefined ? `[${attachment.attachmentType === 'folder' ? 'Folder' : 'File'}: ${attachment.label}]` : `[Image #${number}]`,
                 ...(thumbnail === undefined ? {} : { thumbnail }),
