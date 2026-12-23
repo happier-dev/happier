@@ -164,16 +164,21 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
     drain: async () => {
       const ids = [...reviewIds]; reviewIds.clear();
       await mapWithConcurrency(ids, TRIAGE_REVIEW_ATTENTION_CONCURRENCY, async reviewId => {
-        context.signal.throwIfAborted();
-        const item = await readOneReviewAttentionV1(reviewId, context);
-        context.signal.throwIfAborted();
-        const entryRef = { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef };
-        await publishTriageAttentionV1(context, { entryRef, reason: item.reason,
-          notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
-            type: item.type, resolved: item.resolved,
-            ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
-            ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
-            page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
+        try {
+          context.signal.throwIfAborted();
+          const item = await readOneReviewAttentionV1(reviewId, context);
+          context.signal.throwIfAborted();
+          const entryRef = { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef };
+          await publishTriageAttentionV1(context, { entryRef, reason: item.reason,
+            notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
+              type: item.type, resolved: item.resolved,
+              ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
+              ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
+              page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
+        } catch (error) {
+          if (context.signal.aborted) throw error;
+          context.services.logger.warn('Review attention unavailable');
+        }
       }, { signal: context.signal });
     },
   });

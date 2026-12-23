@@ -238,7 +238,7 @@ describe('Review attention invalidation', () => {
             maxInFlight = Math.max(maxInFlight, inFlight);
             try {
               await new Promise<void>(resolve => setTimeout(resolve, 10));
-              if (input.reviewId === 'stale-3') throw new Error('transient read error');
+              if (input.reviewId === 'stale-3' || input.reviewId === 'burst-1') throw new Error('transient read error');
               const rev = settledReview(input.reviewId);
               return { review: rev, reviewHeader: { title: input.reviewId }, human: { needsYou: rev.needsYou } };
             } finally {
@@ -262,16 +262,19 @@ describe('Review attention invalidation', () => {
       expect(warnings).toContain('Review notice reconciliation unavailable');
       expect(notices.filter(n => n.resolved)).toHaveLength(7);
 
-      // Phase 2: invalidation burst with 8 reviewIds must stay bounded (<= 4) instead of unbounded Promise.all.
+      // Phase 2: invalidation burst with 8 reviewIds (1 early transient error on burst-1) must stay bounded (<= 4)
+      // and still read/publish queued siblings beyond the concurrency window (burst-4..7).
       maxInFlight = 0;
       totalGets = 0;
       notices.length = 0;
+      warnings.length = 0;
       await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: burstIds, reviewIds: burstIds } });
       await vi.advanceTimersByTimeAsync(100);
       expect(totalGets).toBe(8);
       expect(maxInFlight).toBeGreaterThanOrEqual(2);
       expect(maxInFlight).toBeLessThanOrEqual(4);
-      expect(notices).toHaveLength(8);
+      expect(warnings).toContain('Review attention unavailable');
+      expect(notices).toHaveLength(7);
     } finally { controller.abort(); await running; vi.useRealTimers(); }
   });
 });
