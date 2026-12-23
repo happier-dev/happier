@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { router } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 
 import { buildHomeRecoveryHref } from '@/components/settings/server/navigation/serverSettingsRouteParams';
@@ -228,7 +229,8 @@ export function HomeReachabilityGate(props: Readonly<{
 
 /** The requested Home's admission chooses what can mount before the Account opens. */
 export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnavailable, children }: Readonly<{
-    stage: 'restoring' | 'prepaint' | 'settled';
+    /** `refused`: a mounted native workspace keeps its navigator under the Home's answer. */
+    stage: 'restoring' | 'prepaint' | 'refused' | 'settled';
     admission: HomeAdmissionSnapshot | null;
     returnTo: string;
     onUnavailable: () => void;
@@ -243,12 +245,13 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
     if (summary && admission) {
         const { serverId } = admission.target;
         const profile = getServerProfileById(serverId);
-        return renderHomeAdmissionRecovery({
+        const recovery = renderHomeAdmissionRecovery({
             admission, summary, returnTo,
             // Named inside the card's sentences ("Sign in again to use this Home").
             home: resolveHomeSentenceLabel(profile, serverId, serverId),
             unreachableHome: resolveHomeNameOrHost(profile),
         });
+        return stage === 'refused' ? <>{null}{children}<View style={styles.refusedWindow}>{recovery}</View></> : recovery;
     }
     // Admission may already have succeeded while the first Sync loads its Account.
     // In that phase the applied Home's existing recovery pane owns a disconnect.
@@ -262,6 +265,7 @@ export function HomeStartupReachabilityGate({ stage, admission, returnTo, onUnav
 
 const styles = StyleSheet.create((theme) => ({
     restoringWindow: { flex: 1, justifyContent: 'center' },
+    refusedWindow: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
     recoveryWindow: { flex: 1, justifyContent: 'center', backgroundColor: theme.colors.background.canvas },
 }));
 
@@ -291,12 +295,11 @@ function renderHomeAdmissionRecovery(props: Readonly<{
                 action={props.summary.action === 'restore' ? {
                     testID: 'home-admission-restore', label: t('server.homes.signIn'),
                     onPress: () => {
-                        // The cold shell has not mounted its navigator. Enter the
+                        const recovery = buildHomeRecoveryHref({ profileRef: target.serverId, returnTo: props.returnTo });
+                        // The cold web shell has not mounted its navigator. Enter the
                         // existing public Home recovery route in this document's tab.
-                        const href = resolveHref(buildHomeRecoveryHref({
-                            profileRef: target.serverId, returnTo: props.returnTo,
-                        }));
-                        const result = runGuardedNavigation(() => window.location.assign(href));
+                        const result = runGuardedNavigation(() => Platform.OS === 'web'
+                            ? window.location.assign(resolveHref(recovery)) : router.push(recovery));
                         if (result !== true) fireAndForget(result, { tag: 'HomeAdmissionRecovery.restore' });
                     },
                 } : undefined} />);

@@ -5,7 +5,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { createDeferred, findAllHostTestInstances, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
-import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -69,7 +69,7 @@ export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
     connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | RefusalFixture = 'blocked',
 ) {
-    if (connection === 'held-settings-machines') {
+    if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -261,6 +261,11 @@ export async function expectColdHomeLaunch(
     const coldDocument = curtain() === 'up';
     let unmounted = false;
     let activeSocket: Parameters<typeof configureConnectedServerSocketBoundary>[0] | undefined;
+    // What the Home answers after opt-in, the same as the change it announces.
+    let encryptedCurrentness: Record<string, unknown> | null = null;
+    // Every connected socket first receives the Home's current answer.
+    let firstMessageLost = false;
+    setSocketInitialCurrentnessBoundary(() => firstMessageLost ? null : encryptedCurrentness);
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
@@ -313,13 +318,13 @@ export async function expectColdHomeLaunch(
                 return Response.json({ ok: true });
             }
             if (path === '/health') return Response.json({});
-            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption') return Response.json({ mode: encryptedCurrentness ? 'e2ee' : 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') {
                 if (connection === 'slow') {
                     accountReadStarted.resolve();
                     await accountRead.promise;
                 }
-                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return Response.json(encryptedCurrentness ?? createPlainAccountEncryptionCurrentnessFixture());
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 if (dualCarrier && path === '/v1/features') {
@@ -632,9 +637,10 @@ export async function expectColdHomeLaunch(
             const now = Date.now();
             let seq = 1;
             const publishMode = (id: string, version: number) => act(async () => {
-                deliverServerSocketUpdate(socket, { id: `mode-change-${++seq}`, seq, createdAt: now, body: { t: 'update-account', id,
-                    encryptionCurrentness: { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(17) }),
-                        version, updatedAt: now + version } } });
+                const encryptionCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(17) }),
+                    version, updatedAt: now + version };
+                if (id === accountId) encryptedCurrentness = encryptionCurrentness;
+                deliverServerSocketUpdate(socket, { id: `mode-change-${++seq}`, seq, createdAt: now, body: { t: 'update-account', id, encryptionCurrentness } });
             });
             window.history.replaceState(null, '', '/?panel=notes');
             const isDirtyRef = { current: true };
@@ -657,6 +663,45 @@ export async function expectColdHomeLaunch(
                 expect(admit()).toBe(0);
                 expect(getCurrentAuth()?.isAuthenticated).toBe(true);
                 expect(screen.root.findByType(HomeStartupReachabilityGate).props.returnTo).toBe('/?panel=notes');
+                // Native draws the same answer over its mounted navigator, in the open app and after a restart.
+                const { Platform } = await import('react-native');
+                const { router } = await import('expo-router');
+                const push = vi.spyOn(router, 'push').mockImplementation(() => {});
+                const web = Platform.OS;
+                try {
+                    Platform.OS = 'ios';
+                    const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+                    const reapply = () => act(async () => { await switchConnectionToActiveServer(); });
+                    for (const launch of ['open', 'restarted']) {
+                        await screen.update(<App boot={false} key={launch === 'open' ? undefined : launch} />);
+                        // The previous card can outlive the launch for a moment. Judge what the reapplied sign-in shows.
+                        if (launch === 'restarted') await reapply();
+                        await vi.waitFor(() => expect(screen.findHostByTestId('home-admission-restore'), launch).not.toBeNull(), { timeout: 8000 });
+                        expect(admit(), launch).toBe(1);
+                        push.mockClear();
+                        await screen.pressByTestIdAsync('home-admission-restore');
+                        expect(push, launch).toHaveBeenCalledWith(expect.objectContaining({
+                            params: expect.objectContaining({ recoveryProfile: restore.serverId }) }));
+                    }
+                    // The Home's first message is lost. The next connection still brings the card back.
+                    firstMessageLost = true;
+                    await reapply();
+                    await paint();
+                    expect(screen.findHostByTestId('home-admission-restore'), 'first message lost').toBeNull();
+                    firstMessageLost = false;
+                    const dropped = activeSocket;
+                    if (!dropped) throw new Error('The reapplied sign-in must open a socket');
+                    await act(async () => {
+                        dropped.connected = false;
+                        for (const listener of dropped.listeners('disconnect')) listener('transport close');
+                        dropped.connect();
+                    });
+                    await vi.waitFor(() => expect(screen.findHostByTestId('home-admission-restore'), 'reconnected').not.toBeNull(), { timeout: 8000 });
+                } finally {
+                    Platform.OS = web;
+                    push.mockRestore();
+                }
+                await screen.update(<App boot={false} key="restarted" />);
                 // The same Home, signed out: its public page shows no Account verdict.
                 await act(async () => {
                     expect(await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: restore.serverId })).toBe(true);

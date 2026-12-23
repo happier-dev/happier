@@ -567,8 +567,10 @@ class ApiSocket {
         const endpoint = this.config.endpoint;
         const config = this.config;
         const token = config.token;
+        // Readiness is shared per Home and sign-in, and can probe before a replacement connection has lent its
+        // own reader. A connection replaced by the same sign-in is not withdrawn: read whichever one is current.
         const readToken = config.credentials === undefined ? undefined
-            : () => this.config === config ? config.credentials?.token ?? null : null;
+            : () => this.config?.endpoint === endpoint && this.config.token === token ? this.config.credentials?.token ?? null : null;
         const snapshot = getActiveServerSnapshot();
         const serverUrl = canonicalizeServerUrl(endpoint) || endpoint;
         const hasCapturedServerTarget = Boolean(

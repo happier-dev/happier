@@ -99,8 +99,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
     // The presentation is null when signed out and 'entry' on public pages, so only the open workspace
     // whose Account was withdrawn reads its Home's typed admission result.
-    const retainWarmRefusal = Platform.OS === 'web' && presentation !== null && presentation !== 'entry'
-        && admittedLifetime.current?.isCurrent() === false && resolveDesktopWindowContext().role === 'primary';
+    // A native restart reaches the same withdrawal before this provider admits an Account.
+    const retainWarmRefusal = presentation !== null && presentation !== 'entry'
+        && resolveDesktopWindowContext().role === 'primary'
+        && (Platform.OS === 'web' ? admittedLifetime.current?.isCurrent() === false : accountLifetime?.isCurrent() !== true);
     const readsHomeAdmission = retainColdRefusal || retainWarmRefusal || displaying
         || (presentation !== null && presentation !== 'entry' && admittedLifetime.current === undefined);
     const homeAdmission = useStorage(state => readsHomeAdmission ? selectHomeAdmission(state.homeAdmission, requestedHome) : null,
@@ -181,7 +183,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const restoring = Platform.OS === 'web' && pendingFirstAccount;
     const openPage = retainWarmRefusal ? readCurrentRouteAddress() : null;
     const openPageHref = openPage ? openPage.pathname + openPage.search : null;
-    const inputPending = displayScope !== null;
+    // Native keeps its navigator under the card, so Sign in can push the Home's recovery route.
+    const refused = Platform.OS !== 'web' && homeAuthRefusal;
+    const inputPending = displayScope !== null || refused;
     if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
@@ -192,9 +196,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const deferred = pendingFirstAccount;
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
         entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
-        inputPending={inputPending} presentationCatalog={presentationCatalog}
+        inputPending={displayScope !== null} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
-        <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending}
+        <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending} refused={refused}
             admission={homeAdmission} returnTo={pendingPhonePluginHref ?? openPageHref ?? pathname}>
             <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
                 <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
@@ -208,9 +212,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     </WorkspaceProvider>;
 }
 
-function WorkspaceStartupSurface({ restoring, prepaint, admission, returnTo, children }: Readonly<{
+function WorkspaceStartupSurface({ restoring, prepaint, refused, admission, returnTo, children }: Readonly<{
     restoring: boolean;
     prepaint: boolean;
+    refused: boolean;
     admission: Parameters<typeof HomeStartupReachabilityGate>[0]['admission'];
     returnTo: string;
     children: React.ReactNode;
@@ -220,7 +225,7 @@ function WorkspaceStartupSurface({ restoring, prepaint, admission, returnTo, chi
         revealHomeRetryAfterPaint();
         if (prepaint) markLaunchDestinationBodyMounted(launchPathname);
     }, [launchPathname, prepaint]);
-    return <HomeStartupReachabilityGate stage={restoring ? 'restoring' : prepaint ? 'prepaint' : 'settled'}
+    return <HomeStartupReachabilityGate stage={restoring ? 'restoring' : refused ? 'refused' : prepaint ? 'prepaint' : 'settled'}
         admission={admission} returnTo={returnTo} onUnavailable={revealCard}>
         {restoring ? <AppLaunchState testID="workspace-account-restoring" /> : children}
     </HomeStartupReachabilityGate>;
