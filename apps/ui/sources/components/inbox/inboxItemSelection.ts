@@ -12,9 +12,12 @@ export function inboxNeedsYouGroupOf(item: Pick<InboxItem, 'type' | 'source'>): 
     return INBOX_ALERT_SOURCES.has(item.source.kind) ? 'alert' : 'blocked';
 }
 
-export function selectInboxItemsForView(items: readonly InboxItem[], view: InboxItemView, excluding?: SessionAddress | null): readonly InboxItem[] {
+/** `excluding` is the Session on screen, `onScreenApprovalIds` the open approvals its composer shows. */
+export function selectInboxItemsForView(items: readonly InboxItem[], view: InboxItemView, excluding?: SessionAddress | null,
+    onScreenApprovalIds?: ReadonlySet<string>): readonly InboxItem[] {
     const selected = items.filter(item => item.view === view && !(item.focus.kind === 'session'
-        && areSessionAddressesEqual({ serverId: item.focus.serverId, sessionId: item.focus.id }, excluding)));
+        && areSessionAddressesEqual({ serverId: item.focus.serverId, sessionId: item.focus.id }, excluding))
+        && !(item.focus.kind === 'approval' && onScreenApprovalIds?.has(item.focus.id)));
     return view === 'needs_you'
         ? INBOX_NEEDS_YOU_GROUPS.flatMap(group => selected.filter(item => inboxNeedsYouGroupOf(item) === group))
         : selected.sort((left, right) => right.createdAt - left.createdAt);

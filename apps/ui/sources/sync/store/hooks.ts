@@ -4598,6 +4598,14 @@ export function useOpenApprovalArtifactsForSession(
   return useSessionApprovalArtifacts(target, null, 'open');
 }
 
+/** The same open approvals, by id, for a reader outside React. */
+export function readOpenApprovalIdsForSession(state: StorageState, target: SessionAddress): ReadonlySet<string> {
+  const rows = state.isDataReady ? state.artifactApprovalArtifactsBySessionId[target.sessionId] : undefined;
+  return new Set(rows ? listOpenApprovalArtifactsForSession(Object.values(rows), target, {
+    knownSessionAddresses: listSessionAddressesForSessionIdFromLocalState(state, target.sessionId),
+  }).map(entry => entry.artifact.id) : []);
+}
+
 /**
  * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
  * groups and counts from header facts, so only rows a person can see read bodies.
@@ -4816,7 +4824,7 @@ function useSessionApprovalArtifacts(
   const rows = useStorage(state => targetSessionId
     ? state.artifactApprovalArtifactsBySessionId[targetSessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS, approvalScope);
   const ready = useStorage(state => state.isDataReady);
-  const membership = useStorage(state => state.ordinarySessionListMembershipByServerId);
+  const membership = useStorage(state => targetSessionId ? state.ordinarySessionListMembershipByServerId : null);
   const sessionServerId = useStorage(state => targetSessionId ? state.sessions[targetSessionId]?.serverId : undefined, sessionScope);
   return React.useMemo(() => {
     if (!targetServerId || !targetSessionId || !ready) return emptyOpenApprovalArtifactsForSession;

@@ -19,6 +19,7 @@ import { Typography } from '@/constants/Typography';
 import { splitKeybindingLabel, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { useOpenApprovalArtifactsForSession } from '@/sync/store/hooks';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -53,7 +54,9 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
         && (props.presentation !== 'header' || !phoneDevice);
     const summary = useSharedInboxSummary(presented, { exactArtifactCounts: showsCount });
     const currentNeedsYou = useInboxSessionNeedsYou(props.address, presented);
-    const count = Math.max(0, (summary.needsYouCount ?? 0) - (currentNeedsYou ? 1 : 0));
+    // An approval asked in this Session is its own Inbox row, but this Session already shows it.
+    const onScreenApprovals = useOpenApprovalArtifactsForSession(presented && showsCount ? props.address : null);
+    const count = Math.max(0, (summary.needsYouCount ?? 0) - (currentNeedsYou ? 1 : 0) - onScreenApprovals.length);
     const serverId = props.address?.serverId;
     const sessionId = props.address?.sessionId;
     const answerToken = useSessionPendingAnswerToken(props.address);
@@ -106,8 +109,10 @@ function PendingNavigationComposerOffer(props: Readonly<{
 
 function PendingNavigationComposerTarget({ address, publish }: Readonly<{ address: SessionAddress; publish: (target: NextTarget | null) => void }>) {
     const model = useInboxModel();
+    const onScreenApprovals = useOpenApprovalArtifactsForSession(address);
     const target = React.useMemo((): NextTarget | null => {
-        const items = selectInboxItemsForView(model.items, 'needs_you', address);
+        const items = selectInboxItemsForView(model.items, 'needs_you', address,
+            new Set(onScreenApprovals.map(entry => entry.artifact.id)));
         const count = items.length + model.actionOperationEntries.length;
         if (count === 0) return null;
         const first = items[0];
@@ -116,7 +121,7 @@ function PendingNavigationComposerTarget({ address, publish }: Readonly<{ addres
             ? first.type === 'approval' ? t('pendingNavigation.waitsForPermission')
                 : first.type === 'decision' ? t('pendingNavigation.waitsForInput') : null : null,
             ...(first.focus.kind === 'session' ? { address: { serverId: first.focus.serverId, sessionId: first.focus.id } } : {}) };
-    }, [model.items, model.actionOperationEntries, address.serverId, address.sessionId]);
+    }, [model.items, model.actionOperationEntries, address.serverId, address.sessionId, onScreenApprovals]);
     React.useEffect(() => { publish(target); }, [publish, target]);
     return null;
 }

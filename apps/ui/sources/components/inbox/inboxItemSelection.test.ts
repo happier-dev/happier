@@ -16,4 +16,11 @@ describe('Inbox view queue', () => {
         expect(selectInboxItemsForView([other, current, update, approval], 'needs_you', { serverId: 'home', sessionId: 'same' }))
             .toEqual([approval, other]);
     });
+
+    it('leaves out the approvals the Session on screen already shows, by their id', () => {
+        const shown = item('Delete session', 'approval', { kind: 'approval', serverId: 'home', id: 'shown' });
+        const elsewhere = item('Delete session', 'approval', { kind: 'approval', serverId: 'home', id: 'elsewhere' });
+        expect(selectInboxItemsForView([shown, elsewhere], 'needs_you', { serverId: 'home', sessionId: 'same' }, new Set(['shown'])))
+            .toEqual([elsewhere]);
+    });
 });
