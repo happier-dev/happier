@@ -12,7 +12,7 @@ import {
     deliverManagedNativeArchive,
     normalizeRemoteReleaseArch,
     normalizeRemoteReleaseOs,
-    parseRemoteBootstrapMachineParams,
+    parseRemoteBootstrapMachineParamsAsync,
     resolveRemoteSelfDownloadFirstPartyInstallPlan,
     resolveSshBootstrapHostKeyPin,
     SystemTaskExecutionError,
@@ -182,14 +182,14 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
     return { binaryPath: plan.binaryPath };
 }
 
-export function readNativeSshTaskCredentials(spec: Readonly<{
+export async function readNativeSshTaskCredentials(spec: Readonly<{
     kind: string;
     params: unknown;
-}>): NativeSshTaskCredentials {
+}>): Promise<NativeSshTaskCredentials> {
     if (spec.kind !== NATIVE_SSH_BOOTSTRAP_TASK_KIND) {
         throw new Error('native_ssh_task_not_allowed');
     }
-    parseRemoteBootstrapMachineParams(spec.params);
+    await parseRemoteBootstrapMachineParamsAsync(spec.params);
     const params = readRecord(spec.params);
     const ssh = readRecord(params.ssh);
     const parsedTarget = parseSshTarget(String(ssh.target ?? ''));
@@ -229,7 +229,7 @@ export function readNativeSshTaskCredentials(spec: Readonly<{
 export async function runNativeRemoteSshBootstrapTask(
     params: RunNativeRemoteSshBootstrapTaskParams,
 ): Promise<unknown> {
-    const credentials = readNativeSshTaskCredentials(params.spec);
+    const credentials = await readNativeSshTaskCredentials(params.spec);
     params.events?.event(buildNativeSystemTaskEvent({
         taskId: params.taskId,
         tsMs: Date.now(),
@@ -245,7 +245,7 @@ export async function runNativeRemoteSshBootstrapTask(
     if (!params.nativeModule) {
         throw new Error('native_ssh_engine_unavailable');
     }
-    const parsed = parseRemoteBootstrapMachineParams(params.spec.params);
+    const parsed = await parseRemoteBootstrapMachineParamsAsync(params.spec.params);
     const commandRunner = params.commandRunner ?? createNativeRemoteSshCommandRunner();
     let hostKeyDecision: Parameters<NativeRemoteSshCommandRunner['runTextCommand']>[0]['hostKeyDecision'];
     const exec: DedicatedDaemonBootstrapExec = async (request) => await commandRunner.runTextCommand({

@@ -569,7 +569,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
 
     it('rejects mobile-unsupported SSH agent credentials before native execution', async () => {
 
-        expect(() => readNativeSshTaskCredentials(createRemoteBootstrapSpec({
+        await expect(readNativeSshTaskCredentials(createRemoteBootstrapSpec({
             params: {
                 ...createRemoteBootstrapSpec().params as Record<string, unknown>,
                 ssh: {
@@ -578,7 +578,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
                     auth: 'agent',
                 },
             },
-        }))).toThrow('native_ssh_missing_credentials');
+        }))).rejects.toThrow('native_ssh_missing_credentials');
     });
 
     it('posts a pairing-bound data-key v3 response to the exact Home target', async () => {
@@ -811,7 +811,7 @@ describe('runNativeRemoteSshBootstrapTask', () => {
 
     it('passes encrypted private keys to native SSH so the shared passphrase prompt can unlock them', async () => {
 
-        const credentials = readNativeSshTaskCredentials(createRemoteBootstrapSpec({
+        const credentials = await readNativeSshTaskCredentials(createRemoteBootstrapSpec({
             params: {
                 ...createRemoteBootstrapSpec().params as Record<string, unknown>,
                 ssh: {
