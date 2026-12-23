@@ -308,6 +308,7 @@ export default React.memo(function ProfileEditScreen() {
                                 legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
                                 sourcePreservingClone={draft.status === 'ready' && draft.legacyCloneSource !== undefined}
                                 machineId={machineIdParam || null}
+                                scope={profileScope}
                                 onSave={handleSave}
                                 onCancel={handleCancel}
                                 onDirtyChange={setIsDirty}

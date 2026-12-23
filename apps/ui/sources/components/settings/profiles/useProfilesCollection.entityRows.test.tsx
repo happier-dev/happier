@@ -727,7 +727,7 @@ describe('Profile editor entity writer', () => {
         const editor = await renderHook(useSaveLaunchProfile);
         const saveRef: React.MutableRefObject<(() => boolean | Promise<boolean>) | null> = { current: null };
         const form = await renderScreen(React.createElement(LaunchProfileEditForm, {
-            profile: captured.profile, machineId: null, sourcePreservingClone: true, saveRef, onCancel: () => {},
+            profile: captured.profile, machineId: null, scope: null, sourcePreservingClone: true, saveRef, onCancel: () => {},
             draftSecretBindings: captured.secretBindings,
             legacyCloneSource: captured.legacyCloneSource,
             onSave: async (next, bindings) => (await editor.getCurrent()(next, {
@@ -1056,7 +1056,7 @@ describe('Profile editor entity writer', () => {
         const presentation = createModalModuleMock();
         const showSpy = vi.spyOn(Modal, 'show').mockImplementation(presentation.spies.show);
         const form = await renderScreen(React.createElement(LaunchProfileEditForm, {
-            profile: opened, machineId: null, saveRef, onCancel: () => {},
+            profile: opened, machineId: null, scope: null, saveRef, onCancel: () => {},
             onSave: async (next, bindings) => (await editor.getCurrent()(next, bindings)) !== null,
         }));
         try {

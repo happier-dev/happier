@@ -113,8 +113,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const { entries, projection: daemonProjection } = useSlimProfileAgentEntries(place.machineId, serverId);
     const values = React.useMemo(() => readSetupAuthoringSelection(setup), [setup]);
     const agentTargetKey = setup.preferredAgentTargetKey;
+    // Without the editor's own Home there is no Agent, so no Tools or Accounts of the focused Home either.
     // Read from the retained catalog: a pinned Machine that is offline still shows its Agent's Tools and Accounts.
-    const agent = agentTargetKey ? entries.find(entry => backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), agentTargetKey)) : undefined;
+    const agent = serverId !== null && agentTargetKey ? entries.find(entry => backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), agentTargetKey)) : undefined;
     const agentEntry = agent?.agentCatalogEntry;
     const changeFields = React.useCallback((fields: Partial<WorkflowStepExecutionSelection>) =>
         setSetup(current => applyPresetSetupSelection(current, fields, Date.now())), []);

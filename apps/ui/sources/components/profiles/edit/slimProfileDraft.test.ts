@@ -2,15 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import { SESSION_PRESET_BODY_VERSION, StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
+import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildSlimProfileSave, presetSetupDraft, readPresetSetup } from './slimProfileDraft';
+import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { getAllAgentProviderOwnedEnvironmentKeys } from '@/agents/registry/registryCore';
 
 const base = {
-    v: SESSION_PRESET_BODY_VERSION,
-    id: 'profile-a', name: 'Profile A', extraEnvironmentVariables: [],
-    defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
-    createdAt: 1, updatedAt: 1,
+    ...createEmptyCustomProfile(), id: 'profile-a', name: 'Profile A', createdAt: 1, updatedAt: 1,
 };
 
 describe('buildSlimProfileSave', () => {

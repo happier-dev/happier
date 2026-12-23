@@ -64,7 +64,7 @@ export function CustomAgentEditor(props: Readonly<{
     const place = usePreferredAuthoringPlacement({ scope, ...(fixed ? { machineId: fixed.machineId } : {}) });
     const facts = useSessionAuthoringControlFacts({ machineId: place.machineId, serverId, directory: place.directory, profilesDemanded: false });
     const values = React.useMemo(() => readSetupAuthoringSelection(setup), [setup]);
-    const agent = findSessionAuthoringAgentTargetOption(facts.agentTargets, values.agentTarget);
+    const agent = serverId === null ? undefined : findSessionAuthoringAgentTargetOption(facts.agentTargets, values.agentTarget);
     const catalogEntry = agent?.pickerEntry?.agentCatalogEntry;
     const authoredAgentTargetKey = setup.preferredAgentTargetKey;
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);

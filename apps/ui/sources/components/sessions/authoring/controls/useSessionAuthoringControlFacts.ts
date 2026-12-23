@@ -37,6 +37,7 @@ import type {
 } from './sessionAuthoringFieldControls';
 
 type SessionAuthoringCatalogFacts = SessionAuthoringControlFacts & Readonly<{
+    connectedServices: SessionAuthoringConnectedServicesContext;
     agentCatalog: Readonly<{
         phase: DaemonMergedProjectionInputsState['phase'];
         failureReason?: DaemonMergedProjectionInputsState['failureReason'] | 'unreachable';

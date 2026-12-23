@@ -47,7 +47,10 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: () => routeParams.composerProfile ?? routeParams,
+    params: (): Record<string, string | undefined> => {
+        const { composerProfile, ...params } = routeParams;
+        return composerProfile ?? params;
+    },
     router: { push: navigation.push, replace: navigation.replace, back: navigation.back, canGoBack: () => true },
     navigation: { dispatch: navigation.dispatch, setOptions: () => undefined, canGoBack: () => true,
         getState: () => navigation.composerOnStack
@@ -292,7 +295,7 @@ describe('Profile editor acknowledged save', () => {
 
         // The picker answers with the Machine's name beside its identity.
         const target = { serverId: save.scope.serverId, machineId: 'new-machine' };
-        await act(async () => { opened.props.onSelect({ ...target, machineDisplayName: 'New Mac' }); });
+        await act(async () => { opened.props!.onSelect({ ...target, machineDisplayName: 'New Mac' }); });
         await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
         await vi.waitFor(() => expect(save.writtenRecord()).not.toBeNull());
         expect(alerts).not.toHaveBeenCalled();
