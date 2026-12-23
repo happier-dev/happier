@@ -95,6 +95,7 @@ import {
   type QualifiedConnectedAccountRefreshSettlement,
 } from './refreshQualifiedConnectedAccount';
 import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
+import { hasActiveConnectedServiceAuthSwitch, runOutsideConnectedServiceAuthSwitch } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
 import { runtimeTargetOwnsConnectedServiceRuntimeAuthRefreshSelection } from '../runtimeAuthRefreshAuthorization';
 import {
@@ -1412,9 +1413,16 @@ export class ConnectedServiceRefreshCoordinator {
       }, input.signal,
     );
     if (result.status === 'not_needed') {
-      const rematerialization = await this.maybeRematerializeStaleMaterializedHomesForFreshStoreBinding(binding, input.signal);
-      if (rematerialization && rematerialization.rematerializedTargets.length > 0) {
-        await this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, input.signal);
+      const repair = async () => {
+        const rematerialization = await this.maybeRematerializeStaleMaterializedHomesForFreshStoreBinding(binding, input.signal);
+        if (rematerialization && rematerialization.rematerializedTargets.length > 0) {
+          await this.notifyAuthUpdatedForRefreshedBinding(binding, rematerialization.rematerializedTargets, input.signal);
+        }
+      };
+      if (hasActiveConnectedServiceAuthSwitch()) {
+        void runOutsideConnectedServiceAuthSwitch(repair).catch(error => this.logDeferredRefreshApplicationFailure(binding, error));
+      } else {
+        await repair();
       }
     }
     return result;
@@ -1450,6 +1458,7 @@ export class ConnectedServiceRefreshCoordinator {
       {
         force: input.force,
         reason: 'quota_bridge',
+        adoptCredentialReadyFromInFlightRefresh: true,
         ...(input.expectedCredentialRevision
           ? { expectedCredentialRevision: input.expectedCredentialRevision }
           : {}),
@@ -2354,9 +2363,12 @@ export class ConnectedServiceRefreshCoordinator {
     // runner's spawn preflight may need the credential that the owner has already persisted while that
     // same owner is waiting for the runner to respawn before distribution can finish. Making the
     // credential-ready result wait on distribution creates a circular wait and poisons the daemon's
-    // global spawn gate. The initiating caller still owns and awaits the one distribution transaction;
-    // only a joining spawn preflight may adopt the already-persisted rotation early.
+    // global spawn gate. A preflight inside an account switch also needs the credential
+    // before applying it to that Session. Start distribution immediately outside the switch's
+    // lock context, so each Session can take its own lock and wait independently.
     const key = bindingKey(binding);
+    const insideSwitch = options.adoptCredentialReadyFromInFlightRefresh === true
+      && hasActiveConnectedServiceAuthSwitch();
     while (true) {
       const existing = this.inFlightRefreshes.get(key);
       if (existing?.kind === 'binding') {
@@ -2377,22 +2389,39 @@ export class ConnectedServiceRefreshCoordinator {
       }
 
       const credentialReady = this.refreshOauthBindingUnserialized(binding, now, options, signal);
-      const completion = credentialReady.then(async (result) => await this.finalizeRefreshResult(
-        binding,
-        result, result.status === 'refreshed' ? undefined : signal,
-      ));
+      const completion = credentialReady.then(async (result) => {
+        if (result.status === 'refreshed' && insideSwitch) {
+          return await runOutsideConnectedServiceAuthSwitch(() => this.finalizeRefreshResult(binding, result));
+        }
+        return await this.finalizeRefreshResult(binding, result, result.status === 'refreshed' ? undefined : signal);
+      });
       const inFlight = { kind: 'binding', credentialReady, completion } as const;
       this.inFlightRefreshes.set(key, inFlight);
-      try {
-        const result = await completion;
-        await this.assertAccountRuntimeCurrent(signal);
-        return result;
-      } finally {
+      const clear = () => {
         if (this.inFlightRefreshes.get(key) === inFlight) {
           this.inFlightRefreshes.delete(key);
         }
+      };
+      void completion.then(clear, clear);
+      if (insideSwitch) {
+        const observed = await (signal ? waitForSharedOperation(credentialReady, signal) : credentialReady);
+        if (observed.status === 'refreshed') {
+          void completion.catch(error => this.logDeferredRefreshApplicationFailure(binding, error));
+          await this.assertAccountRuntimeCurrent(signal);
+          return observed;
+        }
       }
+      const result = await completion;
+      await this.assertAccountRuntimeCurrent(signal);
+      return result;
     }
+  }
+
+  private logDeferredRefreshApplicationFailure(binding: BoundProfile, error: unknown): void {
+    logger.warn('[DAEMON RUN] Deferred connected-service refresh could not be applied', {
+      serviceId: binding.serviceId,
+      error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [binding.profileId] }),
+    });
   }
 
   private async refreshQualifiedAccount(

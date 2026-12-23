@@ -14,8 +14,10 @@ import { resolveConnectedServiceAuthForSpawn } from './resolveConnectedServiceAu
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { createBuiltInQualifiedNativeRefreshHarness } from './refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { ConnectedServiceRuntimeRegistry } from './runtimeRegistry/registry';
+import { createConnectedServiceSessionAuthSwitchCore } from './runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from './sessionRuntimeAuthRefresh';
 import { resolveSharedStateRequiredSwitchContinuity } from './sessionAuthSwitch/sharedStateContinuity';
+import { applyConnectedServiceRefreshToSessions } from '../startup/connectedServiceRefreshSessionNotifications';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 
 function oauthResponse(accessToken: string) {
@@ -24,6 +26,76 @@ function oauthResponse(accessToken: string) {
 }
 
 describe('registered Session native auth refresh through the canonical coordinator', () => {
+    it.each(['peer Session', 'child Run'] as const)('makes the refreshed sign-in available to a %s during the initiating Session switch', async consumer => {
+        const sessionId = 'codex-session-switching';
+        const peerSessionId = 'codex-session-peer';
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const switchCore = createConnectedServiceSessionAuthSwitchCore();
+        const applied: Array<{ sessionId: string; switchSettled: boolean }> = [];
+        let switchSettled = false;
+        let application: Promise<void> | undefined;
+        let childRefresh: ReturnType<Awaited<ReturnType<typeof createBuiltInQualifiedNativeRefreshHarness>>['coordinator']['refreshConnectedServiceCredentialForQuota']> | undefined;
+        const h = await createBuiltInQualifiedNativeRefreshHarness({
+            controller: pluginReloadController,
+            runtimeRegistry: registry,
+            registerSessionTranscriptSecrets: async () => {},
+            onAuthUpdated(event) {
+                application = applyConnectedServiceRefreshToSessions({
+                    affectedTargets: event.affectedTargets, registry, trackedSessions: new Map(),
+                    apply: id => switchCore.run({
+                        sessionId: id, reason: 'automatic_runtime_failure',
+                        execute: async () => { applied.push({ sessionId: id, switchSettled }); },
+                    }),
+                });
+                return application;
+            },
+        });
+        const providerFetch = stubUndiciFetch(async () => oauthResponse('access-new'));
+        try {
+            await h.mutateCredential({ token: h.credentials.token, mutation: {
+                ref: h.account, authenticationModeId: 'oauth', expectedCredentialRevision: h.firstRevision,
+                expectedConfigurationRevision: null, metadata: (await h.readCredential()).metadata,
+                content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+                    payload: { v: 1, values: { accessToken: 'expired-test-access', refreshToken: 'test-refresh',
+                        idToken: 'test-id', providerAccountId: 'work', expiresAtMs: String(h.now - 1) } },
+                    randomBytes: length => new Uint8Array(length) }),
+            } });
+            const expectedCredentialRevision = (await h.readCredential()).credentialRevision;
+            for (const [index, id] of [sessionId, peerSessionId].entries()) {
+                h.coordinator.registerSpawnTarget({
+                    pid: 322 + index, sessionId: id, agentId: 'codex', materializationKey: id,
+                    connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+                        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: h.account.accountId },
+                    } },
+                });
+            }
+            await switchCore.run({ sessionId, reason: 'manual', execute: async () => {
+                await expect(h.coordinator.prepareConnectedServiceAuthGroupCandidateForSwitch({
+                    serviceId: 'openai-codex', profileId: h.account.accountId, reason: 'usage_limit',
+                })).resolves.toMatchObject({ status: 'ready' });
+                if (consumer === 'child Run') {
+                    const pending = childRefresh = h.coordinator.refreshConnectedServiceCredentialForQuota({
+                        serviceId: 'openai-codex', profileId: h.account.accountId, force: true, expectedCredentialRevision,
+                    });
+                    let childReady = false;
+                    void pending.then(() => { childReady = true; }, () => {});
+                    await vi.waitFor(() => expect(childReady).toBe(true));
+                    await expect(pending).resolves.toMatchObject({ oauth: { accessToken: 'access-new' } });
+                }
+                await vi.waitFor(() => expect(applied).toEqual([{ sessionId: peerSessionId, switchSettled: false }]));
+                switchSettled = true;
+            } });
+            await vi.waitFor(() => expect(applied).toEqual([
+                { sessionId: peerSessionId, switchSettled: false }, { sessionId, switchSettled: true },
+            ]));
+        } finally {
+            await childRefresh?.catch(() => undefined);
+            await application?.catch(() => undefined);
+            providerFetch.mockRestore();
+            await h.dispose();
+        }
+    });
+
     it.each([
         ['provider', 200, null, 'profile'],
         ['resume', 200, null, 'profile'],
@@ -166,7 +238,10 @@ describe('registered Session native auth refresh through the canonical coordinat
     });
     it('settles two refreshes and retained replay after replacing the exact native home, without disclosing refresh tokens', async () => {
         const registry = new ConnectedServiceRuntimeRegistry();
-        const h = await createBuiltInQualifiedNativeRefreshHarness({ controller: pluginReloadController, runtimeRegistry: registry });
+        const registerSessionTranscriptSecrets = vi.fn(async () => {});
+        const h = await createBuiltInQualifiedNativeRefreshHarness({
+            controller: pluginReloadController, runtimeRegistry: registry, registerSessionTranscriptSecrets,
+        });
         const serviceId = 'happier.agent.codex/openai-codex';
         const bindings = ConnectedServiceBindingsV2IngressSchema.parse({ v: 2, bindingsByServiceId: {
             [serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' },
@@ -231,6 +306,7 @@ describe('registered Session native auth refresh through the canonical coordinat
             const auth = await readFile(join(root, 'auth.json'), 'utf8');
             expect(JSON.parse(auth)).toMatchObject({ tokens: { access_token: 'access-next', refresh_token: '' } });
             expect(auth).not.toContain('refresh-private');
+            expect(registerSessionTranscriptSecrets).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session' }));
         } finally {
             lease.dispose();
             await materialized?.cleanupOnExit?.();

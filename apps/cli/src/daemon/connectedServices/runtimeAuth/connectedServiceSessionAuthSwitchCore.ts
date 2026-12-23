@@ -22,6 +22,14 @@ type ActiveSessionLockOwner = Readonly<{
 
 const activeSessionLockOwners = new AsyncLocalStorage<ReadonlyArray<ActiveSessionLockOwner>>();
 
+export function hasActiveConnectedServiceAuthSwitch(): boolean {
+  return activeSessionLockOwners.getStore()?.some(owner => owner.registry.isCurrentOwner(owner.sessionId, owner.ownerId)) === true;
+}
+
+export function runOutsideConnectedServiceAuthSwitch<T>(work: () => T): T {
+  return activeSessionLockOwners.run([], work);
+}
+
 export class ConnectedServiceSessionAuthSwitchLockRegistry {
   private readonly tailsBySessionId = new Map<string, LockTail>();
   private readonly activeOwnerIdsBySessionId = new Map<string, Set<symbol>>();
@@ -67,14 +75,15 @@ export class ConnectedServiceSessionAuthSwitchLockRegistry {
 
   private hasActiveOwner(sessionId: string): boolean {
     const owners = activeSessionLockOwners.getStore();
-    if (!owners) return false;
-    const activeOwnerIds = this.activeOwnerIdsBySessionId.get(sessionId);
-    if (!activeOwnerIds) return false;
-    return owners.some((owner) => (
+    return owners?.some((owner) => (
       owner.registry === this
       && owner.sessionId === sessionId
-      && activeOwnerIds.has(owner.ownerId)
-    ));
+      && this.isCurrentOwner(sessionId, owner.ownerId)
+    )) === true;
+  }
+
+  isCurrentOwner(sessionId: string, ownerId: symbol): boolean {
+    return this.activeOwnerIdsBySessionId.get(sessionId)?.has(ownerId) === true;
   }
 
   private addActiveOwner(sessionId: string, ownerId: symbol): void {

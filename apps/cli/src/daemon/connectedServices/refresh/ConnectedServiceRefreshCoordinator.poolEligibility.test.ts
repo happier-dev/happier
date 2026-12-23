@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   QualifiedConnectedAccountGroupActiveAccountV4Schema,
   QualifiedConnectedAccountGroupV4Schema,
@@ -14,6 +14,7 @@ import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuo
 import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '../quotas/resolveConnectedServiceQuotasDaemonOptions';
 
@@ -21,8 +22,6 @@ const healthyId = '7e9ced1f-60ac-4618-bcf0-31adc1c2e4aa';
 const activeId = '92fe29be-575b-4551-8e90-edaacc3ec7a4';
 const memberIds = [healthyId, '97bd5614-8970-4068-87f2-1447de69d604',
   '705530f2-81e8-4ba2-bc7b-7929a4b95b5a', activeId];
-
-afterEach(() => vi.unstubAllGlobals());
 
 describe('Codex pool selection and spawn pre-turn admission', () => {
   it('re-observes accepted exhausted Home quota on launch before its future reset', async () => {
@@ -34,7 +33,7 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
       // Provider HTTP and Home storage are boundaries. The Codex quota leaf,
       // quota coordinator, usage store, hydration and selector remain real.
       const providerRequests: string[] = [];
-      vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+      stubUndiciFetch(async (url: string | URL | Request) => {
         providerRequests.push(String(url));
         return new Response(JSON.stringify({ rate_limit: {
           primary_window: { used_percent: 0, reset_at: resetAtMs / 1_000 },
@@ -118,7 +117,7 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
         // Only provider HTTP and Account storage/native application boundaries are substituted.
         // A different member needing reauth must not make a healthy candidate depend on refresh HTTP.
         const providerRequests: string[] = [];
-        vi.stubGlobal('fetch', async (url: string | URL | Request) => {
+        stubUndiciFetch(async (url: string | URL | Request) => {
           providerRequests.push(String(url));
           return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 });
         });

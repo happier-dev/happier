@@ -80,7 +80,7 @@ import { readConnectedServiceCredentialProviderAccountId } from '../connectedSer
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
-import { resolveConnectedServiceRefreshSessionIds } from './connectedServiceRefreshSessionNotifications';
+import { applyConnectedServiceRefreshToSessions } from './connectedServiceRefreshSessionNotifications';
 import type { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import type { StopSessionResult } from '../sessions/stopSessionContract';
 import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServices/materialize/resolveConnectedServicesMaterializationBaseDir';
@@ -530,27 +530,27 @@ export async function startDaemonConnectedServiceRuntime(
     );
 
     const onAuthUpdated: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated']> = async (event) => {
-      const sessionIds = resolveConnectedServiceRefreshSessionIds({
+      await applyConnectedServiceRefreshToSessions({
         affectedTargets: event.affectedTargets,
         registry: connectedServiceRuntimeRegistry,
         trackedSessions: params.trackedSessionsByKey,
+        async apply(sessionId) {
+          if (params.isAccountRuntimeCurrent && !await params.isAccountRuntimeCurrent(event.signal)) {
+            throw new Error('connected_account_runtime_not_current');
+          }
+          const result = await params.connectedServiceAuthGroupPreTurnSwitchCoordinator.applyCredentialUpdate({
+            sessionId,
+            serviceId: event.binding.serviceId,
+            profileId: event.binding.profileId,
+            reason: 'account_changed',
+            executionAuthority: event.executionAuthority,
+            signal: event.signal,
+          });
+          if (result.status === 'failed' && event.executionAuthority !== 'passive_projection') {
+            throw new Error(result.errorCode ?? 'connected_service_credential_update_application_failed');
+          }
+        },
       });
-      for (const sessionId of sessionIds) {
-        if (params.isAccountRuntimeCurrent && !await params.isAccountRuntimeCurrent(event.signal)) {
-          throw new Error('connected_account_runtime_not_current');
-        }
-        const result = await params.connectedServiceAuthGroupPreTurnSwitchCoordinator.applyCredentialUpdate({
-          sessionId,
-          serviceId: event.binding.serviceId,
-          profileId: event.binding.profileId,
-          reason: 'account_changed',
-          executionAuthority: event.executionAuthority,
-          signal: event.signal,
-        });
-        if (result.status === 'failed' && event.executionAuthority !== 'passive_projection') {
-          throw new Error(result.errorCode ?? 'connected_service_credential_update_application_failed');
-        }
-      }
     };
 
     const onReauthRequired = createCredentialHealthPoolRotation({

@@ -19,3 +19,16 @@ export function resolveConnectedServiceRefreshSessionIds(params: Readonly<{
   }
   return [...sessionIds];
 }
+
+export async function applyConnectedServiceRefreshToSessions(
+  params: Parameters<typeof resolveConnectedServiceRefreshSessionIds>[0] & Readonly<{
+    apply(sessionId: string): Promise<void>;
+  }>,
+): Promise<void> {
+  const sessions = resolveConnectedServiceRefreshSessionIds(params);
+  // One Session's switch may still own its lock. Let every other Session
+  // take its own lock while that update is queued.
+  const results = await Promise.allSettled(sessions.map(sessionId => params.apply(sessionId)));
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}

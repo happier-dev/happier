@@ -53,6 +53,8 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
   readGroup?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['readGroup'];
   onQualifiedConnectedAccountCredentialUpdated?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onCredentialUpdated'];
   onReauthRequired?: NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['onReauthRequired'];
+  onAuthUpdated?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onAuthUpdated'];
+  registerSessionTranscriptSecrets?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['registerSessionTranscriptSecrets'];
   backupNeedsReauth?: boolean;
   additionalPluginIds?: readonly string[];
   createPurposeRuntime?: (resources: Readonly<{
@@ -263,6 +265,8 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
     refreshLeaseMs: 30_000,
     now: () => now,
     runtimeRegistry: input.runtimeRegistry,
+    onAuthUpdated: input.onAuthUpdated,
+    registerSessionTranscriptSecrets: input.registerSessionTranscriptSecrets,
     resolveQualifiedPurposeBindingSnapshot: async ({ agentId, connectedServicesBindingsRaw }) => {
       const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServicesBindingsRaw);
       return bindings.success ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId,
@@ -309,7 +313,7 @@ export async function createBuiltInQualifiedRefreshHarness(input: Readonly<{
 
 /** Real selection, purpose resolution and file materialization over the same HTTP/storage fixture. */
 export async function createBuiltInQualifiedNativeRefreshHarness(
-  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds'> & Readonly<{
+  resources: Pick<NonNullable<Parameters<typeof createBuiltInQualifiedRefreshHarness>[0]>, 'controller' | 'happyHomeDir' | 'runtimeRegistry' | 'onAuthUpdated' | 'registerSessionTranscriptSecrets' | 'onQualifiedConnectedAccountCredentialUpdated' | 'onReauthRequired' | 'backupNeedsReauth' | 'additionalPluginIds'> & Readonly<{
     groupBinding?: boolean;
     groupPolicy?: ConnectedServiceAuthGroupPolicyV2;
   }> = {},
