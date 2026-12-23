@@ -118,6 +118,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   reviewNarration?: Readonly<{ phase: 'writing'; provenance: import('@happier-dev/protocol').ScmDiffSummaryReviewProvenance }>;
   /** Host-stamped Action identity used only to rejoin the same accepted start. */
   actionRequestId?: string;
+  /** This Run's place when one request starts several; absent for the first. */
+  fanoutIndex?: number;
   /**
    * Intent-scoped configuration. The execution-run substrate treats this as opaque,
    * but execution-run profiles and backends may interpret it.

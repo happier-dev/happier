@@ -708,6 +708,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // Nonsecret custody facts are still host-only. A passthrough public
         // request must not acquire identity merely by naming the internal field.
         actionRequestId: _callerActionRequestId,
+        fanoutIndex,
         requesterWorkAttributionV1: _callerAttribution,
         requesterExecutionAuthorization: _callerRequesterExecutionAuthorization,
         requesterReviewPorts: _callerRequesterReviewPorts,
@@ -797,7 +798,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ? { causalPermissionAuthority: actionOptions.causalPermissionAuthority }
           : {}),
         ...(actionOptions?.actionCaller?.kind === 'workflowRun' && actionOptions.actionRequestId
-          ? { actionRequestId: actionOptions.actionRequestId }
+          ? { actionRequestId: actionOptions.actionRequestId,
+              ...(typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),
         ...(permissionRequestStore
           ? { getPermissionRequestStore: () => permissionRequestStore }

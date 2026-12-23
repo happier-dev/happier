@@ -12,7 +12,7 @@ import { ReviewCommentGetResponseV1Schema } from '../../../reviews/comments/acti
 import { buildAcceptedReviewFindingsForVerifyV1, REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../../../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewWalkthroughRequestSchema, ReviewExplainFindingsRequestSchema, ReviewExplainFindingsRefinementSchema } from '../../../reviews/reviewNarration.js';
 import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
 import { deriveAdmittedDetachedReviewIdV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdentitiesForStartV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
@@ -745,7 +745,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const results = await fanoutStarts({
           keys: engineSelections.map(entry => entry.reviewerId),
           recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-          startOne: async (reviewerId) => {
+          startOne: async (reviewerId, index) => {
             const { selection, engineInput, connectedSelection, teamCredentialModel } = selectedById.get(reviewerId)!;
             const engineId = selection.engineId;
             const selectedItem = selectedReviewEngineItems.get(reviewerId);
@@ -768,6 +768,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             return startExecutionRunWithSelection(
               sessionId,
               {
+                ...readFanoutPlace(ctx, index),
                 intent,
                 ...(engineInput.runnerAgentTarget ? { runnerAgentTarget: engineInput.runnerAgentTarget } : {}),
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),

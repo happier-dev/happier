@@ -1,6 +1,6 @@
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
+import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -162,7 +162,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const results = await fanoutStarts({
             keys: startKeys,
             recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
-            startOne: async (startKey) => {
+            startOne: async (startKey, index) => {
               const backendTargetKey = backendTargetKeys.length > 0 ? startKey : undefined;
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
@@ -170,6 +170,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
               return startExecutionRunWithSelection(
                 sessionId,
                 {
+                  ...readFanoutPlace(ctx, index),
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),

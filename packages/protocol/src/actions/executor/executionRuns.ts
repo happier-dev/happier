@@ -596,15 +596,20 @@ export function readFanoutStartError(result: unknown): Readonly<{
   );
 }
 
+/** One Workflow request names its Run, so each further Run of that request also names its place. */
+export function readFanoutPlace(context: Pick<ActionExecutorContext, 'actionCaller'>, index: number) {
+  return context.actionCaller?.kind === 'workflowRun' && index > 0 ? { fanoutIndex: index } : {};
+}
+
 export async function fanoutStarts(params: Readonly<{
   keys: readonly string[];
-  startOne: (key: string) => Promise<unknown>;
+  startOne: (key: string, index: number) => Promise<unknown>;
   recordActionOutputDiagnostic?: ActionExecutorDeps['recordActionOutputDiagnostic'];
 }>): Promise<readonly FanoutResultItem[]> {
   const results = await Promise.all(
-    params.keys.map(async (key): Promise<FanoutResultItem> => {
+    params.keys.map(async (key, index): Promise<FanoutResultItem> => {
       try {
-        const rawResult = await params.startOne(key);
+        const rawResult = await params.startOne(key, index);
         const normalizedResult = normalizeSuccessfulFanoutStartResult(rawResult);
         const claimsFailure = readRecord(rawResult).ok === false || readRecord(normalizedResult).ok === false;
         const result = claimsFailure

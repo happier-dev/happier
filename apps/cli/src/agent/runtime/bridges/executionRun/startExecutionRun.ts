@@ -175,8 +175,9 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
     : `Machine policy refused this Run at ${decision.path}.`), { code: decision.code, policyPath: decision.path }), 'noRunCreated');
 }
 
-export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string): string {
-  return `run_request_${createHash('sha256').update(actionRequestId, 'utf8').digest('hex')}`;
+export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string, fanoutIndex?: number): string {
+  const place = fanoutIndex ? `${actionRequestId}:${fanoutIndex}` : actionRequestId;
+  return `run_request_${createHash('sha256').update(place, 'utf8').digest('hex')}`;
 }
 
 export function projectExistingExecutionRunStartResult(run: ExecutionRunState): ExecutionRunStartResult {
@@ -412,7 +413,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     ? args.params.actionRequestId.trim()
     : '';
   const requestBoundRunId = actionRequestId
-    ? deriveExecutionRunIdFromActionRequestId(actionRequestId)
+    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, args.params.fanoutIndex)
     : null;
   if (requestBoundRunId) {
     await args.recoverRetainedRun?.(requestBoundRunId);
