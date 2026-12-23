@@ -3,7 +3,8 @@ import {
   redactBugReportSensitiveText,
   trimBugReportTextToMaxBytes,
 } from '@happier-dev/plugin-sdk';
-import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { classifyProviderLimitEvidence, parseProviderResetAt, type ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PI_PROVIDER_ID } from '../../providerBinding.js';
 
 const PI_PROVIDER_TOKEN_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{12,}\b/gu;
@@ -21,6 +22,8 @@ export type PiProviderFailureDiagnostic = Readonly<{
   sanitizedPreview: string;
   piRetryable: boolean;
   failureCause?: ReturnType<typeof projectSessionRuntimeFailureCause>;
+  usageLimit?: SessionRuntimeIssueV1['usageLimit'];
+  usageLimitEvidence?: 'terminal_text';
 }>;
 
 export type PiProviderFailureLogEvidence = Readonly<{
@@ -147,9 +150,9 @@ function readLeadingHttpStatus(value: string): number | null {
 function isRetryablePiProviderFailure(params: Readonly<{
   code: string | null;
   message: string | null;
-  evidence: unknown;
+  limitEvidence: ReturnType<typeof classifyProviderLimitEvidence>;
 }>): boolean {
-  const limitEvidence = classifyProviderLimitEvidence(params.evidence);
+  const { limitEvidence } = params;
   return hasProviderTimeoutEvidence(params.code, params.message)
     || hasRetryableHappierBrokerBridgeEvidence(params.code, params.message)
     || (
@@ -225,6 +228,7 @@ function projectDecodedProviderFailureCause(
 
 export function readPiProviderFailureDiagnostic(
   record: Readonly<Record<string, unknown>>,
+  nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>,
 ): PiProviderFailureDiagnostic | null {
   const message = isRecord(record.message) ? record.message : null;
   const isTurnFailed = record.type === 'turn_failed';
@@ -242,12 +246,27 @@ export function readPiProviderFailureDiagnostic(
   const retryEvidence = fields.parsed
     ? { ...record, ...fields.parsed, ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }) }
     : record;
-  const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, evidence: retryEvidence });
+  const limitEvidence = classifyProviderLimitEvidence(retryEvidence);
+  const piRetryable = isRetryablePiProviderFailure({ code, message: fields.message, limitEvidence });
+  const provider = normalizeProviderIdentifier(message?.provider ?? record.provider);
+  const serviceId = provider ? nativeModelServices?.get(provider) : undefined;
+  const { category, quotaScope, provenance } = limitEvidence;
+  // Request-auth providers report at the request leaf and are absent from this native login map.
+  const usageLimit: SessionRuntimeIssueV1['usageLimit'] =
+    serviceId && (category === 'usage_limit' || category === 'rate_limit') ? {
+      v: 1,
+      ...parseProviderResetAt({ body: fields.parsed, headers: fields.parsed?.headers, nowMs: Date.now() }),
+      limitCategory: category,
+      quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
+      recoverability: 'wait',
+      connectedService: { serviceId, profileId: null, groupId: null },
+    } : undefined;
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,
     sanitizedPreview,
     failureCause: projectDecodedProviderFailureCause(record, fields, 'turn', piRetryable),
+    ...(usageLimit ? { usageLimit, ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' as const } : {}) } : {}),
     piRetryable,
   });
 }
@@ -267,7 +286,7 @@ export function readPiPromptRejectionDiagnostic(
   const retryEvidence = parsed
     ? { ...parsed, ...(httpStatus === null ? {} : { status: httpStatus }) }
     : { ...(httpStatus === null ? {} : { status: httpStatus }), message: raw };
-  const piRetryable = isRetryablePiProviderFailure({ code, message, evidence: retryEvidence });
+  const piRetryable = isRetryablePiProviderFailure({ code, message, limitEvidence: classifyProviderLimitEvidence(retryEvidence) });
   return Object.freeze({
     classification: 'pi_provider_failure',
     code,

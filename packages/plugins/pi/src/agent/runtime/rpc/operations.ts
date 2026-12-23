@@ -1,3 +1,4 @@
+import type { ConnectedAccountServiceKey } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createMcpCatalogPermissionChoiceV1, type InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
@@ -215,6 +216,7 @@ type PiRuntimeOperationsParams = Readonly<{
   cwd: string;
   env: Readonly<Record<string, string>>;
   providerModelId?: string;
+  nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
   providerConnectionId?: string;
   providerModelAcceptsImageInput?: boolean;
   unsetEnvKeys?: readonly string[];
@@ -351,10 +353,10 @@ function classifyPiRpcSubmissionFailure(error: Error): Error {
     : new PiRpcSubmissionOutcomeUnknownError(error);
 }
 
-function diagnostic(code: string, message: string, error?: unknown): PluginDiagnosticData {
+function diagnostic(code: string, message: string, error?: unknown) {
   const failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
   const { providerErrorMessage: _privateMessage, ...safeCause } = failureCause ?? {};
-  return { code, severity: 'error', message, ...(failureCause ? { details: { failureCause: safeCause } } : {}) };
+  return { code, severity: 'error' as const, message, ...(failureCause ? { details: { failureCause: safeCause } } : {}) };
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -571,6 +573,7 @@ function createRuntimeOperations(params: Readonly<{
     readResult(): ReturnType<typeof readPiTurnForkResult>;
   }>;
   providerModelId?: string;
+  nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
   subscribeRuntimeEvents: (handler: PiConversationEventHandler, replayStartupEvents?: boolean) => () => void;
   publishRuntimeEvent: RuntimeEventPublisher;
   resolveProviderNativeCommand: (prompt: string) => Promise<boolean>;
@@ -741,16 +744,23 @@ function createRuntimeOperations(params: Readonly<{
     settledTurnFailure = new Error(providerFailure?.diagnostic.sanitizedPreview
       ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.');
     if (providerFailure?.failureCause) Object.assign(settledTurnFailure, { failureCause: providerFailure.failureCause });
+    const failureDiagnostic = diagnostic(
+      providerFailure?.diagnostic.code ?? 'pi_empty_provider_response',
+      settledTurnFailure.message,
+      providerFailure ?? undefined,
+    );
+    const limit = providerFailure?.diagnostic.usageLimit;
     admissionOutput.emit({
       kind: 'turn-failed',
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
-      diagnostic: diagnostic(
-        providerFailure?.diagnostic.code ?? 'pi_empty_provider_response',
-        providerFailure?.diagnostic.sanitizedPreview
-          ?? 'Pi completed the turn without returning an assistant message. Check provider credentials, model availability, and Pi logs.',
-        providerFailure ?? undefined,
-      ),
+      diagnostic: limit ? { ...failureDiagnostic, details: {
+        ...failureDiagnostic.details,
+        v: 1,
+        source: 'usage_limit',
+        usageLimit: limit,
+        ...(providerFailure?.diagnostic.usageLimitEvidence ? { usageLimitEvidence: providerFailure.diagnostic.usageLimitEvidence } : {}),
+      } } : failureDiagnostic,
     }, emittedAtMs);
     if (providerFailure) {
       params.logger.warn('[PiRuntime] Provider turn failed', {
@@ -911,7 +921,7 @@ function createRuntimeOperations(params: Readonly<{
         publishSteeringCustody(delivered.request, { kind: 'accepted' });
       }
     }
-    const providerFailureDiagnostic = readPiProviderFailureDiagnostic(record);
+    const providerFailureDiagnostic = readPiProviderFailureDiagnostic(record, params.nativeModelServices);
     if (turn && type === 'message_start' && record.message && typeof record.message === 'object'
       && 'role' in record.message && record.message.role === 'assistant') {
       turnStartedAtMs ??= observedAtMs;
@@ -2051,6 +2061,7 @@ async function createPiConversationRuntimeOperations(
     } } : {}),
     adoptsHeldAgent: params.adoptsHeldAgent === true,
     providerModelId: params.providerModelId,
+    nativeModelServices: params.nativeModelServices,
     mcpServerNames: params.mcpServerNames,
     subscribeRuntimeEvents(handler, replayStartupEvents = true) {
       subscribers.add(handler);

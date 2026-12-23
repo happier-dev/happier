@@ -1,9 +1,10 @@
 import { dirname } from 'node:path';
 
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
   CLAUDE_SUBSCRIPTION_SETUP_TOKEN_ENVIRONMENT_REQUEST_V1,
+  type ConnectedAccountServiceKey,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   AgentLaunchEnvironment,
@@ -40,6 +41,7 @@ type ConnectedAccountBinding = Awaited<ReturnType<ConnectedAccounts['getBinding'
 
 export type PreparedPiQualifiedConnectedAccounts = Readonly<{
   launchEnvironment: AgentLaunchEnvironment;
+  nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
   isInvalidated(): boolean;
   bind(runtime: AgentSessionRuntime): AgentSessionRuntime;
   bindExecutionRun<T extends Readonly<{ dispose(): void | Promise<void> }>>(runtime: T): T;
@@ -371,11 +373,13 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
       Promise.allSettled(nativeTasks.map((entry) => entry.task ?? Promise.resolve(null))),
     ]);
 
+    const nativeModelServices = new Map<string, ConnectedAccountServiceKey>();
     if (claudeSettled) {
       if (claudeSettled.status === 'rejected') throw claudeSettled.reason;
       if (claudeSettled.value.kind === 'setupToken') {
         directEnvironment[ANTHROPIC_API_KEY_ENV_KEY] = claudeSettled.value.setupToken;
         directAuth.anthropic = { type: 'api_key', key: claudeSettled.value.setupToken };
+        if (claudeSubscription) nativeModelServices.set('anthropic', buildQualifiedPluginContributionKey(claudeSubscription.service));
       } else {
         requestAuthPurposes.anthropic = PI_REQUEST_AUTH_DECLARED_PURPOSES.anthropic;
       }
@@ -400,13 +404,16 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
         Object.assign(directEnvironment, outcome.env);
         nativeProviders.delete(outcome.providerId);
         nativeProviders.add(outcome.serviceAccountProviderId);
+        nativeModelServices.set(outcome.serviceAccountProviderId, buildQualifiedPluginContributionKey(binding.service));
       } else if (outcome.kind === 'oauthExchange') {
         // Pi owns the GitHub-to-Copilot exchange and account model catalog.
         // Never send the GitHub grant as an inference bearer via its API-key slot.
         directAuth[outcome.providerId] = { type: 'oauth', refresh: outcome.apiKey, access: '', expires: 0 };
+        nativeModelServices.set(outcome.providerId, buildQualifiedPluginContributionKey(binding.service));
       } else {
         Object.assign(directEnvironment, outcome.env);
         directAuth[outcome.providerId] = { type: 'api_key', key: outcome.apiKey };
+        nativeModelServices.set(outcome.providerId, buildQualifiedPluginContributionKey(binding.service));
       }
       if (outcome.baseUrl) {
         nativeModels[outcome.providerId] = { ...nativeModels[outcome.providerId], baseUrl: outcome.baseUrl };
@@ -463,6 +470,7 @@ export async function preparePiQualifiedConnectedAccounts(input: Readonly<{
     });
     return Object.freeze({
       launchEnvironment,
+      nativeModelServices,
       isInvalidated: () => invalidated,
       bind,
       bindExecutionRun,

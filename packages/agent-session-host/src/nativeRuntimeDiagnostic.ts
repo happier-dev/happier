@@ -44,11 +44,15 @@ function projectPublicNativeAgentRuntimeDiagnostic(
                 recoverability: 'wait',
                 ...(measuredQuota.providerLimitId === undefined ? {} : { providerLimitId: measuredQuota.providerLimitId }),
                 ...(measuredQuota.limitCategory === undefined ? {} : { limitCategory: measuredQuota.limitCategory }),
+                ...(measuredQuota.connectedService ? { connectedService: {
+                    serviceId: measuredQuota.connectedService.serviceId, profileId: null, groupId: null,
+                } } : {}),
                 ...(measuredQuota.utilization === undefined ? {} : { utilization: measuredQuota.utilization }),
                 ...(measuredQuota.effectiveMeterId === undefined ? {} : { effectiveMeterId: measuredQuota.effectiveMeterId }),
                 ...(measuredQuota.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measuredQuota.effectiveRemainingPct }),
                 ...(measuredQuota.allWindows === undefined ? {} : { allWindows: measuredQuota.allWindows }),
             } } : {}),
+            ...(measuredQuota && details?.usageLimitEvidence === 'terminal_text' ? { usageLimitEvidence: 'terminal_text' } : {}),
         } } : {}),
     };
 }
