@@ -227,10 +227,10 @@ describe('Review round preparation', () => {
     expect(denied).toMatchObject({ ok: false, errorCode: 'invalid_path' });
   });
   it.each([
-    { mode: 'native', knownTitle: 'Keep selected changes separate', expectedTitle: 'Keep selected changes separate' },
-    { mode: 'workflow', knownTitle: 'Show retained reviewer outcomes', expectedTitle: 'Show retained reviewer outcomes' },
-    { mode: 'native', knownTitle: undefined, expectedTitle: 'acme/reviews#42' },
-    { mode: 'workflow', knownTitle: undefined, expectedTitle: 'acme/reviews#42' },
+    { mode: 'native', knownTitle: 'Keep selected changes separate', expectedTitle: 'Keep selected changes separate · acme/reviews #42' },
+    { mode: 'workflow', knownTitle: 'Show retained reviewer outcomes', expectedTitle: 'Show retained reviewer outcomes · acme/reviews #42' },
+    { mode: 'native', knownTitle: undefined, expectedTitle: 'acme/reviews #42' },
+    { mode: 'workflow', knownTitle: undefined, expectedTitle: 'acme/reviews #42' },
   ] as const)('stamps the admitted PR subject on a $mode Review ($expectedTitle)', async ({ mode, knownTitle, expectedTitle }) => {
     const records = createInMemoryReviewRecordPortV1();
     const starts = vi.spyOn(records, 'start');
