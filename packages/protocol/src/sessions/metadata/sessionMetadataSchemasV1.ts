@@ -1124,7 +1124,10 @@ export function projectSessionObservedControlsV1(
     ? readRecord(models.availableModels.find((candidate: unknown) => readRecord(candidate)?.id === current.data))
     : null;
   const modelOptions: readonly unknown[] = Array.isArray(selectedModel?.modelOptions) ? selectedModel.modelOptions : [];
-  const effort = findReasoningEffortOption(modelOptions.flatMap(option => readRecord(option) ?? []));
+  const effort = findReasoningEffortOption(modelOptions.flatMap((option): Readonly<Record<string, unknown>>[] => {
+    const record = readRecord(option);
+    return record ? [record] : [];
+  }));
   const currentEffort = SessionOwnerCatalogIdentifierV1Schema.safeParse(effort?.currentValue);
   return {
     model: { id: current.data, ...(currentEffort.success ? { reasoningEffort: currentEffort.data } : {}) },
