@@ -79,6 +79,12 @@ function readPersistedPathForMachine(input: Readonly<{
 
 type ProjectFilesSource = import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesSourceV1;
 
+/** A Machine a Preset names, with the folder it names there. */
+export type NewSessionPresetPlacement = Readonly<{
+    target: Readonly<{ serverId: string; machineId: string }>;
+    directory?: string;
+}>;
+
 export type NewSessionPlacementForPersistence = Readonly<{
     placementExplicit?: boolean;
     executionTarget: SessionAuthoringExecutionTargetV2 | null | undefined;
@@ -143,6 +149,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
     isBot?: boolean;
     serverId: string | null;
     managedDefaults?: ManagedSessionDefaultsContext;
+    /**
+     * Where the chosen Preset starts. The person's own pick for this start comes first and managed defaults after it;
+     * an organization lock still wins. Never stored as this person's choice.
+     */
+    presetPlacement?: NewSessionPresetPlacement | null;
     persistedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Reviewed intent from a fresh picker return, distinct from retained paid recovery. */
     requestedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
@@ -341,13 +352,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const hasExplicitPlacement = params.persistedPlacementExplicit === true
         || hasUserSelectedMachineRef.current || Boolean(normalizeMachineIdParam(params.machineIdParam));
     // Placement is independent of the Agent target; the shared resolver owns every layer's precedence.
+    const presetTarget = hasExplicitPlacement ? null : params.presetPlacement?.target ?? null;
     const placementDecision = React.useMemo(() => resolveManagedSessionDefaults({ ...params.managedDefaults, agentTargetKey: '',
         explicitChoices: hasExplicitPlacement && authoredExecutionTarget?.kind === 'machine'
             ? { placement: { kind: 'machine', target: authoredExecutionTarget.target } }
             : hasExplicitPlacement && authoredPreset
                 ? { placement: { kind: 'preset', homeId: authoredPreset.homeId, presetId: authoredPreset.id } }
-                : undefined,
-    }).placement, [params.managedDefaults, hasExplicitPlacement, authoredExecutionTarget, authoredPreset]);
+                : presetTarget ? { placement: { kind: 'machine', target: presetTarget } } : undefined,
+    }).placement, [params.managedDefaults, hasExplicitPlacement, authoredExecutionTarget, authoredPreset, presetTarget]);
+    const placedByPreset = presetTarget !== null && placementDecision.source === 'explicit';
     // Temporary computers and one-off reviewed configurations have no managed-default wire shape.
     const preservesExplicitTarget = hasExplicitPlacement && placementDecision.lock === null
         && authoredExecutionTarget?.kind !== 'machine' && authoredPreset === null;
@@ -366,7 +379,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         ? effectivePlacement : null;
     // Shared controllers carry the offered archive effect (110ac0acf7c); no Keep clamp applies.
     const managedMachineSelection = effectivePlacement
-        && placementDecision.source !== 'explicit' && !matchingReviewedPreset ? null : managedMachineSelectionState;
+        && (placementDecision.source !== 'explicit' || placedByPreset) && !matchingReviewedPreset ? null : managedMachineSelectionState;
     const managedSelectionServerRef = React.useRef(params.serverId);
     const selectedMachineId = executionTarget?.kind === 'machine' ? executionTarget.target.machineId : null;
     // Machine ids, folders and catalogs are Home-scoped. Keep the qualified target while its Home's inputs are unavailable.
@@ -494,8 +507,9 @@ export function useNewSessionMachinePathState(params: Readonly<{
         selectedPathDraftRef.current = nextPath;
         setSelectedPathState(nextPath);
     }, []);
-    const managedPlacementMachineKey = effectivePlacement?.kind === 'machine' && placementDecision.source !== 'explicit'
-        ? JSON.stringify([effectivePlacement.target.serverId, effectivePlacement.target.machineId]) : null;
+    const presetDirectory = placedByPreset ? normalizePathParam(params.presetPlacement?.directory) : '';
+    const managedPlacementMachineKey = effectivePlacement?.kind === 'machine' && (placementDecision.source !== 'explicit' || placedByPreset)
+        ? JSON.stringify([effectivePlacement.target.serverId, effectivePlacement.target.machineId, presetDirectory]) : null;
     const lastManagedPlacementMachineKeyRef = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (!selectedTargetInCurrentHome) return;
@@ -504,8 +518,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
         lastManagedPlacementMachineKeyRef.current = managedPlacementMachineKey;
         if (!managedPlacementMachineKey && previousKey === null) return;
         if (hasUserEditedPathRef.current || normalizePathParam(params.pathParam)) return;
-        applyCommittedSelectedPath(getBestPathForMachine(selectedMachineId));
-    }, [applyCommittedSelectedPath, getBestPathForMachine, managedPlacementMachineKey, params.pathParam, selectedMachineId, selectedTargetInCurrentHome]);
+        applyCommittedSelectedPath(presetDirectory || getBestPathForMachine(selectedMachineId));
+    }, [applyCommittedSelectedPath, getBestPathForMachine, managedPlacementMachineKey, params.pathParam, presetDirectory, selectedMachineId, selectedTargetInCurrentHome]);
 
     /**
      * Is this selection a *qualified target change*?

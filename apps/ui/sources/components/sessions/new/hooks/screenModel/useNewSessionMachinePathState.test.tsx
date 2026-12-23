@@ -258,6 +258,44 @@ describe('useNewSessionMachinePathState', () => {
         } finally { await hook.unmount(); }
     });
 
+    describe('a Preset that names a Machine and a folder', () => {
+        const machines = () => toMachines(
+            { id: 'laptop', active: true, metadata: { homeDir: '/Users/me' } },
+            { id: 'devbox', active: true, metadata: { homeDir: '/home/me' } },
+        );
+        const presetPlace = { target: { serverId: 'server-a', machineId: 'devbox' }, directory: '/srv/release' };
+        const params = (overrides: Partial<HookParams> = {}): HookParams => ({
+            serverId: 'server-a', machines: machines(), recentMachinePaths: [{ machineId: 'laptop', path: '/Users/me/notes' }],
+            sessions: [], machineIdParam: null, pathParam: null, ...overrides,
+        });
+
+        it('starts there instead of on the preferred Machine, and leaves that Machine\'s default behind when it is deselected', async () => {
+            const hook = await renderHook((next: HookParams) => useNewSessionMachinePathState({ serverId: 'server-a', ...next }), { initialProps: params() });
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'laptop', selectedPath: '/Users/me/notes' });
+            await hook.rerender(params({ presetPlacement: presetPlace }));
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'devbox', selectedPath: '/srv/release' });
+            // It is the Preset's place, not something this person chose for the start.
+            expect(hook.getCurrent().placementForPersistence.placementExplicit).toBeUndefined();
+            await hook.rerender(params({ presetPlacement: null }));
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'laptop', selectedPath: '/Users/me/notes' });
+        });
+
+        it('gives way to the Machine or folder the person picks for this start', async () => {
+            const hook = await renderHook(() => useNewSessionMachinePathState({ serverId: 'server-a', ...params({ presetPlacement: presetPlace }) }));
+            await act(async () => { hook.getCurrent().setSelectedPath('/srv/hotfix'); });
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'devbox', selectedPath: '/srv/hotfix' });
+            await act(async () => { hook.getCurrent().setSelectedMachineId('laptop'); });
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'laptop', selectedPath: '/Users/me/notes' });
+            expect(hook.getCurrent().placementForPersistence).toMatchObject({ placementExplicit: true, selectedMachineId: 'laptop' });
+        });
+
+        it('stays on a Machine that is gone, so the composer says so instead of moving the start elsewhere', async () => {
+            const hook = await renderHook(() => useNewSessionMachinePathState({ serverId: 'server-a', ...params({
+                presetPlacement: { ...presetPlace, target: { serverId: 'server-a', machineId: 'removed' } } }) }));
+            expect(hook.getCurrent()).toMatchObject({ selectedMachineId: 'removed', selectedMachine: null, selectedPath: '/srv/release' });
+        });
+    });
+
     it('keeps an untouched folder with the effective locked machine and restores the picked target on unlock', async () => {
         const props: HookParams = { machines: toMachines({ id: 'chosen' }, { id: 'locked' }),
             recentMachinePaths: [{ machineId: 'chosen', path: '/chosen-project' }, { machineId: 'locked', path: '/locked-project' }],

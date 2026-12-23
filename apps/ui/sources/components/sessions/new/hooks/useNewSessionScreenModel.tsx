@@ -152,7 +152,9 @@ import {
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
-import { useNewSessionMachinePathState } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/protocol/profiles/launchPreferencesV1';
+import { useNewSessionMachinePathState, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { managedOneOffEditContinuation } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
@@ -1315,6 +1317,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const emptyAutocompleteKinds = NEW_SESSION_COMPOSER_SUGGESTION_KINDS;
 
+    // Read before the Machine is settled: the Agents that Machine offers decide the rest of the Preset.
+    const placedProfileId = selectedRoleId || selectedCrewId || !useProfiles ? null
+        : (authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId) ?? projectPresetId;
+    const placedRow = placedProfileId ? profileMap.get(placedProfileId) : undefined;
+    const placedProfile = placedRow && isProfileEnabled(placedRow, profileEnabledById)
+        ? launchProfiles.find(row => row.id === placedProfileId) : undefined;
+    const presetPlacement = React.useMemo<NewSessionPresetPlacement | null>(() => {
+        const placement = placedProfile && isLaunchProfileV2(placedProfile) ? placedProfile.placement : undefined;
+        if (!placement || typeof placement !== 'object' || !('fixed' in placement)) return null;
+        const directory = resolveLaunchProfilePlacementDirectoryIntentV1(placement);
+        return { target: placement.fixed, ...(directory?.kind === 'path' ? { directory: directory.path } : {}) };
+    }, [placedProfile]);
+
     const effectiveMachineIdParam = React.useMemo(() => {
         if (hostBoundMachineId) return hostBoundMachineId;
         const normalizedMachineIdParam = normalizeOptionalParam(machineIdParam);
@@ -1403,6 +1418,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getRequestedPath,
         getBestPathForMachine,
     } = useNewSessionMachinePathState({
+        presetPlacement,
         managedDefaults: managedSessionDefaults.read.context,
         isBot: Boolean((hydratedTempAuthoringDraft?.initialSessionFacts ?? hydratedPersistedAuthoringDraft?.initialSessionFacts)?.bot),
         serverId: targetServerId,
