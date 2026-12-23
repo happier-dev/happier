@@ -255,7 +255,7 @@ export async function doAuth(options: Readonly<{
     );
     if (!acquiredRuntime.ok) {
         if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-        console.log('Unable to reach the selected Home through an authenticated enrollment carrier.');
+        console.log(`Unable to open the selected Home's authenticated enrollment carrier (${acquiredRuntime.carrierFailure.reason}).`);
         return null;
     }
     const authRuntimeOrigin = acquiredRuntime.runtime.runtimeOrigin;

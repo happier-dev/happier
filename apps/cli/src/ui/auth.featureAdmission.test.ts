@@ -106,7 +106,12 @@ it.each([true, false])('uses the selected descriptor before pairing when public 
     await expect(doAuth()).resolves.toBeNull();
     expect(post).toHaveBeenCalledTimes(identityMatches ? 1 : 0);
     if (identityMatches) expect(post.mock.calls[0]?.[0]).toBe(`${origin}/v1/auth/request`);
-    else expect(output.logs.join('\n')).toContain('HOME_AUTHORITY_MISMATCH');
+    else {
+      const diagnostic = output.logs.join('\n');
+      expect(diagnostic).toContain('identity_mismatch');
+      expect(diagnostic).not.toContain(descriptor.homeServerIdentityId);
+      expect(diagnostic).not.toContain('srv_other_home');
+    }
     expect(await readStoredCredentials()).toBeNull();
   } finally {
     output.restore(); restoreTty(); env.restore(); reloadConfiguration(); await removeTempDir(home);
