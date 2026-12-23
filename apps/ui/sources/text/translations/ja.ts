@@ -17369,8 +17369,9 @@ settingsSession: {
         noRecordedDevices: "一覧に端末のサインインがまだありません。",
         notFound: "このサインインは一覧にありません。",
         signOutFailed: "端末のサインアウトを確認できませんでした。",
-        logoutPartialTitle: "この端末からログアウトしました",
-        logoutPartialBody: "Home がサインアウトを確認できませんでした。Home に接続できるようになったら、別の端末からこの端末をサインアウトしてください。",
+        logoutPartialTitle: "この端末からサインアウトしました",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "少なくとも 1 つの Home がサインアウトを確認していないため、その Home の通知が引き続きこの端末に届くことがあります。" : "Home がサインアウトを確認していないため、このアカウントの通知が引き続きこの端末に届くことがあります。"}止めるには、別の端末でこの端末をサインアウトするか（${path}）、Home に接続できるようになったらここでもう一度サインインし、改めてサインアウトしてください。`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "アカウントの詳細",

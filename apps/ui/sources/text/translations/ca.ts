@@ -16154,8 +16154,9 @@ settingsSession: {
             noRecordedDevices: "Encara no hi ha sessions de dispositius a la llista.",
             notFound: "Aquesta sessió ja no és a la llista.",
             signOutFailed: "No s’ha pogut confirmar que s’hagi tancat la sessió del dispositiu.",
-            logoutPartialTitle: "Sessió tancada en aquest dispositiu",
-            logoutPartialBody: "La teva Home no ha confirmat el tancament. Tanca la sessió d’aquest dispositiu des d’un altre quan la Home estigui disponible.",
+            logoutPartialTitle: "Has tancat la sessió en aquest dispositiu",
+            logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Almenys una Home no ho ha confirmat, així que les seves notificacions encora poden arribar aquí." : "La teva Home no ho ha confirmat, així que les notificacions d’aquest compte encora poden arribar aquí."} Per aturar-les, tanca la sessió d’aquest dispositiu des d’un altre (${path}), o torna a iniciar la sessió aquí quan la teva Home estigui disponible i tanca-la un altre cop.`,
             actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
         },
         accountDetails: "Detalls del compte",

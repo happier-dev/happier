@@ -100,6 +100,8 @@ const network = {
     deletes: [] as string[],
     requests: [] as string[],
     beforeDelete: null as ((url: URL) => Promise<void>) | null,
+    signOuts: [] as string[],
+    beforeSignOut: null as (() => Promise<void>) | null,
     beforeAccountMode: null as (() => Promise<void>) | null,
     refreshBootstrap: null as ((headers: Headers) => Response) | null,
     accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
@@ -107,6 +109,8 @@ const network = {
 
 function installHomesNetwork(options: Readonly<{
     confirmSignOut?: boolean;
+    /** The identity the machine at these addresses states about itself. */
+    readIdentity?: () => string;
     migrateAccountEncryptionMode?: (init?: RequestInit) => Response;
     readAuthoringMemory?: () => Promise<Response>;
 }> = {}) {
@@ -121,6 +125,8 @@ function installHomesNetwork(options: Readonly<{
         }
         if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (options.confirmSignOut && method === 'POST' && url.pathname === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) {
+            network.signOuts.push(url.origin);
+            await network.beforeSignOut?.();
             return Response.json(AccountSignInsRevokeOutputSchema.parse({ status: 'signed_out' }));
         }
         if (url.pathname === '/v1/auth/refresh/bootstrap' && network.refreshBootstrap) {
@@ -145,7 +151,7 @@ function installHomesNetwork(options: Readonly<{
         if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture());
         if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
             encryption: { plaintextStorage: { enabled: true } }, e2ee: { keylessAccounts: { enabled: true } },
-        } }));
+        }, ...(options.readIdentity ? { capabilities: { serverIdentity: { serverIdentityId: options.readIdentity() } } } : {}) }));
         return new Response('{}', { status: 404 });
     });
 }
@@ -219,6 +225,8 @@ describe('AuthContext.login', () => {
         network.deletes = [];
         network.requests = [];
         network.beforeDelete = null;
+        network.signOuts = [];
+        network.beforeSignOut = null;
         network.beforeAccountMode = null;
         network.refreshBootstrap = null;
         network.accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
@@ -928,14 +936,15 @@ describe('AuthContext.login', () => {
         }
     });
 
-    it('removes focused Home credentials and updates local auth before push cleanup settles', async () => {
+    it('removes focused Home credentials and updates local auth before the Home ends its sign-in', async () => {
+        installHomesNetwork({ confirmSignOut: true });
         const { home } = await prepareHomes('home');
         await focusHome(home);
         const homeCredentials = { token: buildTokenWithSub('home-a') };
         await storeCredentials(home, homeCredentials);
         saveExpoPushTokenGeneration({ current: 'ExponentPushToken[current]', cleanupPending: null });
         const cleanup = createDeferred<void>();
-        network.beforeDelete = async () => await cleanup.promise;
+        network.beforeSignOut = async () => await cleanup.promise;
         const screen = await mountAuth(homeCredentials);
         let logoutPromise: Promise<unknown> | undefined;
         let logoutSettled = false;
@@ -945,15 +954,68 @@ describe('AuthContext.login', () => {
                     logoutSettled = true;
                     return result;
                 });
-                await vi.waitFor(() => expect(pushTokenDeletes(home)).not.toEqual([]));
+                await vi.waitFor(() => expect(network.signOuts).toEqual([home.serverUrl]));
             });
 
             await expect(readCredentials(home)).resolves.toBeNull();
             await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
-            await vi.waitFor(() => expect(logoutSettled).toBe(true));
+            expect(logoutSettled, 'its result still waits for the Home').toBe(false);
+            cleanup.resolve();
+            await act(async () => { await expect(logoutPromise).resolves.toEqual({ kind: 'completed' }); });
         } finally {
             cleanup.resolve();
             await act(async () => { await logoutPromise; });
+            await screen.unmount();
+        }
+    });
+
+    it('signs a phone out while its Home is down', async () => {
+        const { home } = await prepareHomes('home');
+        await focusHome(home);
+        const homeCredentials = { token: buildTokenWithSub('home-a') };
+        await storeCredentials(home, homeCredentials);
+        saveExpoPushTokenGeneration({ current: 'ExponentPushToken[current]', cleanupPending: null });
+        const screen = await mountAuth(homeCredentials);
+        setRuntimeFetch(async () => { throw new TypeError('Network request failed'); });
+        let logout: Promise<unknown> | undefined;
+        try {
+            await act(async () => { logout = getCurrentAuth()!.logout(); void logout.catch(() => undefined); });
+            await vi.waitFor(async () => { await expect(readCredentials(home)).resolves.toBeNull(); });
+            await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
+            await act(async () => { await expect(logout).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' }); });
+            // Nothing waits for the Home: a late withdrawal could take the registration of the next sign-in.
+            installHomesNetwork();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+            expect(pushTokenDeletes(home)).toEqual([]);
+        } finally {
+            installHomesNetwork();
+            await screen.unmount();
+        }
+    });
+
+    it.each(['the Home', 'another machine'] as const)('ends the sign-in at a plain-HTTP address only while the Home answers there: %s', async (answers) => {
+        const serverId = `srv_plain_http_${homeSequence++}`;
+        const serverUrl = `http://${serverId.replaceAll('_', '-')}.example.test`;
+        let identity = serverId;
+        installHomesNetwork({ confirmSignOut: true, readIdentity: () => identity });
+        await profiles.adoptHomeProfile({ source: 'url',
+            descriptor: { serverUrl, canonicalServerUrl: serverUrl, homeServerIdentityId: serverId } });
+        const home = { serverId, serverUrl };
+        const homeCredentials = { token: buildTokenWithSub('plain-http') };
+        await storeCredentials(home, homeCredentials);
+        await focusHome(home);
+        await connection.switchConnectionToActiveServer();
+        const screen = await mountAuth(homeCredentials);
+        try {
+            // Another machine has the address by the time the person signs out.
+            if (answers === 'another machine') identity = 'srv_another_machine';
+            await act(async () => {
+                await expect(getCurrentAuth()!.logout()).resolves.toEqual(answers === 'the Home'
+                    ? { kind: 'completed' } : { kind: 'completed', homeSignOut: 'unconfirmed' });
+            });
+            expect(network.signOuts).toEqual(answers === 'the Home' ? [serverUrl] : []);
+            await expect(readCredentials(home)).resolves.toBeNull();
+        } finally {
             await screen.unmount();
         }
     });
@@ -979,7 +1041,7 @@ describe('AuthContext.login', () => {
     });
 
     it('keeps the newly focused Home and Account Service credentials when an earlier Home logout resumes', async () => {
-        installHomesNetwork({ confirmSignOut: true });
+        // These Homes can't end one sign-in, so the push registration is withdrawn by its token.
         const { a: homeA, b: homeB } = await prepareHomes('a', 'b');
         const homeACredentials = { token: buildTokenWithSub('home-a') };
         const homeBCredentials = { token: buildTokenWithSub('home-b') };
@@ -1010,7 +1072,7 @@ describe('AuthContext.login', () => {
 
             await act(async () => {
                 resumeLogout.resolve();
-                await expect(homeALogout).resolves.toEqual({ kind: 'completed' });
+                await expect(homeALogout).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' });
             });
 
             expect(getCurrentAuth()).toMatchObject({ isAuthenticated: true, credentials: homeBCredentials });
@@ -1065,10 +1127,9 @@ describe('AuthContext.login', () => {
             expect(profiles.listServerProfiles().map(profile => profile.serverUrl)).toEqual(
                 expect.arrayContaining([homeA.serverUrl, homeB.serverUrl]),
             );
-            const tokens = ['ExponentPushToken[current]', 'ExponentPushToken[last]'];
-            await vi.waitFor(() => expect(pushTokenDeletes(homeA, homeB)).toEqual(
-                [...pushTokenDeleteUrls(homeA, tokens), ...pushTokenDeleteUrls(homeB, tokens)].sort(),
-            ));
+            // Each Home deletes the push registrations of the sign-in it ends.
+            expect([...network.signOuts].sort()).toEqual([homeA.serverUrl, homeB.serverUrl].sort());
+            expect(pushTokenDeletes(homeA, homeB)).toEqual([]);
         } finally {
             await screen.unmount();
         }
@@ -1105,7 +1166,9 @@ describe('AuthContext.login', () => {
             await expect(readCredentials(homeA)).resolves.toBeNull();
             await expect(readCredentials(homeB)).resolves.toBeNull();
             await vi.waitFor(() => expect(getCurrentAuth()).toMatchObject({ isAuthenticated: false, credentials: null }));
-            await vi.waitFor(() => expect(logoutSettled).toBe(true));
+            expect(logoutSettled, 'its result still waits for the Home').toBe(false);
+            cleanup.resolve();
+            await act(async () => { await expect(logoutPromise).resolves.toEqual({ kind: 'completed', homeSignOut: 'unconfirmed' }); });
         } finally {
             cleanup.resolve();
             await act(async () => { await logoutPromise; });

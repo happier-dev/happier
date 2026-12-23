@@ -17176,8 +17176,9 @@ settingsSession: {
             noRecordedDevices: "Es sind noch keine Geräteanmeldungen aufgeführt.",
             notFound: "Diese Anmeldung ist nicht mehr aufgeführt.",
             signOutFailed: "Die Abmeldung des Geräts konnte nicht bestätigt werden.",
-            logoutPartialTitle: "Auf diesem Gerät abgemeldet",
-            logoutPartialBody: "Dein Home hat die Abmeldung nicht bestätigt. Melde dieses Gerät von einem anderen Gerät ab, sobald das Home wieder erreichbar ist.",
+            logoutPartialTitle: "Du bist auf diesem Gerät abgemeldet",
+            logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Mindestens ein Home hat das nicht bestätigt. Seine Benachrichtigungen können hier deshalb weiterhin ankommen." : "Dein Home hat das nicht bestätigt. Benachrichtigungen für dieses Konto können hier deshalb weiterhin ankommen."} Um sie abzustellen, melde dieses Gerät auf einem anderen Gerät ab (${path}). Oder melde dich hier wieder an, sobald dein Home erreichbar ist, und dann noch einmal ab.`,
             actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
         },
         accountDetails: "Kontodetails",

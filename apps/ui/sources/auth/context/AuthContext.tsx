@@ -380,19 +380,8 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 serverUrl: home.profile.serverUrl,
                 profile: home.profile,
             }));
-            // Forgetting a Home's credential signs this device out of that Home first, as focused logout does.
-            const homeSignOuts = options?.localOnly ? null : await Promise.all(signedInHomes.map(home =>
-                revokeCurrentHomeSignIn({
-                    serverId: home.serverId || undefined,
-                    profile: home.profile,
-                    credentials: home.credentials,
-                    unregisterPushTokens: () => Promise.allSettled(pushTargetsFor(home).map(unregisterPushTokenForHomeBestEffort)),
-                })));
-            const pushCleanupTargets = signedInHomes.filter((_, index) => !homeSignOuts?.[index]).flatMap(pushTargetsFor);
-
             const credentialsRemoved = await TokenStorage.removeCredentials(options?.localOnly ? undefined : {
-                deliberatelySignedOutHomes: signedInHomes.flatMap(({ profile, serverId }, index) =>
-                    homeSignOuts?.[index] ? [{ serverUrl: profile.serverUrl, serverId }] : []),
+                deliberatelySignedOutHomes: signedInHomes.map(({ profile, serverId }) => ({ serverUrl: profile.serverUrl, serverId })),
                 onDeliberateSignOutPersistenceFailure,
             });
             const accountDirectoryCredentialsRemoved =
@@ -416,13 +405,20 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             loginSyncServerKeyRef.current = null;
             setCredentials(null);
             setIsAuthenticated(false);
-            const cleanup = Promise.allSettled(
-                pushCleanupTargets.map(async (target) =>
-                    await unregisterPushTokenForHomeBestEffort(target)),
-            );
             await switchConnectionToActiveServer();
-            fireAndForget(cleanup, { tag: 'AuthContext.logout.unregisterAllPushTokens' });
-            return { kind: 'completed', ...(homeSignOuts && !homeSignOuts.every(Boolean) ? { homeSignOut: 'unconfirmed' as const } : {}) };
+            if (options?.localOnly) {
+                fireAndForget(Promise.allSettled(signedInHomes.flatMap(pushTargetsFor).map(unregisterPushTokenForHomeBestEffort)),
+                    { tag: 'AuthContext.logout.unregisterAllPushTokens' });
+                return { kind: 'completed' };
+            }
+            // This device has left every Home already; each Home is told with the credential it issued.
+            const homeSignOuts = await Promise.all(signedInHomes.map(home => revokeCurrentHomeSignIn({
+                serverId: home.serverId || undefined,
+                profile: home.profile,
+                credentials: home.credentials,
+                unregisterPushTokens: () => Promise.allSettled(pushTargetsFor(home).map(unregisterPushTokenForHomeBestEffort)),
+            })));
+            return { kind: 'completed', ...(homeSignOuts.every(Boolean) ? {} : { homeSignOut: 'unconfirmed' as const }) };
         }
 
         const activeProfile = activeServerUrl && activeCredentials
@@ -443,14 +439,6 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             : [];
         const unregisterPushTokens = () => Promise.allSettled(pushCleanupTargets.map(unregisterPushTokenForHomeBestEffort));
         const shouldRevoke = !options?.localOnly && Boolean(activeServerUrl && activeCredentials);
-        const homeSignOutConfirmed = shouldRevoke && activeCredentials
-            ? await revokeCurrentHomeSignIn({
-                serverId: activeServerId || undefined,
-                profile: activeProfile ?? { serverUrl: activeServerUrl },
-                credentials: activeCredentials,
-                unregisterPushTokens,
-            })
-            : true;
         trackLogout();
         resetCrashReportsOnLogout();
         // Signing out forgets this Account on this device, so its Artifact
@@ -466,7 +454,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 const removed = await TokenStorage.removeCredentialsForServerUrl(activeServerUrl, {
                     serverId: activeServerId || undefined,
                     ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
-                    ...((shouldRevoke && homeSignOutConfirmed || options?.deliberateSignOut) && activeCredentials ? {
+                    ...((shouldRevoke || options?.deliberateSignOut) && activeCredentials ? {
                         expectedCredentials: activeCredentials, deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
                     } : {}),
                     ...(erasureAccountId ? { confirmedErasureAccountId: erasureAccountId } : {}),
@@ -493,7 +481,17 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (shouldClearFocusedAuth) {
             await switchConnectionToActiveServer();
         }
-        if (!shouldRevoke) fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
+        if (!shouldRevoke || !activeCredentials) {
+            fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
+            return { kind: 'completed' };
+        }
+        // This device has left the Home already, so a Home that is down or slow can't keep the person signed in here.
+        const homeSignOutConfirmed = await revokeCurrentHomeSignIn({
+            serverId: activeServerId || undefined,
+            profile: activeProfile ?? { serverUrl: activeServerUrl },
+            credentials: activeCredentials,
+            unregisterPushTokens,
+        });
         return { kind: 'completed', ...(homeSignOutConfirmed ? {} : { homeSignOut: 'unconfirmed' }) };
     }, []);
 

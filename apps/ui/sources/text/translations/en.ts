@@ -19357,8 +19357,9 @@ const enSettingsAccount = {
       noRecordedDevices: "No device sign-ins are listed yet.",
       notFound: "This sign-in is no longer listed.",
       signOutFailed: "Couldn’t confirm the device signed out.",
-      logoutPartialTitle: "Logged out on this device",
-      logoutPartialBody: "Your Home didn’t confirm the sign-out. Sign this device out from another device when the Home is available.",
+      logoutPartialTitle: "You’re signed out on this device",
+      logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "At least one Home didn’t confirm it, so its notifications may still arrive here." : "Your Home didn’t confirm it, so notifications for this Account may still arrive here."} To stop them, sign this device out on another device (${path}), or sign in here again when your Home is available and sign out once more.`,
       actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
   },
   accountDetails: 'Account details',

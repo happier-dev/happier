@@ -17088,8 +17088,9 @@ settingsSession: {
         noRecordedDevices: "Aún no hay sesiones de dispositivos en la lista.",
         notFound: "Esta sesión ya no aparece en la lista.",
         signOutFailed: "No se ha podido confirmar el cierre de sesión del dispositivo.",
-        logoutPartialTitle: "Sesión cerrada en este dispositivo",
-        logoutPartialBody: "Tu Home no ha confirmado el cierre de sesión. Cierra la sesión de este dispositivo desde otro cuando el Home esté disponible.",
+        logoutPartialTitle: "Has cerrado la sesión en este dispositivo",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Al menos un Home no lo ha confirmado, así que sus notificaciones pueden seguir llegando aquí." : "Tu Home no lo ha confirmado, así que las notificaciones de esta cuenta pueden seguir llegando aquí."} Para detenerlas, cierra la sesión de este dispositivo desde otro (${path}), o vuelve a iniciar sesión aquí cuando tu Home esté disponible y ciérrala otra vez.`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "Detalles de la cuenta",

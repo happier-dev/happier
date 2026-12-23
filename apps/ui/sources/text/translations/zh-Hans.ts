@@ -16599,8 +16599,9 @@ settingsSession: {
         noRecordedDevices: "列表中还没有设备登录记录。",
         notFound: "此登录已不在列表中。",
         signOutFailed: "无法确认设备已退出登录。",
-        logoutPartialTitle: "已在此设备上退出登录",
-        logoutPartialBody: "你的 Home 未确认退出。Home 恢复访问后，请用另一台设备将此设备退出。",
+        logoutPartialTitle: "你已在此设备上退出登录",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "至少有一个 Home 尚未确认退出，因此它的通知可能仍会发送到这里。" : "你的 Home 尚未确认退出，因此此账户的通知可能仍会发送到这里。"}要停止这些通知，请在另一台设备上将此设备退出登录（${path}），或在你的 Home 恢复访问后在这里重新登录，然后再次退出。`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "账户详情",

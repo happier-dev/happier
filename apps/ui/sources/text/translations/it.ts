@@ -17307,7 +17307,8 @@ settingsSession: {
         notFound: "Questo accesso non è più in elenco.",
         signOutFailed: "Impossibile confermare la disconnessione del dispositivo.",
         logoutPartialTitle: "Disconnessione completata su questo dispositivo",
-        logoutPartialBody: "La tua Home non ha confermato la disconnessione. Disconnetti questo dispositivo da un altro quando la Home sarà disponibile.",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Almeno una Home non l’ha confermata, quindi le sue notifiche possono ancora arrivare qui." : "La tua Home non l’ha confermata, quindi le notifiche di questo account possono ancora arrivare qui."} Per interromperle, disconnetti questo dispositivo da un altro (${path}) oppure accedi di nuovo qui quando la tua Home sarà disponibile e disconnettiti un’altra volta.`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "Dettagli dell’account",

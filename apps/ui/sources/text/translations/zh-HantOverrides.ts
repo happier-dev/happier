@@ -14008,8 +14008,9 @@ settingsSession: {
             noRecordedDevices: "清單中還沒有裝置登入記錄。",
             notFound: "此登入已不在清單中。",
             signOutFailed: "無法確認裝置已登出。",
-            logoutPartialTitle: "已在此裝置上登出",
-            logoutPartialBody: "你的 Home 未確認登出。Home 恢復連線後，請從另一部裝置登出此裝置。",
+            logoutPartialTitle: "你已在此裝置上登出",
+            logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "至少有一個 Home 尚未確認登出，因此它的通知可能仍會傳送到這裡。" : "你的 Home 尚未確認登出，因此此帳戶的通知可能仍會傳送到這裡。"}若要停止這些通知，請在另一部裝置上登出此裝置（${path}），或在你的 Home 恢復連線後在這裡重新登入，然後再次登出。`,
             actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
             encryptionUpgradeWaitingForMachine: "這台機器正在阻擋加密升級。請讓它上線，或將它從機器清單移除。",
         },

@@ -96,7 +96,10 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                 onCompleted: () => { completed = true; },
             });
             if (homeSignOut === 'unconfirmed') {
-                await Modal.alertAsync(t('settingsAccount.deviceSignIns.logoutPartialTitle'), t('settingsAccount.deviceSignIns.logoutPartialBody'))
+                await Modal.alertAsync(t('settingsAccount.deviceSignIns.logoutPartialTitle'), t('settingsAccount.deviceSignIns.logoutPartialBody', {
+                    path: [t('settings.title'), t('settings.account'), t('settingsAccount.devices')].join(' → '),
+                    everyHome: actionId === 'account.credentials.forgetAll',
+                }))
                     .catch(() => undefined);
             }
             return { ok: true, result: { status: completed

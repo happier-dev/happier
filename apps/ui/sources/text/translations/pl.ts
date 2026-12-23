@@ -16922,8 +16922,9 @@ settingsSession: {
         noRecordedDevices: "Na liście nie ma jeszcze żadnych logowań urządzeń.",
         notFound: "Tego logowania nie ma już na liście.",
         signOutFailed: "Nie udało się potwierdzić wylogowania urządzenia.",
-        logoutPartialTitle: "Wylogowano na tym urządzeniu",
-        logoutPartialBody: "Twój Home nie potwierdził wylogowania. Wyloguj to urządzenie z innego urządzenia, gdy Home będzie dostępny.",
+        logoutPartialTitle: "Wylogowano Cię na tym urządzeniu",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Co najmniej jeden Home tego nie potwierdził, więc jego powiadomienia mogą nadal tu przychodzić." : "Twój Home tego nie potwierdził, więc powiadomienia dla tego konta mogą nadal tu przychodzić."} Aby je zatrzymać, wyloguj to urządzenie na innym urządzeniu (${path}) albo zaloguj się tu ponownie, gdy Twój Home będzie dostępny, i wyloguj się jeszcze raz.`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "Szczegóły konta",

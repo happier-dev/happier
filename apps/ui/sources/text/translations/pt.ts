@@ -17199,7 +17199,8 @@ settingsSession: {
         notFound: "Esta sessão já não está na lista.",
         signOutFailed: "Não foi possível confirmar o fim da sessão do dispositivo.",
         logoutPartialTitle: "Sessão terminada neste dispositivo",
-        logoutPartialBody: "O seu Home não confirmou o fim da sessão. Termine a sessão deste dispositivo a partir de outro quando o Home estiver disponível.",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Pelo menos um Home não o confirmou, por isso as suas notificações podem continuar a chegar aqui." : "O seu Home não o confirmou, por isso as notificações desta conta podem continuar a chegar aqui."} Para as parar, termine a sessão deste dispositivo a partir de outro (${path}) ou volte a iniciar sessão aqui quando o seu Home estiver disponível e termine-a novamente.`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "Detalhes da conta",

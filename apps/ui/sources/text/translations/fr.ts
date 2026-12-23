@@ -16950,7 +16950,8 @@ settingsSession: {
         notFound: "Cette connexion ne figure plus dans la liste.",
         signOutFailed: "Impossible de confirmer la déconnexion de l’appareil.",
         logoutPartialTitle: "Déconnexion effectuée sur cet appareil",
-        logoutPartialBody: "Votre Home n’a pas confirmé la déconnexion. Déconnectez cet appareil depuis un autre lorsque le Home sera disponible.",
+        logoutPartialBody: ({ path, everyHome }: { path: string; everyHome: boolean }) =>
+              `${everyHome ? "Au moins un Home ne l’a pas confirmée : ses notifications peuvent encore arriver ici." : "Votre Home ne l’a pas confirmée : les notifications de ce compte peuvent encore arriver ici."} Pour les arrêter, déconnectez cet appareil depuis un autre (${path}), ou reconnectez-vous ici quand votre Home sera disponible, puis déconnectez-vous à nouveau.`,
         actionLabel: ({ action, name }: { action: string; name: string }) => `${action} · ${name}`,
     },
     accountDetails: "Détails du compte",
